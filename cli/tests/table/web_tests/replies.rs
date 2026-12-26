@@ -509,3 +509,89 @@ fn seeded_web_deferred_replies_match_the_hostless_driver() {
         fixture!("held-calls/app.test.contract"),
     );
 }
+
+#[test]
+#[ignore = "compares a browser publication with the hostless driver"]
+fn seeded_web_resize_matches_the_hostless_driver() {
+    let app = r#"type Window = { width: number, height: number }
+type Note = { title: string }
+source note(id: string) -> Note:
+  url "https://api.example.com/{id}"
+style side:
+  width=100  height=50
+  @media (min-width: 600px):
+    width=200
+component App:
+  state count = 0
+  resource view = exactViewport() as shape Window
+  resource first = note("first") as shape Note
+  resource more = note("more") when view.width >= 600 as shape Note
+  derive wide = view.width >= 600
+  action press:
+    count = count + 1
+  view:
+    column width="100%" height="100%" testId="page":
+      text `${view.width}x${view.height}` testId="size"
+      text (pending(first) ? "waiting" : first.title) testId="first"
+      text (wide ? pending(more) ? "asking" : more.title : "narrow") testId="more"
+      if wide:
+        text "Wide" testId="wide"
+      box class=side testId="side"
+      button "Press" press=press testId="press"
+"#;
+    let suite = r#"answer fetch "https://api.example.com/" with 200 {"title":"One"}
+test "a wider window":
+  size 400x600
+  expect text "size" == "400x600"
+  expect tree missing "wide"
+  expect layout "side" width == 100
+  expect fetch "https://api.example.com/more" times == 0
+  resize 700x500
+  expect text "size" == "700x500"
+  expect tree has "wide"
+  expect layout "page" width == 700
+  expect layout "page" height == 500
+  expect layout "side" width == 200
+  expect state wide == true
+  expect text "more" == "One"
+  expect fetch "https://api.example.com/more" times == 1
+  resize 400x600
+  expect tree missing "wide"
+  expect layout "side" width == 100
+  expect text "more" == "narrow"
+  expect state wide == true // wrong
+test "a reload keeps the size":
+  size 400x600
+  resize 640x480
+  reload
+  expect layout "page" width == 640
+  expect layout "page" height == 480
+  expect text "size" == "640x480"
+  expect text "size" == "400x600" // wrong
+test "held replies stay held":
+  size 400x600
+  before data
+  resize 800x600
+  expect text "first" == "waiting"
+  expect text "more" == "asking"
+  clock data
+  expect text "first" == "One"
+  expect text "more" == "asking" // wrong
+test "the requests since the last input":
+  size 400x600
+  resize 500x600
+  expect request GET "https://api.example.com/first"
+  resize 800x600
+  expect request GET "https://api.example.com/more"
+  expect no requests
+  expect text "size" == "400x600" // wrong
+test "a tap in the new window":
+  resize 700x300
+  resize 700x300
+  tap "press"
+  expect state count == 1
+  expect no requests
+  expect layout "page" height == 600 // wrong
+"#;
+    only_the_wrong_lines_fail(MANIFEST, app, "", suite);
+}

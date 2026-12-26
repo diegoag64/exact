@@ -3,6 +3,7 @@ use std::fs;
 
 mod arguments;
 mod grants;
+mod info_keys;
 #[cfg(unix)]
 mod linked;
 mod linux;

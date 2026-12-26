@@ -909,6 +909,36 @@ fn only_a_fixed_release_without_markdown_omits_the_parser() {
 }
 
 #[test]
+fn only_a_page_that_builds_all_its_rows_gets_the_far_ones_later() {
+    let page = |rows: &str| {
+        format!(
+            "routes nav:\n  home \"/\":\n    page \"/page\"\n\ncomponent App:\n  action follow(url: string):\n    nav = go(nav, url)\n  action back:\n    nav = back(nav)\n  view:\n    main navigationKey=`${{top(nav).id}}` navigationBack=\"back\" navigate=follow:\n      for e in stack(nav) key=e.id:\n        column navigationKey=`${{e.id}}`:\n          {rows}"
+        )
+    };
+    let each = "for n in range(90) key=n:\n              text n\n";
+    for (rows, links) in [
+        (format!("scroll height=460:\n            {each}"), true),
+        (format!("scroll height=460:\n            Rows()\n\ncomponent Rows:\n  view:\n    column:\n      for n in range(90) key=n:\n        text n\n"), true),
+        (format!("list height=460:\n            {each}"), true),
+        (format!("list height=460 virtualized=true:\n            {each}"), false),
+        (format!("column:\n            {each}"), false),
+        ("scroll height=460:\n            text \"One\"\n".into(), false),
+    ] {
+        let plan = contract::compile(&page(&rows)).unwrap();
+        assert_eq!(exact_core_plan::lists::opens_long_pages(&plan), links, "{rows}");
+        let args = native_archive_args(&plan, true);
+        let linked = args.iter().any(|a| a.contains("exact_later_rows"));
+        assert_eq!(linked, links, "{rows}");
+    }
+    let one = "component App:\n  view:\n    scroll height=460:\n      for n in range(90) key=n:\n        text n\n";
+    let plan = contract::compile(one).unwrap();
+    assert!(
+        !exact_core_plan::lists::opens_long_pages(&plan),
+        "an app without pages"
+    );
+}
+
+#[test]
 fn only_an_app_with_the_systems_gap_links_its_distances() {
     for (gap, links) in [("8", false), ("\"-exact-system\"", true)] {
         let source = format!(

@@ -771,7 +771,10 @@ impl Openers {
     pub(crate) fn new(plan: &Plan, records: &[RouteRecord], split: &SplitOutcome) -> Self {
         let written =
             (plan.router).is_some_and(|slot| crate::active::writable(plan).contains(&slot.0));
-        if !(written || crate::routes::input(plan) && crate::routes::stateful(plan)) {
+        // Without the route session every link loads its document.
+        if !crate::routes::activated(plan, false)
+            || !(written || crate::routes::input(plan) && crate::routes::stateful(plan))
+        {
             return Self::default();
         }
         let opens = |page: &RouteRecord| {

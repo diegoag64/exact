@@ -134,7 +134,7 @@ fn page_resources_and_scroll_actions_select_independent_links() {
 }
 
 #[test]
-fn failure_handlers_alone_select_the_extension_and_scheduler() {
+fn failure_or_reply_handlers_alone_select_the_extension_and_scheduler() {
     let plain = r#"source store() -> number:
   url "https://requests.example/save"
 component App:
@@ -151,14 +151,20 @@ component App:
         "  action save:",
         "    on failed(e):\n      note = e.reason\n  action save:",
     );
+    let replies = plain
+        .replace("as shape number", "as shape number parallel then landed")
+        .replace(
+            "  view:",
+            "  action landed(n):\n    note = n.toFixed(0)\n  view:",
+        );
     let plan = contract::compile(&arm).unwrap();
     let base = contract::compile(plain).unwrap();
-    for (p, enabled) in [(&plan, true), (&base, false)] {
+    let replies = contract::compile(&replies).unwrap();
+    for (p, enabled) in [(&plan, true), (&replies, true), (&base, false)] {
         let product = exact_core_link::emit(p).unwrap();
         for selected in [
             ".with_failures()",
             "Decoder::with_failures",
-            "FAILURE_RECORDS",
             "SCHEDULED_HTTP_SENDS",
         ] {
             assert_eq!(
@@ -167,6 +173,8 @@ component App:
                 "{selected} in {product}"
             );
         }
+        // Only an action that receives a failure needs its decoded record.
+        assert_eq!(product.contains("FAILURE_RECORDS"), std::ptr::eq(p, &plan));
         assert_eq!(
             p.populated_tables_mask() & exact_plan::table_id::FAILURE_MASK != 0,
             enabled

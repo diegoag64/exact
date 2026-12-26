@@ -300,6 +300,7 @@ pub fn uses_invokers(plan: &Plan) -> bool {
     plan.bindings.iter().any(|b| {
         b.is_prop(PropId::Commandfor)
             || b.is_prop(PropId::Popovertarget)
+            || b.is_prop(PropId::AccessibilityActions)
             || (cfg!(any(not(exact_core_product), exact_interest))
                 && b.is_prop(PropId::Interestfor))
     })

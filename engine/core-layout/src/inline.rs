@@ -116,7 +116,7 @@ pub(super) fn finish_tier2<const BUTTONS: bool>(mut reg: SolverRegistry) -> Box<
                         Solver::Grid => grid(node, k),
                         _ => Ok(tier2_block_frame(k, &slot)),
                     });
-                return Some(Ok(Box::new(frame.with_clamped_labels())));
+                return Some(Ok(Box::new(frame.with_inline_labels())));
             }
             (q.solver == Solver::Block).then(|| Ok(tier2_block_frame(&q.kind, &shaper)))
         });

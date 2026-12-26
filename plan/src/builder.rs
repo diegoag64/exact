@@ -637,9 +637,18 @@ impl PlanBuilder {
         MutationsId(self.plan.mutations.len() as u32 - 1)
     }
 
-    /// The action run after each of `mutation`'s answers lands.
+    /// The action run after each of `mutation`'s answers lands. Set the mode and the failure
+    /// action first: a `parallel` mutation's action receives each reply, as the
+    /// second of two rows. Without a failure action it is the first one too.
     pub fn set_mutation_then(&mut self, mutation: MutationsId, action: ActionsId) {
         self.plan.mutations[mutation.0 as usize].then = Some(action);
+        if self.plan.receives_replies(mutation.0 as usize) {
+            let rows = &mut self.plan.mutation_failures;
+            if rows.last().is_none_or(|row| row.mutation != mutation) {
+                rows.push(MutationFailuresRow { mutation, action });
+            }
+            rows.push(MutationFailuresRow { mutation, action });
+        }
     }
 
     /// Bind the private action that receives this send's failure.

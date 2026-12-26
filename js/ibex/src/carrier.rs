@@ -354,6 +354,21 @@ impl IbexAppCarrier {
         &self.plan
     }
 
+    /// The precompiled module behind this carrier.
+    pub fn bytecode(&self) -> &[u8] {
+        &self.bytecode.bytes
+    }
+
+    /// Whether an action sends this call, so that it may send `exact:http` requests.
+    pub fn sends<C>(&self, call: &Call<C>, kind: Kind) -> bool {
+        self.install_http.is_some()
+            && one_shot(Some((&call.target, kind))).is_some_and(|target| {
+                sent_operations(&self.plan)
+                    .iter()
+                    .any(|(mutation, source)| mutation == target && *source == call.source)
+            })
+    }
+
     /// Execute one app source call from canonical encoded `exact_plan::Value::List` bytes.
     /// Returns `(reply_bytes, replaced_retired_runtime)`.
     pub fn invoke_bytes(

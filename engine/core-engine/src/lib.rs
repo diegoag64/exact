@@ -106,6 +106,8 @@ pub use host_commands::{
 mod feeds;
 mod input;
 mod journal;
+#[cfg(exact_later_rows)]
+mod later;
 #[cfg(not(exact_core_no_std))]
 mod lifecycle;
 #[cfg(not(exact_core_no_std))]

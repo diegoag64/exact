@@ -19,6 +19,25 @@ fn app_source_plan_and_ibc() -> (Vec<u8>, Vec<u8>) {
     (plan, ibc.bytes)
 }
 
+fn sending_ibc() -> Vec<u8> {
+    let source = "import { fetch } from \"exact:http\";\nfunction greet(name) { return { message: String(fetch(name).status) }; }\nexport { greet };";
+    let exports = source.rfind("export {").unwrap()..source.len();
+    let greet = [("greet".into(), "greet".into())];
+    let input = exact_js_ibex_compile::BundleInput::admit(source, exports.clone(), &greet)
+        .expect("admit app.ts")
+        .with_http();
+    exact_js_ibex_compile::compile_bundle("app.bundle.mjs", &input, Some(exports))
+        .expect("compile app.ts to .ibc")
+        .with_fetch_grants(&["net.fetch https://api.example.com".into()])
+        .bytes
+}
+
+fn other_plan() -> Vec<u8> {
+    compile_android_plan_bytes(
+        "component App:\n  resource greeting = other(\"world\") as shape string else empty()\n  view:\n    main:\n      text(greeting)\n",
+    )
+}
+
 #[test]
 fn app_ibc_verified_against_compiled_plan_and_dex_p9_isolation() {
     let so = elf(PAGE);
@@ -109,6 +128,18 @@ fn app_ibc_verified_against_compiled_plan_and_dex_p9_isolation() {
         .plan
             >= valid_ibc.len() as u64
     );
+
+    // An app that imports `exact:http` passes, with the same check of its exports.
+    for (plan, passes) in [(&src_plan, true), (&other_plan(), false)] {
+        let checked = check_with(
+            &make(plan, Some((&sending_ibc(), 0)), true),
+            &core_ibex_tools,
+        );
+        match checked {
+            Ok(_) => assert!(passes, "an app without `other` must fail"),
+            Err(why) => assert!(!passes && why.contains("`other`"), "{why}"),
+        }
+    }
 
     // 4b. Missing standalone export or missing multi-window export in --core build fails closed.
     let err = check_with(&make(&src_plan, Some((&valid_ibc, 0)), true), &plain_tools).unwrap_err();

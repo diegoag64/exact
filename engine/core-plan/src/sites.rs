@@ -2,7 +2,9 @@
 use crate::vocab::{NodeType, PropId, StyleId};
 use alloc::vec::Vec;
 use exact_core::layout_seam::LayoutKind;
-use exact_plan::{BindingKind, BindingsRow, EventKind, NodesId, NodesRow, Opcode, Plan, StrId};
+use exact_plan::{
+    ArmsId, BindingKind, BindingsRow, EventKind, NodesId, NodesRow, Opcode, Plan, StrId,
+};
 
 pub fn node_bindings<'a>(p: &'a Plan, node: &NodesRow) -> impl Iterator<Item = BindingsRow> + 'a {
     node.bindings.iter().map(|id| p.binding(id))
@@ -65,7 +67,14 @@ pub(super) fn enclosing(p: &Plan, n: NodesId) -> Option<NodesId> {
 }
 
 pub fn enclosing_row(p: &Plan, node: &NodesRow) -> Option<NodesId> {
-    let (mut parent, mut arm) = (node.parent, node.arm);
+    enclosing_site(p, node.parent, node.arm)
+}
+
+pub(super) fn enclosing_site(
+    p: &Plan,
+    mut parent: Option<NodesId>,
+    mut arm: Option<ArmsId>,
+) -> Option<NodesId> {
     while parent.is_none() {
         let region = p.region(p.arm(arm?).region);
         (parent, arm) = (region.parent, region.arm);

@@ -289,7 +289,7 @@ fn an_unknown_aria_name_lists_the_carried_ones() {
     };
     let flow = refused("aria-flowto");
     assert!(
-        flow.contains("`aria-flowto` is ARIA's, and Contract does not carry it yet; Contract carries aria-activedescendant, aria-atomic, aria-busy, aria-checked, "),
+        flow.contains("`aria-flowto` is ARIA's, and Contract does not carry it yet; Contract carries aria-actions, aria-activedescendant, aria-atomic, aria-busy, aria-checked, "),
         "{flow}"
     );
     assert!(

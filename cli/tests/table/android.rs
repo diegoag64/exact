@@ -479,7 +479,7 @@ fn android_and_preview_admit_open_url_without_a_reply() {
 }
 
 #[test]
-fn android_checks_http_imports_in_reachable_packages() {
+fn android_accepts_an_http_import_through_a_package() {
     let source = br#"component App:
   mutation saved as shape string
   action persist:
@@ -505,11 +505,7 @@ export function save() { return fetch("https://api.example.test", "POST"); }"#,
         ),
     ];
     let (out, _) = run("exact check android", files);
-    assert_ne!(out.exit_code, 0, "{:?}", out.findings);
-    assert!(out
-        .findings
-        .iter()
-        .any(|d| d.message.contains("exact:http")));
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
 }
 
 #[test]

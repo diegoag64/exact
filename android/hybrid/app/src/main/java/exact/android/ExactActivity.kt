@@ -202,7 +202,7 @@ open class ExactActivity : AudioActivity() {
                 owner.execute {
                     val h = sessionHandle
                     if (h != 0L) {
-                        val changed = if (RUST_SOURCES) wake(h, nowMs()) else Native.syncAuthFence(h)
+                        val changed = wakeSession(h)
                         if (changed || APP_SCHEME) drainOwner()
                     }
                 }
@@ -275,6 +275,7 @@ open class ExactActivity : AudioActivity() {
                     }
                 }
                 sessionHandle = h
+                if (APP_HTTP) installAppHttp(h, waker)
                 run { reserved.join() }
                 drainOwner()
                 preloadCache.finishLaunch()
@@ -413,6 +414,7 @@ open class ExactActivity : AudioActivity() {
                     dispatchGestureCommitOnOwner(canvasView, rev, node, gen, wireKind, payload)
                 },
                 onHardResetSheets = { if (::dialogHost.isInitialized) dialogHost.resetNativeViews() },
+                session = if (EXACT_LOCAL_CALLS) localCalls?.moduleContext else null,
             )
             nativeViewHost?.observeNativeUpdates(
                 retry = { targets -> owner.post { localCalls?.refreshTargets(targets) } },
@@ -751,12 +753,18 @@ open class ExactActivity : AudioActivity() {
         }
     }
 
+    /** Take the answers of workers and the sign-in state of other windows. */
+    private fun wakeSession(h: Long): Boolean {
+        val answered = APP_HTTP && wakeAppHttp(h, nowMs())
+        return (if (RUST_SOURCES) wake(h, nowMs()) else Native.syncAuthFence(h)) || answered
+    }
+
     private fun syncAuthFenceAsync() {
         owner.execute {
             val h = sessionHandle
             if (h != 0L) {
                 try {
-                    val changed = if (RUST_SOURCES) wake(h, nowMs()) else Native.syncAuthFence(h)
+                    val changed = wakeSession(h)
                     if (changed) drainOwner()
                 } catch (_: UnsatisfiedLinkError) {
                 }
@@ -1340,8 +1348,9 @@ open class ExactActivity : AudioActivity() {
         deadlineWake.onDestroy()
         if (EXACT_WALL_CLOCK) wallClock?.onDestroy()
         if (::dialogHost.isInitialized) dialogHost.onDestroy()
-        if (EXACT_LOCAL_CALLS) localCalls?.closeCalls()
+        // A view can still use a shared service as it goes. closeCalls closes the services.
         if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.onDestroyNativeViewHost()
+        if (EXACT_LOCAL_CALLS) localCalls?.closeCalls()
         if (::videoHost.isInitialized) {
             if (EXACT_VIDEO_ENABLED || WEB_FRAMES) canvasView.setVideoTransformListener(null)
             if (WEB_FRAMES) scene.frames?.clear(true)

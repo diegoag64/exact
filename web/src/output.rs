@@ -3,6 +3,7 @@ use crate::diagnostic::{invalid, refusal, IO};
 use crate::output_measure::{brotli_bytes, measure_brotli_parallel, Measure};
 use crate::plan::Plan;
 use crate::projection::{escape, Page};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use exact_diag::Diagnostic;
 use exact_op::{Artifact, Outcome};
 use serde_json::json;
@@ -304,9 +305,10 @@ pub(crate) fn session_asset(activation: &str) -> Option<(String, String, &[u8])>
     if script.contains("</script>") {
         return None;
     }
-    let digest = format!("{:x}", Sha256::digest(script.as_bytes()));
-    let file = format!("assets/session.{}.js", &digest[..12]);
-    let tag = format!(r#"<script src="/{file}"></script>"#);
+    let digest = Sha256::digest(script.as_bytes());
+    let file = format!("assets/session.{}.js", &format!("{digest:x}")[..12]);
+    let integrity = STANDARD.encode(digest);
+    let tag = format!(r#"<script src="/{file}" integrity="sha256-{integrity}"></script>"#);
     Some((file, tag, script.as_bytes()))
 }
 

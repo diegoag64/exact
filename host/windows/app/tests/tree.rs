@@ -161,6 +161,24 @@ component App:
 }
 
 #[test]
+fn seeded_a_client_can_write_windows_line_breaks_in_a_textarea() {
+    let mut display = open(
+        r#"component App:
+  state note = ""
+  action write(v: string):
+    note = v
+  view:
+    textarea value=note input=write aria-label="Note"
+"#,
+    );
+    let watch = read(&mut display);
+    let text = "one\r\ntwo".to_owned();
+    act(&mut display, &watch, "Note", Action::Write(text));
+    let tree = watch.tree();
+    assert_eq!(named(&tree, "Note").value.as_deref(), Some("one\ntwo"));
+}
+
+#[test]
 fn seeded_a_client_can_complete_a_journey_without_the_pointer() {
     let mut display = open(PAGE);
     let watch = read(&mut display);

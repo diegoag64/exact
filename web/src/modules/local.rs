@@ -68,6 +68,15 @@ fn link_modules(
     if app.join("modules/web").is_dir() {
         bundle_app_web_dir(app, &mut published)?;
     }
+    for name in contract::Manifest::read(app)?.assets(app)? {
+        let bytes = fs::read(app.join(&name)).map_err(|e| format!("Cannot read {name}: {e}"))?;
+        if published
+            .insert(format!("{APP_FILES}{name}"), bytes)
+            .is_some()
+        {
+            return Err(format!("modules/web/{name} has the address of {name}. Rename it").into());
+        }
+    }
     let names: Vec<_> = published
         .keys()
         .map(|path| path[APP_FILES.len()..].to_owned())
@@ -88,7 +97,9 @@ fn link_modules(
             continue;
         };
         if !names.iter().any(|known| known == name) {
-            let known = if names.is_empty() {
+            let known = if name.starts_with("assets/") {
+                "List the file or its folder in `assets` in app.json".into()
+            } else if names.is_empty() {
                 "That directory has no files".into()
             } else {
                 format!("Use one of {}", names.join(", "))

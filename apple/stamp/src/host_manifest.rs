@@ -191,6 +191,9 @@ pub struct HostTemplate {
     /// The device template links the readers that the module SDK has (LLP 1242 D4).
     #[serde(default)]
     pub plan_readers: bool,
+    /// The device template and the module SDK link UITabBarController (LLP 1242 D4).
+    #[serde(default)]
+    pub native_tabs: bool,
     pub surface_set: ArtifactSurfaceSet,
     #[serde(default)]
     pub required_privacy_apis: Vec<RequiredPrivacyApi>,
@@ -510,6 +513,7 @@ impl HostPackManifest {
                 module_readers: true,
                 module_app_code: true,
                 plan_readers: true,
+                native_tabs: true,
                 surface_set: empty_surface_set(id),
                 required_privacy_apis: Vec::new(),
                 ledger_path: None,

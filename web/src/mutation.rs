@@ -84,14 +84,6 @@ pub(crate) fn script(
     if census.split_regions && local {
         local_request_rows(plan)?;
     }
-    if !development
-        && plan.router.is_some()
-        && !crate::routes::stateful(plan)
-        && !platform
-        && !local
-    {
-        return Err("mutation routes".into());
-    }
     let (mut reply_source, app_mutations) = host::mutation_sends(plan)?;
     // The page and the route files of a split run in one session, so they take the app's decisions.
     let app = (plan.facts.tx_split || census.region_template).then(|| plan.selection());
@@ -989,6 +981,7 @@ pub(crate) fn script(
     row_hooks.layout_pan = events::layout_pan(plan);
     row_hooks.fieldset = plan.session_fieldset(census);
     row_hooks.source_selection = events::selects_source(plan);
+    row_hooks.field_press = events::presses_field(plan);
     row_hooks.root_capture = events::root_capture(plan);
     row_hooks.bound_dialog = contract::binds_dialog(plan);
     row_hooks.modal_keys = events::modal_keys(authored.unwrap_or(plan));

@@ -19,6 +19,8 @@ pub struct Release {
     pub protocol_routes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background_audio: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub info_keys: BTreeMap<String, Value>,
 }
 
 impl Release {
@@ -54,6 +56,9 @@ impl Release {
         if self.background_audio {
             add("UIBackgroundModes", serde_json::json!("audio"));
         }
+        for item in &self.info_keys {
+            add("Info.plist", serde_json::json!(item));
+        }
         for item in &self.protocol_routes {
             add("route", serde_json::json!(item));
         }
@@ -85,6 +90,13 @@ impl Release {
             return Err(format!(
                 "{id}: adding audio to host.ios.backgroundModes requires a new binary"
             ));
+        }
+        for (key, value) in &candidate.info_keys {
+            if self.info_keys.get(key) != Some(value) {
+                return Err(format!(
+                    "{id}: changed infoPlist.{key} requires a new binary"
+                ));
+            }
         }
         for (scheme, route) in &candidate.protocol_routes {
             if self.protocol_routes.get(scheme) != Some(route) {
@@ -462,6 +474,7 @@ fn selected_release(
         swift_pins,
         protocol_routes,
         background_audio,
+        info_keys: info_keys(&manifest, target)?,
     })
 }
 
@@ -475,7 +488,8 @@ fn plays_media(plan: &exact_plan::Plan) -> bool {
     plan.nodes.iter().any(|node| node.node_type == media)
 }
 
-/// No release record and no file for apps without a recorded provider.
+/// No release record and no file for apps without a recorded provider or an
+/// `infoPlist` key.
 pub fn release(
     app: &Path,
     plan: &exact_plan::Plan,
@@ -494,12 +508,18 @@ pub fn release_record(
     providers: LinkedCalls,
 ) -> Result<Option<Release>, String> {
     if providers.is_empty() && recorded_providers(plan, target).next().is_none() {
+        if !target.is_apple() {
+            return Ok(None);
+        }
+        let manifest = read_manifest(app)?;
         if target == Target::Ios {
-            let manifest = read_manifest(app)?;
             check_ios_background(&manifest, &BTreeSet::new())?;
             ios_background_audio(&manifest, [], plays_media(plan))?;
         }
-        return Ok(None);
+        // An update cannot bring these keys, so they need a record of their own.
+        if info_keys(&manifest, target)?.is_empty() {
+            return Ok(None);
+        }
     }
     inspect_selected(app, plan, target, providers).map(Some)
 }
@@ -534,7 +554,7 @@ fn inspect_selected(
     let id = manifest["app"]["id"]
         .as_str()
         .or_else(|| manifest["id"].as_str())
-        .ok_or("local modules need an app.id for a release")?;
+        .ok_or("set app.id in app.json; a release record needs it")?;
     if target == Target::Ios {
         ios_background_audio(&manifest, packages.iter().copied(), plays_media(plan))?;
     }

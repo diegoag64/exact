@@ -10,6 +10,8 @@
   let boxes = new Map(), view, stamp;
   // What each moving element still has to cover, and the animations that show it.
   const moving = new Map();
+  // The animations that keep a scroller from scrolling.
+  let holds = [];
 
   // The box at the top of a fragment can have a shadow root as its parent.
   const parentOf = node => node.parentElement ?? root.host;
@@ -36,8 +38,9 @@
     return {place, owner: (css.position === 'fixed')/*windows{*/ + (node.closest('[data-k^="w:"]')?.dataset.k ?? '')/*}else{*//*}windows*/};
   }
 
-  // `play` tells a change of state from an image that loads or a window that changes size.
-  function check(play) {
+  // `play` tells a change of state from an image that loads or a window that changes size. `again`
+  // starts the running motions anew over a layout that can have changed.
+  function check(play, again = play) {
     const size = innerWidth + ' ' + innerHeight, next = new Map(), starts = [];
     if (size !== view || still.matches || document.hidden) {
       play = false;
@@ -52,19 +55,24 @@
       if (!before) for (const box of [node, parentOf(node)]) sizes.observe(box);
       const same = before?.owner === now.owner, change = same ? before.place.map((v, i) => v - now.place[i]) : [0, 0, 0, 0];
       const moved = change.some(v => v);
+      again ||= moved;
       if (!same || !timing) stop(node);
       // A moving box keeps its motion toward a place that shifts for another reason.
-      else if (moved && play || moving.has(node) && (moved || play)) starts.push([node, moved && play && change, timing]);
+      else if (moved && play || moving.has(node)) starts.push([node, moved && play && change, timing]);
     }
     for (const node of boxes.keys()) if (!next.has(node)) {
       sizes.unobserve(node);
       stop(node);
     }
     boxes = next;
-    for (const start of starts) aim(...start);
-    // Read every place before the first animation writes one.
-    const ready = starts.filter(([node]) => moving.has(node)).map(([node]) => [node, prepare(node)]);
-    for (const [node, parts] of ready) show(node, parts);
+    if (again) {
+      for (const start of starts) aim(...start);
+      release();
+      // Read every place before the first animation writes one.
+      const ready = starts.filter(([node]) => moving.has(node)).map(([node]) => [node, prepare(node)]), fits = fitting();
+      for (const [node, parts] of ready) show(node, parts);
+      holds = fits.map(([port, axis]) => port.animate({[axis]: 'hidden'}, {fill: 'forwards'}));
+    }
     changes.takeRecords();
   }
 
@@ -108,6 +116,27 @@
     return [[...motion.samples.map(pose), end], {duration}];
   }
 
+  // A box on its way can reach past the end of its scroller. An axis that needs no scrolling at the
+  // new layout offers none until every box has arrived. A fragment or an embedded view leaves the
+  // page around it alone.
+  function fitting() {
+    const end = /*page{*/null/*}else{*/root.host ?? root/*}page*/, fits = [];
+    for (const [axis, side] of [['overflowX', 'Width'], ['overflowY', 'Height']]) {
+      const seen = new Set();
+      for (const node of moving.keys()) for (let port = parentOf(node); port && port !== end && !seen.has(port); port = parentOf(port)) {
+        seen.add(port);
+        const flow = getComputedStyle(port)[axis];
+        if ((flow === 'auto' || flow === 'visible' && port === document.documentElement) && port['scroll' + side] <= port['client' + side]) fits.push([port, axis]);
+        if (flow !== 'visible') break;
+      }
+    }
+    return fits;
+  }
+  function release() {
+    for (const hold of holds) hold.cancel();
+    holds = [];
+  }
+
   // The size belongs to a plate behind the element. The plate wears the element's paint, so its
   // corners, border and shadow keep their form while only this empty box changes size.
   function prepare(node) {
@@ -117,8 +146,10 @@
     for (const name of [...paint, 'overflowX', 'overflowY', 'display', 'minWidth', 'minHeight', 'clipPath']) parts.css[name] = css[name];
     parts.borders = ['Top', 'Right', 'Bottom', 'Left'].map(side => parseFloat(css[`border${side}Width`]) || 0);
     parts.radii = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].map(corner => css[`border${corner}Radius`].split(' ')[0]);
-    const painted = css.backgroundColor !== 'rgba(0, 0, 0, 0)' || css.backgroundImage !== 'none' || css.boxShadow !== 'none' ||
-      css.backdropFilter !== 'none' || css.outlineStyle !== 'none' || parts.borders.some(v => v);
+    const bare = ['backgroundImage', 'boxShadow', 'backdropFilter', 'outlineStyle'].every(name => css[name] === 'none') && !parts.borders.some(v => v);
+    const painted = !bare || css.backgroundColor !== 'rgba(0, 0, 0, 0)';
+    // One color in a square box looks the same scaled, so that plate is never laid out again.
+    parts.flat = bare && free && css.filter === 'none' && parts.radii.every(r => r === '0px') && width && height;
     // A virtualized list finds a row as the first child of its slot.
     if (!resizes || !painted || parts.picture/*windows{*/ || parentOf(node).dataset.k?.startsWith('w:')/*}else{*//*}windows*/) return parts;
     const box = node.getBoundingClientRect(), plate = motion.plate = document.createElement('div');
@@ -131,13 +162,13 @@
     return parts;
   }
 
-  function show(node, {css, free, added, width, height, resizes, picture, borders, radii, fit, running}) {
+  function show(node, {css, free, added, width, height, resizes, picture, borders, radii, fit, running, flat}) {
     const motion = moving.get(node), {plate} = motion, px = (...values) => values.map(v => v + 'px').join(' ');
     const scales = motion.scales = picture && resizes && free && width && height, [ox, oy] = css.transformOrigin.split(' ').map(parseFloat);
-    const place = ([x, y, w, h]) => {
+    const place = ([x, y, w, h], scaled) => {
       if (!free) return {translate: px(x, y)};
-      const sx = 1 + w / width, sy = 1 + h / height;
-      return {transform: scales ? `translate(${px(x - ox * (1 - sx))},${px(y - oy * (1 - sy))}) scale(${sx},${sy})` : `translate(${px(x)},${px(y)})`};
+      const sx = Math.max(0, 1 + w / width), sy = Math.max(0, 1 + h / height);
+      return {transform: scaled ? `translate(${px(x - ox * (1 - sx))},${px(y - oy * (1 - sy))}) scale(${sx},${sy})` : `translate(${px(x)},${px(y)})`};
     };
     const clipped = [css.overflowX, css.overflowY], clips = resizes && !picture && css.clipPath === 'none' &&
       (clipped.some(v => v !== 'visible') || node.matches(fields));
@@ -150,7 +181,7 @@
     };
     const composite = !free && added ? 'add' : 'replace';
     motion.since = stamp;
-    animate(node, place, {composite});
+    animate(node, pose => place(pose, scales), {composite});
     motion.parts[0].onfinish = () => {
       stop(node);
       changes.takeRecords();
@@ -179,8 +210,8 @@
       else animation.startTime = source.startTime;
       motion.parts.push(animation);
     }
-    animate(plate, place, {composite});
-    animate(plate, ([, , w, h]) => ({width: px(Math.max(0, width + w)), height: px(Math.max(0, height + h))}));
+    animate(plate, pose => place(pose, flat), {composite});
+    if (!flat) animate(plate, ([, , w, h]) => ({width: px(Math.max(0, width + w)), height: px(Math.max(0, height + h))}));
     animate(node, () => clear);
   }
 
@@ -198,6 +229,7 @@
     const motion = moving.get(node);
     moving.delete(node);
     if (motion) hide(motion);
+    if (!moving.size) release();
   }
 
   const changes = new MutationObserver(() => check(true)), sizes = new ResizeObserver(() => check(false)), options = {capture: true};
@@ -206,7 +238,7 @@
     changes.observe(root, {subtree: true, childList: true, characterData: true, attributes: true});
     // A field that fits its content grows before the app hears of it.
     root.addEventListener('input', () => queueMicrotask(() => check(true)), options);
-    root.addEventListener('load', () => check(false), options);
+    root.addEventListener('load', () => check(false, true), options);
     still.addEventListener('change', () => check(false), options);
   };
   /*embed{*/

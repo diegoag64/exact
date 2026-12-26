@@ -3,3 +3,9 @@
     public static native <methods>;
     public static <methods>;
 }
+-keep class exact.android.AppHttpNative {
+    public static native <methods>;
+}
+-keep class exact.android.AppHttpClient {
+    public byte[] step(int, long, byte[]);
+}

@@ -318,10 +318,10 @@ fn markdown_preserves_flat_publication() {
                     let original = flat_html(&pieces);
                     let blocks = exact_markdown::style(source, None).paragraphs;
                     assert!(
-                        structure(&Html, blocks, &pieces, false).is_some(),
+                        structure(&Html { press: false }, blocks, &pieces, false).is_some(),
                         "Headings and lists became plain lines in {source:?}"
                     );
-                    let published = parse(&plan, 0, source).unwrap().html(None, None);
+                    let published = parse(&plan, 0, source, "").unwrap().html(None, None);
                     let (expected, _) = read(&original);
                     let (actual, hidden) = read(&published);
                     assert_eq!(actual, expected, "Markdown {source:?}");
@@ -432,7 +432,7 @@ fn equal_counts_do_not_establish_paragraph_identity() {
     let source = "## First\n\n## Second";
     let mut blocks = exact_markdown::style(source, None).paragraphs;
     let pieces = exact_markdown::pieces(source);
-    assert!(structure(&Html, blocks.clone(), &pieces, false).is_some());
+    assert!(structure(&Html { press: false }, blocks.clone(), &pieces, false).is_some());
     blocks.swap(0, 1);
-    assert!(structure(&Html, blocks, &pieces, false).is_none());
+    assert!(structure(&Html { press: false }, blocks, &pieces, false).is_none());
 }

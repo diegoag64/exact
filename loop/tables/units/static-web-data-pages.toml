@@ -20,6 +20,7 @@ paths = [
   "web/src/url_inputs.rs",
   "web/sdui/src/node.rs",
   "web/tests/static_data_pages.rs",
+  "web/tests/static_data_pages",
   "web/serve/static-publication.mjs",
   "web/tests/routes",
   "apps",

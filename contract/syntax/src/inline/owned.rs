@@ -19,7 +19,7 @@
 //! ([`early_states`]).
 
 use super::*;
-use crate::ast::{BinOp, ResourceEach};
+use crate::ast::{BinOp, MutationMode, ResourceEach};
 
 #[derive(Clone)]
 pub(super) struct Row {
@@ -600,11 +600,12 @@ pub(super) fn lift(
             .collect();
         let mut continuation = |(a, at): &(String, crate::Span), failed: bool| {
             let kind = if failed { "failedWrapper" } else { "then" };
+            let receives = failed || m.mode == MutationMode::Parallel;
             let wrapper = || lifted(&format!("@{kind}:{}", m.name), n);
             let params = c
                 .actions
                 .iter()
-                .find(|action| failed && action.name == *a)
+                .find(|action| receives && action.name == *a)
                 .map_or(&[][..], |action| action.params.as_slice());
             (callback(a, *at, subst, wrapper, params, &mut wrappers), *at)
         };
@@ -674,7 +675,7 @@ fn callback(
     let name = wrapper();
     let mut args = held.clone();
     let mut params = params.to_vec();
-    for (p, name) in params.iter_mut().zip(["@error", "@key"]) {
+    for (p, name) in params.iter_mut().zip(["@outcome", "@key"]) {
         p.name = name.into();
         args.push(Expr::Ident(p.name.clone(), at));
     }

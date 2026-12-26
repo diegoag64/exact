@@ -1212,7 +1212,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         #[cfg(all(exact_native, exact_host_appkit))]
         if self.pointer {
             let cursor = paint.as_ref().map(|p| p.cursor).unwrap_or_default();
-            crate::carried::pointer_target(&self.plan, site, node, cursor, sides);
+            let pressable = flags & exact_scene::flag::PRESSABLE != 0;
+            crate::carried::pointer_target(&self.plan, site, node, cursor, pressable, sides);
         }
         #[cfg(exact_inline_atoms)]
         let labelled = fields.label.is_some();

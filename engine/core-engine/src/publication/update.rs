@@ -167,6 +167,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                         if let Some((command, _)) = sides.invocations.get(&key) {
                             side(&mut fresh, *command);
                         }
+                        if let Some((actions, targets)) = sides.access_actions.get(&key) {
+                            insert(&mut fresh, *actions, targets.clone());
+                        }
                     }
                 }
                 core.table_work().count(|c| {

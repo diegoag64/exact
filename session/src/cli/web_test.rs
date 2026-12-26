@@ -33,6 +33,7 @@ enum Action<'a> {
     Requests(&'a Step),
     Clock(&'a str),
     Reload(&'a str),
+    Resize(f64, f64),
     Check(&'a Step),
     Input(Record, String),
     Text(&'a str, &'a str),
@@ -45,7 +46,7 @@ pub trait Browser: Host {
     /// The storage key of a persisted state, whether it belongs to the window, and its text.
     fn stored(&self, name: &str, value: &str) -> Result<(String, bool, String), Problem>;
     fn configure(&mut self, launch: &Value) -> Result<(), Unset>;
-    /// Put a record to the page's own helper: a check, a move of the clock or a reload.
+    /// Put a record to the page's own helper: a check, a move of the clock, a resize or a reload.
     fn ask(&mut self, record: &Value) -> Result<Value, String>;
     /// The oldest request the case has not read. With `rest`, wait for the page to settle first.
     fn next_request(&mut self, rest: bool) -> Result<Option<PageRequest>, String>;
@@ -130,6 +131,7 @@ fn preflight<'a>(source: &str, test: &'a TestDecl) -> Result<Vec<(Span, Action<'
             | Step::ReleaseCall { .. } => Action::Defer(step),
             Step::Clock { arg, .. } if clock(arg).is_some() => Action::Clock(arg),
             Step::Reload { .. } => Action::Reload("/"),
+            Step::Resize { width, height, .. } => Action::Resize(*width, *height),
             Step::ExpectState { .. }
             | Step::ExpectSent { .. }
             | Step::ExpectLayout { .. }
@@ -839,6 +841,13 @@ impl<'a> Action<'a> {
                 requests.clock(browser, journal, by)?;
             }
             Self::Check(step) => checks::check(browser, requests, step)?,
+            Self::Resize(width, height) => {
+                browser
+                    .ask(&json!({"resize":{"width":width,"height":height}}))
+                    .map_err(|why| Problem::browser("resize", why))?;
+                inputs.push(format!("resize {width}x{height}"));
+                requests.serve(browser, journal, true)?;
+            }
             Self::Reload(url) => {
                 if requests.faults.lock().watch_failures {
                     checks::observe(browser, requests)?;

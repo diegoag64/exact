@@ -130,6 +130,53 @@ fn dev_ios_selects_a_simulator_for_the_meter_provider() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn dev_ios_names_the_setting_that_cannot_join_a_module() {
+    let dir = dev_ios_fixture();
+    let app = dir.path();
+    let created = Command::new(exact_bin())
+        .current_dir(app)
+        .args(["module", "new", "meter"])
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let source = r#"use read from "local/meter"
+routes nav:
+  home "/"
+  log "/log"
+component App:
+  mutation answer as shape string
+  action start:
+    send answer = read()
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow:
+      button "Read" press=start
+"#;
+    fs::write(app.join("app.contract"), source).unwrap();
+    let file = app.join("app.json");
+    let base: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let dev = |key: &str, value: serde_json::Value| {
+        let mut manifest = base.clone();
+        manifest[key] = value;
+        fs::write(&file, manifest.to_string()).unwrap();
+        let output = dev_ios(app, "missing").arg("--once").output().unwrap();
+        let mut result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        result["findings"][0].take()
+    };
+    let shortcuts = serde_json::json!([{"name": "Log a trip", "url": "/log"}]);
+    let finding = dev("shortcuts", shortcuts).to_string();
+    assert!(finding.contains("simulator matches `missing`"), "{finding}");
+
+    let finding = dev("start_url", serde_json::json!("/log"));
+    assert_eq!(finding["actual"], "/start_url", "{finding}");
+    let message = finding["message"].as_str().unwrap();
+    assert!(message.contains("`start_url` requires"), "{message}");
+    assert!(!message.contains("this provider"), "{message}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn dev_ios_identifies_both_web_build_results() {
     let dir = dev_ios_fixture();
     let app = dir.path();

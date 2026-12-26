@@ -357,6 +357,20 @@ pub fn is_grouped(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     )
 }
 
+/// Whether a page of the plan has a scroller that builds every row of a loop.
+#[cfg(not(exact_core_no_std))]
+pub fn opens_long_pages(p: &Plan) -> bool {
+    let whole = |id| {
+        let node = p.node(id);
+        node.node_type == NodeType::List as u8 && !enabled(p, id)
+            || node.node_type == NodeType::ScrollView as u8
+            || crate::sites::authored_scroller(p, &node)
+    };
+    let loops = p.regions.iter().filter(|r| r.kind == RegionKind::Each);
+    let mut parents = loops.filter_map(|r| crate::sites::enclosing_site(p, r.parent, r.arm));
+    !p.routes.is_empty() && parents.any(|id| whole(id) || ancestors(p, id).any(whole))
+}
+
 /// Whether this node is a list that declares `virtualized=true`.
 pub fn enabled(p: &Plan, id: NodesId) -> bool {
     p.node(id).node_type == NodeType::List as u8

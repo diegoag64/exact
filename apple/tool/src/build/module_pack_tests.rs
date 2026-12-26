@@ -347,7 +347,7 @@ fn prebuilt_hosts_link_the_live_hosts_readers_without_simulator_checks() {
                     && hooks.symbol_paint,
             ),
             ("video", hooks.video == live),
-            ("native tabs", hooks.native_tab_bar == live),
+            ("native tabs", hooks.native_tab_bar),
             ("motion", hooks.motion && hooks.scroll_timelines),
             (
                 "controls",

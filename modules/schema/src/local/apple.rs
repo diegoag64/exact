@@ -6,6 +6,10 @@ use exact_plan_analysis::device::{Device, DEVICES};
 pub struct AppleAccess {
     pub names: Vec<String>,
     pub purposes: BTreeMap<String, String>,
+    /// Texts that a grant writes only if the app gives one. No release pins them, so an
+    /// app released before the build wrote them keeps its updates.
+    #[serde(skip)]
+    pub optional_purposes: BTreeMap<String, String>,
     pub schemes: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub background_modes: BTreeSet<String>,
@@ -19,6 +23,25 @@ pub struct AppleAccess {
     /// macOS signing entitlements. A release pins them through `names`.
     #[serde(skip)]
     pub entitlements: BTreeSet<&'static str>,
+}
+
+fn purpose<'a>(permissions: &'a Value, key: &str) -> Option<&'a str> {
+    let text = permissions[key].as_str()?.trim();
+    (!text.is_empty()).then_some(text)
+}
+
+impl AppleAccess {
+    /// Take the texts that the app gives for these keys. Return whether it gives any.
+    fn offer(&mut self, keys: &[&str], permissions: &Value) -> bool {
+        let mut any = false;
+        for key in keys {
+            if let Some(text) = purpose(permissions, key) {
+                self.optional_purposes.insert((*key).into(), text.into());
+                any = true;
+            }
+        }
+        any
+    }
 }
 
 #[derive(Debug)]
@@ -106,6 +129,37 @@ fn row(name: &str) -> Option<&'static Device> {
             .filter(|name| !name.starts_with("geolocation"))?,
     };
     DEVICES.iter().find(|row| row.name == name)
+}
+
+fn mac_location(name: &str) -> Option<&'static Device> {
+    let name = name.strip_prefix("device.").unwrap_or(name);
+    DEVICES
+        .iter()
+        .find(|row| row.name == name && name.starts_with("geolocation"))
+}
+
+/// The grant of a module that writes this usage text on this host.
+pub(super) fn usage_grant(key: &str, target: Target) -> Option<String> {
+    if key == "NSRemindersFullAccessUsageDescription" {
+        return Some("reminders.write".into());
+    }
+    let ios = target == Target::Ios;
+    let writes = |required: bool| {
+        DEVICES.iter().find(|row| {
+            match (ios, required) {
+                (true, true) => row.ios,
+                (true, false) => row.ios_optional,
+                (false, true) => row.macos,
+                (false, false) => row.macos_optional,
+            }
+            .contains(&key)
+        })
+    };
+    let name = writes(true).or_else(|| writes(false))?.name;
+    Some(match name {
+        "geolocation" | "local-auth" => name.into(),
+        _ => format!("device.{name}"),
+    })
 }
 
 fn location_keys(manifest: &Value) -> Result<(), String> {
@@ -301,7 +355,14 @@ pub fn apple_access(
                 }
                 continue;
             }
-            "reminders.write" => &["NSRemindersFullAccessUsageDescription"],
+            "reminders.write" => {
+                // Reminders have no entitlement of their own.
+                let calendar = row("device.calendar").filter(|_| target == Target::Macos);
+                result
+                    .entitlements
+                    .extend(calendar.and_then(|row| row.hardened));
+                &["NSRemindersFullAccessUsageDescription"]
+            }
             "geolocation" if target == Target::Ios => {
                 location_keys(&manifest)?;
                 &[PURPOSE]
@@ -326,14 +387,9 @@ pub fn apple_access(
             {
                 return Err(format!("{id} cannot request {name} on iOS. Use geolocation for When In Use location only.").into());
             }
-            // Mac apps with these grants already build without a purpose.
-            "device.health-read" | "device.health-write" | "device.photos-add"
-                if target == Target::Macos =>
-            {
-                continue
-            }
             _ => match row(&name) {
                 Some(row) if target == Target::Ios => {
+                    result.offer(row.ios_optional, permissions);
                     if name.starts_with("device.") {
                         result.flags.extend(row.ios_flags);
                     }
@@ -344,24 +400,28 @@ pub fn apple_access(
                     }
                     row.ios
                 }
-                Some(row) => {
-                    result.entitlements.extend(row.hardened);
+                other => {
+                    let Some(row) = other.or_else(|| match target {
+                        Target::Macos => mac_location(&name),
+                        _ => None,
+                    }) else {
+                        continue;
+                    };
+                    let offered = result.offer(row.macos_optional, permissions);
+                    if offered || row.macos_optional.is_empty() {
+                        result.entitlements.extend(row.hardened);
+                    }
                     row.macos
                 }
-                None => continue,
             },
         };
         for key in keys.iter().copied() {
-            let purpose = permissions[key]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| AppleAccessError {
-                    message: format!(
-                        "{id} requires a purpose for {name} in app.json apple.permissions.{key}"
-                    ),
-                    missing_purpose: Some(key),
-                })?;
+            let purpose = purpose(permissions, key).ok_or_else(|| AppleAccessError {
+                message: format!(
+                    "{id} requires a purpose for {name} in app.json apple.permissions.{key}"
+                ),
+                missing_purpose: Some(key),
+            })?;
             result.purposes.insert(key.into(), purpose.into());
         }
     }

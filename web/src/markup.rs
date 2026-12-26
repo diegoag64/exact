@@ -7,9 +7,10 @@ use crate::{
     projection::{escape, props::html_attribute},
     resource::quote,
 };
-use exact_kernel_style::{PropId, StyleId};
-use exact_markdown::{Piece, Role};
+use exact_kernel_style::{PropId, PropValue, StyleId};
+use exact_markdown::{Atoms, Piece, Role};
 use exact_plan::NodesId;
+use exact_plan_kernel_helpers::{bridge, decorations};
 use std::collections::BTreeMap;
 #[path = "markup_tree.rs"]
 mod tree;
@@ -137,7 +138,26 @@ pub(crate) fn content(plan: &Plan, site: usize) -> Result<Option<Content>, Strin
     let Some(source) = fixed_text(plan, text.expr)? else {
         return Err("markup needs constant text; lower its reader pieces before publishing".into());
     };
-    parse(plan, site, &source).map(Some)
+    let Some(faces) = fixed_faces(plan, site)? else {
+        return Err("markup needs constant `atomFaces`".into());
+    };
+    parse(plan, site, &source, &faces).map(Some)
+}
+
+/// The faces of the atoms in a text as the reader takes them, or `None` when they can change.
+/// A text without faces has none.
+fn fixed_faces(plan: &Plan, site: usize) -> Result<Option<String>, String> {
+    let Some(faces) = crate::projection::props::binding(plan, site, PropId::AtomFaces) else {
+        return Ok(Some(String::new()));
+    };
+    crate::bindings::evaluate(plan, faces.expr)
+        .map(|value| {
+            let faces = PropValue::Str(decorations::atom_faces(&value)?.into());
+            // The faces of a settled page have their colours read already, by this same rule.
+            let painted = bridge::atom_face_paint(plan, PropId::AtomFaces, faces, &mut Vec::new());
+            Ok(painted.as_str().unwrap_or_default().to_owned())
+        })
+        .transpose()
 }
 
 pub(crate) fn may_have_links(plan: &Plan, site: usize) -> bool {
@@ -161,11 +181,12 @@ pub(crate) fn settled_content(
     plan: &Plan,
     site: usize,
     settled_text: &str,
+    settled_faces: Option<&str>,
 ) -> Result<Option<Content>, String> {
     let Some(_) = text_binding(plan, NodesId(site as u32))? else {
         return Ok(None);
     };
-    parse(plan, site, settled_text).map(Some)
+    parse(plan, site, settled_text, settled_faces.unwrap_or_default()).map(Some)
 }
 
 fn text_binding(plan: &Plan, site: NodesId) -> Result<Option<exact_plan::BindingsRow>, String> {
@@ -189,21 +210,21 @@ pub(crate) fn preview_paragraph(plan: &Plan, site: usize) -> bool {
         .is_some_and(|id| crate::events::source_selection(plan, &plan.node(id)))
 }
 
-fn parse(plan: &Plan, site: usize, source: &str) -> Result<Content, String> {
+fn parse(plan: &Plan, site: usize, source: &str, faces: &str) -> Result<Content, String> {
     let aligned = crate::mode::ancestry(plan, Some(NodesId(site as u32))).any(|id| {
         [StyleId::TextAlign, StyleId::Direction]
             .into_iter()
             .any(|style| crate::mode::style(plan, &plan.node(id), style).is_some())
     });
-    let pieces = exact_markdown::pieces(source);
-    if pieces.iter().any(|p| p.atom.is_some()) {
-        return Err("markup atoms need their own reader activation".into());
-    }
-    let blocks = exact_markdown::style(source, None).paragraphs;
-    let structured = structure(&Html, blocks, &pieces, aligned);
+    let kinds = crate::projection::props::direct(plan, site, PropId::Atoms).unwrap_or_default();
+    let atoms = Atoms::parse(kinds, faces);
+    let press = crate::live_replies::presses_atoms(plan, site);
+    let pieces = exact_markdown::pieces_with(source, &atoms);
+    let blocks = exact_markdown::style_with(source, None, &atoms).paragraphs;
+    let structured = structure(&Html { press }, blocks, &pieces, aligned);
     let list_markers_in_css = structured.is_some();
     let mut content = structured.map_or_else(
-        || flat(&pieces),
+        || flat(&pieces, press),
         |(nodes, markers)| Content { nodes, markers },
     );
     if preview_paragraph(plan, site) {
@@ -239,7 +260,10 @@ fn parse(plan: &Plan, site: usize, source: &str) -> Result<Content, String> {
 }
 
 /// Elements for text that the publisher knows.
-struct Html;
+struct Html {
+    /// The text sends the presses on its atoms.
+    press: bool,
+}
 impl Lower for Html {
     type Text = String;
     fn bars(&self, _: &Piece, bars: &str) -> String {
@@ -249,19 +273,19 @@ impl Lower for Html {
         if closed && runs.len() > 1 && runs.last().is_some_and(synthetic) {
             runs = &runs[..runs.len() - 1];
         }
-        inlines(nodes, runs, Some(bars));
+        inlines(nodes, runs, Some(bars), self.press);
     }
 }
 
-fn flat(pieces: &[Piece]) -> Content {
+fn flat(pieces: &[Piece], press: bool) -> Content {
     let mut content = Content::default();
-    inlines(&mut content.nodes, pieces, None);
+    inlines(&mut content.nodes, pieces, None, press);
     content
 }
 
 // A structured row supplies its quote prefix, empty outside quotes.
 // Flat runs own their indentation and line breaks.
-fn inlines(nodes: &mut Vec<Node>, pieces: &[Piece], prefix: Option<&str>) {
+fn inlines(nodes: &mut Vec<Node>, pieces: &[Piece], prefix: Option<&str>, press: bool) {
     let flat = prefix.is_none();
     let bars = prefix.unwrap_or_default();
     let mut paragraph = None;
@@ -281,6 +305,9 @@ fn inlines(nodes: &mut Vec<Node>, pieces: &[Piece], prefix: Option<&str>) {
             "opacity:0.62;",
         );
         style.push_if(p.hang, "display:inline-flex;justify-content:flex-end;width:40px;white-space:pre;text-indent:0;");
+        if let Some(atom) = &p.atom {
+            style.push_str(&crate::read_atoms::paint(atom));
+        }
         let href = p.href.trim();
         let link = p.role == Role::Link
             && !href.is_empty()
@@ -289,7 +316,10 @@ fn inlines(nodes: &mut Vec<Node>, pieces: &[Piece], prefix: Option<&str>) {
             && url::Url::parse("https://markup.invalid/")
                 .and_then(|base| base.join(href))
                 .is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "mailto" | "tel"));
-        for (i, raw) in p.text.split_inclusive('\n').enumerate() {
+        // An atom without a label still has a place in the text.
+        let bare = p.atom.is_some() && p.text.is_empty();
+        let lines = p.text.split_inclusive('\n').chain(bare.then_some(""));
+        for (i, raw) in lines.enumerate() {
             let mut line = raw.strip_suffix('\n').unwrap_or(raw);
             // A continuation inside a link can be a separate anchor. Keep its label.
             if !link && !bars.is_empty() && (index == 0 || i > 0) && line.starts_with(bars) {
@@ -308,6 +338,12 @@ fn inlines(nodes: &mut Vec<Node>, pieces: &[Piece], prefix: Option<&str>) {
                     node.attrs.insert("rel", "external noopener".into());
                 }
             }
+            if let Some(atom) = &p.atom {
+                let range = p.source.filter(|_| press);
+                for (name, value) in crate::read_atoms::attributes(atom, range) {
+                    node.attrs.insert(name, value);
+                }
+            }
             let newline = raw.ends_with('\n');
             if flat && p.indent > 0.0 && paragraph.is_none() {
                 let mut indent = format!("display:block;padding-left:{}px;", p.indent);
@@ -315,7 +351,7 @@ fn inlines(nodes: &mut Vec<Node>, pieces: &[Piece], prefix: Option<&str>) {
                 paragraph = Some(nodes.len());
                 nodes.push(Node::styled("span", indent));
             }
-            if line.is_empty() || flat && newline {
+            if line.is_empty() && !bare || flat && newline {
                 if !line.is_empty() {
                     node.children.push_mut(Node::new("span")).text = Some(line.into());
                 }

@@ -148,7 +148,7 @@ fn module_call_repairs_use_the_local_alias() {
 }
 
 #[test]
-fn android_refuses_the_http_import_through_a_relative_module() {
+fn each_native_host_accepts_the_http_import_through_a_relative_module() {
     let app = crate::diagnostics::App::new("android-http");
     let path = app.write(
         "app.contract",
@@ -173,18 +173,7 @@ export function save() {{ return fetch("https://api.example.test", "POST"); }}"#
         );
         for host in ["ios", "macos", "android"] {
             let result = session.check_target(&path, Some(host), &mut Default::default());
-            if host == "android" {
-                let errors = result.err().expect("Android has no HTTP transport");
-                assert!(
-                    errors
-                        .iter()
-                        .any(|e| e.id == "contract-module-target-unsupported"
-                            && e.message.contains("exact:http")),
-                    "{errors:?}"
-                );
-            } else {
-                assert!(result.is_ok(), "{host}: {:?}", result.err());
-            }
+            assert!(result.is_ok(), "{host}: {:?}", result.err());
         }
     }
 }

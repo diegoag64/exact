@@ -166,6 +166,7 @@ storage="$root/target/android"
 mkdir -p "$storage" unstripped
 has_native_views=0
 has_local_calls=0
+has_app_http=0
 {flags}
 set -u
 android_lock="$storage/android.lock"
@@ -969,6 +970,36 @@ fn only_a_fixed_build_without_a_latest_value_stream_omits_the_sharing_of_its_cal
     }
 }
 
+/// Requests of `app.ts` use the queue of module calls, and the bridge only when a module does.
+#[cfg(unix)]
+#[test]
+fn an_app_that_sends_requests_has_no_bridge_for_module_calls() {
+    let script = include_str!("../build.sh");
+    let block = &script[script
+        .find("if [ \"$has_local_calls$has_app_http\" != 00 ]")
+        .unwrap()..];
+    let block = &block[..block.find("if [ \"$profile\" = host-dev ]").unwrap()];
+    let probe = format!("set -eu\nrustflags=\n{block}echo $rustflags\n");
+    for (calls, http, flags) in [
+        ("0", "0", ""),
+        ("1", "0", "--cfg exact_local_calls"),
+        (
+            "0",
+            "1",
+            "--cfg exact_app_http --cfg exact_no_module_calls --cfg exact_local_calls",
+        ),
+        ("1", "1", "--cfg exact_app_http --cfg exact_local_calls"),
+    ] {
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &probe])
+            .envs([("has_local_calls", calls), ("has_app_http", http)])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), flags);
+    }
+}
+
 /// The script asks about the plan once and reads the answers in the same order.
 #[cfg(unix)]
 #[test]
@@ -1113,4 +1144,39 @@ test "$4 $5" = "--pg-conf $nv_stage/src/layouts.pro"
         .status()
         .unwrap()
         .success());
+}
+
+/// The script of `build.sh` that packages what `assets` in `app.json` lists.
+#[cfg(unix)]
+#[test]
+fn the_build_stages_the_files_that_an_app_lists() {
+    let script = include_str!("../build.sh");
+    let (_, listed) = script
+        .split_once("# The files that `assets` in app.json lists")
+        .unwrap();
+    let (listed, _) = listed.split_once("delivery_assets\n").unwrap();
+    let root = std::env::temp_dir().join(format!("exact-listed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let probe = format!(
+        r#"set -e
+app_dir=$1/app stage=$1/stage
+mkdir -p "$app_dir/assets/words/nl" "$stage/assets"
+cd "$app_dir/assets"
+for file in words/en.wav words/nl/een.txt words/.note one.json draft.json; do echo data > $file; done
+echo '{{"assets":["assets/words","assets/one.json"]}}' > ../app.json
+#{listed}
+cd "$stage/assets"
+test "$(find . -type f | sort | tr '\n' ' ')" = "./app_assets/one.json ./app_assets/words/en.wav ./app_assets/words/nl/een.txt "
+rm -r app_assets "$app_dir/app.json"
+#{listed}
+test ! -e app_assets
+"#
+    );
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", &probe, "sh"])
+        .arg(&root)
+        .status()
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(status.success());
 }

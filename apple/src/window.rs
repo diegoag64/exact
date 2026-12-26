@@ -7,7 +7,7 @@
 use crate::{read, Session, SessionState};
 #[cfg(exact_core_product)]
 use crate::{Measure, PlatformMeasure, StyledMeasure};
-use core::{ffi::c_void, ptr, slice};
+use core::{ffi::c_void, ops::RangeInclusive, ptr, slice};
 #[cfg(exact_core_product)]
 use exact_engine_api::Viewport;
 use exact_engine_api::{Engine, WindowIntent};
@@ -425,39 +425,50 @@ fn prepare_window(
 #[doc(hidden)]
 pub use exact_core_engine::HostCommand;
 
-/// The bytes of a text, four to a word of `kind`, then their count in the next kind.
+/// The bytes of a text, four to a word of the first kind, then their count in the last.
 #[cfg(any(exact_mac_text_export, exact_mac_frames))]
-fn text_words(parts: &mut Vec<(u32, u32)>, kind: u32, text: &str) {
+fn text_words(parts: &mut Vec<(u32, u32)>, kinds: RangeInclusive<u32>, text: &str) {
     parts.reserve(text.len().div_ceil(4) + 1);
     for chunk in text.as_bytes().chunks(4) {
         let mut word = [0; 4];
         word[..chunk.len()].copy_from_slice(chunk);
-        parts.push((kind, u32::from_le_bytes(word)));
+        parts.push((*kinds.start(), u32::from_le_bytes(word)));
     }
-    parts.push((kind + 1, text.len() as u32));
+    parts.push((*kinds.end(), text.len() as u32));
 }
 
-/// Shared by the direct, captured and worker presenters (LLP 1258.001 D3).
+/// The kind at a place in the range that one command takes.
+fn kind_at(kinds: RangeInclusive<u32>, place: u32) -> u32 {
+    let kind = kinds.start() + place;
+    debug_assert!(kinds.contains(&kind));
+    kind
+}
+
+/// Shared by the direct, captured and worker presenters (LLP 1258.001 D3). Both hosts tell words
+/// apart by their kind, so each arm names all of its kinds and `command_tests` reads them here.
 #[doc(hidden)]
 pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32)> {
     let mut rest = [0; 6];
     let mut len = 0;
-    let mut fixed = |kind, first, words: &[u32]| {
+    let mut fixed = |kinds: RangeInclusive<u32>, first, words: &[u32]| {
+        debug_assert_eq!(kinds.clone().count(), 1 + words.len());
         rest[..words.len()].copy_from_slice(words);
         len = words.len();
-        (kind, first)
+        (*kinds.start(), first)
     };
     let mut parts = Vec::new();
     let first = match command {
         HostCommand::Share(None) => (15, 0),
         HostCommand::Share(Some(request)) => share::encode(*request, &mut parts),
-        HostCommand::RevealInsets(node, values) => fixed(48, node, &values.map(|v| v as u32)),
-        HostCommand::ScrollBy(node, deltas) => fixed(54, node, &deltas),
-        HostCommand::SetPageZoom(bits) => fixed(74, bits as u32, &[(bits >> 32) as u32]),
+        HostCommand::RevealInsets(node, values) => fixed(48..=52, node, &values.map(|v| v as u32)),
+        HostCommand::ScrollBy(node, deltas) => fixed(54..=56, node, &deltas),
+        HostCommand::SetPageZoom(bits) => fixed(74..=75, bits as u32, &[(bits >> 32) as u32]),
         #[cfg(any(not(exact_core_product), exact_reveal_results))]
-        HostCommand::RevealTicket(ticket, target) => (100 + target as u32, ticket),
+        HostCommand::RevealTicket(ticket, target) => (kind_at(100..=102, target as u32), ticket),
         #[cfg(any(not(exact_core_product), exact_audio_reports))]
-        HostCommand::SeekMedia(node, bits) => fixed(80, node, &[bits as u32, (bits >> 32) as u32]),
+        HostCommand::SeekMedia(node, bits) => {
+            fixed(80..=82, node, &[bits as u32, (bits >> 32) as u32])
+        }
         #[cfg(any(not(exact_core_product), exact_video_picture))]
         HostCommand::FloatVideo(Some(node)) => (84, node),
         #[cfg(any(not(exact_core_product), exact_video_picture))]
@@ -473,13 +484,13 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         HostCommand::TextExport(token, request) => {
             let (name, text) = *request;
             parts.extend(name.chars().map(|c| (77, u32::from(c))));
-            text_words(&mut parts, 78, &text);
+            text_words(&mut parts, 78..=79, &text);
             (76, token)
         }
         #[cfg(exact_mac_frames)]
         HostCommand::Frame(node, command) => match command {
             exact_core_engine::FrameCommand::Post(text) => {
-                text_words(&mut parts, 87, &text);
+                text_words(&mut parts, 87..=88, &text);
                 (86, node)
             }
             exact_core_engine::FrameCommand::Reload => (89, node),
@@ -489,7 +500,7 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         HostCommand::SelectText(node) => (60, node),
         HostCommand::RemoveAllRanges => (66, 0),
         HostCommand::TextRange(node, range) => fixed(
-            67,
+            67..=73,
             node,
             &[
                 range.generation,
@@ -530,7 +541,10 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
                     block,
                     inline,
                     smooth,
-                } => 16 + u32::from(block) + 4 * u32::from(inline) + 16 * u32::from(smooth),
+                } => kind_at(
+                    16..=47,
+                    u32::from(block) + 4 * u32::from(inline) + 16 * u32::from(smooth),
+                ),
                 // Invert the exponent so every finite signed offset clears the small tags.
                 exact_core_engine::RevealPosition::Offset(bits) => bits ^ f32::INFINITY.to_bits(),
             };

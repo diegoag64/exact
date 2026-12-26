@@ -12,6 +12,7 @@ struct ExactSceneFormControl {
   var flags: UInt32
   var min: Float
   var max: Float
+  var step: Float = 0
 }
 struct NativeTarget {
   struct Target {

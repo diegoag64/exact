@@ -916,6 +916,13 @@ fn seeded_linux_drawing_uses_the_declared_roles_without_compiling_them() {
             assert!(!host["debian_depends"].as_str().unwrap().contains("webkit"));
             assert_eq!(out.result["signed"], false);
         }
+        let menu = source.replace("this session.\"", "this session.\" contextmenu=follow");
+        let mut asks = files.clone();
+        asks[0].1 = menu.as_bytes();
+        let (refused, _) = run(command, &asks);
+        assert_ne!(refused.exit_code, 0);
+        let findings = format!("{:?}", refused.findings);
+        assert!(findings.contains("has no context menus"), "{findings}");
         let sky = source.replace(
             "canvas surface=deck(train) width=120 height=80",
             "canvas surface=deck(train) width=120 height=80\n      canvas surface=sky(delay, train) width=120 height=80:\n        scroll width=120 height=80:\n          text \"Weather\"",

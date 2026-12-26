@@ -227,6 +227,7 @@ selection_flags! {
         host_requires_std: true,
         paint_order: true,
         positions: false,
+        later_rows: false,
         ibex_carrier: false from (!config.store || !config.store_sources.is_empty())
             && exact_core_plan::has_app_sources(plan),
         app_http: false,
@@ -326,6 +327,7 @@ selection_flags! {
         screen_reader: true from selection::reads_resource(plan, "exactViewport", &["screenReader"]),
         system_scheme: true derived(base.screen_reader || selection::reads_resource(plan, "exactViewport", &["prefersColorScheme"])),
         default_focus: true from exact_core_plan::default_focus(plan),
+        access_actions: true from exact_core_plan::access_actions(plan),
         stepper: true from exact_core_plan::needs_stepper(plan),
         live_regions: true from selection::native_property(plan, &[PropId::AccessibilityLive])
             || selection::has_role(plan, &["alert", "status"]),
@@ -475,6 +477,7 @@ selection_flags! {
         wheel: true from handles(plan, &[Wheel]),
         history_swipe: true from handles(plan, &[Historyswipe]),
         mouse_press: true [input] => "macMouseValues" derived(base.archive_plan.list_selection || plan.reads_mouse_record()),
+        double_clicks: true [shown] from handles(plan, &[Dblclick]),
         context_events: true => "macContextEvents" from plan.takes_event_record(Contextmenu, 0),
         text_menus: true derived(plan.nodes.iter()
             .any(|node| exact_core_plan::text_context_menu(plan, &node)
@@ -499,7 +502,7 @@ selection_flags! {
         origin: false => "macosUsesOrigin",
         workspace: true from config.workspace.is_some(),
         document: false from config.document.is_some(),
-        workspace_activation: false [shown],
+        workspace_activation: false,
         styled_measure: true,
         tier2: false from selection::needs_tier2_text(plan),
     }
@@ -603,6 +606,15 @@ fn handles(plan: &Plan, events: &[EventKind]) -> bool {
     plan.handlers.iter().any(|h| events.contains(&h.event))
 }
 
+/// Whether an element without a press listens for a double-click. It then takes the pointer
+/// itself.
+fn double_clicks_unpressed(plan: &Plan) -> bool {
+    exact_core_plan::native_tables::listeners(plan, EventKind::Dblclick).any(|(_, node)| {
+        node.node_type != NodeType::Pressable as u8
+            && !exact_core_plan::handles(plan, &node, EventKind::Press)
+    })
+}
+
 fn has_style(plan: &Plan, id: StyleId) -> bool {
     plan.bindings.iter().any(|b| b.is_style(id))
 }
@@ -660,6 +672,7 @@ pub(crate) fn select_with_modules(
         || s.wheel
         || s.history_swipe
         || handles(plan, &[Pan, Pointerdown, Pointermove, Pointerup])
+        || s.double_clicks && double_clicks_unpressed(plan)
         || has_style(plan, StyleId::Cursor);
     s.image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
     let command = |wanted: &str| exact_core_plan::any_command(plan, |name, _| name == wanted);
@@ -681,7 +694,7 @@ pub(crate) fn select_with_modules(
     let selection_input = s.textarea_input || s.field_selection || s.document_selection;
     s.workspace_columns = config.workspace_columns(plan).unwrap_or_default();
     s.archive_plan.mac_table = !s.workspace_columns.is_empty();
-    s.workspace_activation = s.archive_plan.mac_table && handles(plan, &[Dblclick]);
+    s.workspace_activation = s.archive_plan.mac_table && s.double_clicks;
     let needs = s.requirements();
     let shown = selection_input || needs.shown || needs.input;
     s.native_events = shown;

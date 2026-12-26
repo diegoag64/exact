@@ -46,6 +46,22 @@ component App:
     };
     let (plain, foreground) = build();
     assert!(!plain.contains("UIBackgroundModes"));
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(app.join("app.json")).unwrap()).unwrap();
+    manifest["host"]["ios"]["infoPlist"] = serde_json::json!({"CFBundleIdentifier":"other"});
+    for (modes, keys) in [
+        (vec!["audio"], vec!["host.ios.infoPlist"]),
+        (
+            vec!["audio", "voip"],
+            vec!["host.ios.backgroundModes", "host.ios.infoPlist"],
+        ),
+    ] {
+        manifest["host"]["ios"]["backgroundModes"] = serde_json::json!(modes);
+        fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+        let errors = crate::admit_ios_plan(&plan, app, false).unwrap_err();
+        let named: Vec<_> = errors.iter().filter_map(|e| e.key.as_deref()).collect();
+        assert_eq!(named, keys, "{errors:?}");
+    }
     write(&["audio", "audio"]);
     let (xml, background) = build();
     assert!(xml.contains("<key>UIBackgroundModes</key><array><string>audio</string></array>"));

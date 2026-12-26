@@ -32,9 +32,10 @@ pub(crate) fn fragmentation(name: &str) -> Option<&'static str> {
     })
 }
 
-/// WAI-ARIA 1.2's states and properties: an unknown `aria-*` name is told
-/// whether ARIA has it, and which of these Contract carries (`tags::attr`).
+/// WAI-ARIA 1.2's states and properties, and `aria-actions` of the 1.3 draft: an unknown
+/// `aria-*` name is told whether ARIA has it, and which of these Contract carries (`tags::attr`).
 const ARIA: &[&str] = &[
+    "aria-actions",
     "aria-activedescendant",
     "aria-atomic",
     "aria-autocomplete",

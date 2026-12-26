@@ -31,7 +31,7 @@ pub fn uses_data(plan: &Plan, used: &Counts) -> bool {
 
 /// Link transport diagnostics only for plans that inspect failure records.
 pub fn needs_failure_records<const SELECT: u32>(plan: &Plan, used: &Counts) -> bool {
-    used.contains_key("table.mutation_failures")
+    plan.handles_failures()
         || (SELECT & MUTATION_OWNERS != 0 && plan.reads_local_failure())
         || used.contains_key("opcode.FailureMutation")
         || used.contains_key("opcode.FailureResource")

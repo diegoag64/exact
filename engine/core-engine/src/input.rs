@@ -663,7 +663,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                             return verdict;
                         }
                         // Hosts report a refused turn as an error and ignore a dropped press.
-                        if empty_link {
+                        let doubles = cfg!(exact_host_appkit)
+                            && self.session.as_ref().is_some_and(|session| {
+                                session.handler(id, EventKind::Dblclick).is_some()
+                            });
+                        if empty_link || doubles {
                             return Verdict::Dropped;
                         }
                     }

@@ -70,6 +70,7 @@ paths = [
     "apple/src/mac_calls.rs",
     "apple/tool/src/build/delivery.rs",
     "apple/tool/src/build/images.rs",
+    "apple/tool/src/build/images_tests.rs",
     "apple/tool/tests/accessibility/sizing-titles.contract",
     "apple/tool/tests/accessibility/title-first.contract",
     "apple/tool/tests/carrier/server.rs",

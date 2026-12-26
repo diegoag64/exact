@@ -883,6 +883,7 @@ pub fn accessibility(plan: &Plan) -> bool {
     hrefs(plan)
         || accessibility_rows(plan, None)
         || exact_core_plan::presentation::has_swipe_groups(plan)
+        || exact_core_plan::access_actions(plan)
 }
 
 pub fn landmarks(plan: &Plan) -> bool {

@@ -418,3 +418,90 @@ fn sized_captions_in_flex_and_grid_match_the_browser() {
         }
     }
 }
+
+/// A label of any width and place, in a button of any size, where the block solver lays out
+/// the text. An inline-block button is left out: the solver takes the baseline of a line from
+/// inside a scroll container, in a button and in any other box.
+#[test]
+#[ignore = "compares custom button captions with the pinned browser"]
+fn inline_labels_in_buttons_match_the_browser() {
+    let mut cases = Vec::new();
+    for parent in [
+        "display:block;width:240px",
+        "display:flex;align-items:baseline;width:240px",
+        "display:flex;flex-direction:column;align-items:flex-start;width:140px",
+        "display:grid;grid-template-columns:1fr 1fr;width:240px;height:90px;overflow-y:auto",
+    ] {
+        for button in ["block", "flex", "flex;flex-direction:column", "grid"] {
+            for size in [
+                "",
+                "width:100%;padding:12px;box-sizing:border-box",
+                "height:100%;max-width:90px",
+                "width:120px;height:40px;overflow:hidden",
+            ] {
+                for wrapper in [
+                    None,
+                    Some("display:flex"),
+                    Some("display:flex;flex-direction:column;align-items:flex-start;width:100%"),
+                    Some("display:block;overflow:hidden"),
+                ] {
+                    for label in [
+                        "width:100%",
+                        "width:100%;overflow:hidden",
+                        "width:50%;height:50%",
+                        "position:absolute;top:4px;left:6px;width:50%",
+                    ] {
+                        let mut case = generated::document_case();
+                        case.inline_button_labels = true;
+                        case.nodes = vec![
+                            Node::view(1, None, format!("{parent};font-size:10px")),
+                            Node {
+                                kind: "Pressable".into(),
+                                ..Node::view(2, Some(1), format!("display:{button};{size}"))
+                            },
+                        ];
+                        let owner = wrapper.map_or(2, |css| {
+                            case.nodes.push(Node::view(3, Some(2), css.into()));
+                            3
+                        });
+                        for (id, text, css) in [(4, "xx xx xx xx xx", label), (5, "x xx", "")] {
+                            case.nodes.push(Node {
+                                kind: "Text".into(),
+                                text: text.into(),
+                                ..Node::view(id, Some(owner), format!("display:block;{css}"))
+                            });
+                        }
+                        case.nodes
+                            .push(Node::view(6, Some(1), "width:12px;height:7px".into()));
+                        cases.push(case);
+                    }
+                }
+            }
+        }
+    }
+    let mut browser = Browser::start().unwrap();
+    let mut failures = Vec::new();
+    let mut refused = 0;
+    let pages: Vec<_> = cases.iter().map(departures::page).collect();
+    let observed = browser.measure(&pages).unwrap();
+    for (mut case, seen) in cases.into_iter().zip(&observed) {
+        let ids: Vec<_> = case.nodes.iter().map(|node| node.id).collect();
+        let solved = engine::solved(&case).expect("a button lays out its labels");
+        let found = super::attribution::compare(
+            &ids,
+            seen,
+            &super::attribution::solver_values(&solved),
+            &solved.scrollers,
+            super::attribution::Side::Solver,
+            "solver",
+        );
+        if !found.disagreements.is_empty() {
+            let css: Vec<_> = case.nodes.iter().map(|node| &node.css).collect();
+            failures.push(format!("{css:?}: {:?}", found.disagreements));
+        }
+        case.inline_button_labels = false;
+        refused += usize::from(engine::solved(&case).is_err());
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(refused, observed.len());
+}

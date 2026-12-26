@@ -99,6 +99,7 @@ component App:
         ("macos", &format!("{source} atomFaces=faces"), true),
         ("macos", &field, true),
         ("web", &field, true),
+        ("web", source, true),
     ] {
         session.set_contract_overlay(path, source);
         let result = session.check_target(path, Some(target), &mut Default::default());
@@ -107,8 +108,7 @@ component App:
         assert!(message.is_none_or(|m| m.contains(target) && m.contains("`atomFaces`")));
     }
     for word in [
-        "`textarea` on the web, iOS and macOS",
-        "Markdown `text` on iOS and macOS",
+        "`textarea` or a Markdown `text` on the web, iOS and macOS",
         "role=\"none\"",
         "Other native targets refuse",
         "trailing whitespace",

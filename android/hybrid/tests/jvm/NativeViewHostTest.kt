@@ -114,6 +114,7 @@ object NativeViewHostTest {
         NativeViewOcclusionAndLifecycleTest.runAll()
         NativeViewHostLifecycleTest.runAll()
         NativeViewHardeningTest.runAll()
+        NativeServiceTest.viewsAndCallsShareOneService()
         println("NativeViewHostTest: all suites passed")
     }
 

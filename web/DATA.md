@@ -165,6 +165,8 @@ A browser opens its share sheet only [shortly after a press](https://developer.m
 
 ### Offline data on the web
 
+This section covers the app's data. The site itself opens without a connection with [`"host": {"web": {"offline": true}}`](REFERENCE.md#open-without-a-connection) in `app.json`.
+
 Run `exact check web app.contract --json` in the app directory before porting a collection. The unqualified check accepts both Notes declarations. Host admission depends on where the rows live.
 
 | Target | [Local fixture](../apps/notes/fixtures/local/app.contract) (local rows) | [Notes release](../apps/notes/release/app.contract) (account rows) |
@@ -313,7 +315,7 @@ for file in entry.files key=file.name:
 
 A button takes one row field as its action argument. Its label, `aria-expanded` and `disabled` can read state. Read a nested list directly from the row and key it by a field of its own items. Each item can show plain text from literals or its own fields. Keep handlers off the Markdown text and leave the outer list unfiltered and unwindowed. A precomputed row still requires a single unconditional Markdown text with constant properties.
 
-A client-routed page can read a transcript from a serving source, even with no buttons or editor. Use a resource gate to wait for startup. Keep event streams in a standalone entry. Snapshots, fragments and static page enumeration still exclude the live reader.
+A client-routed page can read a transcript from a serving source, even with no buttons or editor. Use a resource gate to wait for startup. An event stream needs an app without routes, or one whose pages are [documents of their own](AUTHORING.md#when-a-page-ships-script). There, each page that shows what the stream changes opens its own connection. Snapshots and fragments exclude both the live reader and event streams.
 
 The publisher includes the shared Rust reader only for a changing binding. The bundled server uses the recorded script digests and `'wasm-unsafe-eval'` on this page. On an external host use its recorded `reader_policies` header. If the reader is unavailable the original text stays visible. Links, images and values above 16 KiB or 512 pieces also stay literal. Use typed runs for feeds.
 
@@ -345,6 +347,30 @@ Use direct children in source order. Write Markdown paragraphs directly in the c
 
 Clearing a selection, changing the source, replacing literal text with formatted paragraphs or supplying mismatched pieces clears a previous quote once. A new selection made during the update stays active. With no previous quote, a click or a selection that cannot be mapped sends no action.
 
+## Open something from a label in a message
+
+A `text` with `markup="markdown"` draws a link of a declared kind as a label, and `atompress` receives its press. Use it for a person or a page that a message names and the app shows itself.
+
+```contract
+atom person link="ref:"
+
+component App:
+  state said = "Ask [Ann](ref:1) about [the plan](ref:2)."
+  state open = ""
+  action show(e: AtomEvent):
+    open = e.href
+  view:
+    column gap=8:
+      text said markup="markdown" atoms="person" atomFaces=[] atompress=show user-select="text"
+      text `Open: ${open}`
+```
+
+`e.kind` is the name of the declaration, `e.source` the Markdown of the label, and `e.start` and `e.end` its UTF-16 offsets in the text. Tab moves between the labels and Enter presses one. Space also presses a label whose role is `"button"`, the default. A press on a label does not reach a `press` around the text. A label with `role="none"` cannot be pressed. It is words of the text, so a press on it goes to what is around it.
+
+Without `atompress` the labels are words of the text. Pass `atomFaces` to change a label, its tooltip, its colors or the name that a screen reader reads. Give `color` and `backgroundColor` a color, a `light-dark()` pair or the name of a fixed theme color. `var()` and `currentColor` are left out. A label with `role="none"` reads as its text and does not use `ariaLabel`. The web does not draw a face's `icon`. The rest of the text stays Markdown, and one selection can run through labels and across messages. Copying writes what the label shows.
+
+If the text or its faces change in the page, set `"web_live_markdown": true` as for [any Markdown that changes](#preview-a-selected-markdown-document). Until the reader loads, the page shows the Markdown source. A text in a [preview column](#quote-across-a-markdown-preview) cannot have `atoms`.
+
 ## Edit plain text with mentions
 
 Declare a prefix and supply a face keyed by the full source token. A prefix token becomes a pill when it starts a word, ends in whitespace and has a matching face. The field keeps the original text, including any Markdown punctuation.
@@ -368,11 +394,13 @@ Here the first edit draws `@ada` as “Ada”. With `role="none"` the label read
 
 For a Markdown field, add `markup="markdown"`. This also allows link atoms. Both kinds of field use the styled editor automatically on the web. Keep the source, declarations and face keys within 128 KiB combined. If the editor cannot load, the field shows the source. Use `color` and `backgroundColor` on each face to style the label and pill. The web field draws text labels only.
 
+To run an action when a person presses a pill, add `atompress=pressed` to the field, with `action pressed(e: AtomEvent)`. The press leaves the focus and the selection as they are. A pill with `role="none"` still selects its source. [Press a pill](../docs/site/pages/contract-grammar.md#press-a-pill) lists the fields of the event.
+
 ## Edit a Markdown document
 
 Use `textarea markup="markdown"` for source edits. The field's `selectionchange` handler receives an `InputEvent` with UTF-16 offsets. Its `select` handler receives a `MarkdownSelection`. To apply a toolbar command, use `format("draft", "bold")` with the field's ID. The editor needs WebAssembly and accepts up to 128 KiB of source and command text per edit. Without WebAssembly, the field still accepts plain text. An editor can share a publication with routed pages and static page enumeration; snapshots and fragments exclude it.
 
-To give the web field a block menu, add `-exact-block-handles=true`. The field uses the styled editor automatically. With a mouse or trackpad, hover over a block to see its handle beside the first line. With a keyboard, place the caret in the block and press Tab to reach the handle. Press Enter to select the whole block and open the menu. Use the arrow keys to choose **Move block up** or **Move block down**, then press Enter. Escape closes the menu. The field announces the new position. Touch screens keep the usual text selection gestures and show no handle.
+To give the web field a block menu, add `-exact-block-handles=true`. The field uses the styled editor automatically. With a mouse or trackpad, hover over a block to see its handle beside the first line. With a keyboard, place the caret in the block and press Tab to reach the handle. Press Enter to select the whole block and open the menu. Use the arrow keys to choose **Move block up** or **Move block down**, then press Enter. Escape closes the menu. The field announces the new position. Touch screens keep the usual text selection gestures and show no handle. A field in a modal dialog shows none either.
 
 You can also drag the handle to a line between blocks. Hold the pointer near the top or bottom of the field to scroll. Drop inside the same field to move the block. Each changed join has one blank line. Press Escape or release outside the field to cancel.
 

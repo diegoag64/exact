@@ -10,6 +10,63 @@ The sign-in flow depends on the host.
 - **macOS** can build a [single-window account app](#try-sign-in-on-macos). The AppKit flow is **unverified for distribution**.
 - **Android** can [sign in and read an account](#sign-in-on-android) for the current activity using a browser Auth Tab.
 
+## Show screens only to signed-in people
+
+Make the sign-in a route of its own and give the other routes a [guard](contract-grammar.md#routes), whichever way the app signs people in. While `signedIn` is false, the guard opens `login` instead. A refused screen draws nothing and makes no request.
+
+```contract
+routes nav:
+  notes "/" Notes:
+    when signedIn else redirect login
+    note "/note/:id" Note
+  login "/login" Login
+  notfound render=build
+
+component App:
+  state me = "" persist
+  derive signedIn = me != ""
+  provide:
+    signIn
+    signOut
+  action signIn(name: string):
+    me = name
+    nav = reset(nav, path("notes"))
+  action signOut:
+    me = ""
+    nav = reset(nav, path("login"))
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%":
+      outlet
+
+component Login:
+  inject:
+    signIn: action(string)
+  view:
+    column gap=8 padding=16:
+      h1 "Sign in"
+      button "Sign in as Kit" press=signIn("Kit") testId="sign-in"
+
+component Notes:
+  inject:
+    signOut: action()
+  view:
+    column gap=8 padding=16:
+      h1 "Notes"
+      link "Groceries" href=path("note", "groceries") testId="open"
+      button "Sign out" press=signOut testId="sign-out"
+
+component Note(id: string):
+  view:
+    h1 id
+```
+
+- A guard also covers the routes indented under its route.
+- A sign-out clears what the root holds about the person and calls `reset` in the same action. The browser's Back then opens none of the last person's screens.
+- A guard chooses the screen and protects no data. The server must still check who asks before it answers.
+- Keep what a person types [where the next person cannot see it](forms.md).
+
 ## Configure sign-in
 
 The `auth` block in `app.json` describes the provider. This one is for an iOS app:
@@ -111,7 +168,7 @@ derive signInWhy = match signInAttempt { case some(r) => r.ok ? "" : r.message, 
 
 ### Cover the screens until someone signs in
 
-A sign-in or a lock drawn over the `outlet` hides the screens from the eye only. Tab and a screen reader still reach the buttons behind it. An `if` or an element with `inert` cannot hold the `outlet`, so provide the value and write `inert` on the outermost element of every screen:
+Use a cover for a lock that opens again on the same screen. For a sign-in, [a guard](#show-screens-only-to-signed-in-people) is shorter. A cover drawn over the `outlet` hides the screens from the eye only. Tab and a screen reader still reach the buttons behind it. An `if` or an element with `inert` cannot hold the `outlet`, so provide the value and write `inert` on the outermost element of every screen:
 
 ```contract
 routes nav:
@@ -154,8 +211,6 @@ component Note(id: string):
 The screens keep their state under the cover. `inert` works on every host.
 
 On Linux and Windows, it blocks input and reports the covered controls as disabled, but a screen reader can still read the covered text. See [Focus](accessibility.md#focus) for what it does on each host.
-
-If the screens should not exist until someone signs in, make the sign-in a route and give the others [a guard](contract-grammar.md#routes), `when signedIn else redirect login`. A refused screen draws nothing and makes no request, so it needs no `inert`.
 
 ## Send the token with a request
 

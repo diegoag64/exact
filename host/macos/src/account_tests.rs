@@ -287,3 +287,56 @@ fn seeded_macos_account_retires_the_view_before_another_login() {
     assert_eq!(run("swap"), Some(0));
     assert_eq!(run("keep-old-view"), Some(2));
 }
+
+#[test]
+fn seeded_an_app_sets_only_the_keys_that_the_mac_build_does_not_write() {
+    use crate::{plist::render_plan_plist, MacosAppConfig};
+    let app = |keys: serde_json::Value| {
+        let doc = serde_json::json!({
+            "app": {"id": "com.example.shop", "name": "Shop"}, "lang": "de",
+            "protocol_handlers": [{"protocol": "shop", "url": "/open?u=%s"}],
+            "host": {"macos": {
+                "activationPolicy": "accessory", "infoPlist": keys,
+                "appTransportSecurity": {"allowsLocalNetworking": true}, "workspace": {
+                    "panes": ["a", "b"], "dividers": ["c"], "rows": "d",
+                    "documentField": "e", "documentTitle": "f"
+                },
+                "document": {"name": "List", "type": "com.example.list", "extension": "list"}
+            }}
+        });
+        MacosAppConfig::parse_json(&doc.to_string(), "shop")
+    };
+    let keys = serde_json::json!({
+        "SKIncludeConsumableInAppPurchaseHistory": true, "Sdk": {"Limit": 3}
+    });
+    let plan = contract::compile("component App:\n  view:\n    text \"Shop\"\n").unwrap();
+    let mut packages = exact_apple_tool::build::native_views::local::Packages::default();
+    packages.callbacks.insert("shop-login".into());
+    let config = app(keys.clone()).unwrap();
+    let xml = render_plan_plist(&config, true, &plan, &packages, Some("d"), true).unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let path = work.path().join("Info.plist");
+    fs::write(&path, xml).unwrap();
+    let json = std::process::Command::new("/usr/bin/plutil")
+        .args(["-convert", "json", "-o", "-"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let written: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let written = written.as_object().unwrap();
+    for (key, value) in keys.as_object().unwrap() {
+        assert_eq!(written.get(key), Some(value));
+    }
+    for wrong in ["true", r#"{"allowsLocalNetwork":true}"#] {
+        let doc = format!(r#"{{"host":{{"macos":{{"appTransportSecurity":{wrong}}}}}}}"#);
+        let error = MacosAppConfig::parse_json(&doc, "shop").unwrap_err();
+        assert!(error.contains("host.macos.appTransportSecurity"), "{error}");
+    }
+    let local = serde_json::json!({"NSAllowsLocalNetworking": true});
+    assert_eq!(written["NSAppTransportSecurity"], local);
+    assert!(written.len() > 18, "{written:?}");
+    for key in written.keys().filter(|key| keys.get(key).is_none()) {
+        let error = app(serde_json::json!({(key.clone()): "x"})).err();
+        assert!(error.is_some(), "an app can replace {key}");
+    }
+}

@@ -106,6 +106,7 @@ pub(crate) fn project_node_markup(
     plan: &Plan,
     site: usize,
     settled_text: &str,
+    settled_faces: Option<&str>,
     live: bool,
     row_markup: Option<&crate::markup::row::Bake>,
 ) -> Result<Option<crate::markup::Content>, Box<Diagnostic>> {
@@ -113,7 +114,7 @@ pub(crate) fn project_node_markup(
         return Ok(None);
     }
     if !live || plan.facts.development {
-        crate::markup::settled_content(plan, site, settled_text)
+        crate::markup::settled_content(plan, site, settled_text, settled_faces)
             .map_err(|e| crate::projection::unsupported(e).into())
     } else {
         if let Some(deferred) = row_markup.and_then(|bake| bake.deferred_refusal(site)) {

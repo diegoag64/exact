@@ -1070,6 +1070,7 @@ internal fun createNativeViewHostSlot(
     canvasView: ExactCanvasView,
     onNativeEvent: (Long, Int, Int, Int, String) -> Unit,
     onHardResetSheets: () -> Unit,
+    session: ExactModuleContext?,
 ): NativeViewHostSlot = ExactNativeViewHost(
     context = context,
     packageName = packageName,
@@ -1078,6 +1079,7 @@ internal fun createNativeViewHostSlot(
     canvasView = canvasView,
     onNativeEvent = onNativeEvent,
     onHardResetSheets = onHardResetSheets,
+    moduleContext = ExactModuleContext(androidContext = context, session = session),
 )
 
 internal fun NativeViewHostSlot.createSheetNativeViewHostSlot(

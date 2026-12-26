@@ -276,7 +276,9 @@ final class MacDialogHost {
     guard let host, !host.retired, let session = host.session else { return }
     // A revision that opens or closes a dialog compares its own live regions first.
     DispatchQueue.main.async { [weak host] in
-      if let host { host.liveRegions.applied(host) }
+      guard let host else { return }
+      host.liveRegions.applied(host)
+      host.accessActions.applied(host)
     }
     pendingClose = pendingClose.filter { isOpenDialog($0.key) }
     var presented = stack.map(\.node)

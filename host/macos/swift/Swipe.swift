@@ -3,7 +3,7 @@
     fileprivate weak var click: SwipeClick?
   }
   private var targets: [NSAccessibilityProtocol] = [] {
-    willSet { for element in targets { element.setAccessibilityCustomActions(nil) } }
+    willSet { for element in targets { setElementActions(.swipe, [], on: element) } }
   }
   private var row: SwipeRow?
   private var drag: (start: CGFloat, distance: CGFloat)?
@@ -56,9 +56,9 @@
           !buttons.contains { host.views[$0.id] === child }
         }
       let elements = NSAccessibility.unignoredChildren(from: content)
-      let actions = buttons.compactMap { button -> NSAccessibilityCustomAction? in
+      let actions = buttons.compactMap { button -> ElementAction? in
         guard button.enabled else { return nil }
-        return NSAccessibilityCustomAction(name: scene.name(button.id)) { [weak scroll] in
+        return ElementAction(name: scene.name(button.id)) { [weak scroll] in
           guard let scroll, scroll.swipe.row != nil, let host = scroll.host,
             host.views[id] === scroll,
             let current = host.snapshot, row.accepts(button, in: current)
@@ -79,7 +79,7 @@
       }
       collect(elements)
       scroll.swipe.targets = targets
-      for target in targets { target.setAccessibilityCustomActions(actions) }
+      for target in targets { setElementActions(.swipe, actions, on: target) }
     }
   }
 

@@ -16,6 +16,7 @@ final class MacControlLabel: SceneBoxView {
   }
 
   override func mouseUp(with event: NSEvent) {
+    defer { super.mouseUp(with: event) }
     let beganHere = pressed
     pressed = false
     guard beganHere, acceptsPointerPress(at: event.locationInWindow) else { return }

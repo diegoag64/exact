@@ -9,6 +9,8 @@ An app can keep two kinds of data on the device: a small value, such as a settin
 
 "Refused" means that `exact check <host>` stops at the declaration.
 
+This page covers the data. For a web app that also opens without a connection, add `"host": {"web": {"offline": true}}` to `app.json` and see [what it stores and needs](../../@main/web/REFERENCE.md#open-without-a-connection).
+
 Data from elsewhere has its own guides:
 
 - A server's answers: [Data on the web](../../@main/web/DATA.md) declares a `source` and reads it with a `resource`.
@@ -38,6 +40,7 @@ component Settings:
 - The app gets no signal when a value is not saved or not read, and goes on with the value it has. The browser's console or the device's log names the state and the reason, never the value. A browser can refuse because its storage is full, or blocked by a setting or a private window. iOS, macOS and Android write to disk after the action, and the system logs a write that fails: iOS and macOS name the state under `cfprefsd`, and Android names only the file, `exact.state.xml`, under `SharedPreferencesImpl`.
 - A string can have a fixed set of values, as in `state level: enum<"low", "high"> = "low" persist`. A declared type such as `enum Level = Low | High` gets `type-persist-type`, also inside a record. Save the selected case as a string.
 - Only the root component's state can be persisted. A child component's state is refused with `type-persist-child`.
+- A persisted value stays for whoever uses the app next. For what a person typed, [write the owner into the record](forms.md#keep-a-form-after-the-app-closes).
 - The web keeps each value in the browser's `localStorage` under `app.id`, and a new publication still reads it. [Offline data on the web](../../@main/web/DATA.md#offline-data-on-the-web) covers how to import or share a value.
 - iOS and macOS keep each value in the app's preferences, named after `app.id` in `app.json`; without an `app.id`, values are not saved or loaded. Android keeps each value in the app's private `SharedPreferences` (`exact.state`). Linux keeps each value in a file in the `settings` folder of [the app's data directory](platforms/linux.md#run-and-build-the-app), which `exact dev linux` keeps apart from the built app's. `exact check linux` refuses `persist` without an `app.id`, and a persisted state whose name is longer than 250 bytes. While one copy of a Linux app is open, a second copy starts with the saved values but does not save changes. Its window title says so, as it does when the app cannot open its `settings` folder.
 - On iOS and macOS, an app with [a collection for each signed-in account](sign-in.md) runs, but the value starts from its declared value at each launch.
@@ -45,7 +48,7 @@ component Settings:
 
 ### Send text as a person types
 
-An editor without a **Save** button must not lose words when the connection drops, the person leaves the screen or the app quits. Keep the unsent text in a persisted state of the root and let a task of the root send it. A screen that the person goes back from loses its own state. If its last request then fails, nothing sends the words again.
+An editor without a **Save** button must not lose words when the connection drops, the person leaves the screen or the app quits. Keep the unsent text in a persisted state of the root and let a task of the root send it. The state of a screen ends when the person goes back from it, so if its last request then fails, nothing sends the words again. A form with a **Save** button is better off [in its own screen](forms.md), where a reload keeps it.
 
 ```contract
 type Note = {

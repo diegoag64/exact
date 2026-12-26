@@ -164,6 +164,99 @@ component App:
         .is_subset(&candidate.delivery_capabilities()));
 }
 
+#[test]
+fn seeded_an_update_cannot_change_the_info_plist_keys_of_an_app() {
+    use super::signed::{Fixture, SCHEMA};
+    use exact_module_schema::Target;
+    use native_views::local;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let config = bootstrap(&signed_root()).to_string();
+    fs::write(app.join("delivery.json"), config).unwrap();
+    for host in ["ios", "macos"] {
+        let module = app.join("modules/pace").join(host);
+        fs::create_dir_all(&module).unwrap();
+        fs::write(module.join("Pace.swift"), "").unwrap();
+    }
+    let schema = "module:\n  async steps() -> string\n";
+    fs::write(app.join("modules/pace/module.contract"), schema).unwrap();
+    let entry = app.join("app.contract");
+    let plain = "component App:\n  view:\n    text \"Hello\"\n";
+    let linked = r#"use steps from "local/pace"
+component App:
+  mutation count as shape string
+  action read:
+    send count = steps()
+  view:
+    button "Count" press=read
+"#;
+    for (host, target, select) in [
+        ("ios", Target::Ios, local::ios as fn(&_, &_) -> _),
+        ("macos", Target::Macos, local::macos),
+    ] {
+        for source in [plain, linked] {
+            let set = |keys: &serde_json::Value| {
+                let doc = serde_json::json!({
+                    "app":{"id":"test.keys","name":"Keys"},"packages":["local/pace"],
+                    "host":{(host):{"infoPlist":keys}}
+                });
+                fs::write(app.join("app.json"), doc.to_string()).unwrap();
+            };
+            set(&serde_json::json!({"SdkAppId":"a1"}));
+            fs::write(&entry, source).unwrap();
+            let plan = contract::compile_path(&entry).unwrap();
+            // The list in the bundled delivery.json. An update takes its own from there
+            // or from `exact module inspect`.
+            let built = || {
+                let packages = select(&plan, app).unwrap();
+                if source == plain {
+                    // Without a module this only writes the file that `exact push --check` reads.
+                    let out = tempfile::tempdir().unwrap();
+                    let ctx = local::Build {
+                        out: out.path(),
+                        cache: out.path(),
+                        resources: out.path(),
+                        sdk: "",
+                        sdk_name: "",
+                        triple: "",
+                        has_exact_modules: false,
+                    };
+                    packages.attach(&ctx, &mut vec![]).unwrap();
+                    let record = fs::read(out.path().join("ExactModules.json")).ok();
+                    assert_eq!(record, packages.receipt);
+                }
+                let bytes = prepare(app, &mut String::new(), &mut vec![], &packages);
+                let cfg: exact_delivery::DeliveryBootstrap =
+                    serde_json::from_slice(&bytes.unwrap().unwrap()).unwrap();
+                let inspected = local::inspect(app, &plan, target).unwrap();
+                assert_eq!(cfg.linked_capabilities, inspected.delivery_capabilities());
+                cfg.linked_capabilities
+            };
+            let mut fixture = Fixture::new();
+            fixture.envelope.plan_format = exact_plan::FORMAT_VERSION;
+            fixture.envelope.linked_capabilities = built();
+            for (sequence, keys, accepted) in [
+                (1, serde_json::json!({"SdkAppId":"a1"}), true),
+                (2, serde_json::json!({}), true),
+                (3, serde_json::json!({"SdkAppId":"a2"}), false),
+                (
+                    4,
+                    serde_json::json!({"SdkAppId":"a1","SdkRegion":"eu"}),
+                    false,
+                ),
+            ] {
+                set(&keys);
+                let mut manifest = fixture.manifest(&[("hello.plan", &plan.encode())]);
+                manifest.linked_capabilities = built();
+                let update = fixture.signed(sequence, &manifest);
+                let staged = fixture.open().stage_update(update.input(), SCHEMA);
+                assert_eq!(staged.is_ok(), accepted, "{host} {keys}: {staged:?}");
+            }
+        }
+    }
+}
+
 fn check_signed_update(
     app: &Path,
     unlinked: &exact_plan::Plan,

@@ -86,6 +86,13 @@ impl AppModule {
         !self.asset_path.is_empty() || !self.exports.is_empty()
     }
 
+    /// Load the module only on a page that asks one of its sources.
+    pub(crate) fn select(&mut self, sources: &BTreeSet<String>) {
+        if !self.has_owned_sources() && self.exports.is_disjoint(sources) {
+            *self = Self::default();
+        }
+    }
+
     pub(crate) fn has_source(&self, name: &str) -> bool {
         self.exports.contains(name)
     }

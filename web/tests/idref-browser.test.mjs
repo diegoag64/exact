@@ -823,6 +823,43 @@ test('the publisher renames a field for every property that the scripts read on 
   expect(await evaluate(`Array.from(document.querySelectorAll('input'), node => node.id)`)).toEqual([...names].map(name => name + '@field'));
 }, 60000);
 
+test('aria-actions names the buttons that are mounted', async () => {
+  const source = `component App:
+  state step = 0
+  action next:
+    step = step + 1
+  action play:
+    step = 0
+  view:
+    column:
+      text "Sentence" aria-actions="listen share" aria-describedby="note" testId="sentence"
+      text "Read by a person" id="note"
+      if step != 1:
+        button "Listen" id="listen" press=play
+      if step < 2:
+        button "Share" id="share" press=play
+      button "Next" press=next testId="next"
+`;
+  const named = () => evaluate(`(() => {
+    const node = ${query('sentence')};
+    const names = node.getAttribute('aria-actions');
+    return [names, node.getAttribute('aria-describedby'),
+      (names ?? '').split(' ').filter(id => !document.getElementById(id)).join()];
+  })()`);
+  const fixed = source.replace(/if step.*/g, 'column:');
+  for (const mode of modes) {
+    await open(accepted(await publish(mode, fixed)), {cold:true});
+    expect(await named(), mode).toEqual(['listen share', 'note', '']);
+    const out = accepted(await publish(mode, source, undefined, undefined, undefined, undefined,
+      {web_mounted_references:true}));
+    await open(out, {ready:active('next')});
+    for (const names of ['listen share', 'share', 'listen', 'listen']) {
+      expect(await named(), mode).toEqual([names, 'note', '']);
+      await click('next');
+    }
+  }
+});
+
 test('the reference observer distinguishes a missing target from an unmarked target', async () => {
   for (const mode of modes) {
     const unmarked = accepted(await publish(mode, referenceApp('aria-controls', {marker:false})));

@@ -93,6 +93,10 @@ fn main() {
             name,
             "line-clamp" | "grouped-button" | "direct" | "alias" | "override"
         );
+        if name == "grouped-button" {
+            let mac = emit_appkit(&plan, false, false, true, false).unwrap();
+            fs::write(output.join("grouped-button.mac.rs"), mac).unwrap();
+        }
         write(name, "links", plan, native);
     }
     let tokens = Path::new("fixtures/number-tokens");

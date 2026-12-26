@@ -1,4 +1,4 @@
-const refNames=['aria-controls','aria-describedby','aria-labelledby','aria-activedescendant','popovertarget','commandfor','data-transformdragfor'/*interest{*/,'data-exact-interestfor'/*}else{*//*}interest*/];
+const refNames=['aria-actions','aria-controls','aria-describedby','aria-labelledby','aria-activedescendant','popovertarget','commandfor','data-transformdragfor'/*interest{*/,'data-exact-interestfor'/*}else{*//*}interest*/];
 const refAttrs=refNames.map(name=>'data-exact-ref-'+name);
 const refSelector=refAttrs.map(name=>'['+name+']').join(',');
 
@@ -53,11 +53,11 @@ function mountedReferences(records){
       const names=[];
       for(const id of ids){
         const target=mountedTarget(id,node.dataset.k?.replace(/^n[0-9]+/,''));
-        if(!target)break;
+        if(!target){if(i)break;continue;}
         names.push(target.id);
       }
       const name=refNames[i];
-      if(!ids.length||names.length!==ids.length||i>=3&&ids.length>1)node.removeAttribute(name);
+      if(!names.length||i&&(names.length!==ids.length||i>=4&&ids.length>1))node.removeAttribute(name);
       else if(node.getAttribute(name)!==names.join(' '))node.setAttribute(name,names.join(' '));
     }
   }

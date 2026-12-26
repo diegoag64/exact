@@ -947,6 +947,7 @@ pub(super) fn uses_pointer(uses: &exact_core_plan::Counts) -> bool {
         "handlers.event.pointerdown",
         "handlers.event.pointermove",
         "handlers.event.pointerup",
+        "handlers.event.dblclick",
         "handlers.event.wheel",
         "handlers.event.historyswipe",
     ]
@@ -1002,6 +1003,7 @@ pub(super) fn pointer_target(
     site: exact_core_plan::Site,
     node: u32,
     cursor: exact_schema::Cursor,
+    pressable: bool,
     sides: &mut exact_scene::Sides,
 ) {
     use exact_plan::{EventKind, NodesId};
@@ -1014,7 +1016,9 @@ pub(super) fn pointer_target(
         match plan.handler(id).event {
             EventKind::Pointerdown => flags[0] = 1,
             EventKind::Pointermove => flags[1] = 1,
-            EventKind::Pointerup => flags[2] = 1,
+            EventKind::Pointerup => flags[2] |= 1,
+            // A pressed element hears its double-click after the press.
+            EventKind::Dblclick if !pressable => flags[2] |= 2,
             EventKind::Wheel => {
                 let veto = exact_core_plan::wheel_consumption(plan, plan.handler(id).action)
                     .expect("conditional wheel veto refused at admission");

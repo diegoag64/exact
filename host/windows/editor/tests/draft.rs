@@ -140,3 +140,19 @@ fn seeded_a_rewritten_input_reaches_the_editor() {
     assert!(editor.receive(&ledger.publish()).is_none());
     assert_eq!(editor.0.text(), "AB");
 }
+
+#[test]
+fn seeded_a_write_of_the_apps_own_answers_no_edit() {
+    let mut ledger = Ledger::new(Some(""));
+    let mut editor = Editor::open(&ledger);
+    let sent = editor.append("a");
+    ledger.take(&sent);
+    ledger.observe(Some("A"));
+    assert!(editor.0.waits());
+    editor.receive(&ledger.publish());
+    assert_eq!(editor.0.text(), "A");
+    ledger.observe(Some("B"));
+    assert!(!editor.0.waits());
+    editor.receive(&ledger.publish());
+    assert_eq!(editor.0.text(), "B");
+}

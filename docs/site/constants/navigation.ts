@@ -321,6 +321,12 @@ export const sections: NavSection[] = [
         description: 'Add native bars, tabs, sheets and a list beside its detail screen, and see what each host draws for them.',
       },
       {
+        route: 'forms',
+        path: '/docs/learn/forms',
+        source: 'site/pages/forms.md',
+        description: 'Keep what a person typed through a reload, Back or a relaunch, and start afresh for the next item or the next person.',
+      },
+      {
         route: 'windows',
         path: '/docs/learn/windows',
         source: 'site/pages/windows.md',

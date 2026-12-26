@@ -655,7 +655,7 @@ impl IValueProvider_Impl for Node_Impl {
             true => String::new(),
             false => unsafe { text.to_string() }.map_err(|_| E_INVALIDARG)?,
         };
-        if text.contains(['\r', '\n']) {
+        if text.contains(['\r', '\n']) && !self.read(|e, _| e.multiline)? {
             return Err(E_INVALIDARG.into());
         }
         self.act(Action::Write(text))

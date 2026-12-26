@@ -21,6 +21,7 @@ internal inline fun createNativeViewHostSlot(
     @Suppress("UNUSED_PARAMETER") canvasView: ExactCanvasView,
     @Suppress("UNUSED_PARAMETER") onNativeEvent: (Long, Int, Int, Int, String) -> Unit,
     @Suppress("UNUSED_PARAMETER") onHardResetSheets: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") session: Any?,
 ): NativeViewHostSlot? = null
 
 internal inline fun NativeViewHostSlot.createSheetNativeViewHostSlot(

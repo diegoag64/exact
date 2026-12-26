@@ -9,9 +9,9 @@ pub fn check_button_contents(tree: &dyn LayoutTree, owner: NodeKey) -> Result<()
     check(tree, owner, false, |node| tree.style(node))
 }
 
-/// Variant of [`check_button_contents`] for Tier-2 inline text drivers that admit
-/// `paragraph_limit` (`line-clamp`) on text labels inside compound card buttons.
-pub(crate) fn check_button_contents_with_clamped_labels(
+/// [`check_button_contents`] for a driver whose text the block solver lays out. A label is
+/// then an ordinary box, so only a fragmented one is refused.
+pub(crate) fn check_button_contents_with_inline_labels(
     tree: &dyn LayoutTree,
     owner: NodeKey,
 ) -> Result<(), LayoutRefusal> {
@@ -21,7 +21,7 @@ pub(crate) fn check_button_contents_with_clamped_labels(
 fn check<'a>(
     tree: &'a dyn LayoutTree,
     owner: NodeKey,
-    tier2_labels: bool,
+    inline_labels: bool,
     mut read: impl FnMut(NodeKey) -> &'a BoxStyle,
 ) -> Result<(), LayoutRefusal> {
     let button = read(owner);
@@ -103,8 +103,9 @@ fn check<'a>(
         return Ok(());
     }
     let in_flow = |s: &BoxStyle| matches!(s.position, Position::Static | Position::Relative);
-    let flow_button = in_flow(button) && !button.is_scroll_container();
-    let fixed = flow_button && matches!(button.size, [LengthValue::Px(_), LengthValue::Px(_)]);
+    let fixed = in_flow(button)
+        && !button.is_scroll_container()
+        && matches!(button.size, [LengthValue::Px(_), LengthValue::Px(_)]);
     let mut stack = Vec::new();
     let mut root = (
         owner,
@@ -127,52 +128,22 @@ fn check<'a>(
         }
         let direct = *parent == owner;
         let auto = style.size == [LengthValue::Auto; 2];
-        let has_text = !tree.text(node).is_empty();
-        // A pixel width contributes to the button's intrinsic size. Percentages
-        // need its final width, and absolute offsets need the button itself
-        // to establish the containing block.
-        if tier2_labels
-            && has_text
-            && flow_button
-            && *compound
-            && !*fragmented
-            && style.display == Display::Block
-            && style.size[1] == LengthValue::Auto
-            && !style.is_scroll_container()
-        {
-            let fixed_parent = direct && fixed && button.display == Display::Block;
-            let pixels = matches!(style.size[0], LengthValue::Px(_));
-            let percent = style.size[0].is_percentage();
-            let sized_label = in_flow(style) && (pixels || fixed_parent && percent);
-            let inset_label = fixed_parent
-                && style.position == Position::Absolute
-                && button.position == Position::Relative
-                && (auto || percent || pixels)
-                && matches!(style.inset[0], LengthValue::Px(_))
-                && matches!(style.inset[3], LengthValue::Px(_));
-            if (sized_label || inset_label) && tree.children(node).is_empty() {
-                continue;
-            }
-        }
-        if (has_text || crate::is_inline(style))
+        if (!tree.text(node).is_empty() || crate::is_inline(style))
             && (*fragmented
-                || !*compound && !(direct && style.display == Display::Block && auto)
-                || !(style.display == Display::Block
-                    || (tier2_labels
-                        && style.display == Display::Inline
-                        && !direct
-                        && read(*parent).display == Display::Block)
-                    || items(style)
-                        && !button.is_scroll_container()
-                        && !(direct && button.size[1].is_percentage()))
-                || !in_flow(style)
-                || !(auto
-                    || fixed
-                        && style
-                            .size
-                            .iter()
-                            .all(|s| matches!(s, LengthValue::Px(_) | LengthValue::Auto)))
-                || (!tier2_labels && tree.paragraph_limit(node).is_some()))
+                || !inline_labels
+                    && (!*compound && !(direct && style.display == Display::Block && auto)
+                        || !(style.display == Display::Block
+                            || items(style)
+                                && !button.is_scroll_container()
+                                && !(direct && button.size[1].is_percentage()))
+                        || !in_flow(style)
+                        || !(auto
+                            || fixed
+                                && style
+                                    .size
+                                    .iter()
+                                    .all(|s| matches!(s, LengthValue::Px(_) | LengthValue::Auto)))
+                        || tree.paragraph_limit(node).is_some()))
         {
             return Err(LayoutRefusal::UnsupportedFragmentation(
                 "button label in a nested formatting context",

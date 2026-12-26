@@ -435,7 +435,7 @@ fn word_binding(b: &exact_plan::BindingsRow, native: bool) -> bool {
         || b.is_prop(Type)
         || b.is_prop(SemanticTag)
         || b.is_prop(AccessibilityRole)
-        || (native && b.is_prop(NavigationBar))
+        || (native && (b.is_prop(NavigationBar) || b.is_prop(AccessibilityActions)))
         || (!native && (b.is_prop(NavigationDetent) || b.is_prop(NavigationGrabber)))
 }
 
@@ -461,6 +461,11 @@ pub fn default_focus(plan: &Plan) -> bool {
 /// Whether a slider's fill starts at a neutral value.
 pub fn slider_neutral(plan: &Plan) -> bool {
     binds_property(plan, crate::vocab::PropId::NeutralValue)
+}
+
+/// Whether an element offers the presses of other buttons to assistive technology.
+pub fn access_actions(plan: &Plan) -> bool {
+    binds_property(plan, crate::vocab::PropId::AccessibilityActions)
 }
 
 fn binds_property(plan: &Plan, prop: crate::vocab::PropId) -> bool {

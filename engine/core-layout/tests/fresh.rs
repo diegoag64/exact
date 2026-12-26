@@ -62,18 +62,24 @@ fn drawn(seeds: impl Iterator<Item = (u64, bool)>) -> ([usize; 6], Coverage, Vec
     (total, coverage, failures)
 }
 
-/// The sequences of today (UTC). An hourly unit names this test; a result that changes with
-/// the date has no place in a unit whose pass stands for a tree. A sequence that fails joins
-/// `FOUND` with its repair, and the fault can be older than the commit that it is found on.
+/// The sequences of today (UTC). Two hourly units name this test; a result that changes with
+/// the date has no place in a unit whose pass stands for a tree. Each platform admits other
+/// values, so the same day draws other sequences on macOS than on Linux. A sequence that fails
+/// joins `FOUND` with its repair, and the fault can be older than the commit that it is found on.
 #[test]
 #[ignore = "changes with the date"]
 fn everything_published_is_a_fresh_layout_for_the_sequences_of_the_day() {
     let today = || std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() / 86_400;
     let day = std::env::var("EXACT_FRESH_DAY").map_or_else(|_| today(), |n| n.parse().unwrap());
-    let failures = drawn(seeds(day)).2.len();
-    assert_eq!(
-        failures, 0,
-        "sequences fail; draw them again with EXACT_FRESH_DAY={day} cargo test --release -p exact-core-layout --test fresh of_the_day -- --ignored --nocapture"
+    let failures = drawn(seeds(day)).2;
+    let failed: Vec<_> = failures
+        .iter()
+        .filter_map(|f| f.split(": ").next())
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "day {day} on {}, {failed:?}; draw it again there with EXACT_FRESH_DAY={day} cargo test --release -p exact-core-layout --test fresh of_the_day -- --ignored --nocapture",
+        std::env::consts::OS
     );
 }
 

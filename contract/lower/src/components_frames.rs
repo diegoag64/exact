@@ -32,6 +32,7 @@ pub(crate) const SVG_INNER_TAGS: &[&str] =
 
 /// Attributes whose lowering depends on enclosing placement or document-root rules.
 const FRAMED_PLACED_ATTRS: &[&str] = &[
+    "aria-actions",
     "-exact-menu-keys",
     "-exact-menu-remove",
     "contextTarget",

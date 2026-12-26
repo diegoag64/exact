@@ -44,7 +44,8 @@ internal class LocalCalls(context: Activity) {
     private val presentation = ExactPresentationGate()
     private var permissionReply: Continuation<Boolean>? = null
     private var activityReply: Continuation<ExactActivityResult>? = null
-    private val moduleContext = ExactModuleContext(androidContext = context)
+    /** Owns what the module's calls, streams and views share. */
+    val moduleContext = ExactModuleContext(androidContext = context)
     private val leases = ConcurrentHashMap<Long, ExactModuleContext>()
     private val worker = Executors.newSingleThreadExecutor()
     private val provider = lazy {

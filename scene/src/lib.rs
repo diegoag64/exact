@@ -129,6 +129,8 @@ impl DialogCommand {
 pub use producer::Producer;
 pub use snapshot::{pixel_grid::PixelGrid, Snapshot};
 
+#[cfg(any(test, exact_later_rows))]
+mod later;
 #[path = "walk_stub.rs"]
 pub(crate) mod walk;
 pub use walk::Facts;

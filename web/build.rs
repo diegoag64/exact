@@ -5,6 +5,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../markdown/src");
     println!("cargo:rerun-if-changed=src/live_reader.rs");
     println!("cargo:rerun-if-changed=src/markup_tree.rs");
+    println!("cargo:rerun-if-changed=src/read_atoms.rs");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output"));
     let compile = || {
         let mut cmd = Command::new(env::var_os("RUSTC").expect("Cargo compiler"));
@@ -43,6 +44,13 @@ fn main() {
         ("atoms", &["editor", "atoms"]),
         ("atom-moves", &["editor", "atoms", "moves"]),
         ("plain", &["plain", "atoms"]),
+        ("read-atoms", &["mapped", "read"]),
+        ("editor-read", &["editor", "atoms", "read"]),
+        ("moves-read", &["editor", "atoms", "moves", "read"]),
+        (
+            "handles-read",
+            &["editor", "atoms", "moves", "handles", "read"],
+        ),
     ] {
         let mut host = compile();
         for part in parts {

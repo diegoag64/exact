@@ -70,7 +70,7 @@ fn seeded_device_grants_reach_the_bundle_of_each_apple_host() {
     }
     fs::write(
         dir.join("module.contract"),
-        "module:\n  requires device.bluetooth\n  requires device.bluetooth-background\n  requires device.photos\n  requires device.local-network\n  async rate() -> string\n",
+        "module:\n  requires device.bluetooth\n  requires device.bluetooth-background\n  requires device.photos\n  requires device.local-network\n  requires device.motion\n  async rate() -> string\n",
     )
     .unwrap();
     let entry = root.join("app.contract");
@@ -82,12 +82,13 @@ fn seeded_device_grants_reach_the_bundle_of_each_apple_host() {
     let texts = [
         ("NSBluetoothAlwaysUsageDescription", "Read your heart rate."),
         ("NSLocalNetworkUsageDescription", "Find the base station."),
+        ("NSMotionUsageDescription", "Count your steps."),
         ("NSPhotoLibraryUsageDescription", "Pick a cover."),
     ];
     let manifest = serde_json::json!({
         "app": {"name": "Strap", "id": "test.strap"},
         "packages": ["local/strap"],
-        "grants": ["device.bluetooth", "device.bluetooth-background", "device.photos", "device.local-network"],
+        "grants": ["device.bluetooth", "device.bluetooth-background", "device.photos", "device.local-network", "device.motion"],
         "apple": {"permissions": std::collections::BTreeMap::from(texts)},
     });
     fs::write(root.join("app.json"), manifest.to_string()).unwrap();

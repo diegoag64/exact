@@ -1,3 +1,5 @@
+use super::Path;
+
 #[test]
 fn seeded_release_pngs_keep_samples_and_never_grow() {
     use png::ColorType::{Grayscale, GrayscaleAlpha, Rgb, Rgba};
@@ -236,6 +238,350 @@ fn seeded_a_package_that_sends_from_typescript_needs_certificates() {
         let depends = super::debian_dependencies(&app, &plan, false);
         assert_eq!(depends.contains("ca-certificates"), sends, "{depends}");
     }
+}
+
+/// Add what a presenter must support to the root container of an app's view.
+fn with(source: &str, extra: &str) -> String {
+    let count = "  state probes = 0\n  action probe:\n    probes = probes + 1\n";
+    let (declared, shown) = match extra {
+        "text command" => (
+            "  action probe:\n    selectText(\"probe\")\n",
+            "input id=\"probe\" aria-label=\"Probe\" value=\"a\"\n@button \"Select\" press=probe\n",
+        ),
+        "context menu" => (count, "text `More ${probes}` contextmenu=probe\n"),
+        "field action" => (count, "input aria-label=\"Probe\" value=\"a\" focus=probe\n"),
+        "drag" => (
+            "",
+            "link href=\"/\" draggable=true dataTransfer=DataTransfer(text=\"Tea\"):\n@  text \"Tea\"\n",
+        ),
+        "swipe" => (
+            count,
+            "column gesture=\"swipe(left, knee=56, commit=110, resistance=0.2)\" swipeleft=probe:\n@  text \"Swipe\"\n",
+        ),
+        "swipe and a text command" => (
+            "  action probe:\n    selectText(\"probe\")\n",
+            "input id=\"probe\" aria-label=\"Probe\" value=\"a\"\n@column gesture=\"swipe(left, knee=56, commit=110, resistance=0.2)\" swipeleft=probe:\n@  text \"Swipe\"\n",
+        ),
+        _ => return source.to_owned(),
+    };
+    let (before, view) = source.split_once("  view:\n").unwrap();
+    // The opening tag of the root container ends with the first colon at the end of a line.
+    let (root, rest) = view.split_once(":\n").unwrap();
+    let indent = " ".repeat(root.len() - root.trim_start().len() + 2);
+    let shown = format!("@{shown}").replace('@', &indent);
+    format!("{before}{declared}  view:\n{root}:\n{shown}{rest}")
+}
+
+/// Open a package as the program of its presenter does.
+fn open(app: &super::api::App, plan: &exact_plan::Plan, worker: &Path) -> Result<(), String> {
+    use super::api::{self, MotionWindow as Window, Provider::*};
+    use sha2::{Digest, Sha256};
+    let bytes = api::encode(app, plan)?;
+    let provider = app.provider(plan);
+    match provider {
+        // Plain programs link no parser for gestures and none for a data provider.
+        Plain | Commands | Transfer => api::decode_desktop::<false, false>(&bytes).map(drop),
+        Motion | MotionWindow(Window::Commands) => {
+            api::decode_desktop::<true, false>(&bytes).map(drop)
+        }
+        Local | Reads | Sends | LocalCommands | ReadsCommands | SendsCommands | DataTransfer(_) => {
+            api::decode_desktop::<false, true>(&bytes).map(drop)
+        }
+        MotionWindow(Window::Local | Window::Reads | Window::Sends) => {
+            api::decode_desktop::<true, true>(&bytes).map(drop)
+        }
+        Script | Documents => api::script::decode_window::<false>(&bytes, provider).map(drop),
+        MotionWindow(Window::Script | Window::Documents) => {
+            api::script::decode_window::<true>(&bytes, provider).map(drop)
+        }
+        ScriptHttp => api::script::decode_sending::<false>(&bytes, provider).map(drop),
+        MotionWindow(Window::ScriptHttp) => {
+            api::script::decode_sending::<true>(&bytes, provider).map(drop)
+        }
+        Origin | OriginCommands => api::origin::decode(&bytes).map(drop),
+        OriginScript => api::origin::decode_script(&bytes).map(drop),
+        Account | AccountCommands | AccountScript => api::account::decode(&bytes).map(drop),
+        Providers => api::providers::decode(&bytes, Sha256::digest(&bytes).into()).map(drop),
+        Activities => api::activity::decode(&bytes).map(drop),
+        ActivityQueries => api::activity::decode_queries(&bytes, worker).map(drop),
+        DrawingActivities => {
+            let checksum = bytes.first_chunk().unwrap();
+            drawing().decode(&bytes, checksum, worker).map(drop)
+        }
+        Queries | TimedQueries => api::live::decode(&bytes, worker, provider).map(drop),
+        Facts | TimedFacts | TimedCommands => api::delivery::decode_for(&bytes, provider).map(drop),
+        Live => api::delivery::decode_live(&bytes).map(drop),
+        Regions => api::regions::decode(&bytes).map(drop),
+        World(_) => api::decode(&bytes).map(drop),
+    }
+}
+
+fn drawing() -> super::api::activity::Drawing {
+    super::api::activity::Drawing {
+        drawers: vec![("chart".into(), 1)],
+        projector: None,
+        artwork: None,
+    }
+}
+
+/// The packager adds what an app needs to the protocol in its package. A presenter that compares
+/// the protocol in a way of its own refuses an app that the check accepts.
+#[test]
+fn seeded_every_presenter_opens_what_the_packager_accepts() {
+    use super::api;
+    const NAMED: &str = r#"{"app":{"id":"org.example.probe","name":"Probe"}}"#;
+    const MODULE: &str = r#"{"app":{"id":"org.example.probe","name":"Probe"},"packages":["@exact/notifications"],"grants":["notifications.deliver"]}"#;
+    let read = |path: &str| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        std::fs::read_to_string(root.join(path)).unwrap()
+    };
+    let app = |declared: &str| {
+        format!("type Clock = {{ epochAtZero: number }}\ntype Told = {{ version: string }}\ncomponent App:\n{declared}  view:\n    column:\n      text \"Hello\"\n")
+    };
+    let clock = "  resource clock = exactTime() as shape Clock\n";
+    let told = "  resource told = exactDelivery() as shape Told\n";
+    let two = "  resource two = twice(1) as shape number\n";
+    let count = "  resource two = twice(\"a\") as shape number\n";
+    let twice = "export const twice = (s: string): number => 2 * s.length;";
+    let ask = "  mutation reply as shape string\n  action go:\n    send reply = ask()\n";
+    let sends = "import { fetch } from \"exact:http\";\nexport const grants = \"net.fetch https://a.test\";\nexport const ask = (): string => String(fetch(\"https://a.test/\", {}).status);";
+    let trip = "host/linux/trials/gtk/departure";
+    let tracked = read(&format!("{trip}/app.contract"));
+    let queried = tracked
+        .replace("component App:\n", &format!("component App:\n{two}"))
+        .replace("train=101", "train=two");
+    let drawn = queried.replace(
+        "text \"Mountain View\" font-size=24",
+        "canvas surface=chart(two) width=120 height=40",
+    );
+    let clear = "  action clear:\n    cancelLocal(id=\"one\")\n";
+    let module = format!(
+        "use cancelLocal from \"@exact/notifications\"\n{}",
+        app(clear)
+    );
+    let loads = |method: &str| {
+        let sent = "  mutation two as shape number\n  action go:\n    send two = load()\n";
+        let read = "  resource two = load() as shape number\n";
+        let source = app(if method.is_empty() { read } else { sent });
+        format!("source load() -> number:\n  url \"https://a.test/two\"\n{method}{source}")
+    };
+    let with_script = |sample: &str| {
+        read(&format!("{sample}/app.contract"))
+            .replace(
+                "  resource wall",
+                "  resource two = twice(draft) as shape number else empty()\n  resource wall",
+            )
+            .replace(
+                "    column gap=8:\n",
+                "    column gap=8:\n      text two.toString()\n",
+            )
+    };
+    let (origin, account) = ("apps/notes/fixtures/local", "apps/notes/release");
+    let rows = [
+        ("exact-linux-reads", loads(""), "", ""),
+        ("exact-linux-sends", loads("  method POST\n"), "", ""),
+        (
+            "exact-linux-local",
+            read("apps/notes/app.contract"),
+            "apps/notes",
+            "",
+        ),
+        (
+            "exact-linux-vector-swarm",
+            read("apps/vector-swarm/app.contract"),
+            "apps/vector-swarm",
+            "",
+        ),
+        ("exact-linux-desktop", app(""), "", ""),
+        (
+            "exact-linux-documents",
+            read("apps/fieldbook/app.contract"),
+            "apps/fieldbook",
+            "",
+        ),
+        (
+            "exact-linux-origin",
+            read(&format!("{origin}/app.contract")),
+            origin,
+            "",
+        ),
+        (
+            "exact-linux-account",
+            read(&format!("{account}/app.contract")),
+            account,
+            "",
+        ),
+        ("exact-linux-provider", module, "", ""),
+        ("exact-linux-activities", tracked, trip, ""),
+        ("exact-linux-activity-queries", queried, trip, ""),
+        ("exact-linux-drawing-activities", drawn, trip, ""),
+        ("exact-linux-queries", app(two), "", ""),
+        (
+            "exact-linux-timed-queries",
+            app(&format!("{clock}{two}")),
+            "",
+            "",
+        ),
+        ("exact-linux-facts", app(told), "", ""),
+        (
+            "exact-linux-timed-facts",
+            app(&format!("{clock}{told}")),
+            "",
+            "",
+        ),
+        ("exact-linux-updates", app(told), "", ""),
+        (
+            "exact-linux-regions",
+            read("apps/sdui-demo/app.contract"),
+            "apps/sdui-demo",
+            "",
+        ),
+        (
+            "exact-linux-chronobounce",
+            read("apps/chronobounce/app.contract"),
+            "apps/chronobounce",
+            "",
+        ),
+        ("exact-linux-script", app(count), "", twice),
+        ("exact-linux-script-http", app(ask), "", sends),
+        (
+            "exact-linux-origin-script",
+            with_script(origin),
+            origin,
+            twice,
+        ),
+        (
+            "exact-linux-account-script",
+            with_script(account),
+            account,
+            twice,
+        ),
+    ];
+    let release = api::delivery::Release {
+        version: "1",
+        build_number: None,
+    };
+    let opened = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let check = |(runner, source, sample, script): (&str, String, &str, &str)| {
+        for extra in [
+            "nothing",
+            "text command",
+            "context menu",
+            "field action",
+            "drag",
+            "swipe",
+            "swipe and a text command",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            std::fs::create_dir(root.join("data")).unwrap();
+            let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+            write("app.contract", &with(&source, extra));
+            write(
+                "app.json",
+                if runner == "exact-linux-provider" {
+                    MODULE
+                } else {
+                    NAMED
+                },
+            );
+            write(api::live::FILE, "worker");
+            let files: &[&str] = match runner {
+                _ if sample.is_empty() => &[],
+                "exact-linux-documents" => &["app.json", "app.ts", "store.rs", "writing.ts"],
+                _ if sample == trip => &["app.json", "activities.contract"],
+                "exact-linux-local" => &["app.json", "app.forma", "data/notes.json"],
+                _ => &["app.json"],
+            };
+            for name in files {
+                write(name, &read(&format!("{sample}/{name}")));
+            }
+            if !script.is_empty() {
+                write("app.ts", script);
+            }
+            // Building an app with a Rust worker compiles it, so make those packages alone.
+            let plan = || contract::compile_path(&root.join("app.contract")).map_err(|e| e.message);
+            let made = || {
+                Ok::<_, String>(match runner {
+                    "exact-linux-activity-queries" => {
+                        let p = plan()?;
+                        (
+                            api::activity::product(root, &p, false, Some("sample"), None)?,
+                            p,
+                        )
+                    }
+                    "exact-linux-drawing-activities" => {
+                        let p = plan()?;
+                        (drawing().product(root, &p, "sample", None)?, p)
+                    }
+                    "exact-linux-queries" | "exact-linux-timed-queries" => {
+                        let p = plan()?;
+                        (api::live::product(root, &p, false, "sample", None)?, p)
+                    }
+                    "exact-linux-updates" => {
+                        let p = plan()?;
+                        let slots = p.slots.iter().map(|s| (p.str(s.name), "probe"));
+                        let slots = slots.collect::<Vec<_>>();
+                        (api::delivery::live_product(root, &p, release, &slots)?, p)
+                    }
+                    _ => {
+                        let release = runner.ends_with("facts").then_some(release);
+                        let (app, p, _) = super::compile(root, false, release)?;
+                        (app, p)
+                    }
+                })
+            };
+            let (mut app, plan) = match made() {
+                Ok(made) => made,
+                Err(reason) => {
+                    assert_ne!(extra, "nothing", "{runner}: {reason}");
+                    continue;
+                }
+            };
+            let worker = root.join(api::live::FILE);
+            if api::live::receipt(&app).is_some() {
+                api::live::seal(&mut app, &plan, &worker).unwrap();
+            }
+            if extra == "nothing" {
+                assert_eq!(app.provider(&plan).runner(), runner);
+            }
+            open(&app, &plan, &worker).unwrap_or_else(|e| panic!("{runner}, {extra}: {e}"));
+            opened
+                .lock()
+                .unwrap()
+                .insert((app.provider(&plan).runner(), extra));
+        }
+    };
+    let tools = exact_js_ts_build::Tools::resolve().is_ok();
+    let runs = |runner: &str| tools || !["script", "documents"].iter().any(|t| runner.contains(t));
+    std::thread::scope(|all| {
+        for row in rows.into_iter().filter(|row| runs(row.0)) {
+            all.spawn(|| check(row));
+        }
+    });
+    // A probe that no longer compiles would pass for one that the packager refuses.
+    let opened = opened.into_inner().unwrap();
+    for wanted in [
+        ("exact-linux-commands", "context menu"),
+        ("exact-linux-commands", "text command"),
+        ("exact-linux-commands-motion", "swipe and a text command"),
+        ("exact-linux-documents", "context menu"),
+        ("exact-linux-documents", "text command"),
+        ("exact-linux-motion", "swipe"),
+        ("exact-linux-origin", "field action"),
+        ("exact-linux-origin-commands", "text command"),
+        ("exact-linux-origin-script", "text command"),
+        ("exact-linux-reads-transfer", "drag"),
+        ("exact-linux-script", "context menu"),
+        ("exact-linux-script", "text command"),
+        ("exact-linux-script-http", "context menu"),
+        ("exact-linux-script-http", "text command"),
+        ("exact-linux-script-motion", "swipe and a text command"),
+    ] {
+        assert!(opened.contains(&wanted) || !runs(wanted.0), "{wanted:?}");
+    }
+    // Its window draws no menus.
+    assert!(!opened.contains(&("exact-linux-drawing-activities", "context menu")));
 }
 
 fn notebook_script(path: &str, runner: &str) {

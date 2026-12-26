@@ -363,6 +363,7 @@ impl Host {
             pan.companions(files);
         }
         hooks.gesture_companions(plan, false, files);
+        files.element_actions();
         let scroll_policy = hooks.gestures || hooks.layout_pan.is_some() || flags.back_guards;
         files.swift(scroll_policy, "swift/GestureScroll");
         self.links.native = hooks.native_hints;

@@ -152,6 +152,13 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
                     && flags.contains(&"exact_native"),
                 "exact_positions",
             ),
+            (
+                plan.later_rows
+                    && !plan.appkit_host
+                    && !plan.development
+                    && flags.contains(&"exact_native"),
+                "exact_later_rows",
+            ),
             (plan.delivery_check, "exact_delivery_check"),
             // An update can bring Markdown to an app that has none.
             (
@@ -371,6 +378,8 @@ pub struct CoreArchivePlan {
     pub host_requires_std: bool,
     pub paint_order: bool,
     pub positions: bool,
+    /// A page of the app can have rows far below its port, which follow its first frame.
+    pub later_rows: bool,
     /// Enable `ibex-carrier` when `app.ibc` ships beside `app.contract` (LLP 1208, P9).
     pub ibex_carrier: bool,
     pub app_http: bool,

@@ -663,6 +663,15 @@ impl Emitter<'_> {
                 *span,
             ));
         }
+        let receives = |m: &&contract_syntax::MutationDecl| {
+            m.mode == contract_syntax::MutationMode::Parallel && m.then.is_some()
+        };
+        if let Some(m) = self.root.mutations.iter().find(receives) {
+            return Err(refuse(
+                "Lean cannot represent `then` on a `parallel` mutation. Check the action with a hostless test",
+                m.span,
+            ));
+        }
         Ok(())
     }
 

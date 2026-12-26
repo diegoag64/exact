@@ -1,6 +1,6 @@
 //! A field keeps its author's type while the editor is over it (LLP 1271.002 D1).
-use super::{caret, format::Format, text_change, History, Store};
-use crate::{Document, Field};
+use super::{caret, format::Format, text_change, History, Reveal, Store};
+use crate::{Document, Field, Top};
 use std::cell::RefMut;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows_core::{Result, PCWSTR};
@@ -12,10 +12,14 @@ pub struct Typeface {
     pub size: f32,
     pub weight: i32,
     pub italic: bool,
+    pub rtl: bool,
     pub spacing: f32,
     pub tabular: bool,
     pub height: f32,
     pub baseline: f32,
+    /// The width at which a multiline field breaks its lines. The painter
+    /// breaks them at the same one, whatever the window's pixels round to.
+    pub wrap: Option<f32>,
 }
 
 impl Typeface {
@@ -33,6 +37,9 @@ impl Typeface {
             self.size * scale,
             windows_core::w!(""),
         )?;
+        if self.rtl {
+            text.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT)?;
+        }
         text.SetLineSpacing(
             DWRITE_LINE_SPACING_METHOD_UNIFORM,
             self.height * scale,
@@ -73,6 +80,43 @@ impl Store {
             self.request_repaint()?;
             self.invalidate_layout();
         }
+        Ok(())
+    }
+
+    /// Where the painted field is scrolled to. None while a paint is due.
+    pub fn top(&self) -> Result<Option<Top>> {
+        let Some(view) = self.painted_layout() else {
+            return Ok(None);
+        };
+        view.top().map(Some)
+    }
+
+    /// The painted caret x, y and height as fractions of the editor bounds.
+    pub fn field_caret(&self) -> Result<Option<[f32; 3]>> {
+        let (Some(view), Some((_, at))) = (self.painted_layout(), self.painted_selection()) else {
+            return Ok(None);
+        };
+        let height = (view.bounds.bottom - view.bounds.top) as f32;
+        let width = (view.bounds.right - view.bounds.left) as f32;
+        Ok(view
+            .caret(at)?
+            .map(|(x, y, h)| [x / width, y / height, h / height]))
+    }
+
+    /// Whether the wheel can move the painted text. True while a paint is due.
+    pub fn scrolls(&self, up: bool) -> bool {
+        self.painted_layout().is_none_or(|view| view.scrolls(up))
+    }
+
+    /// Scroll to a row that `top` gave for the same text, wherever the caret is.
+    pub fn scroll_to(&self, top: Top) -> Result<()> {
+        let at = {
+            let doc = self.document.borrow();
+            let at = top.at.min(doc.units());
+            doc.text.char_to_utf16_cu(doc.text.utf16_cu_to_char(at))
+        };
+        self.request_repaint()?;
+        self.reveal.set(Reveal::Row(Top { at, ..top }));
         Ok(())
     }
 

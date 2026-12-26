@@ -42,6 +42,7 @@ const ROOTS: &[&str] = &["view", "column", "row", "text", "svg", "progress"];
 const PLACED_ATTRS: &[&str] = &[
     "-exact-menu-keys",
     "-exact-menu-remove",
+    "aria-actions",
     "contextTarget",
     "delete",
     "historyswipe",

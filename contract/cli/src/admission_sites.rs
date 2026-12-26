@@ -459,6 +459,12 @@ impl SourceMap {
         if let Some(span) = sites.dialog_bind.filter(|_| target != "web") {
             errors.push(crate::module_targets::dialog_bind_refusal(target, span));
         }
+        if let Some(error) = sites
+            .access_actions
+            .and_then(|span| crate::module_targets::access_actions_refusal(target, span))
+        {
+            errors.push(error);
+        }
         if let Some(span) = sites.textarea_dismissal.filter(|_| target != "ios") {
             errors.push(refusal(
                 "lower-attr-tag", span,

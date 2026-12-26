@@ -781,6 +781,10 @@ pub(crate) fn verify_hybrid_with(
         .signature(bytes)
         .ok_or("hybrid APK signature block is missing or malformed; sign with apksigner")?;
 
+    let mut listed = match (&expected.manifest, &options.app_dir) {
+        (Some(manifest), Some(app)) => manifest.assets(app)?,
+        _ => Default::default(),
+    };
     let mut entries = HashMap::with_capacity(dir.count);
     let mut contents = HashMap::new();
     let mut core_entries = 0usize;
@@ -930,6 +934,14 @@ pub(crate) fn verify_hybrid_with(
                 reject_if!(item.method != 0 => "{WORLD_NAME_ASSET} must be stored uncompressed");
                 sizes.plan += len;
             }
+            // `assets/app_assets/word.wav` is the app's `assets/word.wav`.
+            name if name
+                .strip_prefix("assets/app_")
+                .is_some_and(|n| listed.remove(n)) =>
+            {
+                sizes.resources += len;
+                continue;
+            }
             name if name.starts_with("assets/")
                 && (name.ends_with(".shaders") || name.ends_with(".assets")) =>
             {
@@ -963,6 +975,7 @@ pub(crate) fn verify_hybrid_with(
         reject_if!(core_entries > HYBRID_MAX_CORE_ENTRIES =>
             "hybrid APK has more than {HYBRID_MAX_CORE_ENTRIES} non-image entries; rebuild the APK");
     }
+    reject_if!(!listed.is_empty() => "hybrid APK lacks files that app.json lists: {listed:?}");
     let payload = |name: &str| entries.get(name).copied();
     let missing = "required hybrid APK entries are missing";
     payload("AndroidManifest.xml").ok_or(missing)?;
@@ -1089,7 +1102,7 @@ pub(crate) fn verify_hybrid_with(
             let Some(ibc) = ibc_bytes else {
                 bail!("plan declares app sources but {HYBRID_IBC} is missing");
             };
-            exact_js_ibex::IbexAppCarrier::verify_plan_exports(&plan, ibc)
+            exact_js_ibex::IbexAppCarrier::verify_sending(plan, ibc, &[])
                 .map_err(|e| format!("{HYBRID_IBC} export parity failed: {e}"))?;
             reject_if!(!has_ibex_native_class =>
                 "{HYBRID_IBC} is present but DEX is missing {IBEX_NATIVE_CLASS}");

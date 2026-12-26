@@ -647,7 +647,7 @@ fn negative_and_unsupported_rem_box_bindings_fail_closed() {
 }
 
 #[test]
-fn grouped_button_with_bound_disabled_links_both_ink_choices_on_ios() {
+fn grouped_button_with_bound_disabled_links_both_ink_choices_on_apple_hosts() {
     for disabled in [
         "busy",
         r#"draft.trim() == """#,
@@ -673,8 +673,12 @@ fn grouped_button_with_bound_disabled_links_both_ink_choices_on_ios() {
         );
         let plan = contract::compile(&source).unwrap();
         exact_core_link::admit_ios(&plan, false).unwrap();
-        let links = exact_core_link::emit_uikit(&plan, false, true, true, true).unwrap();
-        assert!(!links.contains("parse_scalar_open"), "{disabled}");
+        let ios = exact_core_link::emit_uikit(&plan, false, true, true, true).unwrap();
+        exact_core_link::admit_appkit(&plan, false, true, true).unwrap();
+        let mac = exact_core_link::emit_appkit(&plan, false, true, true, true).unwrap();
+        for links in [ios, mac] {
+            assert!(!links.contains("parse_scalar_open"), "{disabled}");
+        }
     }
 }
 

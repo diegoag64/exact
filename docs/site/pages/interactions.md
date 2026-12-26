@@ -846,7 +846,8 @@ With a handle focused, press Space to lift, use the arrows to move, then press E
 
 | Event | Calls its action | Web | iOS | macOS | Android | Linux |
 | --- | --- | --- | --- | --- | --- | --- |
-| `longpress`, `dblclick` | After a long press, or a double click or tap | Yes | Yes | Not yet | Yes | Yes |
+| `longpress` | After a long press | Yes | Yes | Not yet | Yes | Yes |
+| `dblclick` | After a double click or tap | Yes | Yes | Yes | Yes | Yes |
 | `swipeleft`, `swiperight` | On release after a sideways drag of at least 64 points by default | Yes | Yes | Yes | Yes | Yes |
 | `hover` | With `true` and `false` as the pointer enters and leaves | Yes | Yes | Yes | Not yet | Yes |
 | `pan` | With the distance moved | Yes | Yes | Yes | Yes | Refused |
@@ -856,6 +857,24 @@ With a handle focused, press Space to lift, use the arrows to move, then press E
 "Not yet" means that `exact check` accepts the event, but the host does not send it yet.
 
 Declare the gesture on the element that handles it. For a left swipe, use `gesture="swipe(left)" swipeleft=remove`. Linux refuses `touch-action="pan-y"` but accepts this gesture. On Linux, `longpress` works as the first step of a hold and drag (`gesture="long-press(duration=0.35); pan; sequence(0, 1)"`), and `dblclick` works on a photo with `gesture="photo-transform(min-scale=0.6, max-scale=3.0); tap(taps=2); simultaneous(0, 1)"`.
+
+On macOS, `dblclick` needs no `gesture`. Each click runs `press` at once, so one click can select a card and a double-click can edit it:
+
+```contract
+component App:
+  state selected = false
+  state edits = 0
+  action select:
+    selected = true
+  action edit:
+    edits = edits + 1
+  view:
+    column:
+      button "Travel" press=select dblclick=edit aria-pressed=selected
+      text `Edits: ${edits}`
+```
+
+A button, a box, a text, an image and an SVG can take `dblclick` there. `exact check` refuses it on every other element, such as a field, a list, a scroll view or a video. Menu, toolbar and status items do not send it.
 
 See [Motion and gestures](motion.md#gestures) for the gesture clauses, their defaults and examples of drag handles.
 

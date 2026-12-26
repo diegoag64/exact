@@ -39,8 +39,7 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
 }
 
 @MainActor struct MacBoxBorder: Equatable {
-  private let widths: SIMD4<Float>
-  let x, y: SIMD4<Float>
+  let widths, x, y: SIMD4<Float>
   let colors: SIMD4<UInt32>
   init(x: SIMD4<Float>, y: SIMD4<Float>) {
     (self.x, self.y, widths, colors) = (x, y, .zero, .zero)

@@ -151,6 +151,23 @@ pub(super) fn plan_refusals(
                 "Use press with MouseEvent.detail to detect a double click on macOS.",
             );
         }
+        // Other elements are native views, which keep the mouse to themselves.
+        let hears = [
+            NodeType::View,
+            NodeType::Pressable,
+            NodeType::Text,
+            NodeType::Image,
+            NodeType::Svg,
+        ];
+        if exact_core_plan::handles(plan, &node, exact_plan::EventKind::Dblclick)
+            && !hears.iter().any(|kind| *kind as u8 == node.node_type)
+        {
+            refuse(
+                "host.macos.dblclick-target".into(),
+                "AppKit does not send dblclick to this element.".into(),
+                "Put dblclick on a button, a box, a text, an image or an SVG.",
+            );
+        }
         if node.handlers.iter().any(|id| {
             let h = plan.handler(id);
             h.event == exact_plan::EventKind::Panrelease

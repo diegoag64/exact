@@ -606,6 +606,11 @@ pub fn stage(app: &Path, dir: &Path, plan: &Plan) -> Result<PathBuf> {
         fs::write(assets.join("launch.exls"), manifest).map_err(|e| e.to_string())?;
     }
     images(app, plan, Some(&assets.join("app_assets")))?;
+    for name in contract::Manifest::read(app)?.assets(app)? {
+        let to = assets.join(format!("app_{name}"));
+        io(fs::create_dir_all(to.parent().unwrap()), "stage assets")?;
+        io(fs::copy(app.join(&name), to), "stage assets")?;
+    }
     Ok(payload)
 }
 

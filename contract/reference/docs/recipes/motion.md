@@ -3,7 +3,7 @@
 `transition` handles changes; `keyframes` and `animation` handle entrances or loops;
 `-exact-exit-animation` for removal, `-exact-layout-transition` for layout.
 
-**Targets** Web, iOS. The web skips exit and layout animations.
+**Targets** Web, iOS
 
 ```contract
 keyframes rise:
@@ -61,7 +61,8 @@ component App:
 - **Keyframes:** literals or app `fn` on constants.
 - **Exit:** an `if` arm or `for` row leaves layout at once, inert; siblings use their layout
   transitions. The exit must end. Unsupported in a screen being popped, and on Linux.
-- **Layout:** moves/resizes the surface; children jump, unscaled.
+- **Layout:** moves/resizes the surface; children take their final layout and ride with it, unscaled.
+  Give the style to each neighbour that moves too.
   Matching `sharedElement` names pass validation on iOS, macOS and Android, but the hosts do not animate the handoff.
 - **Expand/collapse:** keep content mounted in a clipped wrapper; toggle `height` between `"0px"` and `"auto"`. An `if` row appears at full size; siblings slide over it.
 - **JS target:** bound exit/layout values must be binding literals.
@@ -101,7 +102,7 @@ component App:
 When both sizes belong to one screen, keep the box mounted. This version
 animates the same box in both directions.
 
-**Targets** Web, iOS, Android. The web changes the size without animating it.
+**Targets** Web, iOS, Android
 
 ```contract
 style Resize:

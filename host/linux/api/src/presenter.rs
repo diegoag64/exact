@@ -278,8 +278,6 @@ impl Provider {
         match self {
             #[cfg(feature = "providers")]
             Self::Providers => return true,
-            #[cfg(feature = "drawing-activities")]
-            Self::DrawingActivities => return true,
             #[cfg(feature = "wall-clock")]
             Self::TimedCommands => return true,
             _ => {}
@@ -298,8 +296,6 @@ impl Provider {
         match self {
             #[cfg(feature = "providers")]
             Self::Providers => false,
-            #[cfg(feature = "drawing-activities")]
-            Self::DrawingActivities => false,
             _ => self.context_menus(),
         }
     }

@@ -55,10 +55,62 @@ fn fixed_width_commands_keep_each_argument_with_its_command() {
         (102, 7),
     ];
     assert_eq!(wire, expected);
-    // Only the two blurs may share a number: a host tells commands apart by it.
-    let kinds: Vec<_> = wire.iter().map(|w| w.0).filter(|kind| *kind != 3).collect();
-    let distinct = std::collections::BTreeSet::from_iter(&kinds);
-    assert_eq!(distinct.len(), kinds.len());
+    let mut uses = std::collections::BTreeMap::new();
+    for kind in kinds_in_source() {
+        *uses.entry(kind).or_insert(0) += 1;
+    }
+    for (kind, _) in wire {
+        assert!(uses.contains_key(&kind), "{kind} was not read");
+    }
+    // The worker's two dialog words share 0, the two blurs 3 and the three ends of a share 15.
+    // A Markdown command is a replacement, 61 to 65, without a range.
+    uses.retain(|_, times| *times > 1);
+    let shared = [(0, 2), (3, 2), (15, 3), (61, 2), (64, 2), (65, 2)];
+    assert_eq!(uses, shared.into(), "a kind has two meanings");
+}
+
+/// Every use of a kind by either host. A build holds the commands of one host only, so they are
+/// read where the source names them: `(84, node)`, or all three of `fixed(80..=82, node, …)`.
+fn kinds_in_source() -> Vec<u32> {
+    fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
+        let (_, body) = source.split_once(start).expect(start);
+        body.split_once(end).expect(end).0
+    }
+    let kinds = |arm: &str| -> Vec<u32> {
+        let calls = arm.split('(').filter_map(|call| {
+            let call = call.trim_start();
+            let call = call.strip_prefix("&mut parts, ").unwrap_or(call);
+            let call = call.strip_prefix("ctx, ").unwrap_or(call);
+            let named = call.split_once(',')?.0;
+            let (first, last) = named.split_once("..=").unwrap_or((named, named));
+            Some(first.parse().ok()?..=last.parse().ok()?)
+        });
+        calls.flatten().collect()
+    };
+    let window = between(
+        include_str!("../window.rs"),
+        "let first = match command {",
+        "core::iter::once(first)",
+    );
+    let worker = between(
+        include_str!("../../inputs/worker_mac.rs"),
+        "for update in updates {",
+        "unsafe fn",
+    );
+    let mut found = kinds(include_str!("share.rs"));
+    for (source, arm) in [
+        (window, "\n        HostCommand::"),
+        (worker, "\n                WindowUpdate::"),
+    ] {
+        for arm in source.split(arm).skip(1) {
+            let kinds = kinds(arm);
+            // Two arms pass on the words of others.
+            let passes = arm.contains("share::encode") || arm.starts_with("Host(");
+            assert_ne!(passes, !kinds.is_empty(), "no kind was read in {arm}");
+            found.extend(kinds);
+        }
+    }
+    found
 }
 
 #[test]

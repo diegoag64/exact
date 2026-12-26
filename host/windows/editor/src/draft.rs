@@ -86,6 +86,11 @@ impl Draft {
         self.serial
     }
 
+    /// Whether the app has yet to take an edit.
+    pub fn waits(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
     pub fn text(&self) -> String {
         String::from_utf16_lossy(&self.text)
     }
@@ -220,6 +225,11 @@ impl Ledger {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// How many times the app has written the text.
+    pub fn serial(&self) -> u64 {
+        self.serial
     }
 
     pub fn publish(&self) -> Published {

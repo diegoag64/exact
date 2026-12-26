@@ -20,7 +20,7 @@ pub use store::publish;
 use super::check_admit::{self as admit, check_source_fix, source_finding};
 use exact_apple_stamp::classify::{classify_with_manifest, ClassifyRequest, DevelopmentHost};
 use exact_apple_stamp::host_manifest::{HostPackManifest, HostPartPin, HOST_MANIFEST_REL_PATH};
-use exact_apple_stamp::plist::BundleOverrides;
+use exact_apple_stamp::plist::{self, info_keys, BundleOverrides};
 use exact_apple_stamp::stamp::{
     assemble, ArchiveBundle, LinkModules, PrepareSigner, StampRequest, Tools,
 };
@@ -274,17 +274,8 @@ fn build_ios(
             format!("{prefix}: native binary required ({count} blocker(s))")
         };
         for reason in &classification.native_reasons {
-            if reason.kind == "video_setting_unsupported"
-                || (reason.kind == "svg_bake_refused"
-                    && reason.detail.contains(exact_vector::lower::SERIES_HINT))
-                || (matches!(
-                    reason.kind.as_str(),
-                    "core_engine_unsupported" | "uikit_style_unsupported"
-                ) && reason.detail.contains(contract::percentages::HINT))
-            {
-                summary.push('\n');
-                summary.push_str(&reason.detail);
-            }
+            summary.push('\n');
+            summary.push_str(&reason.detail);
         }
         let mut outcome = Outcome::new(
             json!({
@@ -303,6 +294,7 @@ fn build_ios(
                 "native_reasons": classification.native_reasons,
                 "grants": classification.grants,
                 "entitlements": classification.entitlements,
+                "info_plist": info_keys(&manifest.json, plist::Target::Ios).unwrap_or_default(),
                 "privacy_manifest": classification.privacy_manifest,
                 "symbol_archive": classification.symbol_archive,
             }),
@@ -522,6 +514,10 @@ fn build_admitted(request: &Request) -> Outcome {
                     .unwrap_or_else(|err| err.outcome_of(request.argv.clone()))
             };
             result.findings.extend(checked.findings);
+            if let (true, Some(m)) = (result.result.is_object(), packages) {
+                let keys = info_keys(&m.json, plist::Target::Ios).unwrap_or_default();
+                result.result["info_plist"] = serde_json::json!(keys);
+            }
             return result;
         }
     }

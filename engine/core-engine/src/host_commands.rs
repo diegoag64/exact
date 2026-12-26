@@ -699,6 +699,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return;
         }
         self.collect_host_commands(None);
+        // A command can name a row that the host does not have yet.
+        #[cfg(exact_later_rows)]
+        if self.view.scene.waits() && !self.window.pending_host_commands.is_empty() {
+            return self.view.scene.hurry();
+        }
         let pending = core::mem::take(&mut self.window.pending_host_commands);
         let targets = std::cell::OnceCell::new();
         #[cfg(any(not(exact_core_product), exact_reveal_results))]

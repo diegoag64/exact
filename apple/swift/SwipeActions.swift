@@ -5,7 +5,7 @@ class SwipeScroll: SwipeScrollBase {
   fileprivate var drag: (row: SwipeRow, start: CGFloat, origin: CGFloat)?
   fileprivate weak var tap: SwipeTap?
   fileprivate var targets: [NSObject] = [] {
-    willSet { for target in targets { target.accessibilityCustomActions = nil } }
+    willSet { for target in targets { setElementActions(.swipe, [], on: target) } }
   }
   fileprivate var seen: (revision: UInt64, tag: Int)?
 
@@ -50,9 +50,9 @@ class SwipeScroll: SwipeScrollBase {
 
   fileprivate func applyActions(_ scene: Snapshot, _ row: SwipeRow) {
     let actions = (row.leading + row.trailing).compactMap {
-      button -> UIAccessibilityCustomAction? in
+      button -> ElementAction? in
       guard button.enabled else { return nil }
-      return UIAccessibilityCustomAction(name: scene.name(button.id)) { [weak self] _ in
+      return ElementAction(name: scene.name(button.id)) { [weak self] _ in
         guard let self, self.row != nil, let host = self.delegate as? SessionView,
           host.views[row.id] === self, let current = host.snapshot,
           row.accepts(button, in: current),
@@ -63,7 +63,7 @@ class SwipeScroll: SwipeScrollBase {
         return true
       }
     }
-    for target in targets { target.accessibilityCustomActions = actions }
+    for target in targets { setElementActions(.swipe, actions, on: target) }
   }
 
   fileprivate func close() {

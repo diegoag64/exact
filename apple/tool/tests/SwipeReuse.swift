@@ -67,6 +67,14 @@ final class SessionView: UIView, UIScrollViewDelegate {
     precondition(!held[2].actionHandler!(held[2]))
     host.addSubview(scroll)
     check(["Pin", "Reset", "Delete"])
+    let listen = ElementAction(name: "Listen") { _ in true }
+    setElementActions(.named, [listen], on: labels[0])
+    precondition(
+      labels[0].accessibilityCustomActions?.map(\.name) == ["Listen", "Pin", "Reset", "Delete"])
+    scene.header.revision += 1
+    scroll.layoutSubviews()
+    precondition(labels[0].accessibilityCustomActions?.first === listen, "the row dropped Listen")
+    setElementActions(.named, [], on: labels[0])
     resetAuthoredSwipe(host, scroll)
     precondition(scroll.drag == nil && scroll.contentInset.left == 17)
     precondition(labels.allSatisfy { $0.accessibilityCustomActions == nil })

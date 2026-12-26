@@ -24,6 +24,8 @@ pub use apple::{
     apple_access, apple_provider, check_ios_background, ios_background_audio, ios_calls_requested,
     requests_background_audio, AppleAccess, AppleAccessError, AppleProvider,
 };
+mod info_keys;
+pub use info_keys::info_keys;
 pub mod install;
 pub mod linked;
 mod linux;

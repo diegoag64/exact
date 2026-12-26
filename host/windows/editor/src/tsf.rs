@@ -19,7 +19,7 @@ mod viewport;
 mod wheel;
 mod word;
 pub use crate::Decoration;
-use crate::{Document, Edit, Refused};
+use crate::{Document, Edit, Refused, Top};
 pub use binding::{character, Binding, PendingChar};
 #[cfg(feature = "gpu-fields")]
 pub use line::FieldDevice;
@@ -90,6 +90,7 @@ enum Reveal {
     Page(f32),
     Left(f32),
     Text(usize, bool),
+    Row(Top),
 }
 
 pub enum AfterReplacement {
@@ -947,12 +948,21 @@ impl Store {
 
 // The ABI supplies counted UTF-16 without a terminator. An empty replacement
 // may use a null pointer. Reject unpaired surrogates before editing.
-unsafe fn decode(p: PCWSTR, n: u32) -> Result<String> {
+// A form stores LF. Count the normalized text for both TSF queries and writes.
+unsafe fn decode(p: PCWSTR, n: u32, field: bool) -> Result<String> {
     if n == 0 {
         return Ok(String::new());
     }
     require(!p.is_null() && n <= i32::MAX as u32)?;
-    String::from_utf16(std::slice::from_raw_parts(p.0, n as usize)).map_err(|_| E_INVALIDARG.into())
+    let text = String::from_utf16(std::slice::from_raw_parts(p.0, n as usize))
+        .map_err(|_| E_INVALIDARG)?;
+    if field {
+        require(!text.contains('\0'))?;
+        if text.contains('\r') {
+            return Ok(text.replace("\r\n", "\n").replace('\r', "\n"));
+        }
+    }
+    Ok(text)
 }
 
 impl ITextStoreACP_Impl for Store_Impl {
@@ -1136,7 +1146,7 @@ impl ITextStoreACP_Impl for Store_Impl {
     ) -> Result<TS_TEXTCHANGE> {
         self.access(true)?;
         let at = range(start, end)?;
-        let text = unsafe { decode(*text, n)? };
+        let text = unsafe { decode(*text, n, self.typeface().is_some())? };
         self.replace(at, &text, Kind::Atomic)?
             .ok_or_else(|| E_INVALIDARG.into())
     }
@@ -1159,10 +1169,12 @@ impl ITextStoreACP_Impl for Store_Impl {
                 && (query || !change.is_null()),
         )?;
         let at = self.document.borrow().selection();
-        require(!self.rejecting.get() && self.document.borrow().fits(at.len(), n as usize))?;
+        require(!self.rejecting.get())?;
         let first = at.start as i32;
         unsafe {
-            let text = decode(*text, n)?;
+            let text = decode(*text, n, self.typeface().is_some())?;
+            let n = text.encode_utf16().count();
+            require(self.document.borrow().fits(at.len(), n))?;
             if query {
                 self.check_line_breaks(&text)?;
             } else {

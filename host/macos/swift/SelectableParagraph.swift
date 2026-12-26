@@ -16,6 +16,11 @@ import AppKit
     acceptsPointer ? super.hitTest(point) : nil
   }
 
+  override func mouseDown(with event: NSEvent) {
+    super.mouseDown(with: event)
+    passMacDoubleClick(self, event)
+  }
+
   static func display(_ reader: MacParagraph, _ source: NSAttributedString) {
     guard let storage = reader.textStorage else { return }
     let text = placeAtoms(reader.links?.applying(.link, to: source) ?? source, reader)

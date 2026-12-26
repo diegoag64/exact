@@ -108,7 +108,7 @@ extension GestureSessionHost {
 
   func reorderActions<Action>(
     _ handle: UInt64, make: (String, UInt32, UInt64, String) -> Action
-  ) -> [Action]? {
+  ) -> [Action] {
     var targets: [(UInt64, String)] = []
     let bits = withUnsafeMutablePointer(to: &targets) { ptr in
       exact_gesture_reorder_available_actions(raw, handle, ptr) { ctx, lid, bytes, len in
@@ -120,7 +120,7 @@ extension GestureSessionHost {
     if bits & 1 != 0 { items.append(make("Move up", 0, 0, "Moved up")) }
     if bits & 2 != 0 { items.append(make("Move down", 1, 0, "Moved down")) }
     for (lid, id) in targets { items.append(make("Move to \(id)", 2, lid, "Moved to \(id)")) }
-    return items.isEmpty ? nil : items
+    return items
   }
 
   @discardableResult

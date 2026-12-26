@@ -172,7 +172,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Currententrychange => Disposition::Refused("currententrychange needs its own web delivery mechanism"),
         E::Navigatesuccess => Disposition::Refused("navigatesuccess needs its own web delivery mechanism"),
         E::Navigateerror => Disposition::Refused("navigateerror needs its own web delivery mechanism"),
-        E::Atompress => Disposition::Refused("atompress needs its own web delivery mechanism"),
+        E::Atompress => Disposition::Lowered(Lowered { dom: "atompress", inline: false, carried: Carried::Fixed(&["e.detail"]), attachment: Attachment::Listener }),
         E::Newwindow => Disposition::Refused("newwindow needs its own web delivery mechanism"),
         E::Download => Disposition::Refused("download needs its own web delivery mechanism"),
         E::Capture => Disposition::Refused("capture needs its own web delivery mechanism"),
@@ -483,6 +483,15 @@ pub(crate) fn media(plan: &Plan, node: &NodesRow) -> Vec<&'static str> {
         .collect()
 }
 
+/// Whether a field sends the presses on its atoms. The compiler admits them on a `text` and a
+/// `textarea`.
+pub(crate) fn presses_field(plan: &Plan) -> bool {
+    let input = exact_kernel_style::NodeType::TextInput as u8;
+    let press = EventKind::Atompress;
+    plan.handlers.iter().any(|h| h.event == press)
+        && (plan.nodes.iter()).any(|node| node.node_type == input && handles(plan, &node, press))
+}
+
 pub(crate) fn source_selection(plan: &Plan, node: &NodesRow) -> bool {
     use exact_kernel_style::NodeType;
     node.node_type != NodeType::Text as u8
@@ -631,6 +640,7 @@ pub(crate) fn runtime_for_plan(
             layout_pan: layout_pan(plan),
             fieldset,
             source_selection: selects_source(plan),
+            field_press: presses_field(plan),
             menu_pointer: plan.handlers.iter().any(|h| menu_record(plan, &h)),
             character: plan.names_character(),
             drag_record: drag_record(plan),
@@ -968,6 +978,14 @@ fn runtime_for(
     if kinds.contains(&EventKind::Refresh) {
         removal.push_str(include_str!("refresh.js"));
         out.push_str("if(row.event[0]==='refresh'){attachRefresh(n,run);return;}");
+    }
+    if kinds.contains(&EventKind::Atompress) {
+        removal.push_str(&compact_script(&select_template(
+            include_str!("atom-press.js"),
+            "field",
+            hooks.field_press,
+        )));
+        out.push_str("if(row.event[0]==='atompress'){attachAtomPress(n,run);return;}");
     }
     if has(Attachment::Frame) {
         out.push_str("if(row.event[1]==='Frame'){");

@@ -172,6 +172,8 @@ row_hooks! {
     layout_pan: bool = false,
     fieldset: bool = false,
     source_selection: bool = false,
+    /// A field sends the presses on its atoms.
+    field_press: bool = false,
     retain_events: bool = false,
     control_dispatch: Option<bool> = None,
     window_rows: bool = false,

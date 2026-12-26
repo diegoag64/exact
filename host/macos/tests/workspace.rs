@@ -349,6 +349,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
                 || line.contains("typealias ListPlacementRow")
                 || line.contains("typealias MacGeometryClip")
                 || line.contains("func macReadingOrder(")
+                || line.contains("func followAppNamedBoxes(")
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -402,6 +403,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
     };
     let (line, ring) = (edge(true, 2., 0., 0.), edge(true, 0., 0., 2.));
     let (soft, halo) = (edge(true, 8., 12., 5.), edge(false, 0., 0., 4.));
+    let hair = edge(true, 1., 0., 0.);
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.swift");
     std::fs::write(
@@ -443,7 +445,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             exact_scene::SHADOW_SWIFT,
             &format!("let shadowWire = {wire:?}, layeredWire = {layered:?}"),
             &format!("let lineWire = {line:?}, ringWire = {ring:?}, softWire = {soft:?}"),
-            &format!("let haloWire = {halo:?}"),
+            &format!("let haloWire = {halo:?}, hairWire = {hair:?}"),
             &format!(
                 "let macDisplayNoneMask: UInt32 = {}\n\
                  let macSelectedMask: UInt32 = {}\n\

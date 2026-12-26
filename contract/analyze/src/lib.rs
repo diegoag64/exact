@@ -301,7 +301,9 @@ fn check_mutation_continuations(c: &Component) -> Vec<AnalyzeError> {
                 });
                 continue;
             };
-            if !failed && !a.params.is_empty() {
+            // The type check has compared a `parallel` one with the reply and the key it receives.
+            let receives = failed || m.mode == contract_syntax::MutationMode::Parallel;
+            if !receives && !a.params.is_empty() {
                 errors.push(AnalyzeError {
                     id: "analyze-handler-arity",
                     message: format!(

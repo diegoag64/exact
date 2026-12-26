@@ -136,10 +136,7 @@ impl Plan {
                 field,
             };
             let mutation = self.mutation(row.mutation);
-            if previous >= Some(row.mutation)
-                || mutation.mode != MutationMode::Parallel
-                || mutation.then.is_some()
-            {
+            if previous >= Some(row.mutation) || mutation.mode != MutationMode::Parallel {
                 return Err(bad("mutation"));
             }
             let ty = self.type_(row.ty);
@@ -226,24 +223,60 @@ impl Plan {
 
     /// The private action for an accepted failure (LLP 1172.013 E11).
     pub fn failure_action(&self, index: usize) -> Option<ActionsId> {
+        let start = self
+            .mutation_failures
+            .partition_point(|row| (row.mutation.0 as usize) < index);
+        let row = self.mutation_failures.get(start)?;
+        let failed = row.mutation.0 as usize == index && !self.is_reply_row(row);
+        failed.then_some(row.action)
+    }
+
+    /// Whether an action receives a failure. A plan can name only actions that take replies.
+    pub fn handles_failures(&self) -> bool {
         self.mutation_failures
-            .binary_search_by_key(&index, |row| row.mutation.0 as usize)
-            .ok()
-            .map(|i| self.mutation_failures[i].action)
+            .iter()
+            .any(|row| !self.is_reply_row(row))
+    }
+
+    fn is_reply_row(&self, row: &MutationFailuresRow) -> bool {
+        self.receives_replies(row.mutation.0 as usize)
+            && self.mutation(row.mutation).then == Some(row.action)
+    }
+
+    /// Whether each reply runs `then` with that reply, since the slot can skip one.
+    pub fn receives_replies(&self, index: usize) -> bool {
+        let row = &self.mutations[index];
+        row.mode == MutationMode::Parallel && row.then.is_some()
     }
 
     pub(crate) fn validate_mutation_failures(&self) -> Result<(), PlanError> {
         let mut previous = None;
+        let mut answers = 0;
         for (i, row) in self.mutation_failures.iter().enumerate() {
             let bad = |field| PlanError::BadReference {
                 table: "mutation_failures",
                 row: i as u32,
                 field,
             };
-            if previous.is_some_and(|id| id >= row.mutation.0) {
+            let index = row.mutation.0;
+            let last = self
+                .mutation_failures
+                .get(i + 1)
+                .is_none_or(|next| next.mutation.0 != index);
+            let receives = self.receives_replies(index as usize);
+            if previous.is_some_and(|id| id > index || id == index && !(last && receives)) {
                 return Err(bad("mutation"));
             }
-            previous = Some(row.mutation.0);
+            let answer = self.is_reply_row(row);
+            // Two rows, also without a failure action: an engine that delivers no replies
+            // refuses the second, where it could take a lone one for a failure's.
+            if receives && last {
+                if !answer || previous != Some(index) {
+                    return Err(bad("action"));
+                }
+                answers += 1;
+            }
+            previous = Some(index);
             let params = self.action(row.action).params;
             if params.len != 1
                 && !(params.len == 2
@@ -252,10 +285,23 @@ impl Plan {
             {
                 return Err(bad("action"));
             }
-            let ty = self.type_(self.param(ParamsId(params.start)).ty);
-            if !self.failure_shape(ty, false) {
+            let ty = self.param(ParamsId(params.start)).ty;
+            let accepts = if answer {
+                ty == self.mutation(row.mutation).ty
+            } else {
+                self.failure_shape(self.type_(ty), false)
+            };
+            if !accepts {
                 return Err(bad("action"));
             }
+        }
+        let receivers = (0..self.mutations.len()).filter(|&i| self.receives_replies(i));
+        if receivers.count() != answers {
+            return Err(PlanError::BadReference {
+                table: "mutations",
+                row: 0,
+                field: "then",
+            });
         }
         Ok(())
     }

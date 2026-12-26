@@ -180,6 +180,8 @@ pub struct Sites {
     pub frame_sizing: std::collections::BTreeSet<Span>,
     /// First tooltip invoker for host admission.
     pub interest: Option<Span>,
+    /// First `aria-actions`, for host admission.
+    pub access_actions: Option<Span>,
     /// Authored translation calls that contribute keys to the locale tables.
     pub translations: Option<std::collections::BTreeSet<Span>>,
     /// Authored commands and sends keyed by action and instruction offset.
@@ -604,6 +606,7 @@ impl Sites {
             block_handles: None,
             frame_sizing: Default::default(),
             interest: None,
+            access_actions: None,
             translations: (capture == CaptureSites::Admission).then(Default::default),
             commands: matches!(
                 capture,

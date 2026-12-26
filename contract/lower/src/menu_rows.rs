@@ -15,7 +15,7 @@ fn has(attrs: &[Attr], name: &str) -> bool {
 }
 
 /// An attribute's value when it is a string literal (the last one written).
-fn literal<'a>(attrs: &'a [Attr], name: &str) -> Option<&'a str> {
+pub(crate) fn literal<'a>(attrs: &'a [Attr], name: &str) -> Option<&'a str> {
     match attrs
         .iter()
         .rev()
@@ -166,10 +166,53 @@ fn walk(nodes: &[Node], in_menu: bool, ids: &BTreeMap<&str, Kind>, out: &mut Vec
 #[derive(Default)]
 pub(crate) struct HintIds {
     declared: BTreeMap<String, bool>,
-    local: BTreeMap<Span, BTreeSet<String>>,
+    /// The names to qualify in an attribute, and whether the arm is part of the name.
+    local: BTreeMap<Span, BTreeMap<String, bool>>,
+}
+
+/// The attributes whose words are ids.
+pub(crate) fn names_ids(attr: &str) -> bool {
+    matches!(
+        attr,
+        "interestfor"
+            | "id"
+            | "aria-actions"
+            | "aria-describedby"
+            | "aria-labelledby"
+            | "aria-controls"
+            | "aria-activedescendant"
+            | "popovertarget"
+            | "commandfor"
+    )
 }
 
 impl HintIds {
+    /// Collect the literal ids of the expanded view, once.
+    pub(crate) fn declare(&mut self, view: &[Node]) {
+        if !self.declared.is_empty() {
+            return;
+        }
+        for node in Node::walk(view) {
+            if let Node::Element { attrs, .. } = node {
+                if let Some(id) = literal(attrs, "id") {
+                    self.declared
+                        .entry(id.into())
+                        .and_modify(|duplicate| *duplicate = true)
+                        .or_insert(false);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn repeated(&self, id: &str) -> bool {
+        self.declared.get(id) == Some(&true)
+    }
+
+    pub(crate) fn qualify(&mut self, attr: Span, id: &str, by_arm: bool) {
+        let names = self.local.entry(attr).or_default();
+        names.insert(id.to_owned(), by_arm);
+    }
+
     pub(crate) fn scoped(
         &self,
         attr: &Attr,
@@ -183,7 +226,8 @@ impl HintIds {
         let mut words = Vec::new();
         for word in value.split_ascii_whitespace() {
             let mut id = word.to_owned();
-            if names.contains(word) {
+            if let Some(&by_arm) = names.get(word) {
+                let arm = arm.filter(|_| by_arm);
                 id = format!("{word}@{instance}.{}", arm.map_or(0, |a| a.0 + 1));
                 while self.declared.contains_key(&id) {
                     id.push('_');
@@ -206,16 +250,7 @@ pub(crate) fn interest(view: &[Node], ids: &mut HintIds) -> Result<Option<Span>,
     {
         return Ok(None);
     }
-    for node in Node::walk(view) {
-        if let Node::Element { attrs, .. } = node {
-            if let Some(id) = literal(attrs, "id") {
-                ids.declared
-                    .entry(id.into())
-                    .and_modify(|duplicate| *duplicate = true)
-                    .or_insert(false);
-            }
-        }
-    }
+    ids.declare(view);
     let mut scopes = vec![view];
     let mut first = None;
     while let Some(scope) = scopes.pop() {
@@ -253,17 +288,7 @@ pub(crate) fn interest(view: &[Node], ids: &mut HintIds) -> Result<Option<Span>,
                     .or_insert(hint);
             }
             for attr in attrs {
-                if matches!(
-                    attr.name.as_str(),
-                    "interestfor"
-                        | "id"
-                        | "aria-describedby"
-                        | "aria-labelledby"
-                        | "aria-controls"
-                        | "aria-activedescendant"
-                        | "popovertarget"
-                        | "commandfor"
-                ) {
+                if names_ids(&attr.name) {
                     if let Expr::Str(value, _) = &attr.value {
                         references.extend(
                             value
@@ -298,13 +323,13 @@ pub(crate) fn interest(view: &[Node], ids: &mut HintIds) -> Result<Option<Span>,
                 );
             }
             first.get_or_insert(attr.span);
-            if let Some(name) = name.filter(|id| ids.declared.get(*id) == Some(&true)) {
+            if let Some(name) = name.filter(|id| ids.repeated(id)) {
                 hints.insert((instance, name));
             }
         }
         for (key, span) in references {
             if hints.contains(&key) {
-                ids.local.entry(span).or_default().insert(key.1.to_owned());
+                ids.qualify(span, key.1, true);
             }
         }
     }

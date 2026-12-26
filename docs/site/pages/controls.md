@@ -8,7 +8,7 @@ Write a control in Contract with its HTML name, such as `button`, `select` or `i
 | --- | --- | --- | --- | --- | --- | --- |
 | Button (`button`) | Yes | Yes | Yes | Yes | Yes | Yes |
 | Text field (`input`) | Yes | Yes | Yes | Yes | Yes | Yes |
-| Text area (`textarea`) | Yes | Yes | Yes | Yes | Yes | Refused |
+| Text area (`textarea`) | Yes | Yes | Yes | Yes | Yes | Yes |
 | Switch (`input type="checkbox" switch`) | Yes | Yes | Yes | Yes | Yes | Yes |
 | Checkbox (`input type="checkbox"`) | Yes | Refused | Yes | Yes | Yes | Yes |
 | Radio button (`input type="radio"`) | Refused | Refused | Refused | Refused | Refused | Refused |

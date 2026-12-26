@@ -532,7 +532,7 @@ class ExactModuleContext internal constructor(
     private val cleanup = ArrayList<() -> Unit>()
     private var services: MutableMap<Class<*>, AutoCloseable>? = null
 
-    /** Share a provider between calls and streams until the session closes. */
+    /** Share a provider between calls, streams and views until the session closes. */
     fun <T : AutoCloseable> service(type: Class<T>, create: () -> T): T {
         val owner = session ?: this
         synchronized(owner.cleanup) {

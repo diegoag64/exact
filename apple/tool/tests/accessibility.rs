@@ -265,15 +265,34 @@ fn inline_controls_follow_their_words_across_reflow() -> Result<()> {
         Simulator::named_for_automation(&format!("inline-access-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
         inline_observer::install(&device.id, &product.bundle)?;
-        let path = device.documents(&product)?.join("accessibility.json");
-        let _ = fs::remove_file(path);
-        let pid = device.start(&product, &["--accessibility-suite", "--inline-controls"])?;
-        let report = device.tree(&product, "accessibility.json", pid);
-        device.stop(pid)?;
-        let report = report?;
+        let mut read = |seed: &str| -> Result<serde_json::Value> {
+            let path = device.documents(&product)?.join("accessibility.json");
+            let _ = fs::remove_file(path);
+            let arguments = [
+                "--accessibility-suite",
+                "--inline-controls",
+                "--applier-seed",
+                seed,
+            ];
+            let pid = device.start(&product, &arguments)?;
+            let report = device.tree(&product, "accessibility.json", pid);
+            device.stop(pid)?;
+            report
+        };
+        let report = read("control")?;
         eprintln!("{report}");
         assert_eq!(report["failures"], serde_json::json!([]), "{report}");
         assert_eq!(report["steps"].as_array().unwrap().len(), 3, "{report}");
+        // The third step replaces the button that the sentence names.
+        let stale = read("keeps-first-action-button")?;
+        assert_eq!(
+            stale["failures"],
+            serde_json::json!([
+                r#"Message offers ["Unpin"] at step 2"#,
+                r#"Move a offers ["Move down"] at step 2"#,
+                "actions [[], []] at step 2"
+            ])
+        );
         let observe = include_str!("accessibility/InlineSnapshot.swift")
             .replace("BUNDLE_ID", &product.identifier);
         inline_observer::observe(&device.id, out.path(), &observe, "Inline")?;

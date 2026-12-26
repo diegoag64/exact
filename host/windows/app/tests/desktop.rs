@@ -23,6 +23,9 @@ mod process;
 #[cfg(feature = "standard")]
 #[path = "support/taskbar.rs"]
 mod taskbar;
+#[cfg(feature = "standard")]
+#[path = "support/textarea.rs"]
+mod textarea;
 #[cfg(feature = "web")]
 #[path = "support/web.rs"]
 mod web;
@@ -52,11 +55,23 @@ struct Window {
     hwnd: HWND,
     client: IUIAutomation,
     root: IUIAutomationElement,
+    /// Keeps an app from `open_dev` running.
+    _input: Option<std::io::PipeWriter>,
 }
 
 impl Window {
     unsafe fn open(desktop: &HSTRING, program: &Path) -> Result<Self> {
         Self::open_with(desktop, program, None)
+    }
+
+    /// An app that ends with an error names it on the test's output and shows no box.
+    #[cfg(feature = "standard")]
+    unsafe fn open_dev(desktop: &HSTRING, program: &Path) -> Result<Self> {
+        assert!(isolated::private(desktop)?, "not on the private desktop");
+        let (process, pid, input) = process::start_dev(desktop, program.to_str().unwrap())?;
+        let mut window = Self::found(process, pid)?;
+        window._input = Some(input);
+        Ok(window)
     }
 
     unsafe fn open_with(
@@ -67,6 +82,10 @@ impl Window {
         assert!(isolated::private(desktop)?, "not on the private desktop");
         let program = program.to_str().unwrap();
         let (process, pid) = process::start_with(desktop, program, "", variables)?;
+        Self::found(process, pid)
+    }
+
+    unsafe fn found(process: process::Process, pid: u32) -> Result<Self> {
         let hwnd = until("the app's window", || {
             let mut hwnd = None;
             loop {
@@ -86,6 +105,7 @@ impl Window {
             hwnd,
             client,
             root,
+            _input: None,
         })
     }
 
@@ -152,9 +172,9 @@ unsafe fn key(to: HWND, (key, scan): (usize, isize)) -> Result<()> {
     PostMessageW(Some(to), WM_KEYUP, WPARAM(key), LPARAM(down | 3 << 30))
 }
 
-/// Whether the app's own window has the keyboard, as its thread has it.
+/// What the app's own thread knows of its focus and caret.
 #[cfg(feature = "standard")]
-unsafe fn keyboard(window: &Window) -> Option<()> {
+unsafe fn thread_input(window: &Window) -> Option<GUITHREADINFO> {
     let mut process = 0;
     let thread = GetWindowThreadProcessId(window.hwnd, Some(&mut process));
     // Zero would ask about the window that the signed-in person uses.
@@ -164,7 +184,13 @@ unsafe fn keyboard(window: &Window) -> Option<()> {
         ..Default::default()
     };
     GetGUIThreadInfo(thread, &mut info).ok()?;
-    (info.hwndFocus == window.hwnd).then_some(())
+    Some(info)
+}
+
+/// Whether the app's own window has the keyboard, as its thread has it.
+#[cfg(feature = "standard")]
+unsafe fn keyboard(window: &Window) -> Option<()> {
+    (thread_input(window)?.hwndFocus == window.hwnd).then_some(())
 }
 
 /// Expect a normal exit.

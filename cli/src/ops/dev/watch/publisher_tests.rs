@@ -313,14 +313,21 @@ fn surface_admission_rebuilds_on_creation_repair_and_removal() {
 
 #[test]
 fn a_provider_follows_an_edit_to_a_file_it_addresses() {
+    follows_an_edit("model.bin", "modules/web/model.bin");
+    follows_an_edit("assets/models/one.bin", "assets/models/one.bin");
+}
+
+fn follows_an_edit(address: &str, file: &str) {
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path().join("app");
+    let provider = format!("import {{ moduleURL }} from \"exact:modules\";\nexport const roster = {{\"viewer-view\": {{view: class {{ model = moduleURL({address:?}) }}}}}};\n");
+    fs::create_dir_all(app.join("assets")).unwrap();
     for (name, text) in [
-        ("app.json", r#"{"app":{"id":"org.example.viewer","name":"Viewer"},"packages":["local/viewer"]}"#),
+        ("app.json", r#"{"app":{"id":"org.example.viewer","name":"Viewer"},"packages":["local/viewer"],"assets":["assets"]}"#),
         ("app.contract", "use viewer-view from \"local/viewer\"\ncomponent App:\n  view:\n    viewer-view height=60\n"),
         ("modules/viewer/module.contract", "module:\n  view viewer-view:\n    prop label: string = \"\"\n"),
-        ("modules/viewer/web/index.mjs", "import { moduleURL } from \"exact:modules\";\nexport const roster = {\"viewer-view\": {view: class { model = moduleURL(\"model.bin\") }}};\n"),
-        ("modules/web/model.bin", "one"),
+        ("modules/viewer/web/index.mjs", &provider),
+        (file, "one"),
     ] {
         let path = app.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -329,7 +336,7 @@ fn a_provider_follows_an_edit_to_a_file_it_addresses() {
     let mut watch = InputWatch::new(&app);
     let mut server = DevServer::bind(app.clone(), Some(0), false).unwrap();
     assert_eq!(rebuild(&mut watch, &mut server, true), [true]);
-    let model = app.join("modules/web/model.bin");
+    let model = app.join(file);
     fs::write(&model, "two").unwrap();
     assert_eq!(rebuild(&mut watch, &mut server, false), [true]);
     fs::remove_file(&model).unwrap();

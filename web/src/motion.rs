@@ -321,6 +321,7 @@ impl Motion {
         for (choice, selected) in [
             ("windows", crate::list_window::enabled(plan)),
             ("embed", embed),
+            ("page", root == crate::embed_build::script_root(None)),
         ] {
             script = crate::routes::select_template(&script, choice, selected);
         }

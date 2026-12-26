@@ -256,7 +256,7 @@ pub(crate) fn own_view(
 }
 
 /// The arms that each route selects. A route without a document has none.
-fn route_selections<'a>(
+pub(crate) fn route_selections<'a>(
     plan: &'a Plan,
     documents: &[(String, String)],
 ) -> &'a [Option<BTreeMap<u32, usize>>] {

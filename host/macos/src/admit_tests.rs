@@ -21,6 +21,37 @@ fn macos_refuses_a_dblclick_position_after_bound_arguments() {
 }
 
 #[test]
+fn macos_refuses_dblclick_where_a_native_view_keeps_the_mouse() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |element: &str| {
+        let source = format!(
+            "component App:\n  state on = false\n  state words = \"\"\n  action edit:\n    on = true\n  view:\n    column:\n      {element}\n"
+        );
+        admit_plan(&contract::compile(&source).unwrap(), dir.path(), false)
+    };
+    for element in [
+        r#"button "Travel" press=edit dblclick=edit aria-pressed=on"#,
+        "box dblclick=edit",
+        r#"text "Travel" dblclick=edit"#,
+        r#"image "symbol:star" alt="Star" dblclick=edit"#,
+    ] {
+        check(element).unwrap_or_else(|e| panic!("{element}: {e:?}"));
+    }
+    for element in [
+        r#"input bind=words aria-label="Name" dblclick=edit"#,
+        r#"input type="range" min=0 max=9 value=3 aria-label="Size" dblclick=edit"#,
+        "scroll height=80 dblclick=edit",
+    ] {
+        let errors = check(element).unwrap_err();
+        let error = errors
+            .iter()
+            .find(|e| e.key.as_deref() == Some("host.macos.dblclick-target"))
+            .unwrap_or_else(|| panic!("{element}: {errors:?}"));
+        assert!(!error.sites.is_empty() && error.guidance.is_some());
+    }
+}
+
+#[test]
 fn macos_refuses_a_pan_event_after_bound_arguments() {
     let src = r#"component App:
   state x = 0

@@ -2,13 +2,15 @@
 #[cfg(not(plain))]
 mod markup_tree;
 use std::cell::RefCell;
+#[cfg(not(plain))]
+mod read_atoms;
 thread_local! {
     static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 #[no_mangle]
 pub extern "C" fn prepare(size: usize) -> *mut u8 {
-    const LIMIT: usize = if cfg!(any(editor, atoms)) {
+    const LIMIT: usize = if cfg!(any(editor, atoms, read)) {
         131072
     } else {
         16384
@@ -23,27 +25,51 @@ pub extern "C" fn prepare(size: usize) -> *mut u8 {
 }
 #[cfg(not(plain))]
 #[no_mangle]
-pub extern "C" fn parse(#[cfg(any(editor, mapped))] mode: u32) -> *const u8 {
+pub extern "C" fn parse(
+    #[cfg(any(editor, mapped))] mode: u32,
+    // Where the text ends and its kinds end in the input, and what to add to the range of each
+    // atom that can be pressed, or -1 where none can.
+    #[cfg(read)] split: usize,
+    #[cfg(read)] keys: usize,
+    #[cfg(read)] press: i32,
+) -> *const u8 {
     #[cfg(not(any(editor, mapped)))]
     let mode = 0;
+    #[cfg(not(read))]
+    let press = -1;
     OUTPUT.with_borrow_mut(|out| {
         INPUT.with_borrow(|input| {
             out.clear();
             let Ok(text) = std::str::from_utf8(input) else {
                 return std::ptr::null();
             };
-            if (cfg!(mapped) || mode == 0)
-                && text.contains('[')
-                && !exact_markdown::style(text, None).links.is_empty()
-            {
+            #[cfg(read)]
+            let (Some(text), Some(kinds), Some(faces)) =
+                (text.get(..split), text.get(split..keys), text.get(keys..))
+            else {
+                return std::ptr::null();
+            };
+            #[cfg(read)]
+            let atoms = exact_markdown::Atoms::parse(kinds, faces);
+            // The links of a text leave out its atoms.
+            #[cfg(read)]
+            let style = |text| exact_markdown::style_with(text, None, &atoms);
+            #[cfg(not(read))]
+            let style = |text| exact_markdown::style(text, None);
+            if (cfg!(mapped) || mode == 0) && text.contains('[') && !style(text).links.is_empty() {
                 return std::ptr::null();
             }
+            #[cfg(read)]
+            let pieces = exact_markdown::pieces_with(text, &atoms);
+            #[cfg(not(read))]
             let pieces = exact_markdown::pieces(text);
             if pieces.len() > 512
                 || pieces.iter().any(|p| {
-                    p.atom.is_some()
-                        || (cfg!(mapped) || mode == 0)
-                            && (!p.href.is_empty() || p.role == exact_markdown::Role::Link)
+                    if p.atom.is_some() {
+                        return !cfg!(read);
+                    }
+                    (cfg!(mapped) || mode == 0)
+                        && (!p.href.is_empty() || p.role == exact_markdown::Role::Link)
                 })
             {
                 return std::ptr::null();
@@ -51,16 +77,38 @@ pub extern "C" fn parse(#[cfg(any(editor, mapped))] mode: u32) -> *const u8 {
             // A caption and a field read runs without elements.
             let nested = !cfg!(editor) || mode % 2 == 0;
             let tree = nested.then(|| {
-                let blocks = exact_markdown::style(text, None).paragraphs;
+                let blocks = style(text).paragraphs;
                 markup_tree::structure(&Runs, blocks, &pieces, true)
             });
             match tree.flatten() {
-                Some((nodes, _)) => elements(out, &nodes, mode),
-                None => pieces.iter().for_each(|p| run(out, p, mode)),
+                Some((nodes, _)) => elements(out, &nodes, mode, press),
+                None => pieces.iter().for_each(|p| run(out, p, mode, press)),
             }
             out.as_ptr()
         })
     })
+}
+/// The attributes of the label's element. Its colours are in `style`.
+#[cfg(not(plain))]
+fn atom_json(
+    atom: &exact_markdown::AtomPiece,
+    source: Option<exact_markdown::Range>,
+    press: i32,
+) -> String {
+    let range = source
+        .filter(|_| press >= 0)
+        .map(|r| exact_markdown::Range {
+            start: r.start + press as u32,
+            end: r.end + press as u32,
+        });
+    let mut json = String::from("{\"style\":");
+    exact_markdown::wire::json_string(&mut json, &read_atoms::paint(atom));
+    for (name, value) in read_atoms::attributes(atom, range) {
+        json.push_str(&format!(",\"{name}\":"));
+        exact_markdown::wire::json_string(&mut json, &value);
+    }
+    json.push('}');
+    json
 }
 
 /// Elements for text that changes. Each run keeps its line break, so its source range still
@@ -97,7 +145,12 @@ impl markup_tree::Lower for Runs {
 /// An element is 128, the length of its tag and attributes in JSON, that JSON, its content
 /// and 129.
 #[cfg(not(plain))]
-fn elements(out: &mut Vec<u8>, nodes: &[markup_tree::Node<exact_markdown::Piece>], mode: u32) {
+fn elements(
+    out: &mut Vec<u8>,
+    nodes: &[markup_tree::Node<exact_markdown::Piece>],
+    mode: u32,
+    press: i32,
+) {
     use exact_markdown::wire::json_string;
     for node in nodes {
         let element = node.text.is_none() || !node.attrs.0.is_empty();
@@ -120,9 +173,9 @@ fn elements(out: &mut Vec<u8>, nodes: &[markup_tree::Node<exact_markdown::Piece>
             out.extend_from_slice(json.as_bytes());
         }
         if let Some(text) = &node.text {
-            run(out, text, mode);
+            run(out, text, mode, press);
         }
-        elements(out, &node.children, mode);
+        elements(out, &node.children, mode, press);
         if element {
             out.push(129);
         }
@@ -130,11 +183,13 @@ fn elements(out: &mut Vec<u8>, nodes: &[markup_tree::Node<exact_markdown::Piece>
 }
 
 #[cfg(not(plain))]
-fn run(out: &mut Vec<u8>, p: &exact_markdown::Piece, mode: u32) {
+fn run(out: &mut Vec<u8>, p: &exact_markdown::Piece, mode: u32, press: i32) {
     use exact_markdown::Role;
     // A field dims the whole line of a quotation.
     let dim = mode != 3 && matches!(p.role, Role::Marker | Role::Quote);
-    out.push(p.italic as u8 | (p.mono as u8) << 1 | (p.strike as u8) << 2 | (dim as u8) << 3);
+    let atom = p.atom.as_ref().filter(|_| cfg!(read));
+    let flags = p.italic as u8 | (p.mono as u8) << 1 | (p.strike as u8) << 2;
+    out.push(flags | (dim as u8) << 3 | (atom.is_some() as u8) << 4);
     out.extend_from_slice(&p.weight.to_le_bytes());
     out.extend_from_slice(&p.scale.to_le_bytes());
     out.extend_from_slice(&(p.text.len() as u32).to_le_bytes());
@@ -150,6 +205,11 @@ fn run(out: &mut Vec<u8>, p: &exact_markdown::Piece, mode: u32) {
             out.extend_from_slice(&(href.len() as u32).to_le_bytes());
             out.extend_from_slice(href.as_bytes());
         }
+    }
+    if let Some(atom) = atom {
+        let json = atom_json(atom, p.source, press);
+        out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        out.extend_from_slice(json.as_bytes());
     }
     out.extend_from_slice(p.text.as_bytes());
 }

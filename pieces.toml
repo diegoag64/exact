@@ -691,6 +691,7 @@ grow = [
   [127, "Let the controls of a modal dialog in an inert part take input on the web. The browser lets an open modal dialog escape the `inert` of its ancestors, but the web runtime asked only for an inert ancestor."],
   [286, "A live Markdown field and page draw nested lists, quotations and code panels as fixed Markdown does; about half is the browser cases"],
   [7, "Pass the arguments of a module stream on the web and Android. A page could ask a stream of its own module for a filtered list, as in `observeDeck(deck=\"birds\", search=query)`, only on iOS, macOS and Windows."],
+  [13, "A build packages the files that `assets` in app.json lists for the app's own modules, and refuses a missing one."],
 ]
 
 [[piece]]
@@ -925,6 +926,8 @@ grow = [
   [8, "Keep a query's panic in its call, and follow deletions and broken links in dev. Three gaps for an app that brings its own Rust:"],
   [4, "`exact check` refuses `--stdin-as` without `--stdin`, so an editor never gets a result for a saved file in place of its buffer."],
   [3, "An app sends requests from app.ts on Linux and Windows: host/linux holds the sender and the worker that can end a request, host/linux/api chooses the Linux program for an app that sends and checks its module, host/windows/app connects both to the window, and cli adds the certificates that such a Linux package needs."],
+  [2, "Name the app.json setting that keeps an app with a module from running."],
+  [8, "Info.plist keys of an app, with the ones Exact writes itself refused by name"],
 ]
 
 [[piece]]
@@ -991,6 +994,7 @@ grow = [
   [8, "Generate the text trait for roles that add one to their UIKit presentation (LLP 1263.004 D9)."],
   [45, "Read accessible names by paragraph and let a descendant label replace its subtree in the shared walk (LLP 1172.023.000 R8)."],
   [83, "Resolve navigation history and document titles with shared scope and tie rules, including nested visit and removal checks (LLP 1172.023.000 R8)."],
+  [141, "When an app opens a long page on iOS, the scene holds back the rows far below the screen and hands them out in parts that a frame can take, so the page starts to move at once."],
 ]
 
 [[piece]]
@@ -1090,6 +1094,10 @@ grow = [
   [14, "The iOS build writes the passkey domain into the entitlements of an app that uses the package."],
   [7, "A video can float above other apps on iOS and macOS with the commands and events of the web, and apps without them link none of it."],
   [1, "The device table feeds the module grants of both Apple hosts, with a Bluetooth row, its background rule and a test for each host."],
+  [4, "The manifest of an iOS development host records that it links the native tab bar."],
+  [6, "Name the app.json setting that keeps an app with a module from running."],
+  [38, "Info.plist keys of an app, with the ones Exact writes itself refused by name"],
+  [6, "Divide the check of an app for the prebuilt iOS host by topic. `apple/stamp/src/classify.rs` held 1,481 of the 1,500 lines that a file may have."],
 ]
 
 [[piece]]
@@ -2180,6 +2188,12 @@ grow = [
   [4, "Every native host draws a seed for `exactTime()` at launch, as the web does."],
   [136, "A panel on iPhone, iPad and Mac opens beside the box that position-anchor names, follows it and moves to the button when the box leaves."],
   [59, "A bar button or a page button on iOS runs its action on a tap and opens a menu on a hold."],
+  [4, "Info.plist keys of an app, with the ones Exact writes itself refused by name"],
+  [1, "A build packages the files that `assets` in app.json lists for the app's own modules, and refuses a missing one."],
+  [11, "A host tells commands apart by their number alone, and no build holds the commands of both hosts. So a test reads all numbers from the source, and each command names its own there."],
+  [3, "An iOS session can ask for soft scroll edges on all its lists and editors, and reuse and disposal give the system defaults back."],
+  [31, "The build of an iOS app finds out whether one of its pages can be long and links the waiting rows only then."],
+  [191, "Lets VoiceOver offer the presses of other buttons as actions on an element, and read a merged group as one named item."],
 ]
 
 [[piece]]
@@ -2298,6 +2312,7 @@ grow = [
   [6, "A page can stream the room, market or query that a person has open, and a test of the app shows the same values when that choice changes."],
   [481, "Let a browser test move the page's clock, reload, and check state, sends, layout, names, focus and failures with the rules of the hostless driver"],
   [27, "Let an app that calls an Exact package pass exact verify. `exact verify` stopped with `verify.incomplete` in an app that sends to an `@exact/` package, because no hostless model presents one."],
+  [23, "A browser test changes the page's viewport and waits for the frame that has the new size"],
 ]
 
 [[piece]]
@@ -3388,6 +3403,10 @@ grow = [
   [11, "The compiler and the terminal host decide by one rule whether two keyboard shortcuts are the same, whatever the order of the modifiers and the letter case."],
   [3, "Give navigation its own file in the engine's native rows. `native.rs` held 1,477 of the 1,500 lines that a file may have, and most changes to dialogs, menus or bars add to it."],
   [4, "Give media and the workspace table their own files in the native tables. `native_tables.rs` held 1,480 of the 1,500 lines that a file may have."],
+  [7, "Send dblclick to every element of a macOS window. macOS accepted `dblclick` outside a workspace list and never sent it, so one click could select a card but a double-click could not edit it."],
+  [55, "The engine gives out the waiting rows between the frames of an opening page, and all of them before a command that can name one."],
+  [54, "Lets VoiceOver offer the presses of other buttons as actions on an element, and read a merged group as one named item."],
+  [7, "The macOS reader resolves both colours of a grouped button whose disabled state is computed, as the iOS reader does."],
 ]
 
 [[piece]]
@@ -4715,6 +4734,9 @@ grow = [
   [64, "Bring back an unsaved package after the app stops. A document of a Swift module that was never saved now comes back at the next launch if the app stopped."],
   [430, "@exact/barcode-scanner: a live camera view for iOS with its schema, provider, sightings rule and declaration, requested in a public issue"],
   [40, "An Android app can receive push messages through Firebase Cloud Messaging. The package pins the libraries with a checksum for each archive and reviews what they may add, so that no app author has to. The provider, the service that shows a message without the app's activity, the build's checks of the Firebase settings and the tests that hold them together belong to the same behaviour."],
+  [196, "Info.plist keys of an app, with the ones Exact writes itself refused by name"],
+  [5, "An app that sets an Info.plist key without a native module gets a release record, so an update cannot change the key unnoticed"],
+  [6, "A Mac app that writes reminders signs the calendars entitlement, which also covers reminders"],
 ]
 
 [[piece]]
@@ -4911,6 +4933,8 @@ grow = [
   [44, "A swipe can take its knee from the width of its element, which each host has to measure before a contact begins"],
   [4, "Tell an Android app that its native call failed. Since 5d41657e66e, an Android app heard nothing when a call to a native module failed: `failure(...)` stayed empty and the screen showed no error, for example after a refused permission or without a network."],
   [2, "Every native host draws a seed for `exactTime()` at launch, as the web does."],
+  [5, "A build packages the files that `assets` in app.json lists for the app's own modules, and refuses a missing one."],
+  [421, "An Android app sends requests from app.ts through `exact:http`: a worker thread with its own VM keeps the page answering, and each hop is one connection to the address that the grants allowed. The Android build learns from the app's bytecode whether app.ts sends requests, so that only such an app gets the HTTP client."],
 ]
 
 [[piece]]
@@ -4990,6 +5014,8 @@ grow = [
   [220, "An Android library can bring asset files and name shared libraries of the device, and every library gets Android's default shrinker rules."],
   [2, "Pass the arguments of a module stream on the web and Android. A page could ask a stream of its own module for a filtered list, as in `observeDeck(deck=\"birds\", search=query)`, only on iOS, macOS and Windows."],
   [280, "An Android app can receive push messages through Firebase Cloud Messaging. The package pins the libraries with a checksum for each archive and reviews what they may add, so that no app author has to. The provider, the service that shows a message without the app's activity, the build's checks of the Firebase settings and the tests that hold them together belong to the same behaviour."],
+  [12, "A build packages the files that `assets` in app.json lists for the app's own modules, and refuses a missing one."],
+  [6, "An Android app sends requests from app.ts through `exact:http`: a worker thread with its own VM keeps the page answering, and each hop is one connection to the address that the grants allowed. The Android build learns from the app's bytecode whether app.ts sends requests, so that only such an app gets the HTTP client."],
 ]
 
 [[piece]]
@@ -5281,8 +5307,12 @@ grow = [
   [66, "Apply one UTF-16 replacement to the accepted Windows draft and restore its selection on undo and redo (LLP 1197 D2)."],
   [46, "Check a Windows edit target and byte limit and select the next original match in the same undo group (LLP 1197 D2)."],
   [353, "Reconcile typing with app writes by revision and give fields the page's fonts, colours and scale (LLP 1271.002 D3 and D4)."],
+  [56, "The Windows editor wraps a field's text at its width, keeps its top row and says whether it can scroll."],
+  [21, "Use the field reading direction, normalize text service writes and report the painted caret row."],
+  [3, "Report the horizontal position of the painted caret as well as its row."],
   [1, "The editor over a field follows the text size chosen in the system's settings."],
   [20, "Return in the Windows editor reads the paragraph around the line, so a number within a sentence starts no list."],
+  [3, "A draft says whether the app has yet to take an edit, so that the window can tell an answer from a write of the app's own."],
 ]
 
 [[piece]]
@@ -5467,6 +5497,9 @@ grow = [
   [10, "A Windows form lists its fixed commands in a native menu bar, where they share shortcuts with the focused field and with the standard Edit commands."],
   [1161, "Publish the page as a UI Automation tree and run its actions (LLP 1271.006)."],
   [890, "Edit plain, password and search fields in one shared editor over the page (LLP 1271.002 D1 to D4)."],
+  [224, "A Windows app can show and edit a textarea that wraps and scrolls, and keeps its place when it loses focus."],
+  [33, "Reveal the edited row, keep the reading direction and accept multiline accessibility writes in a fixed-height textarea."],
+  [1, "Reveal the caret after an app rewrite or a repeated editing key."],
   [430, "Measure and draw mixed runs, families, spacing and clamped lines with DirectWrite, and keep visible layouts (LLP 1271.007 D1 to D3)."],
   [390, "Open, place, title and close an app's window, and report its first frame (LLP 1271.001 D3 and LLP 1271.005 D1)."],
   [250, "Show an app's packaged pictures, symbols and vectors (LLP 1271.003)."],
@@ -5501,6 +5534,7 @@ grow = [
   [92, "An app can move the web page of an iframe on Windows: to an address, through its history, and to a stop."],
   [448, "An app shows a hint beside a button or link on Windows, on hover and on keyboard focus, and aria-describedby reaches a screen reader there."],
   [339, "An app on Windows hears what the web page of an iframe does: its address, title, history, errors and the links that a person follows."],
+  [13, "A textarea reports its caret after a new frame and after a key that moves it, and the page stays where it is when the app writes on its own."],
 ]
 
 [[piece]]
@@ -5790,6 +5824,9 @@ grow = [
   [330, "Draw and change checkboxes, switches, sliders, selects and progress bars (LLP 1271.002 D5)."],
   [370, "Ask for, measure and paint pictures, symbols and vectors, and report each result once (LLP 1271.003 D1 and D2)."],
   [205, "Give a field its place, colours and hint (LLP 1271.002 D1 and D2)."],
+  [13, "The shared painter wraps the text of a field that has several lines, for Linux and Windows."],
+  [15, "Scroll enclosing views to the caret row inside a field taller than the view."],
+  [4, "Reveal the caret in a field wider than the scroll port."],
   [186, "Name every painted colour once, for light, dark and contrast themes (LLP 1271.005 D4)."],
   [103, "Contain focus in a dialog and answer Escape (LLP 1271.005 D2)."],
   [93, "Read the date, zone, locale and platform for an app (LLP 1271.004 D2)."],
@@ -6549,6 +6586,11 @@ grow = [
   [45, "A right click or a Control-click on a toolbar button opens the button's menu."],
   [210, "A macOS app that sets maxlength cuts typing, pastes, drops and committed compositions in its fields and text areas, and an iOS account app links the same limit as other iOS apps."],
   [47, "A shadow of a card that rounds only some of its corners follows each corner, instead of the largest radius for all four."],
+  [27, "Info.plist keys of an app, with the ones Exact writes itself refused by name"],
+  [15, "An inset shadow falls on the padding box, so a highlight line on a bordered button or card is not hidden by the border."],
+  [69, "Send dblclick to every element of a macOS window. macOS accepted `dblclick` outside a workspace list and never sent it, so one click could select a card but a double-click could not edit it."],
+  [1, "The selection of a Mac app states that its pages come whole."],
+  [131, "Lets VoiceOver offer the presses of other buttons as actions on an element, and read a merged group as one named item."],
 ]
 
 [[piece]]

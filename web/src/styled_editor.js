@@ -280,7 +280,8 @@ function styledEditor(){
       n.ariaReadOnly=String(n.readOnly);n.ariaDisabled=String(n.disabled);
     },
     refresh(){if(!composing){read();draw()}},
-/*upgrade{*/    rewrite(text,a,b){
+/*press{*/    get composing(){return !!composing},
+/*}else{*//*}press*//*upgrade{*/    rewrite(text,a,b){
       typing=before=null;
       value=text;start=a;end=b;
       if(a===b)back=false;

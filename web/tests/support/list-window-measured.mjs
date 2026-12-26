@@ -693,7 +693,8 @@ async function edgeSequence(page, port, frames, scenario, settlesInside = false)
 
 async function approachWork(page, port, frames, size) {
   await prepare(page, port, size);
-  await page.setViewportSize({ width: 420, height: port === 'document' ? 120 : 160 });
+  // Chromium's wheel does not scroll an element in a window of 160 px, on any page.
+  await page.setViewportSize({ width: 420, height: port === 'document' ? 120 : 260 });
   if (port === 'element') await page.getByTestId('list').evaluate(list => { list.style.height = '120px'; });
   await frames(page);
   const list = page.getByTestId('list');

@@ -77,6 +77,7 @@
     "field-correction",
     "field-drops-authored-focus",
     "field-drops-change",
+    "field-drops-insets",
     "field-drops-marked",
     "field-drops-postponed",
     "field-drops-submit",
@@ -146,6 +147,7 @@
     "keeps-covered-backing",
     "keeps-dialog-stack-private",
     "keeps-failure",
+    "keeps-first-action-button",
     "keeps-inactive-dialog",
     "keeps-outgoing-backing",
     "keeps-outlet",
@@ -253,6 +255,24 @@
   ],
   "patches": [
     {
+      "file": "../accessibility/AccessActions.swift",
+      "seeds": [
+        "keeps-first-action-button"
+      ],
+      "infrastructure": false,
+      "find": "  private var owners = Set<UInt32>()\n",
+      "replace": "  private var owners = Set<UInt32>()\n  private var first: [UInt32: [UInt32]] = [:]\n"
+    },
+    {
+      "file": "../accessibility/AccessActions.swift",
+      "seeds": [
+        "keeps-first-action-button"
+      ],
+      "infrastructure": false,
+      "find": "      let buttons = Self.buttons(id, in: scene)\n",
+      "replace": "      var buttons = Self.buttons(id, in: scene)\n      if host.seeded(\"keeps-first-action-button\") {\n        buttons = first[id] ?? buttons\n        first[id] = buttons\n      }\n"
+    },
+    {
       "file": "../accessibility/Accessibility.swift",
       "seeds": [
         "visits-retained-inert-gates",
@@ -359,8 +379,8 @@
         "region-flattens"
       ],
       "infrastructure": false,
-      "find": "          }\n          if let access = role.access, !access.element {\n",
-      "replace": "          }\n          #if LANDMARKS\n            // https://developer.apple.com/documentation/uikit/uiaccessibilitycontainertype/landmark\n            if role == .region && seeded(\"region-flattens\") { return children() }\n          #endif\n          if let access = role.access, !access.element {\n"
+      "find": "          if let access = role.access, !access.element, !passive {\n",
+      "replace": "          #if LANDMARKS\n            // https://developer.apple.com/documentation/uikit/uiaccessibilitycontainertype/landmark\n            if role == .region && seeded(\"region-flattens\") { return children() }\n          #endif\n          if let access = role.access, !access.element, !passive {\n"
     },
     {
       "file": "../accessibility/Accessibility.swift",
@@ -944,6 +964,15 @@
       "infrastructure": false,
       "find": "results != nil || entries.contains { chrome($0.node)?.title_mode == 1 }",
       "replace": "(!column || !seeded(\"chrome-large\")) && (results != nil || entries.contains { chrome($0.node)?.title_mode == 1 })"
+    },
+    {
+      "file": "Chrome.swift",
+      "seeds": [
+        "chrome-large"
+      ],
+      "infrastructure": false,
+      "find": "if row?.title_mode == 1, !bar.prefersLargeTitles {",
+      "replace": "if row?.title_mode == 1, !bar.prefersLargeTitles, !seeded(\"chrome-large\") {"
     },
     {
       "file": "Chrome.swift",
@@ -1627,6 +1656,15 @@
       "infrastructure": false,
       "find": "    guard let session else { return }\n    var target = shown.target\n    var queued = false\n    if !postFieldSubmit(session, &target, shown.authority.raw, &queued) {\n      refuse(sessionError())\n    }\n    if queued { runPosted(shown: true) }\n  }\n",
       "replace": "    guard let session else { return }\n    if !seeded(\"field-drops-submit\") {\n      for _ in 0..<(seeded(\"field-repeats-submit\") ? 2 : 1) {\n        var target = shown.target\n        var queued = false\n        if !postFieldSubmit(session, &target, shown.authority.raw, &queued) {\n          refuse(sessionError())\n        }\n        if queued { runPosted(shown: true) }\n      }\n    }\n  }\n"
+    },
+    {
+      "file": "InsetTextField.swift",
+      "seeds": [
+        "field-drops-insets"
+      ],
+      "infrastructure": false,
+      "find": "    let insets = fieldContentInsets(id)\n",
+      "replace": "    let insets = seeded(\"field-drops-insets\") ? .zero : fieldContentInsets(id)\n"
     },
     {
       "file": "Head.swift",

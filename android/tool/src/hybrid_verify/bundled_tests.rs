@@ -679,3 +679,66 @@ fn seeded_hybrid_verify_admits_uncompressed_fonts_and_refuses_compressed_or_empt
         "android/hybrid/build.sh must pass `-0 .json` to aapt2 link"
     );
 }
+
+#[test]
+fn the_files_that_an_app_lists_reach_its_apk() {
+    let app = tempfile::tempdir().unwrap();
+    let write = |name: &str, bytes: &[u8]| {
+        let file = app.path().join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    };
+    write("assets/words/en.wav", b"RIFF");
+    write("assets/words/order.json", b"[]");
+    write("assets/words/night.shaders", b"data");
+    write("assets/draft.json", b"[]");
+    write(
+        "app.json",
+        br#"{"app":{"id":"com.exact.shop","name":"Shop"},"assets":["assets/words"]}"#,
+    );
+    let options = HybridVerifyOptions {
+        app_dir: Some(app.path().into()),
+        ..HybridVerifyOptions::default()
+    };
+    let expected = resolve_expectations(&options).unwrap();
+    let (so, dex) = (elf(PAGE), minimal_dex("Lexact/android/ExactActivity;"));
+    let verify = |files: &[(&str, &[u8], u16)]| {
+        let mut entries = vec![
+            ("AndroidManifest.xml", &b"manifest"[..], 0),
+            ("resources.arsc", b"res", 0),
+            ("classes.dex", &dex, 0),
+            ("assets/app.plan", minimal_plan_bytes(), 0),
+            ("lib/arm64-v8a/libexact_android.so", &so, 0),
+        ];
+        entries.extend(files);
+        let tools = MockTools::plain(&expected.package, false);
+        verify_hybrid_with(&build_zip(&entries, true), &options, &expected, &tools).map(drop)
+    };
+    let sound = ("assets/app_assets/words/en.wav", &b"RIFF"[..], 0);
+    let order = ("assets/app_assets/words/order.json", &b"[]"[..], 8);
+    let shaders = ("assets/app_assets/words/night.shaders", &b"data"[..], 0);
+    verify(&[sound, order, shaders]).unwrap();
+    let why = verify(&[sound, shaders]).unwrap_err();
+    assert!(why.contains("assets/words/order.json"), "{why}");
+    let draft = ("assets/app_assets/draft.json", &b"[]"[..], 0);
+    let why = verify(&[sound, order, shaders, draft]).unwrap_err();
+    assert!(why.contains("draft.json"), "{why}");
+    let why = verify(&[sound, order, shaders, sound]).unwrap_err();
+    assert!(why.contains("duplicate"), "{why}");
+    // A file outside `app_assets` belongs to an Android library, whatever the app lists.
+    let library = ("assets/words/en.wav", &b"RIFF"[..], 0);
+    let why = verify(&[library, order, shaders]).unwrap_err();
+    assert!(why.contains("assets/words/en.wav"), "{why}");
+    let why = verify(&[sound, order, shaders, library]).unwrap_err();
+    assert!(
+        why.contains("no asset of a selected Android library"),
+        "{why}"
+    );
+
+    let plan = exact_plan::Plan::decode(minimal_plan_bytes()).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let stage = crate::windows_host::stage(app.path(), out.path(), &plan).unwrap();
+    let staged = |name: &str| std::fs::read(stage.join("assets/app_assets").join(name));
+    assert_eq!(staged("words/order.json").unwrap(), b"[]");
+    assert!(staged("draft.json").is_err());
+}

@@ -650,6 +650,65 @@ fn a_provider_that_names_no_file_of_modules_web_is_refused() {
 }
 
 #[test]
+fn a_provider_addresses_the_files_that_the_app_lists() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = r#"import { moduleURL } from "exact:modules";
+export const roster = {"viewer-view": {view: class {
+  constructor({element}) {
+    element.title = moduleURL("assets/words/en.wav");
+  }
+}}};
+"#;
+    let app = viewer(tmp.path(), source, &[]);
+    let word = app.join("assets/words/en.wav");
+    fs::create_dir_all(word.parent().unwrap()).unwrap();
+    fs::write(&word, "one").unwrap();
+    let build = |out: &str| crate::build(&crate::tests::options(&app, &tmp.path().join(out)));
+
+    let why = format!("{:?}", build("unlisted").findings);
+    assert!(why.contains("`assets` in app.json"), "{why}");
+
+    let manifest = fs::read_to_string(app.join("app.json")).unwrap();
+    let list = |path: &str| {
+        let listed = manifest.replace(
+            "\"packages\"",
+            &format!("\"assets\":[{path:?}],\"packages\""),
+        );
+        fs::write(app.join("app.json"), listed).unwrap();
+    };
+    list("assets/words");
+    let published = |out: &str| {
+        crate::tests::publish(&app, &tmp.path().join(out));
+        let file = "exact-app-modules/*/assets/words/en.wav";
+        let file = crate::tests::addressed(&tmp.path().join(out), file).unwrap();
+        (
+            fs::read_to_string(&file).unwrap(),
+            provider(&tmp.path().join(out)).0,
+        )
+    };
+    let first = published("first");
+    assert_eq!(first.0, "one");
+    fs::write(&word, "two").unwrap();
+    let second = published("second");
+    assert_eq!(second.0, "two");
+    assert_ne!(first.1, second.1, "a new file has a new address");
+
+    let own = app.join("modules/web/assets/words/en.wav");
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::write(&own, "other").unwrap();
+    let why = format!("{:?}", build("twice").findings);
+    assert!(
+        why.contains("modules/web/assets/words/en.wav has the address"),
+        "{why}"
+    );
+    fs::remove_file(own).unwrap();
+
+    list("assets/words/nl.wav");
+    let why = format!("{:?}", build("missing").findings);
+    assert!(why.contains("app.json: `assets` lists"), "{why}");
+}
+
+#[test]
 fn a_name_that_changes_is_left_to_the_browser() {
     let tmp = tempfile::tempdir().unwrap();
     let source = VIEWER.replace(

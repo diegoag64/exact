@@ -363,6 +363,7 @@ pub(crate) fn check_component_expanded(
     let _ = infer_owned_state_initializers(c, &mut ct, types, owners);
     let derives = derives::Dependencies::new(c);
     let handlers = Handlers::new(c, expansion.expanded);
+    super::mutations::bind_replies(c, &mut ct, &handlers);
     let settle = |ct: &mut ComponentTypes, sink: &mut Sink| {
         for _ in 0..(c.states.len() + c.mutations.len() + 2) {
             derives.settle(c, ct, types);

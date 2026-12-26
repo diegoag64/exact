@@ -95,6 +95,117 @@ fn the_row_that_answers_stops_waiting_and_the_other_reports_its_failure() {
     shows(&s, &["any false failed false", "[a:offline]", "b Archive"]);
 }
 
+/// Two drafts that stay visible until the revision that each write returned.
+const REVISIONS: &str = r#"component App:
+  state log = ""
+  state rows = ["a", "b"]
+  mutation saved as shape number parallel then landed
+  action save(id: string):
+    send saved = store(id) key=id
+  action landed(revision, id):
+    log = `${log}[${id}:${revision.toFixed(0)}]`
+  action hide:
+    rows = ["b"]
+  view:
+    column:
+      button "Hide" press=hide testId="hide"
+      text (saved == none ? "no answer" : `latest ${(saved ?? 0).toFixed(0)}`)
+      text log
+      for id in rows key=id:
+        button press=save(id) testId=id:
+          text `${id} ${pending(saved, id) ? "Saving" : "Saved"}`
+"#;
+
+fn call(s: &mut Session, name: &str) -> Capability {
+    press(s, name);
+    let sent = s.take_calls();
+    assert_eq!(sent.len(), 1, "{name}");
+    sent[0].capability
+}
+
+#[test]
+fn each_reply_runs_then_once_with_its_key_in_the_order_of_acceptance() {
+    let mut s = session(REVISIONS);
+    let a = call(&mut s, "a");
+    let b = call(&mut s, "b");
+    let answer = |s: &mut Session, cap, revision| {
+        s.deliver_answer_unlanded(cap, Ok(Value::Number(revision)), None)
+    };
+    answer(&mut s, b, 41.).unwrap();
+    press(&mut s, "hide");
+    answer(&mut s, a, 42.).unwrap();
+    assert!(answer(&mut s, a, 43.).is_err());
+    // The slot keeps the reply to the later send, so only the action hears of A's.
+    shows(&s, &["latest 41"]);
+    s.run_due().unwrap();
+    shows(&s, &["[b:41]"]);
+    s.run_due().unwrap();
+    shows(&s, &["[b:41][a:42]", "latest 41"]);
+    assert_eq!(s.due(), None);
+}
+
+#[test]
+fn replies_and_failures_that_wait_together_keep_their_order() {
+    let source = REVISIONS.replace(
+        "then landed",
+        "then landed on failed(e, id):\n    log = `${log}[${id}:${e.message}]`",
+    );
+    for (source, expected) in [
+        (source.as_str(), "[b:lost][a:42]"),
+        // A failure that no handler hears leaves the reply after it in place.
+        (REVISIONS, "[a:42]"),
+    ] {
+        let mut s = session(source);
+        let a = call(&mut s, "a");
+        let b = call(&mut s, "b");
+        let lost = Err(Failure::new("offline", "lost", ""));
+        s.deliver_answer_unlanded(b, lost, None).unwrap();
+        s.deliver_answer_unlanded(a, Ok(Value::Number(42.)), None)
+            .unwrap();
+        while s.due().is_some() {
+            s.run_due().unwrap();
+        }
+        shows(&s, &[expected]);
+    }
+}
+
+#[test]
+fn a_component_receives_its_own_replies_until_it_leaves() {
+    let mut s = session(
+        r#"component App:
+  state shown = true
+  state log = ""
+  action toggle:
+    shown = !shown
+  action note(text: string):
+    log = log + text
+  view:
+    column:
+      button "Toggle" press=toggle testId="toggle"
+      text `log ${log}`
+      if shown:
+        for id in ["a", "b"] key=id:
+          Row(id=id, note=note)
+component Row(id: string, note: action(string)):
+  mutation saved as shape number parallel then landed
+  action save:
+    send saved = store(id) key=id
+  action landed(revision, key):
+    note(`[${id}${key}:${revision.toFixed(0)}]`)
+  view:
+    button "Save" press=save testId=id
+"#,
+    );
+    let a = call(&mut s, "a");
+    let b = call(&mut s, "b");
+    s.settle_work(b, Some(Value::Number(41.))).unwrap();
+    shows(&s, &["log [bb:41]"]);
+    press(&mut s, "toggle");
+    s.settle_work(a, Some(Value::Number(42.))).unwrap();
+    shows(&s, &["log [bb:41]"]);
+    assert_eq!(s.due(), None);
+}
+
 #[test]
 fn two_sends_of_one_key_wait_for_the_last_and_report_in_the_order_of_their_failures() {
     let mut s = session(ARCHIVE);

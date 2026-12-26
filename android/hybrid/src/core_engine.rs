@@ -275,11 +275,16 @@ pub(crate) fn open_ibc_carrier(
     let needs_ibc = exact_core_plan::has_app_sources(engine.plan());
     match ibc {
         Some(bytes) if bytes.is_empty() => Err("empty app.ibc bytecode is not allowed".into()),
-        Some(bytes) => Ok(Some(
-            engine
-                .open_ibex_carrier(bytes, exact_js_api::EngineConfig::default())
-                .map_err(|e| format!("open_ibex_carrier: {e}"))?,
-        )),
+        Some(bytes) => {
+            let carrier = engine.open_ibex_carrier(bytes, exact_js_api::EngineConfig::default());
+            #[cfg(exact_app_http)]
+            let carrier = carrier.and_then(|carrier| {
+                carrier.with_http_transport(std::sync::Arc::new(crate::app_http::NoRequests))
+            });
+            carrier
+                .map(Some)
+                .map_err(|e| format!("open_ibex_carrier: {e}"))
+        }
         None if needs_ibc => {
             Err("plan declares app sources but app.ibc bytecode was not provided".into())
         }

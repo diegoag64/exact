@@ -52,6 +52,7 @@ final class SessionView: SessionViewBase {
   let blockHover = MacBlockHover()
   var liveRegions = MacLiveRegions()
   var defaultFocus = MacDefaultFocus()
+  var accessActions = MacAccessActions()
   var hoverPath = MacHoverPath()
   var currentCursor: NSCursor = .arrow
   let pointerInput = AppPointerInput()
@@ -508,6 +509,7 @@ final class SessionView: SessionViewBase {
         pointerInput.revalidate(self)
         if accepted {
           liveRegions.applied(self, revision)
+          accessActions.applied(self, revision)
           defaultFocus.offer(self)
           scrollGeometry.schedule(self)
           drainAppHostCommands(self, session, ack)

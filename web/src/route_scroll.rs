@@ -588,10 +588,11 @@ pub(crate) fn client(plan: &Plan) -> bool {
         || (plan.resources.is_empty() && back_or_select(plan))
         || !plan.route_guards.is_empty()
         || !plan.redirects.is_empty()
-        || plan
-            .resources
-            .iter()
-            .any(|r| plan.type_(r.ty).kind == exact_plan::TypeKind::Record || !r.each.is_empty())
+        // A stream lives as long as its document, so it asks for no route session.
+        || !plan.facts.replies.has_streams()
+            && plan.resources.iter().any(|r| {
+                plan.type_(r.ty).kind == exact_plan::TypeKind::Record || !r.each.is_empty()
+            })
 }
 
 pub(crate) fn scalar_session(plan: &Plan) -> bool {
