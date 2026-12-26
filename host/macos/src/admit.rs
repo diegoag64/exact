@@ -66,7 +66,7 @@ pub(crate) fn collection_product(
         || dir.join("app.ts").exists()
         || config.store
         || crate::build::app_has_worlds(dir)? =>
-        "Remove delivery.json, app.ts, worlds and host.macos.store from the macOS account collection `{name}`.");
+        "Remove delivery.json, app.ts, worlds, surfaces and host.macos.store from the macOS account collection `{name}`.");
     reject_if!(selected.native_events
         || selected.host_commands
         || selected.custom_fonts
@@ -332,6 +332,17 @@ pub(super) fn plan_refusals(
             .err()
             .map(|message| keyed("prop.atomFaces", message)),
     );
+    if crate::build::app_has_worlds(app_dir).unwrap_or(false) {
+        let rows = contract::Manifest::read(app_dir).and_then(|manifest| {
+            exact_apple_tool::build::check_worlds(app_dir, &manifest.json)
+                .map_err(|finding| finding.message)
+        });
+        let why = rows.map_or_else(
+            |why| vec![why],
+            |(rows, _)| exact_apple_tool::build::canvas_refusals(plan, &rows),
+        );
+        out.extend(why.into_iter().map(|message| keyed("surfaces", message)));
+    }
     for (required, key, missing, fix) in [
         (
             exact_core_plan::wakelock_required(plan),

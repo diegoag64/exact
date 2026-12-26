@@ -452,6 +452,22 @@ fn a_box_that_an_ignored_style_can_move_has_no_known_layout() {
     }
 }
 
+/// A box that a test remembers is measured like any other.
+#[test]
+fn a_box_that_an_ignored_style_can_move_cannot_be_remembered() {
+    let source = r#"component App:
+  view:
+    column width=300 align-items="flex-start":
+      textarea value="long" aria-label="Note" field-sizing="content" testId="note"
+"#;
+    let tests = "test \"remembers\":\n  remember layout \"note\" as before\n";
+    let said = unknown(source, tests);
+    assert!(
+        said.starts_with("line 2: `field-sizing` (app.contract:4)"),
+        "{said}"
+    );
+}
+
 /// Only a box with a fixed size, and nothing else that decides its size, bounds the effect.
 #[test]
 fn a_box_bounds_an_ignored_style_only_when_its_size_is_fixed() {

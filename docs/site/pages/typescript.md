@@ -341,8 +341,8 @@ For a web-only cache, queue or image, enable `"modules": ["app-sources"]` in `ap
 
 - To run on every host, import only `.ts` files inside the app folder with named imports.
 - The web refuses packages from `node_modules`, default exports, re-exports and `import()`. Native builds can bundle pure packages from `node_modules` and accept default exports and re-exports inside imported files.
-- If a package's default entry point cannot be bundled for iOS, macOS or Android, for example because it imports `node:path`, the build tries again with the `browser` condition in the `exports` of every package. If that fails too, the error describes the default entry point. A package that bundles but uses a refused global, such as `window`, gets no second try.
-- Linux, Windows, `exact test` and apps with `dataActor` never try the `browser` condition, so a package that builds for iOS can still fail in `exact test`. To avoid the difference, copy the function you need into a file beside `app.ts`.
+- If a package's default entry point cannot be bundled for iOS, macOS, Android, `exact open`, `exact test` or `exact verify`, for example because it imports `node:path`, the build tries again with the `browser` condition in the `exports` of every package. If that fails too, the error describes the default entry point. A package that bundles but uses a refused global, such as `window`, gets no second try.
+- Linux and Windows builds, and builds of an app with `dataActor`, never try the `browser` condition and refuse a package that writes a key it computes, as `table[key] = value` does in Zod 4. Such a package can run in `exact test` and still fail there. To avoid the difference, copy the function you need into a file beside `app.ts`.
 - A file that `app.ts` imports only for its types, with `import type`, is checked but not published.
 - On the web, each file can be at most 256 KiB.
 - Native hosts refuse an export of `app.ts` that Contract does not call, other than `grants` (`contract-ts-exports`). Keep helpers in another file, as `words` is in `text.ts`.
@@ -481,7 +481,7 @@ The native build admits one use of a forbidden global: a single property read di
 
 A package from `node_modules` gets one more allowance. Inside its functions the native build replaces each read it would refuse with a throw, so the package builds. It does the same for `typeof navigator.userAgent` anywhere in a package, including outside a function, where a package may keep it behind a test the build does not recognize, such as an `if` block. Code that reaches such a throw fails with a `ReferenceError` whose message names the global.
 
-Builds for iOS, macOS and Android let a package call `Math.random()` when `app.ts` declares the `crypto.random` grant. Some packages, such as `bignumber.js`, make this call while they load, so they need the grant even if your code uses no random numbers. Linux and Windows builds, `exact test` and apps with `dataActor` do not allow the call, and they refuse `bignumber.js`.
+Builds for iOS, macOS and Android, `exact open`, `exact test` and `exact verify` let a package call `Math.random()` when `app.ts` declares the `crypto.random` grant. Some packages, such as `bignumber.js`, make this call while they load, so they need the grant even if your code uses no random numbers. Linux and Windows builds, and builds of an app with `dataActor`, do not allow the call, and they refuse `bignumber.js`.
 
 `app.ts` declares grants in one export, one grant on each line:
 

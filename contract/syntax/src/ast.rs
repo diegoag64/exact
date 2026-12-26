@@ -2,7 +2,8 @@
 pub use crate::colours::{ColorProfileDecl, DesignSource, ThemeDecl};
 pub use crate::tap::{DragOffer, TapForm};
 pub use crate::test_steps::{
-    DragLeg, DuringOp, FetchAssertion, FetchCheck, LayoutOperand, StateComparison, Step, TestDecl,
+    DragLeg, DuringOp, FetchAssertion, FetchCheck, LayoutBox, LayoutOperand, StateComparison, Step,
+    TestDecl,
 };
 use crate::Span;
 use std::collections::{BTreeMap, HashMap};
@@ -14,8 +15,9 @@ pub use controls::*;
 mod collections;
 pub(crate) use collections::CollectionSyntax;
 pub use collections::{
-    CollectionDecl, CollectionFieldPath, CollectionForm, CollectionOp, CollectionPartition,
-    CollectionWrite, ServedFrom, SourceForm, SourceProfile, SourceWord, COMPOSITE_KEY,
+    pointer_ok, CollectionDecl, CollectionFieldPath, CollectionForm, CollectionOp,
+    CollectionPartition, CollectionWrite, ServedFrom, SourceForm, SourceProfile, SourceWord,
+    COMPOSITE_KEY,
 };
 mod expr;
 #[cfg(test)]

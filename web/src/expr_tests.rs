@@ -478,6 +478,8 @@ const CASES: &[(Of, Ty, &str)] = &[
     (F(Stdlib::Exp), Ty::N, "exp(r.n)"),
     (F(Stdlib::Log), Ty::N, "log(r.n)"),
     (F(Stdlib::Pow), Ty::N, "pow(r.n, r.m)"),
+    (F(Stdlib::FormatDecimal), Ty::S, "formatDecimal(r.n, 0)"),
+    (F(Stdlib::FormatDecimal), Ty::S, "formatDecimal(r.n * 9007199254740991, 20)"),
 ];
 
 /// The view each data row repeats, beside its cases: an inner list's item

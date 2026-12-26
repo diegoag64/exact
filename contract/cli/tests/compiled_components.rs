@@ -415,6 +415,7 @@ fn passive(step: &contract_syntax::Step) -> bool {
             kind,
             "Screenshot"
                 | "ScreenshotRegion"
+                | "RememberLayout"
                 | "Size"
                 | "Epoch"
                 | "TimeZone"

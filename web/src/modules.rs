@@ -199,11 +199,15 @@ impl Modules {
         }
         for row in &plan.views {
             let tag = plan.str(row.tag);
-            let ext = plan.str(row.extension);
+            let ext = page_name(plan.str(row.extension), plan.str(row.package));
             views.insert(tag.into(), (ext.into(), tag.into()));
         }
 
-        let packages = plan.package_extensions();
+        let packages: BTreeMap<_, _> = plan
+            .package_extensions()
+            .into_iter()
+            .map(|(ext, pkg)| (page_name(ext, pkg), pkg))
+            .collect();
         let local = packages.keys().any(|id| id.starts_with("local/"));
 
         // Standard streams share the typed resource path. Keeping them off the
@@ -931,6 +935,16 @@ pub(crate) fn digest<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -
         hash.update(Sha256::digest(bytes));
     }
     format!("{:x}", hash.finalize())[..12].to_owned()
+}
+
+/// The page tells a local provider by its `local/` prefix. The extension of a standard view is the
+/// digest of its schema, so its package names it.
+fn page_name<'a>(extension: &'a str, package: &'a str) -> &'a str {
+    if package.starts_with("local/") && !extension.starts_with("local/") {
+        package
+    } else {
+        extension
+    }
 }
 
 /// Whether a module file names what `script-src 'self'` refuses, or a worker where the policy

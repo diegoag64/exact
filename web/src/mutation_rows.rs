@@ -170,7 +170,7 @@ pub(super) fn hooks(
     row_hooks.drag_record = events::drag_record(plan);
     row_hooks.paste_html = exact_core_plan::paste_html_required(plan);
     row_hooks.route_blur = route_blur;
-    row_hooks.early_media = page.cold.sent();
+    row_hooks.early_media = page.cold.sent() + crate::preview::attached(plan);
     // A lone input handler normally uses the control writer, which skips files.
     row_hooks.file_input = !multi
         && plan.facts.modules.file_input

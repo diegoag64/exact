@@ -7,8 +7,6 @@ use exact_plan::{Opcode, Stdlib};
 
 const ACTION: &str = "an action's parameter or effect, lowered into the page's turn; compared by the press, feed and saves fixtures";
 const GEOMETRY: &str = "an action's layout read; the page carries no layout reader";
-const INTL: &str =
-    "the runner's format tables; the page's Intl output is not yet compared with them";
 
 pub(crate) fn scalar_math(f: Stdlib) -> bool {
     use Stdlib::*;
@@ -128,7 +126,7 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
         F::FormatNumber => Lowered("$decimal({0})"),
         F::CalendarAdd => Lowered("$calendarAdd({0},{1},{2})"),
         F::CalendarDiff => Lowered("$calendarDiff({0},{1},{2})"),
-        F::FormatDecimal => Refused(INTL),
+        F::FormatDecimal => Lowered("$units({0},{1})"),
         F::T => Lowered("$t({0},{1},{2})"),
         F::PerformanceNow => Elsewhere("the elapsed time sampled once for an admitted timer action"),
         F::Frame | F::Measure | F::RangeFrame | F::ElementFromPoint | F::ElementsFromPoint | F::ScrollMetrics => Refused(GEOMETRY),

@@ -18,6 +18,7 @@ impl Helper {
             Helper::Sin => ("$sin", "sin(count)"),
             Helper::Cos => ("$cos", "cos(count)"),
             Helper::Fixed => ("$fixed", "count.toFixed(2)"),
+            Helper::Units => ("$units", "formatDecimal(count, 2)"),
             Helper::Decimal => ("$decimal", r#"formatNumber(count, "decimal")"#),
             Helper::Styled => ("$styled", r#"formatNumber(count, "percent")"#),
             // A development page alone reaches it.

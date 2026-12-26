@@ -281,19 +281,16 @@ fn inspect_grouped_layout_before_the_generated_wrapper() {
     let direct = inspect("meaning");
     let wrapped = inspect("wrapped");
     let extra = inspect("extra");
-    for id in ["button", "link", "cardless", "conditional"] {
+    for id in ["button", "link", "cardless", "conditional", "swipe"] {
         assert_eq!(inspect(id)["layout"], "value-row", "{id}");
     }
     for id in ["column", "label", "vertical"] {
         assert_eq!(inspect(id)["layout"], "custom", "{id}");
     }
-    let swipe = inspect("swipe");
     let library = inspect("library");
     let optional = inspect("optional");
     assert_eq!(optional["layout"], "value-row");
     assert!(optional["reason"].as_str().unwrap().contains("optional"));
-    assert_eq!(swipe["layout"], "custom");
-    assert!(swipe["reason"].as_str().unwrap().contains("swipe"));
     assert_eq!(library["layout"], "custom");
     assert_eq!(library["incompatible"]["file"], "exact:content");
     exact(&app, &["close"]);

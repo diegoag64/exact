@@ -817,6 +817,7 @@ Put [launch lines](../../@main/contract/reference/docs/contract-grammar.md#launc
 | `expect state`, `expect sent` | Check the app’s values and its mutation sends as in a hostless test. The page cannot count subscriptions to a local module stream, so `expect sent` on one gives `unknown`. |
 | `expect refusal "slot"`, `expect no failures` | Check failed sends, failed resources and refused updates as in a hostless test. |
 | `expect layout "id" width == 200` | Measure the box that the browser laid out, in CSS pixels from the top left of the viewport. The text has real fonts and an image its real size, so a measure can differ from a hostless test. |
+| `remember layout "id" as start` | [Keep the box](../../@main/contract/reference/docs/contract-grammar.md#compare-with-an-earlier-box) and compare with it later, as in `expect layout "id" top == layout start top`. |
 | `expect name "id" == "…"` | Compare the name that the browser gives to assistive technology. |
 | `expect focused "id"`, `expect enabled "id"`, `expect disabled "id"` | Check the mounted element. |
 

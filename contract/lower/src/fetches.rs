@@ -4,7 +4,7 @@
 
 use crate::LowerError;
 use contract_syntax::{
-    SourceDecl, SourceForm, SourceProfile,
+    pointer_ok, SourceDecl, SourceForm, SourceProfile,
     SourceWord::{Bare, Number, Quoted},
     Span, Stmt,
 };
@@ -729,13 +729,6 @@ fn not_live(file: &contract_syntax::File, name: &str) -> Option<(String, Span)> 
         Some((why, from.span))
     });
     resource.chain(sends).chain(served).next()
-}
-
-/// RFC 6901: empty, or `/` and reference tokens in which `~` is `~0` or `~1`.
-fn pointer_ok(p: &str) -> bool {
-    (p.is_empty() || p.starts_with('/'))
-        && p.match_indices('~')
-            .all(|(i, _)| matches!(p.as_bytes().get(i + 1), Some(b'0' | b'1')))
 }
 
 #[cfg(test)]

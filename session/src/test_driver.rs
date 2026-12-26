@@ -31,6 +31,7 @@ pub(crate) mod expect;
 pub(crate) mod fetch;
 mod input;
 pub(crate) mod launch;
+pub(crate) mod layout;
 pub use launch::stored;
 mod request;
 pub(crate) mod secrets;
@@ -678,6 +679,7 @@ fn run_lines(
     let has_request_assertions = checks_requests(steps);
     let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app));
     let mut held_events = emit::Held::default();
+    let mut layouts = layout::Layouts::default();
     let mut jars = BTreeMap::<&str, cookies::Jar>::new();
     for step in steps {
         {
@@ -933,19 +935,33 @@ fn run_lines(
                     fail(format!("{label}: {why}"));
                 }
             }
-            Step::ExpectLayout { span, .. } => {
-                let Answer::Layout(read) = call(client, Op::Layout(expect::measures(step)))? else {
-                    return Err("the session did not return layout measurements".into());
-                };
-                let read = match read {
-                    Err(Unmeasured::Unknown(reason)) => {
-                        result.unknown = Some((*span, format!("line {}: {reason}", span.line)));
+            Step::RememberLayout { span, .. } | Step::ExpectLayout { span, .. } => {
+                let found = layouts.run(step, |measures| {
+                    match call(client, Op::Layout(measures)).map_err(layout::Stop::Failed)? {
+                        Answer::Layout(Ok(values)) => Ok(Ok(values)),
+                        Answer::Layout(Err(Unmeasured::Absent(why))) => Ok(Err(why)),
+                        Answer::Layout(Err(Unmeasured::Unknown(why))) => {
+                            Err(layout::Stop::Unknown(why))
+                        }
+                        _ => Err("the session did not return layout measurements"
+                            .to_string()
+                            .into()),
+                    }
+                });
+                match found {
+                    Ok(None) => {}
+                    Ok(Some(why)) => {
+                        fail(why);
+                        if matches!(step, Step::RememberLayout { .. }) {
+                            break;
+                        }
+                    }
+                    Err(layout::Stop::Unknown(why)) => {
+                        result.unknown = Some((*span, format!("line {}: {why}", span.line)));
                         break;
                     }
-                    Err(Unmeasured::Absent(reason)) => Err(reason),
-                    Ok(values) => Ok(values),
-                };
-                expect::layout(step, read)?.into_iter().for_each(fail);
+                    Err(layout::Stop::Failed(why)) => return Err(why),
+                }
             }
             Step::ExpectText { target, value, .. } => {
                 let Some(node) = find(client, target)? else {

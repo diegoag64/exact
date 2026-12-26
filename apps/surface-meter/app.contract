@@ -1,0 +1,22 @@
+// A canvas that src/lib.rs draws with its own shader (LLP 1009).
+
+type Meter = {
+  tapped: number,
+}
+
+component MeterApp:
+  state level = 0
+  resource meter = exactSurface("meter") as shape Meter
+
+  action set(next: number):
+    level = next
+    postMessage(`${next}`, "meter")
+
+  view:
+    main viewport-fit="cover" display="flex" flex-direction="column" height="100%" box-sizing="border-box" padding=24 gap=16 justify-content="center":
+      text `Level ${level}` font-size=20 testId="level"
+      canvas surface=meter() width="100%" height=48 testId="meter"
+      row gap=12:
+        button "Low" press=set(0.25) testId="low"
+        button "High" press=set(0.75) testId="high"
+      text `Tapped at ${meter.tapped}` font-size=14 testId="tapped"

@@ -222,13 +222,15 @@ fn refusal_fields_in_published_sites() {
                 r#"a"quoted\field"#,
                 &"é".repeat(64),
                 &"🍐".repeat(32),
+                "/error/code",
+                "/errors/0/*}refusal-path*/</script>",
             ] {
                 let out = temp.path().join(sites.len().to_string());
                 let mut build = crate::tests::options(&app, &out);
                 build.development = development;
                 let declared = declare(source, field);
                 let site = if field == "</script>" {
-                    // The grammar rejects slashes. Exercise the publisher through a compiled plan.
+                    // A name with a slash is refused. Exercise the publisher through a compiled plan.
                     assert!(contract::compile(&declared).is_err());
                     fs::write(&entry, declare(source, "placeholder")).unwrap();
                     let mut census = crate::census::Census::default();

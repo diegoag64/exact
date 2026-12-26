@@ -1,0 +1,13 @@
+[package]
+name = "exact-game-surface"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+exact-game-host = { path = "../host" }
+exact-gpu-device.workspace = true
+exact-gpu-surface = { path = "../../gpu/surface" }
+
+[dev-dependencies]
+exact-game-mount.workspace = true

@@ -478,6 +478,10 @@ snapshot. The list is empty. Ownership coverage is checked for every file when
 
 ## Queue
 
+Changes reach `main` as pull requests ([landing rules](../AGENTS.md#how-a-change-lands)).
+`queue check` still previews ownership, message and privacy findings. `queue submit`
+moves only the local `main` of its checkout.
+
 `queue::submit(&SubmitOptions) -> QueueVerdict` takes a branch, an owner and a
 squash message; the wrapper infers the owner from `lane/<owner>`. A 22-minute lease in
 Git's common directory covers the build and test bounds and serializes submissions; a live lock cannot be stolen.

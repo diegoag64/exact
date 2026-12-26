@@ -73,18 +73,19 @@ pub const APP_BUILDER: exact_session::cli::AppBuilder = exact_session::cli::AppB
     typescript: |input| {
         use exact_js_ts_build::{calls, PublicEnv};
         let env = PublicEnv::for_app(input.settings, input.api_bases.keys().cloned());
-        let (app, declarations, sources) = (input.app, input.declarations, input.sources);
-        match input.secrets {
-            Some(names) => calls::compile_keeping_secrets(
-                app,
-                declarations,
-                sources,
-                &env,
-                names.auth,
-                names.headers,
-            ),
-            None => calls::compile(app, declarations, sources, false, &env),
-        }
+        // A session built here has no host, whether a person or a test drives it. An app on a
+        // host gets its bytecode from that host's build.
+        let kept = input.secrets.map(|names| calls::Reservations {
+            auth: names.auth,
+            headers: names.headers,
+        });
+        calls::compile_hostless(
+            input.app,
+            input.declarations,
+            input.sources,
+            &env,
+            kept.as_ref(),
+        )
     },
     rust: rust_answers,
 };

@@ -623,6 +623,15 @@ fn seeded_an_app_id_cannot_leave_its_folder() {
 }
 
 #[test]
+fn an_app_surface_is_refused_by_the_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = r#"{"app": {"id": "a.b"}, "surfaces": {"meter": "meter_view::Meter"}}"#;
+    std::fs::write(dir.path().join("app.json"), app).unwrap();
+    let why = describe(dir.path(), false).unwrap_err();
+    assert_eq!(why, "Windows does not draw app surfaces yet. Build this app for iOS or macOS, or leave the canvas out.");
+}
+
+#[test]
 fn seeded_a_hint_is_text_that_a_button_names() {
     let page = |hint: &str| {
         view(&format!(

@@ -11,8 +11,11 @@ pub mod clocks;
 pub mod ffi;
 pub mod host;
 pub mod hosted;
+#[cfg(feature = "rendered")]
 pub mod rendered;
 pub mod store;
+#[cfg(feature = "surface")]
+pub mod surface;
 
 pub use clocks::AppleClocks;
 #[cfg(target_vendor = "apple")]
@@ -21,12 +24,15 @@ pub use host::AppleWindow;
 #[cfg(any(feature = "fixture", not(target_vendor = "apple")))]
 pub use host::{HeadlessHost, NullDevice};
 pub use hosted::{AppleDeviceEvent, HostedWorld};
+#[cfg(feature = "rendered")]
 pub use rendered::RenderedWorld;
 pub use store::SaveStore;
 
 use exact_game_core::{Game, Identity, PointerPhase, Sim};
 use exact_game_host::{Level, Made, Refusal, Registered, ViewFacts, WallTime};
-use exact_game_mount::{channel, FrameHost, Handle, Launch, Mount, Notices, Posted, WindowId};
+use exact_game_mount::{
+    channel_on, FrameHost, Handle, Launch, Mount, NoticeWake, Notices, Posted, WindowId,
+};
 use host::Status;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -113,6 +119,8 @@ pub struct Sides {
     pub assets: Option<&'static [u8]>,
     /// Negotiated GPU capabilities granted by the live device before `make` (LLP 1226.001 D1, Z3).
     pub capabilities: exact_gpu_device::Capabilities,
+    /// Asks for a frame of this mount, from any thread.
+    pub draw: NoticeWake,
     /// A behaviour broken on purpose in the world these sides are handed to.
     #[cfg(test)]
     pub(crate) seed: hosted::Seed,
@@ -130,6 +138,7 @@ impl Sides {
             shaders: None,
             assets: None,
             capabilities: exact_gpu_device::Capabilities::default(),
+            draw: NoticeWake::default(),
             #[cfg(test)]
             seed: hosted::Seed::None,
         }
@@ -152,11 +161,15 @@ pub type WorldMake =
 pub struct WorldRow {
     pub surface: &'static str,
     pub make: WorldMake,
+    /// Whether the world reads and writes saves in the app's directory.
+    pub saves: bool,
 }
 
 /// Defines `exact_world_mount` (`exact_world.h`) over an app's world table,
 /// one row a `worlds` entry of its manifest: `"surface" => make`, where `make`
-/// is a [`WorldMake`]. The Apple build writes the one invocation an app's
+/// is a [`WorldMake`]. After a `;` comes one row a `surfaces` entry:
+/// `"surface" => Type => shaders`, where `Type` is a
+/// [`Surface`](crate::surface::Surface). The Apple build writes the one invocation an app's
 /// archive holds, in a crate of its own that links only the worlds its
 /// manifest names (A8); this crate defines no `exact_world_mount` itself, so an
 /// app with no world links none of this.
@@ -167,6 +180,7 @@ macro_rules! __world_row {
         $crate::WorldRow {
             surface: $surface,
             make: $make,
+            saves: true,
         }
     };
     ($surface:literal => $make:path => $shaders:expr) => {
@@ -176,6 +190,7 @@ macro_rules! __world_row {
                 sides.shaders = ::core::option::Option::Some($shaders);
                 $make(args, kept, at, sides)
             },
+            saves: true,
         }
     };
     ($surface:literal => $make:path => $shaders:expr => $assets:expr) => {
@@ -186,13 +201,15 @@ macro_rules! __world_row {
                 sides.assets = ::core::option::Option::Some($assets);
                 $make(args, kept, at, sides)
             },
+            saves: true,
         }
     };
 }
 
 #[macro_export]
 macro_rules! world_table {
-    ($($surface:literal => $make:path $(=> $shaders:expr $(=> $assets:expr)?)?),* $(,)?) => {
+    ($($surface:literal => $make:path $(=> $shaders:expr $(=> $assets:expr)?)?),* $(,)?
+     $(; $($drawn:literal => $drawer:path => $baked:expr),* $(,)?)?) => {
         /// Mounts the world a surface of the app's world table names; see
         /// `exact_world.h`.
         ///
@@ -214,7 +231,15 @@ macro_rules! world_table {
             wake_release: ::std::option::Option<extern "C" fn(usize)>,
         ) -> *mut $crate::ffi::ExactWorldHandle {
             const SURFACES: &[$crate::WorldRow] = &[
-                $($crate::__world_row!($surface => $make $(=> $shaders $(=> $assets)?)?)),*
+                $($crate::__world_row!($surface => $make $(=> $shaders $(=> $assets)?)?),)*
+                $($($crate::WorldRow {
+                    surface: $drawn,
+                    make: |args, kept, at, mut sides| {
+                        sides.shaders = ::core::option::Option::Some($baked);
+                        $crate::surface::make::<$drawer>(args, kept, at, sides)
+                    },
+                    saves: false,
+                },)*)?
             ];
             // SAFETY: The caller's guarantees are passed on unchanged.
             unsafe {
@@ -493,7 +518,7 @@ impl WorldSession {
             window,
             facts,
             sides,
-            Kept::Store(store),
+            Kept::Store(store.filter(|_| row.saves)),
             move |args, kept, at, caps| {
                 let mut given = given;
                 given.capabilities = caps;
@@ -530,7 +555,7 @@ impl WorldSession {
         let clocks = AppleClocks::new();
         let status = sides.status;
         status.set_fault_sink(sides.fault_sink.clone());
-        let (handle, notices) = channel::<AppleDeviceEvent, AppleWindow>();
+        let (handle, notices) = channel_on::<AppleDeviceEvent, AppleWindow>(sides.draw);
         let shared = status.clone();
         let wake = sides.wake.clone();
         let surface = surface_name.clone();

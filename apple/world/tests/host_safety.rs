@@ -375,6 +375,7 @@ fn greybox_controller_disconnect_releases_only_its_controls_through_the_c_abi() 
             let hosted = exact_game_greybox::hosted_from_args("{}", None)?;
             RenderedWorld::from_hosted_with_surface(hosted, Controls, sides, kept, at)
         },
+        saves: true,
     };
     // SAFETY: No layer, store or callback is retained. The handle is closed once.
     unsafe {

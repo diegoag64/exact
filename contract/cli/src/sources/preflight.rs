@@ -389,6 +389,23 @@ impl Loader<'_, '_> {
                 );
             }
         }
+        let surfaces = manifest.json["surfaces"].as_object();
+        if surfaces.is_some_and(|rows| !rows.is_empty()) {
+            for (host, name) in [
+                ("android", "Android"),
+                ("web", "The web"),
+                ("linux", "Linux"),
+                ("windows", "Windows"),
+            ] {
+                if crate::preflight::selected_targets(&manifest.json, target).contains(&host) {
+                    issues.add(
+                        "contract-module-target-unsupported",
+                        "/surfaces",
+                        format!("{name} does not draw app surfaces yet. Build this app for iOS or macOS, or leave the canvas out."),
+                    );
+                }
+            }
+        }
         if let (Some("ios"), Some(parts)) = (target, manifest.json["launch"].as_array()) {
             for (index, part) in parts.iter().enumerate() {
                 let Some(name) = part.as_str() else { continue };
@@ -580,13 +597,17 @@ impl Loader<'_, '_> {
         use exact_module_schema::local::browser;
         if let Some(host @ ("ios" | "macos" | "android")) = target {
             if let Some((_, reader)) = own.iter().find(|(_, p)| p.name == browser::PACKAGE_ID) {
-                let world = host != "android"
-                    && manifest.json["worlds"]
-                        .as_object()
-                        .is_some_and(|w| !w.is_empty());
+                let world = host != "android" && manifest.draws_in_rust();
                 let collection = self.units.iter().any(|u| !u.file.collections().is_empty());
                 if (world || collection) && reader.operations.contains_key(browser::OPEN) {
-                    let feature = if collection { "collections" } else { "worlds" };
+                    let worlds = manifest.json["worlds"].as_object();
+                    let feature = if collection {
+                        "collections"
+                    } else if worlds.is_some_and(|rows| !rows.is_empty()) {
+                        "worlds"
+                    } else {
+                        "surfaces"
+                    };
                     issues.named(
                         "contract-module-target-unsupported", "/packages", reader.name,
                         format!("Use openBrowser from {} on {host} in a standalone app without {feature}.", reader.name),

@@ -2,7 +2,7 @@
 //! the hostless driver's rules judge them.
 use super::{Browser, Problem, Requests};
 use crate::api::{TestComparison, TestFailure};
-use crate::test_driver::expect;
+use crate::test_driver::{expect, layout::Layouts};
 use crate::test_value::{self, Committed};
 use contract_syntax::Step;
 use exact_plan::{Plan, StrId, TypeKind, TypesId, Value};
@@ -14,6 +14,7 @@ use Problem::{Failed, Incomplete};
 pub(super) fn check(
     browser: &mut dyn Browser,
     requests: &mut Requests,
+    layouts: &mut Layouts<Problem>,
     step: &Step,
 ) -> Result<(), Problem> {
     let found = match step {
@@ -28,9 +29,8 @@ pub(super) fn check(
             requests.watch.report(|why| found.push(why));
             (!found.is_empty()).then(|| found.join("\n"))
         }
-        Step::ExpectLayout { .. } => {
-            let found = read(browser, json!({"layout": expect::measures(step)}))?;
-            expect::layout(step, found).map_err(Incomplete)?
+        Step::RememberLayout { .. } | Step::ExpectLayout { .. } => {
+            layouts.run(step, |measures| read(browser, json!({"layout": measures})))?
         }
         Step::ExpectName { target, .. } => {
             expect::name(step, read(browser, json!({ "name": target }))?)

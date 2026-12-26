@@ -75,6 +75,8 @@ mod unusable_reply_tests;
 mod back_guard_tests;
 #[path = "test_driver_tests/reload_tests.rs"]
 mod reload_tests;
+#[path = "test_driver_tests/remember_layout_tests.rs"]
+mod remember_layout_tests;
 
 #[path = "test_driver_tests/scrollend_tests.rs"]
 mod scrollend_tests;

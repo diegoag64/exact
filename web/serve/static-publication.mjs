@@ -199,8 +199,9 @@ export function staticPublication(dist) {
     throw Error('Invalid recorded app worker');
   }
   const localWorkers = result.local_workers ?? false;
-  if (localWorkers !== false && (localWorkers !== true
-      || !['exact-pkg/local/', 'exact-app-modules/'].every(from => [...files.keys()].some(file => file.startsWith(from))))) {
+  const holds = directory => [...files.keys()].some(file => file.startsWith(directory));
+  if (localWorkers !== false && (localWorkers !== true || !holds('exact-pkg/local/')
+      || !holds('exact-app-modules/') && !holds('exact-pkg/barcode-scanner/'))) {
     throw Error('Invalid recorded local workers');
   }
   const policies = new Map(Object.entries(result.regions?.policies ?? reader ?? {}));

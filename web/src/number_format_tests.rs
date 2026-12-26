@@ -110,3 +110,47 @@ if (created !== formats.size) throw Error(created + " formatters for " + formats
     );
     crate::tests::run_js(&probe);
 }
+
+#[test]
+fn unit_counts_print_the_runners_decimals() {
+    const COUNTS: [&str; 11] = [
+        "1234",
+        "-5",
+        "7",
+        "-0",
+        "-1234567",
+        "9007199254740993",
+        "1000000000000000000000",
+        "-1000000000000000000000",
+        "12.5",
+        "1 / zero",
+        "zero / zero",
+    ];
+    let (mut source, mut calls, mut ids) = (
+        "component App:\n  state zero = 0\n  view:\n    column:\n".to_owned(),
+        String::new(),
+        Vec::new(),
+    );
+    for count in COUNTS {
+        for digits in [0, 1, 2, 20] {
+            let id = format!("c{}", ids.len());
+            source.push_str(&format!(
+                "      text formatDecimal({count}, {digits}) testId=\"{id}\"\n"
+            ));
+            calls.push_str(&format!("$units({count}, {digits}),"));
+            ids.push(id);
+        }
+    }
+    let labels = crate::expr_tests::engine(&source, &ids);
+    let expected: Vec<_> = ids.iter().map(|id| &labels[id]).collect();
+    assert_eq!(expected[2], "12.34");
+    crate::tests::run_js(&format!(
+        r#"const zero = 0;
+{}
+const shown = [{calls}], expected = {};
+for (const [i, text] of expected.entries())
+    if (shown[i] !== text) throw Error(`call ${{i}}: ${{shown[i]}}, the runner ${{text}}`);"#,
+        Helper::Units.source(),
+        serde_json::to_string(&expected).unwrap()
+    ));
+}

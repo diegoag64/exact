@@ -143,7 +143,7 @@ exact close
 
 The test clock stays fixed across writes. If each save sends one mutation and the next press needs a distinct timestamp, put `clock +1` after each save. Use `clock data` for replies alone and `clock settle` to run a pending one-millisecond timer.
 
-For a shared safe-area guide, place the guide above the route loop so both screens can measure it. If the guide belongs to the first route and the test fixes the viewport, check its edge before navigating, for example `expect layout "guide" right == 390`. Then use `expect layout "next" right <= 390`. The runner refuses taps on controls behind the active route.
+To compare the next screen with a safe-area guide on the first one, write `remember layout "guide" as safe` before navigating. Then use `expect layout "next" right <= layout safe right`. The guide itself cannot be measured once the next route covers it. The runner refuses taps on controls behind the active route.
 
 ## Migrate an SVG chart to iOS
 

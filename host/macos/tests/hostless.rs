@@ -1310,9 +1310,13 @@ fn llp_1258_002_dev_host_hardening_and_release_dsym_contracts_hold() {
     let k3 = exact_macos::build::dev_host_cache_key("14.0", &tmp).unwrap();
     assert_ne!(k1, k3, "Swift source change must invalidate .host-key");
 
-    // `app_has_worlds` detects declared Metal worlds in app.json and ignores absent worlds.
+    // An app without a manifest draws nothing in Rust; one with a declared world does.
     assert!(!exact_macos::build::app_has_worlds(&tmp).unwrap());
-    fs::write(tmp.join("app.json"), r#"{"worlds":{"stage":"demo"}}"#).unwrap();
+    fs::write(
+        tmp.join("app.json"),
+        r#"{"app":{"id":"org.example.stage","name":"Stage"},"worlds":{"stage":"demo"}}"#,
+    )
+    .unwrap();
     assert!(exact_macos::build::app_has_worlds(&tmp).unwrap());
     let _ = fs::remove_dir_all(&tmp);
 }

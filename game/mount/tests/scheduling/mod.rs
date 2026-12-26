@@ -97,6 +97,79 @@ fn upload_only_polls_build_no_receipt_index() {
     }
 }
 
+/// A mount at rest after its first frame, and the wake any thread may hold.
+fn at_rest() -> (Host, NoticeWake) {
+    let mut h = Host::mount(r#"{"start":0}"#, None, Format::Rgba8Unorm).unwrap();
+    assert_eq!(h.frame(clock(0, 0, P)).unwrap().0.next, Next::Rest);
+    let wake = h.trace.borrow().wake.clone().unwrap();
+    (h, wake)
+}
+/// Offers `updates` display updates, and answers how many frames the world drew.
+fn drawn(h: &mut Host, updates: u64) -> usize {
+    let before = h.trace.borrow().clocks.len();
+    for n in 1..=updates {
+        h.trace.borrow_mut().update = Some(clock(n * P, n * P, P));
+        h.mount.turn(BOUND).unwrap();
+    }
+    h.trace.borrow_mut().update = None;
+    let after = h.trace.borrow().clocks.len();
+    after - before
+}
+
+#[test]
+fn a_draw_request_at_rest_draws_once_however_often_it_is_made() {
+    for requests in [1, 100] {
+        let (mut h, wake) = at_rest();
+        wake.signal();
+        assert_eq!(drawn(&mut h, 3), 0, "a bare signal is no request");
+        for _ in 0..requests {
+            wake.request_draw();
+        }
+        assert_eq!(drawn(&mut h, 3), 1, "{requests} requests");
+    }
+}
+
+#[test]
+fn a_draw_request_made_during_a_frame_draws_once_more() {
+    let (mut h, wake) = at_rest();
+    let during = wake.clone();
+    h.trace.borrow_mut().on_frame = Some(Box::new(move || during.request_draw()));
+    wake.request_draw();
+    assert_eq!(drawn(&mut h, 4), 2);
+}
+
+#[test]
+fn the_frames_that_show_a_world_serve_a_request_made_while_hidden() {
+    let shown = [false, true].map(|request| {
+        let (mut h, wake) = at_rest();
+        h.handle.visible(false, WallTime(1)).unwrap();
+        if request {
+            wake.request_draw();
+        }
+        let waits = h.trace.borrow().waits;
+        assert_eq!(drawn(&mut h, 3), 0);
+        assert_eq!(h.trace.borrow().waits, waits, "hidden asked for an update");
+        h.handle.visible(true, WallTime(2)).unwrap();
+        drawn(&mut h, 4)
+    });
+    assert!(shown[0] > 0 && shown[0] == shown[1], "{shown:?}");
+}
+
+#[test]
+fn a_draw_request_on_a_silent_display_asks_for_updates_once() {
+    let (mut h, wake) = at_rest();
+    for _ in 0..2 {
+        let waits = h.trace.borrow().waits;
+        wake.request_draw();
+        for _ in 0..4 {
+            h.mount.turn(BOUND).unwrap();
+        }
+        assert_eq!(h.trace.borrow().waits, waits + 1);
+    }
+    wake.request_draw();
+    assert_eq!(drawn(&mut h, 3), 1);
+}
+
 #[test]
 fn no_update_inside_the_bound_rests_and_a_size_wakes_it() {
     let mut h = Host::new();

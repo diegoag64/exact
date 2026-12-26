@@ -85,7 +85,9 @@ pub use platform_arms::select_platform;
 pub use sequence::Sequence;
 pub use share::share_calls;
 pub use spans::VisitSpans;
-pub use test_steps::{CallFailure, CallFailureKind, FetchFailure, SecretValue, StreamEvent};
+pub use test_steps::{
+    CallFailure, CallFailureKind, FetchFailure, SecretValue, StreamEvent, LAYOUT_MEASURES,
+};
 pub use walk::{Binds, ChildLists, ChildListsMut, ScopedChildLists, ScopedChildListsMut, Walk};
 
 /// A token range in one source file. Lines and byte columns are 1-based.

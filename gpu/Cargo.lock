@@ -212,6 +212,7 @@ version = "0.1.0"
 dependencies = [
  "exact-gpu-device",
  "exact-gpu-manifest",
+ "exact-gpu-surface",
  "exact-gpu-web-fixture",
  "exact-gpu-wgpu",
  "naga 31.0.1",
@@ -285,6 +286,13 @@ version = "0.1.0"
 dependencies = [
  "exact-gpu-device",
  "exact-gpu-web-fixture",
+]
+
+[[package]]
+name = "exact-gpu-surface"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-device",
 ]
 
 [[package]]

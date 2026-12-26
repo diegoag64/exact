@@ -46,9 +46,22 @@ function update(host) {
     frame.port?.close();
     if (isolated && element.sandbox.contains('allow-scripts')) {
       const channel = new MessageChannel();
-      frame.port = channel.port1;
+      frame.port = channel.port1;/*preview.keep{*/
+      // The page's script takes `_hears` as it attaches the action of this element, and leaves null.
+      const kept = [], size = event => new TextEncoder().encode(event.data).length;
+      let bytes = 0, dropped = 0;
+      const keep = event => {
+        kept.push(event);
+        bytes += size(event);
+        for (; kept.length > 32 || bytes > 65536; dropped++) bytes -= size(kept.shift());
+      };
+      // The microtask runs after the script has replayed `load`.
+      if (host._hears !== null) host._hears = () => queueMicrotask(() => {
+        /*preview.warn*/for (const event of kept) channel.port1.onmessage(event);
+      });/*}else{*//*}preview.keep*/
       frame.port.onmessage = event => {
-        if (frame.port === channel.port1 && current() && typeof event.data === 'string') {
+        if (frame.port === channel.port1 && current() && typeof event.data === 'string') {/*preview.keep{*/
+          if (host._hears !== null) return keep(event);/*}else{*//*}preview.keep*/
           host.dispatchEvent(new MessageEvent('message', {data:event.data, origin:source.origin}));
         }
       };

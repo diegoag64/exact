@@ -259,7 +259,7 @@
   },
   {
    "property": "estimatedItemWidth",
-   "reason": "this property needs host behaviour beyond an HTML attribute"
+   "reason": "each row that the browser skips in a row list takes it as its width"
   },
   {
    "property": "initialItemCount",

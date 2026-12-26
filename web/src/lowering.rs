@@ -439,7 +439,7 @@ fn live_call(f: Stdlib) -> bool {
     use Stdlib::*;
     matches!(
         f,
-        ToLowerCase | ToUpperCase | ReplaceAll | EncodeURIComponent | ToFixed
+        ToLowerCase | ToUpperCase | ReplaceAll | EncodeURIComponent | ToFixed | FormatDecimal
     )
 }
 

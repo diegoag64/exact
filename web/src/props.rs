@@ -252,6 +252,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         }
         P::Virtualized => List("data-exact-list", Printer::Boolean),
         P::EstimatedItemHeight => List("data-exact-estimate", Printer::Number),
+        P::EstimatedItemWidth => Elsewhere("each row that the browser skips in a row list takes it as its width"),
         P::KeepMounted => Elsewhere("windowed rows retain requested keys"),
         P::IntersectMargin => Attribute("data-exact-intersect-margin", Printer::String, Target::Any),
         P::ReachMargin => List("data-exact-margin", Printer::String),
@@ -301,7 +302,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::ShowsScrollIndicator | P::Selectable | P::Focusable | P::ScrollLocked | P::NativeViewModuleName |
         P::NativeViewProps | P::ScrollTop | P::SwipeIndicator |
         P::ScrollLeft | P::EmojiPicker | P::ListItemKey |
-        P::EstimatedItemWidth | P::InitialItemCount |
+        P::InitialItemCount |
         P::NavigationSplit | P::Action |
         P::BitmapWidth | P::BitmapHeight | P::SymbolEffectValue | P::SharedElement |
         P::SeekbackwardOffset |

@@ -309,6 +309,12 @@ test "read":
 }
 
 #[test]
+fn remembered_layouts_keep_their_spelling() {
+    let src = "test \"next\":\n  remember layout \"guide\" as safe\n  expect layout \"next\" right <= layout safe right - 8 within 0.5\n  expect layout safe top == -47\n";
+    assert_eq!(preserved(src), src);
+}
+
+#[test]
 fn numeric_path_indices_stay_tight() {
     let src = "test \"indexed path\"\n  expect state nav.tabs.0.stack.3.name == \"home\"\n  expect state matrix.0.1 == \"x\"\n  expect state rows.1.0 == 3\n  clock until state rows.0.ready == true within 1000\n";
     assert_eq!(preserved(src), src);

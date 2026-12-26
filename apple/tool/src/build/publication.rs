@@ -343,7 +343,16 @@ pub(super) fn plist_options(
         .map_err(|error| Failure::check(error.message))
 }
 
+/// The rows of the world table: a package for each of `worlds`, a type for each of `surfaces`.
 pub(super) fn worlds(
+    manifest: &serde_json::Value,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut rows = world_packages(manifest)?;
+    surface::declared(manifest, &mut rows)?;
+    Ok(rows)
+}
+
+fn world_packages(
     manifest: &serde_json::Value,
 ) -> Result<std::collections::BTreeMap<String, String>> {
     let mut out = std::collections::BTreeMap::new();

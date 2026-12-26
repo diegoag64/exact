@@ -102,6 +102,12 @@ helpers! {
         "const[n,a,b]=red(x,h),v=n&1?-kS(a,b,1):kC(a,b);return n&2?-v:v}"
     ),
     Fixed => "const $fixed=(n,d)=>isFinite(n)?n.toFixed(d):'';",
+    // A count past 2**53 prints every digit of its exact value.
+    Units => concat!(
+        "const $units=(n,d)=>{if(!Number.isInteger(n))return'';",
+        "const s=BigInt(n<0?-n:n).toString().padStart(d+1,'0'),i=s.length-d;",
+        "return(n<0?'-':'')+s.slice(0,i)+(d?'.'+s.slice(i):'')};",
+    ),
     Decimal => concat!(
         "const $group=Intl.NumberFormat('en-US').format;",
         "const $decimal=n=>Number.isFinite(n)?$group(n):'';",
@@ -340,6 +346,7 @@ pub(crate) fn call_form(
         Stdlib::FirstGraphemes => Some(FirstGraphemes),
         Stdlib::ParseNumber => Some(Number),
         Stdlib::ToFixed => Some(Fixed),
+        Stdlib::FormatDecimal => Some(Units),
         Stdlib::FormatNumber => Some(Decimal),
         Stdlib::Range => Some(Range),
         Stdlib::CalendarAdd => Some(CalendarAdd),

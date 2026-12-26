@@ -171,15 +171,38 @@ impl Step {
     }
 }
 
+/// The measures of a layout box. The last one needs a text baseline.
+pub const LAYOUT_MEASURES: [&str; 11] = [
+    "width", "height", "x", "y", "left", "right", "top", "bottom", "centerX", "centerY", "baseline",
+];
+
+/// The box that a layout check measures.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LayoutBox {
+    /// The node with this testId, as it is laid out now.
+    Live(String),
+    /// The box that an earlier `remember layout … as NAME` kept.
+    Remembered(String),
+}
+
+impl std::fmt::Display for LayoutBox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Live(target) => write!(f, "{target:?}"),
+            Self::Remembered(name) => write!(f, "the remembered `{name}`"),
+        }
+    }
+}
+
 /// The right side of a comparison in viewport points.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LayoutOperand {
     /// A viewport coordinate or length.
     Points(f64),
-    /// A measurement on another node, optionally moved by a signed offset in points.
+    /// A measurement of another box, optionally moved by a signed offset in points.
     BoxMeasure {
-        /// The other node's testId.
-        target: String,
+        /// The other box.
+        target: LayoutBox,
         /// The coordinate or size to measure.
         dimension: String,
         /// Signed offset in viewport points (`+ <points>` or `- <points>`).
@@ -690,10 +713,19 @@ pub enum Step {
         /// Where.
         span: Span,
     },
-    /// A comparison between measurements of presented boxes in viewport points (LLP 1012).
-    ExpectLayout {
+    /// `remember layout "testId" as NAME`: keep the node's box for the rest of the test.
+    RememberLayout {
         /// The node, by `testId`.
         target: String,
+        /// The name that later checks give in place of a testId.
+        name: String,
+        /// Where.
+        span: Span,
+    },
+    /// A comparison between measurements of presented boxes in viewport points (LLP 1012).
+    ExpectLayout {
+        /// The box to measure.
+        target: LayoutBox,
         /// The measurement to read from the box.
         dimension: String,
         /// `Equal`, `AtLeast` or `AtMost`.

@@ -782,9 +782,15 @@ component App:",
         for n in notes:
           text n.title
 ";
-    let mut world: serde_json::Value = serde_json::from_slice(manifest).unwrap();
-    world["worlds"] = serde_json::json!({"world":"exact-game-plant-life"});
-    let world = world.to_string();
+    let drawn = |key: &str, drawer: &str| {
+        let mut drawn: serde_json::Value = serde_json::from_slice(manifest).unwrap();
+        drawn[key] = serde_json::json!({"world": drawer});
+        (key.to_owned(), drawn.to_string())
+    };
+    let drawn = [
+        drawn("worlds", "exact-game-plant-life"),
+        drawn("surfaces", "meter_view::Meter"),
+    ];
     let canvas = format!(
         "{}      canvas surface=world() width=40 height=32\n",
         String::from_utf8_lossy(entry)
@@ -818,14 +824,16 @@ component App:",
             if host == "android" {
                 refuse(&format!("{command} --host-pack stage"), &files, "host pack");
             } else {
-                refuse(
-                    &command,
-                    &[
-                        ("app.json", world.as_bytes()),
-                        ("app.contract", canvas.as_bytes()),
-                    ],
-                    "worlds",
-                );
+                for (key, manifest) in &drawn {
+                    refuse(
+                        &command,
+                        &[
+                            ("app.json", manifest.as_bytes()),
+                            ("app.contract", canvas.as_bytes()),
+                        ],
+                        key,
+                    );
+                }
             }
         }
     }

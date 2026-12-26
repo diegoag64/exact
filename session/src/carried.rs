@@ -643,7 +643,7 @@ fn compile_module(
     plan: &exact_plan::Plan,
     map: &contract::SourceMap,
     build: Option<crate::cli::AppBuilder>,
-    hostless: bool,
+    keeps_secrets: bool,
 ) -> Result<Module, String> {
     use exact_js_ibex_compile::{compile_app_entry, AppEntry};
 
@@ -674,7 +674,7 @@ fn compile_module(
         .ok_or("missing TypeScript declarations for app.ts")?;
     let sources =
         exact_core_plan::app_sources(declarations.widget_sources.as_ref().unwrap_or(plan));
-    let secrets = hostless
+    let secrets = keeps_secrets
         .then(|| -> Result<_, String> {
             Ok(crate::cli::ReservedSecrets {
                 auth: contract::Manifest::read(app)?.auth()?.map(|a| a.secret),
@@ -719,9 +719,9 @@ impl crate::startup::SuiteBuild {
         app: &Path,
         plan: &exact_plan::Plan,
         map: &contract::SourceMap,
-        hostless: bool,
+        keeps_secrets: bool,
     ) -> Result<Module, String> {
-        let compile = || compile_module(app, plan, map, self.bundle, hostless);
+        let compile = || compile_module(app, plan, map, self.bundle, keeps_secrets);
         match &self.cache {
             Some(cell) => cell.get_or_init(compile).clone(),
             None => compile(),
@@ -736,7 +736,8 @@ impl crate::startup::SuiteBuild {
         faults: Option<&Faults>,
         mode: CompileMode,
     ) -> Result<Option<ModuleWorker>, String> {
-        Ok(match self.module(app, plan, map, hostless(faults, mode))? {
+        let secrets = keeps_secrets(faults, mode);
+        Ok(match self.module(app, plan, map, secrets)? {
             Module::Process => None,
             Module::Fixed(answers) => Some(Box::new(move |_, source, args| {
                 let key = (source, args);
@@ -774,7 +775,7 @@ impl crate::startup::SuiteBuild {
 
 /// Whether an authored test or the verifier's walk runs the script, and so answers its HTTP
 /// requests and keeps its secrets.
-fn hostless(faults: Option<&Faults>, mode: CompileMode) -> bool {
+fn keeps_secrets(faults: Option<&Faults>, mode: CompileMode) -> bool {
     faults.is_some() || matches!(mode, CompileMode::Verification)
 }
 

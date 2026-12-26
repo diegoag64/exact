@@ -9,6 +9,9 @@ use std::{fs, process::Command};
 const MODULES: &str = "exact:modules";
 /// The bundler keeps this name at each call, whatever the provider calls its import.
 const MODULE_URL: &str = "__exactModuleURL";
+/// The scanner's decoder runs in a worker, so it stands outside `exact-pkg/local/`, whose scripts
+/// run in the page.
+const SCANNER_FILES: &str = "exact-pkg/barcode-scanner/";
 
 /// The address is relative to the provider's own, so both come from one build under any base path.
 /// `mark` stands for the content-hashed directory while the provider is bundled.
@@ -141,8 +144,88 @@ pub(super) struct Bundle {
     /// The operations that work without a recent press.
     pub press_free: Vec<String>,
     pub needs_activation: bool,
-    /// The provider can start a worker of `modules/web`.
+    /// The provider can start a worker.
     pub workers: bool,
+}
+
+/// A bundler for browsers that runs in the app, whose `node_modules` hold its SDKs.
+fn bundler(tools: &exact_js_ts_build::Tools, app: &Path) -> Command {
+    let mut command = Command::new(tools.bundler());
+    command.current_dir(app).env_remove("NODE_PATH").args([
+        "--bundle",
+        "--format=esm",
+        "--platform=browser",
+        "--target=es2020",
+        "--charset=utf8",
+        "--log-level=error",
+        "--tsconfig-raw={}",
+    ]);
+    command
+}
+
+fn read_graph(path: &Path) -> Result<Value, String> {
+    let text = fs::read(path).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&text).map_err(|e| e.to_string())
+}
+
+fn inputs(graph: &Value) -> Result<impl Iterator<Item = &String>, &'static str> {
+    let files = graph["inputs"].as_object();
+    Ok(files.ok_or("missing provider inputs")?.keys())
+}
+
+fn outside(file: &str, name: &str) -> Refused {
+    format!("{file}: dependency {name} is outside the app").into()
+}
+
+/// Publishes the scanner's decoder for browsers that have none. Returns its address as the provider
+/// spells it.
+fn decoder(
+    tools: &exact_js_ts_build::Tools,
+    app: &Path,
+    dir: &Path,
+    assets: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<String, Refused> {
+    let input = dir.join("decoder.mjs");
+    fs::write(&input, local::scanner::DECODER).map_err(|e| e.to_string())?;
+    let out = dir.join("decoder");
+    let graph = dir.join("decoder.json");
+    let result = bundler(tools, app)
+        .stdin(fs::File::open(input).map_err(|e| e.to_string())?)
+        .args([
+            "--loader:.wasm=file",
+            "--asset-names=[name]",
+            "--entry-names=decoder",
+        ])
+        .arg("--out-extension:.js=.mjs")
+        .arg(format!("--outdir={}", out.display()))
+        .arg(format!("--metafile={}", graph.display()))
+        .output()
+        .map_err(|e| exact_js_ts_build::cannot_start(tools.bundler(), e))?;
+    let file = format!(
+        "{} (run npm install zxing-wasm@3 in the app)",
+        local::scanner::PACKAGE_ID
+    );
+    if !result.status.success() {
+        let why = String::from_utf8_lossy(&result.stderr);
+        return Err(format!("{file}: {why}").into());
+    }
+    for name in inputs(&read_graph(&graph)?)?.filter(|name| *name != "<stdin>") {
+        let path = app.join(name).canonicalize().map_err(|e| e.to_string())?;
+        if !path.starts_with(app) {
+            return Err(outside(&file, name));
+        }
+    }
+    let mut files = BTreeMap::new();
+    for entry in fs::read_dir(&out).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let bytes = fs::read(entry.path()).map_err(|e| e.to_string())?;
+        files.insert(entry.file_name().to_string_lossy().into_owned(), bytes);
+    }
+    let version = digest(files.iter().map(|(name, bytes)| (name.as_str(), &**bytes)));
+    for (name, bytes) in files {
+        assets.insert(format!("{SCANNER_FILES}{version}/{name}"), bytes);
+    }
+    Ok(format!("../../../{SCANNER_FILES}{version}/decoder.mjs"))
 }
 
 pub(super) fn bundle(
@@ -153,9 +236,12 @@ pub(super) fn bundle(
     assets: &mut BTreeMap<String, Vec<u8>>,
     grants: &mut BTreeSet<String>,
 ) -> Result<Bundle, Refused> {
-    let standard_map = pkg == local::MAPS_PROVIDER;
-    let layers = standard_map && local::maps::has_layers(plan);
-    let (slug, schema) = if standard_map {
+    let scanner = pkg == local::SCANNER_PROVIDER;
+    let standard = scanner || pkg == local::MAPS_PROVIDER;
+    let layers = standard && local::maps::has_layers(plan);
+    let (slug, schema) = if scanner {
+        ("barcode-scanner", local::scanner::schema())
+    } else if standard {
         let mut schema = local::maps::projected(layers);
         // A web app cannot set it.
         schema.views[0].props.retain(|p| p.name != "mapType");
@@ -178,13 +264,23 @@ pub(super) fn bundle(
     let modules = dir.path().join("modules.mjs");
     // This directory's random name occurs in no source of the app.
     let mark = dir.path().file_name().unwrap().to_string_lossy();
-    let mut command = Command::new(tools.bundler());
-    let file = if standard_map {
+    let mut command = bundler(&tools, &app);
+    let file = if standard {
         // Resolve the SDK inside the app without writing a provider into its source tree.
-        let input = dir.path().join("maps.mjs");
-        fs::write(&input, local::maps::web(layers)).map_err(|e| e.to_string())?;
+        let (source, file) = if scanner {
+            let decoder = decoder(&tools, &app, dir.path(), assets)?;
+            (
+                local::scanner::WEB.replace("@decoder", &decoder),
+                local::scanner::PACKAGE_ID.into(),
+            )
+        } else {
+            let hint = "(run npm install maplibre-gl in the app)";
+            (local::maps::web(layers), format!("{} {hint}", local::MAPS))
+        };
+        let input = dir.path().join("standard.mjs");
+        fs::write(&input, source).map_err(|e| e.to_string())?;
         command.stdin(fs::File::open(input).map_err(|e| e.to_string())?);
-        format!("{} (run npm install maplibre-gl in the app)", local::MAPS)
+        file
     } else {
         let entry = &schema.slices[0]
             .adapter_sources(Target::Web)
@@ -197,17 +293,6 @@ pub(super) fn bundle(
         file
     };
     let result = command
-        .current_dir(&app)
-        .env_remove("NODE_PATH")
-        .args([
-            "--bundle",
-            "--format=esm",
-            "--platform=browser",
-            "--target=es2020",
-            "--charset=utf8",
-            "--log-level=error",
-            "--tsconfig-raw={}",
-        ])
         .arg(format!("--metafile={}", meta.display()))
         .arg(format!("--outfile={}", output.display()))
         .output()
@@ -216,18 +301,13 @@ pub(super) fn bundle(
         let why = String::from_utf8_lossy(&result.stderr);
         return Err(format!("{file}: {}", name_helper(&why, &mark)).into());
     }
-    let meta: Value = serde_json::from_slice(&fs::read(meta).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    let meta = read_graph(&meta)?;
     let mut generated = None;
     // The bundler names the files of a linked module by their real place.
     let module = app.join("modules").join(slug).canonicalize();
-    let module = module.ok().filter(|_| !standard_map);
-    for name in meta["inputs"]
-        .as_object()
-        .ok_or("missing provider inputs")?
-        .keys()
-    {
-        if standard_map && name == "<stdin>" {
+    let module = module.ok().filter(|_| !standard);
+    for name in inputs(&meta)? {
+        if standard && name == "<stdin>" {
             continue;
         }
         let path = app.join(name).canonicalize().map_err(|e| e.to_string())?;
@@ -236,7 +316,7 @@ pub(super) fn bundle(
             continue;
         }
         if !path.starts_with(&app) && !module.as_ref().is_some_and(|dir| path.starts_with(dir)) {
-            return Err(format!("{file}: dependency {name} is outside the app").into());
+            return Err(outside(&file, name));
         }
     }
     let outputs = meta["outputs"]
@@ -284,7 +364,7 @@ pub(super) fn bundle(
     if has("__exact") {
         return Err(format!("{file}: __exact is reserved for generated bindings").into());
     }
-    let mut workers = false;
+    let mut workers = scanner;
     let bytes = if let Some(name) = generated {
         let directory = link_modules(&app, &file, &parsed.program, assets)?;
         workers = assets.keys().any(|name| name.starts_with(APP_FILES));
@@ -322,8 +402,8 @@ pub(super) fn bundle(
     })
 }
 
-// Contract has already checked the entity. Use the browser's string codec
-// even when the ID is nested in a list or option.
+// Contract has already checked the entity and the enum member. Use the browser's string codec
+// even when the value is nested in a list or option.
 fn wire_type(schema: &ModuleSchema, ty: &TypeRef) -> TypeRef {
     let mut wire = ty.clone();
     let mut leaf = &mut wire;

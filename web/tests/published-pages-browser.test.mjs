@@ -1403,3 +1403,44 @@ for (const [name, attrs] of [['block', ''], ['column', ' display="flex" flex-dir
       expect([await shown('row'), await shown('more')]).toEqual([5, 5]);
       expect(await page.getByTestId('row').count()).toBe(200);
     });
+
+for (const [direction, sign] of [['ltr', 1], ['rtl', -1]])
+  published(`a list that scrolls sideways gives a row it has not shown the estimated width, ${direction}`,
+    `row-list-${direction}`, `component App:
+  state count = 200
+  state guess = 120
+  action more:
+    count = count + 50
+    guess = 84
+  view:
+    column width=390:
+      list height=100 virtualized=true display="flex" flex-direction="row" align-items="flex-start" gap=8 estimated-item-width=guess testId="list":
+        for i in range(count) key=i:
+          column testId="row":
+            button \`Card \${i}\` width=(i == 1 ? 300 : 80) press=more
+`, '/',
+    async page => {
+      const list = page.getByTestId('list'), card = i => page.getByRole('button', {name: `Card ${i}`, exact: true});
+      const center = i => page.getByTestId('row').nth(i).evaluate(node => {
+        const {x, width} = node.getBoundingClientRect();
+        return x + width / 2;
+      });
+      const settled = expected => page.waitForFunction(expected => {
+        const rows = document.querySelectorAll('[data-testid=row]');
+        return Object.entries(expected).every(([i, width]) => rows[i]?.getBoundingClientRect().width === width);
+      }, expected);
+      await page.evaluate(direction => { document.documentElement.dir = direction; }, direction);
+      await settled({0: 80, 1: 300, 150: 120, 199: 120});
+      expect(await center(1) - await center(0)).toBe(sign * (40 + 8 + 150));
+      expect(await list.evaluate(node => node.scrollHeight - node.clientHeight)).toBe(0);
+      await card(0).focus();
+      await page.keyboard.press('Enter');
+      await settled({0: 80, 1: 300, 150: 84, 249: 84});
+      await card(150).focus();
+      // Chromium also measures rows beside the view. After that the focused row stays where it is.
+      await settled({0: 80, 1: 300, 145: 80, 150: 80, 155: 80, 249: 84});
+      expect(await list.evaluate(node => {
+        const seen = node.getBoundingClientRect(), box = document.activeElement.getBoundingClientRect();
+        return document.activeElement.textContent === 'Card 150' && box.left >= seen.left && box.right <= seen.right;
+      })).toBe(true);
+    });

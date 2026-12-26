@@ -158,7 +158,7 @@ To build Hello from this checkout, run the CLI through Cargo. For your own site,
 cargo run -p exact-cli --bin exact -- --static-web build apps/hello --out target/site/hello
 ```
 
-Run the fast verification gate before submitting a branch to the merge queue:
+Run the fast verification gate before opening a pull request:
 
 ```sh
 scripts/gate

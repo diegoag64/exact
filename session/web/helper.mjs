@@ -455,6 +455,8 @@ function readCheck(host,question,textGeometry){
       const node=host.node(id);
       if(!node)return missing(id);
       if(!node.getClientRects().length)return {found:{Err:JSON.stringify(id)+' has no layout box'}};
+      if(node.closest('[inert]:is([data-route-pane=""],[data-route-top="false"])'))
+        return {found:{Err:JSON.stringify(id)+' is covered by another route'}};
       const box=node.getBoundingClientRect();
       if(measure==='centerX')found.push(box.x+box.width/2);
       else if(measure==='centerY')found.push(box.y+box.height/2);

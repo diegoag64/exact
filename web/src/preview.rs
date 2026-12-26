@@ -12,6 +12,28 @@ use url::Url;
 pub struct Previews {
     origins: BTreeSet<String>,
     live: bool,
+    messages: bool,
+}
+
+/// Tells `preview.js`, which can mount a frame first, that the frame's `message` action is
+/// attached. Goes after the part that replays the document's early events, because `load` comes
+/// before the messages.
+const HEARS: &str = "if(row.event[0]==='message'){n._hears?.();n._hears=null;}";
+
+fn hears(plan: &Plan, node: &NodesRow) -> bool {
+    node.node_type == NodeType::WebView as u8
+        && crate::active::events::handles(plan, node, EventKind::Message)
+}
+
+/// Reported on delivery, so a frame without a `message` action never reports. Neither does one that
+/// has lost its messages.
+const DROPPED: &str = "if (dropped && current()) console.warn(`exact: dropped the oldest ${dropped} of a preview's messages. Exact keeps 32 messages or 64 KiB until the page is ready.`);
+        ";
+
+/// The part of `attachEvent` that hands a frame the messages kept for it.
+pub(crate) fn attached(plan: &Plan) -> &'static str {
+    let mut nodes = plan.view_nodes();
+    crate::control_emission::pick(nodes.any(|(_, node)| hears(plan, &node)), HEARS)
 }
 
 #[derive(Clone, Default)]
@@ -197,6 +219,7 @@ impl Previews {
         let mut frames = Self {
             origins: BTreeSet::new(),
             live: false,
+            messages: false,
         };
         for (site, node) in plan
             .view_nodes()
@@ -219,6 +242,7 @@ impl Previews {
                 None => has_bound_src = true,
             }
             frames.live |= managed(plan, &node);
+            frames.messages |= hears(plan, &node);
         }
         if has_bound_src {
             frames.origins.extend(declared.into_iter().flatten());
@@ -229,6 +253,7 @@ impl Previews {
     pub fn document_head(
         &self,
         fit: &FrameSizing,
+        development: bool,
         assets: &mut BTreeMap<String, Vec<u8>>,
     ) -> String {
         if self.origins.is_empty() {
@@ -261,8 +286,10 @@ impl Previews {
                 ));
                 "element.part.add('frame');"
             };
-            let module = include_str!("preview.js")
+            let source = include_str!("preview.js");
+            let module = crate::routes::select_template(source, "preview.keep", self.messages)
                 .replace("/*preview.part*/", part)
+                .replace("/*preview.warn*/", if development { DROPPED } else { "" })
                 .into_bytes();
             let address = format!(
                 "exact-preview.{}.mjs",

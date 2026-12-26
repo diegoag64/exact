@@ -151,6 +151,7 @@ mod recovery;
 mod refreshes;
 mod refusal_remedies;
 mod rem;
+mod remember_layout;
 mod reorder_binding;
 mod repair_keeps;
 mod return_presses;

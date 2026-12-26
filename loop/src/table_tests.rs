@@ -706,7 +706,6 @@ fn restored_blocking_checks_select_their_inputs() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load_blocking(root, None).unwrap_or_else(|error| panic!("{error}"));
     for (path, id) in [
-        ("loop/src/gate.rs", "governs-pieces"),
         ("kernel/style/src/lib.rs", "loop-blocking-table-checks"),
         ("loop/src/queue.rs", "loop-queue-record-boundary"),
         ("loop/src/queue.rs", "loop-queue-ownership-refusal"),

@@ -275,6 +275,14 @@ impl Manifest {
             .collect()
     }
 
+    /// Whether a `canvas` can hold the app's own Rust, a game world or a surface.
+    pub fn draws_in_rust(&self) -> bool {
+        ["worlds", "surfaces"].iter().any(|key| {
+            let rows = self.json[*key].as_object();
+            rows.is_some_and(|rows| !rows.is_empty())
+        })
+    }
+
     /// Restrict retained realms to standalone development hosts (LLP 1192 D1).
     pub fn admit_data_actor(
         &self,

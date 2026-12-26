@@ -714,10 +714,10 @@ fn classify_native_key(
         "frame_health" if !manifest.frame_health_core() => return,
         "rust" if manifest.rust_mode("ios", true).ok() == Some("off") => return,
         "color_scheme_dark" if value.get("icons").is_none() => return,
-        "worlds" if value.as_object().is_some_and(|m| m.is_empty()) => return,
-        "worlds" if value.is_object() => (
+        "worlds" | "surfaces" if value.as_object().is_some_and(|m| m.is_empty()) => return,
+        "worlds" | "surfaces" if value.is_object() => (
             "world_unlinked",
-            "build a standalone app on macOS to link the Rust game crates in `worlds`".into(),
+            format!("build a standalone app on macOS to link the Rust crates in `{key}`"),
         ),
         "link" | "modules" | "launch" | "widgets" | "live_activities" | "protocol_handlers"
         | "data" | "background_tasks"

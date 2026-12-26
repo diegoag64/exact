@@ -1077,6 +1077,7 @@ mod tests {
         let row = WorldRow {
             surface: "refused",
             make: refuses,
+            saves: true,
         };
         let handle = mounted(&row, seed, None);
         let bound = Duration::from_secs(1);

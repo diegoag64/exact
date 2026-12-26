@@ -1,5 +1,6 @@
 //! Resolve app source ownership before compiling a desktop TypeScript module.
 use super::*;
+pub use exact_js_admit::secrets::Reservations;
 use native::Publication;
 
 /// Include transitive imports and probes for package resolution in development.
@@ -37,7 +38,7 @@ fn build_mode(release: bool) -> BuildMode {
     }
 }
 
-/// Linux and interactive sessions use the portable product.
+/// Linux uses the portable product.
 pub fn compile(
     dir: &Path,
     declarations: &str,
@@ -57,20 +58,16 @@ pub fn compile(
     .map(|(bytes, _)| bytes)
 }
 
-/// Hostless tests and verification run calls in the stateless Ibex carrier.
-/// The bytecode carries only `secret.keep` names that auth and headers leave free.
-pub fn compile_keeping_secrets(
+/// For a session without a host. Exact's own Ibex carrier runs the calls there, and it
+/// enforces stateless confinement (LLP 1192.001 D2). With `kept`, the session has a store for
+/// `exact:secrets`, and the bytecode carries the `secret.keep` names that `kept` leaves free.
+pub fn compile_hostless(
     dir: &Path,
     declarations: &str,
     sources: &[String],
     env: &PublicEnv,
-    auth_secret: Option<String>,
-    header_secrets: std::collections::BTreeSet<String>,
+    kept: Option<&Reservations>,
 ) -> Result<Vec<u8>, String> {
-    let reserved = exact_js_admit::secrets::Reservations {
-        auth: auth_secret,
-        headers: header_secrets,
-    };
     app_bytecode_with_env(
         dir,
         declarations,
@@ -78,7 +75,7 @@ pub fn compile_keeping_secrets(
         build_mode(false),
         env,
         Publication::Stateless,
-        Some(&reserved),
+        kept,
     )
     .map(|(bytes, _)| bytes)
 }

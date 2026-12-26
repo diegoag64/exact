@@ -5,6 +5,7 @@ cross-executor frame parity tests live under `game/tools/gpu-census` (a test-onl
 package under the game workspace that runs fixtures under that workspace's lock).
 `device` holds plain commands, the codec, validation, the surface lifecycle and the interface a frame thread drives an executor's clock through (`FrameExecutor`, `gpu/device/src/pacing.rs`).
 `wgpu` executes those commands on wgpu; presentation uses attached browser canvases or native offscreen textures.
+`surface` is the trait by which an app draws a canvas with its own shaders, and `Stage`, which tests one with no GPU (LLP 1009); it depends on `device` alone.
 The design is LLP 1183 D0 to D2. LLP 1177.010 governs fresh code.
 
 Use at most four build jobs (`CARGO_BUILD_JOBS=4`).

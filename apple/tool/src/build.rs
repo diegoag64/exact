@@ -71,6 +71,8 @@ mod motion;
 pub mod native_session;
 pub mod native_views;
 mod sdui;
+mod surface;
+pub use surface::canvas_refusals;
 mod world;
 mod world_target;
 pub use canvas::typecheck_caltrain_canvas_inputs;

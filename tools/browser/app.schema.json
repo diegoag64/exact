@@ -675,6 +675,18 @@
       },
       "x-ios-impact": "metadata-only"
     },
+    "surfaces": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "\\S"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)+$"
+      },
+      "description": "Canvases that the app's own Rust draws on iOS and macOS (LLP 1009): maps each Contract canvas surface name to its crate and type, such as meter_view::Meter.",
+      "x-ios-impact": "native-binary"
+    },
     "worlds": {
       "type": "object",
       "propertyNames": {

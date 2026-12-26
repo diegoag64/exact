@@ -902,7 +902,7 @@ fn conditional_markers_with_action_flat() {
 }
 
 #[test]
-fn barcode_scanner_needs_ios_its_grant_and_known_formats() {
+fn barcode_scanner_needs_a_host_its_grant_and_known_formats() {
     let app = App::new("barcode-scanner");
     let manifest = |rest: &str| {
         app.write(
@@ -943,8 +943,11 @@ component App:
         contract::reached_module_slices(&plan),
         [("@exact/barcode-scanner".into(), "core".into())]
     );
-    contract::check_plan_target(&plan, "ios", None, &file).unwrap();
-    for target in ["android", "macos", "web", "linux", "windows", "tvos"] {
+    for target in ["ios", "web"] {
+        contract::check_plan_target(&plan, target, None, &file).unwrap();
+        contract::preflight(&app.0, Some(target)).unwrap();
+    }
+    for target in ["android", "macos", "linux", "windows", "tvos"] {
         let errors = contract::preflight(&app.0, Some(target)).unwrap_err();
         assert_eq!(errors.len(), 1, "{target}: {errors:?}");
         assert_eq!(errors[0].code, "contract-module-target-unsupported");

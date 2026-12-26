@@ -59,7 +59,11 @@ fn contact_surfaces(
     })?;
     let mut surfaces = BTreeSet::new();
     for (index, name) in names.iter().enumerate() {
-        let Some(surface) = name.as_str().filter(|name| worlds.contains_key(*name)) else {
+        let Some(surface) = name.as_str().filter(|name| {
+            worlds
+                .get(*name)
+                .is_some_and(|row| surface::drawer(row).is_none())
+        }) else {
             return Err((
                 index,
                 format!("Declare {name} in worlds or remove it from apple.twoFingerWorlds."),
@@ -249,7 +253,7 @@ pub(super) const ENTRY: &str = "apple_world";
 const TABLE_PACKAGE: &str = "exact-apple-world-table";
 
 /// A package name as the crate name Rust code calls it by.
-fn crate_name(package: &str) -> Option<String> {
+pub(super) fn crate_name(package: &str) -> Option<String> {
     let name = package.replace('-', "_");
     let mut chars = name.chars();
     let starts = chars.next()?;
@@ -273,7 +277,8 @@ fn table_source_with_shaders(
 ) -> Result<String> {
     let mut out = String::with_capacity(128 + worlds.len() * 96);
     out.push_str("//! The app's world table, written by the Apple build from its `worlds`.\nexact_apple_world::world_table! {\n");
-    for (surface, package) in worlds {
+    let is_world = |(_, row): &(&String, &String)| surface::drawer(row).is_none();
+    for (surface, package) in worlds.iter().filter(is_world) {
         let krate = crate_name(package).ok_or_else(|| {
             format!("worlds.{surface} names {package}, which is no Rust package name; fix: name the world's Cargo package")
         })?;
@@ -285,6 +290,14 @@ fn table_source_with_shaders(
             }
         }
         out.push_str(",\n");
+    }
+    let mut separator = "    ;\n";
+    for (index, (name, row)) in worlds.iter().enumerate() {
+        if let Some((_, path)) = surface::drawer(row) {
+            let file = surface::shader_file(index);
+            out.push_str(std::mem::take(&mut separator));
+            writeln!(out, "    {name:?} => {path} => include_bytes!({file:?}),").unwrap();
+        }
     }
     out.push_str("}\n");
     Ok(out)
@@ -311,6 +324,9 @@ fn bake_and_verify_world_shaders(
     let game_manifest = root.join("game/Cargo.toml");
 
     for (index, (surface, package)) in worlds.iter().enumerate() {
+        if surface::drawer(package).is_some() {
+            continue;
+        }
         let dir = world_dirs.get(surface).ok_or_else(|| {
             format!("missing resolved directory for world {package} (surface {surface:?})")
         })?;
@@ -379,11 +395,11 @@ fn path_of(entry: &toml::Value, base: &Path) -> Option<PathBuf> {
     Some(base.join(path))
 }
 
-fn dependency(table: &toml::Value, base: &Path, name: &str) -> Option<PathBuf> {
+pub(super) fn dependency(table: &toml::Value, base: &Path, name: &str) -> Option<PathBuf> {
     path_of(table.get("dependencies")?.get(name)?, base)
 }
 
-fn package_name(manifest: &toml::Value) -> Option<&str> {
+pub(super) fn package_name(manifest: &toml::Value) -> Option<&str> {
     manifest.get("package")?.get("name")?.as_str()
 }
 
@@ -429,16 +445,13 @@ fn table_crate_with_dirs(
     let targets = app.get("target").and_then(toml::Value::as_table);
     let own = package_name(&app);
     let linked = worlds.values().any(|name| Some(name.as_str()) == own);
-    let host = std::iter::once(&app)
+    let mut engine: Option<PathBuf> = std::iter::once(&app)
         .chain(targets.into_iter().flat_map(|t| t.values()))
         .filter(|_| linked)
         .filter_map(|t| dependency(t, app_dir, "exact-apple-world"))
         .find(|path| matches!((path.canonicalize(), sdk_world.canonicalize()), (Ok(a), Ok(b)) if a == b))
-        .unwrap_or(sdk_world);
-    let mut dependencies = toml::toml! {
-        [exact-apple-world]
-        path = (host.display().to_string())
-    };
+        .map(|path| path.ancestors().nth(2).unwrap().into());
+    let mut dependencies = toml::map::Map::new();
     let game_member_dir = |package: &str| -> Option<PathBuf> {
         let members = game_ws.get("workspace")?.get("members")?.as_array()?;
         for rel in members.iter().filter_map(|v| v.as_str()) {
@@ -449,9 +462,17 @@ fn table_crate_with_dirs(
         }
         None
     };
-    for (surface, package) in worlds {
+    for (surface, row) in worlds {
+        let drawer = surface::drawer(row);
+        let key = if drawer.is_some() {
+            "surfaces"
+        } else {
+            "worlds"
+        };
+        let package =
+            &drawer.map_or_else(|| row.clone(), |(krate, _)| surface::package(&app, krate));
         reject_if!(package == TABLE_PACKAGE || package == "exact-apple-world" =>
-            "worlds.{surface} names {package}, which is reserved for the generated world table; fix: name the world's own Cargo package");
+            "{key}.{surface} names {package}, which is reserved for the generated world table; fix: name your own Cargo package");
         let dir = if own == Some(package.as_str()) {
             app_dir.to_path_buf()
         } else {
@@ -460,7 +481,7 @@ fn table_crate_with_dirs(
                 .or_else(|| game_member_dir(package))
                 .ok_or_else(|| {
                     format!(
-                        "worlds.{surface} names {package}, which neither {} nor game/Cargo.toml lists as a path dependency; fix: add {package} with its path to the app's [dependencies] or game/Cargo.toml",
+                        "{key}.{surface} names {package}, which neither {} nor game/Cargo.toml lists as a path dependency; fix: add {package} with its path to the app's [dependencies] or game/Cargo.toml",
                         app_manifest.display()
                     )
                 })?
@@ -468,9 +489,25 @@ fn table_crate_with_dirs(
         world_dirs.insert(surface.clone(), dir.clone());
         let mut dep = toml::map::Map::new();
         dep.insert("path".into(), dir.display().to_string().into());
-        dep.insert("default-features".into(), toml::Value::Boolean(false));
+        if drawer.is_some() {
+            engine = engine.or_else(|| surface::engine(root, &dir));
+        } else {
+            dep.insert("default-features".into(), toml::Value::Boolean(false));
+        }
         dependencies.insert(package.clone(), toml::Value::Table(dep));
     }
+    let host = engine.unwrap_or_else(|| root.into()).join("apple/world");
+    let mut dep = toml::map::Map::new();
+    dep.insert("path".into(), host.display().to_string().into());
+    let drawn = worlds.values().filter(|row| surface::drawer(row).is_some());
+    let drawn = drawn.count();
+    if drawn > 0 {
+        dep.insert("features".into(), vec!["surface"].into());
+        if drawn == worlds.len() {
+            dep.insert("default-features".into(), toml::Value::Boolean(false));
+        }
+    }
+    dependencies.insert("exact-apple-world".into(), toml::Value::Table(dep));
     let mut patches = toml::map::Map::new();
     for (registry, table) in app
         .get("patch")
@@ -509,6 +546,13 @@ fn table_crate_with_dirs(
     let mut manifest = toml::Value::Table(manifest);
     let fields = manifest.as_table_mut().expect("a table");
     fields.insert("dependencies".into(), toml::Value::Table(dependencies));
+    if drawn == worlds.len() {
+        // `ld -r` keeps every symbol that Rust leaves in the archive.
+        fields["profile"]["release"]
+            .as_table_mut()
+            .expect("a table")
+            .insert("lto".into(), "fat".into());
+    }
     if !patches.is_empty() {
         fields.insert("patch".into(), toml::Value::Table(patches));
     }
@@ -704,8 +748,19 @@ pub(super) fn build_archive_with_options(
 ) -> Result<PathBuf> {
     let (manifest, world_dirs) = table_crate_with_dirs(root, app_dir, worlds, out_dir)?;
     let crate_dir = manifest.parent().unwrap();
-    let (baked, baked_assets, verified_bundles) =
+    let (baked, baked_assets, mut verified_bundles) =
         bake_and_verify_world_shaders(root, worlds, &world_dirs, target, crate_dir)?;
+    let lock = crate_dir.join("Cargo.lock");
+    let lock = lock.is_file().then_some(lock.as_path());
+    let surfaces = surface::bake(
+        root,
+        worlds,
+        &world_dirs,
+        lock,
+        world_audit::bake_target_name(target)?,
+        crate_dir,
+    )?;
+    verified_bundles.extend(surfaces);
     if !baked.is_empty() {
         fs::write(
             crate_dir.join("lib.rs"),

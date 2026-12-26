@@ -1329,7 +1329,8 @@ impl Plan {
             .find(|f| self.str(self.sources[f.source.0 as usize].name) == name)
     }
 
-    /// A second top-level string to try after `reason` on HTTP failure.
+    /// Where to look after `reason` on HTTP failure: a top-level member, or a JSON Pointer
+    /// when it starts with `/`.
     pub fn refusal_field(&self, source: SourcesId) -> Option<&str> {
         self.refusals
             .binary_search_by_key(&source.0, |row| row.source.0)

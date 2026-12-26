@@ -224,23 +224,6 @@ fn rate_of<G: Game>() -> Result<NonZeroU32, Refusal> {
         .ok_or_else(|| Refusal("register a nonzero tick rate for the world".into()))
 }
 
-/// The record with the kept origin as its first member, when it is below the app's.
-fn with_origin(record: &str, origin: Origin) -> String {
-    let word = match origin {
-        Origin::Device => "device",
-        Origin::Wake => "wake",
-        Origin::Tool => "tool",
-        Origin::App => return record.to_string(),
-    };
-    // The record was checked to be one object: its first character opens it.
-    let members = record.trim_start()[1..].trim_start();
-    if members.starts_with('}') {
-        format!("{{\"_origin\":\"{word}\"}}")
-    } else {
-        format!("{{\"_origin\":\"{word}\",{members}")
-    }
-}
-
 impl<S: WorldSurface> HostedWorld<S> {
     /// A fresh world.
     pub fn new<G>(
@@ -267,6 +250,7 @@ impl<S: WorldSurface> HostedWorld<S> {
             shaders: None,
             assets: None,
             capabilities: exact_gpu_device::Capabilities::default(),
+            draw: Default::default(),
             #[cfg(test)]
             seed: tests::Seed::None,
         };
@@ -657,7 +641,7 @@ impl<S: WorldSurface> HostedWorld<S> {
         }
         if changed || self.origin != self.published_origin {
             if let Some(raw) = &self.last_record {
-                let record = with_origin(raw, self.origin);
+                let record = self.origin.mark(raw);
                 if record.len() <= MAX_RECORD_BYTES {
                     self.pending_record = Some(record);
                     self.published_origin = self.origin;
@@ -938,6 +922,7 @@ mod fixture {
     pub const FIXTURE: WorldRow = WorldRow {
         surface: "world",
         make,
+        saves: true,
     };
 
     fn make(

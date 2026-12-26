@@ -246,7 +246,16 @@ fn a_declaration_formats_unchanged() {
         let source = APP.replace("  pointer", &format!("{line}  pointer"));
         assert_eq!(contract_syntax::fmt::format(&source).unwrap(), source);
     }
-    for name in ["échec", &"é".repeat(64), "two words"] {
+    let longest = format!("/{}", "a".repeat(127));
+    for name in [
+        "échec",
+        &"é".repeat(64),
+        "two words",
+        "/error/code",
+        "/errors/0/code",
+        "/a.b/c~1d/~01",
+        &longest,
+    ] {
         let app = APP.replace("  pointer", &format!("  refusal \"{name}\"\n  pointer"));
         let plan = contract::compile(&app).unwrap();
         let weather = plan.fetch_named("weather").unwrap();
@@ -417,7 +426,11 @@ fn refusal_must_name_one_http_member_at_its_declaration() {
     for declaration in [
         "refusal \"\"",
         "refusal \"reason\"",
-        "refusal \"/error\"",
+        "refusal \"/reason\"",
+        "refusal \"/error/~2\"",
+        "refusal \"/error~\"",
+        "refusal \"/a\u{7f}\"",
+        &format!("refusal \"/{}\"", "a".repeat(128)),
         "refusal \"data.error\"",
         "refusal \"a/b\"",
         "refusal \"   \"",

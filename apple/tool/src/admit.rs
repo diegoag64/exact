@@ -515,14 +515,19 @@ pub fn check_ios_plan(
         ));
     }
     let tier2 = !is_origin && selection::needs_tier2_text(plan);
-    if let Err(finding) = build::check_worlds(app_dir, &manifest.json) {
-        let mut error = app_error(finding.actual, finding.message, finding.expected);
-        error.range = finding.range;
-        refusals.push(error);
+    match build::check_worlds(app_dir, &manifest.json) {
+        Ok((rows, _)) => refusals.extend(
+            build::canvas_refusals(plan, &rows)
+                .into_iter()
+                .map(|message| app_error(Some("surfaces".into()), message, None)),
+        ),
+        Err(finding) => {
+            let mut error = app_error(finding.actual, finding.message, finding.expected);
+            error.range = finding.range;
+            refusals.push(error);
+        }
     }
-    let has_world = manifest.json["worlds"]
-        .as_object()
-        .is_some_and(|worlds| !worlds.is_empty());
+    let has_world = manifest.draws_in_rust();
     let canvas = !has_world && selection::app_drawers_requested(plan, app_dir, false);
     let standalone = !is_origin && !canvas && !has_world;
     if let Err(message) = build::widgets::check(&manifest, plan, standalone) {

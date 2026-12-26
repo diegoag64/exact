@@ -620,6 +620,16 @@ component Feed:
           text i.title
 ```
 
+On the web, a list can also scroll sideways. Give it a `height` in points and `display="flex" flex-direction="row"`. The page holds every row, and the browser lays out only those in and near the visible area. `estimated-item-width` is the width of a row that it has not laid out yet. Choose a value close to the real width: the browser does not hold the place while it measures rows. With a wrong estimate, a jump to a row far ahead can end beside that row, and rows shift when someone scrolls back over them. iOS, macOS, Android, Linux and Windows refuse such a list.
+
+```contract
+component Shelf:
+  view:
+    list virtualized=true height=120 display="flex" flex-direction="row" gap=8 estimated-item-width=96:
+      for i in range(200) key=i:
+        text `Card ${i}`
+```
+
 On iOS and macOS, bind a virtualized list to the keys you want to use in a batch action. Keep the keys in an optional list to switch between opening a row and selecting it. With `none`, tapping a card opens it. Assign `some([])` to start selecting and `none` to finish.
 
 ```contract

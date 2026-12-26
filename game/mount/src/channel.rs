@@ -159,7 +159,7 @@ pub struct Notices<E, W> {
 
 /// Create both endpoints before the frame thread starts. Input opens at readiness.
 pub fn channel<E, W>() -> (Handle<E, W>, Notices<E, W>) {
-    endpoints(Shared::default())
+    channel_on(NoticeWake::default())
 }
 
 /// Also signal an executor-owned wait primitive on every post. The signal must
@@ -167,15 +167,16 @@ pub fn channel<E, W>() -> (Handle<E, W>, Notices<E, W>) {
 pub fn channel_with_wake<E, W>(
     interrupt: impl Fn() + Send + Sync + 'static,
 ) -> (Handle<E, W>, Notices<E, W>) {
-    endpoints(Shared {
-        wake: NoticeWake::with_signal(interrupt),
-        ..Shared::default()
-    })
+    channel_on(NoticeWake::with_signal(interrupt))
 }
 
-fn endpoints<E, W>(shared: Shared) -> (Handle<E, W>, Notices<E, W>) {
+/// Signal posts through `wake`. A world that holds a copy can ask for a frame with it.
+pub fn channel_on<E, W>(wake: NoticeWake) -> (Handle<E, W>, Notices<E, W>) {
     let (tx, rx) = mpsc::sync_channel(NORMAL + 2);
-    let shared = Arc::new(shared);
+    let shared = Arc::new(Shared {
+        wake,
+        ..Shared::default()
+    });
     let windows = Arc::new(Mutex::new(Windows::default()));
     (
         Handle {
@@ -207,6 +208,12 @@ impl<E, W> Notices<E, W> {
     }
     pub(crate) fn feedback(&self) -> bool {
         self.shared.wake.take_feedback()
+    }
+    pub(crate) fn draw_requested(&self) -> bool {
+        self.shared.wake.draw_requested()
+    }
+    pub(crate) fn take_draw(&self) {
+        self.shared.wake.take_draw();
     }
     pub(crate) fn pending(&self) -> usize {
         self.shared.pending.load(SeqCst)

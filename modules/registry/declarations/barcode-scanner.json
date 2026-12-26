@@ -162,12 +162,11 @@
   },
   "streams": {},
   "targetRefusals": {
-    "android": "The live scanner runs on iOS. Offer a text field for the code here.",
-    "linux": "The live scanner runs on iOS. Offer a text field for the code here.",
-    "macos": "The live scanner runs on iOS. Offer a text field for the code here.",
-    "tvos": "The live scanner runs on iOS. Offer a text field for the code here.",
-    "web": "The live scanner runs on iOS. Offer a text field for the code here.",
-    "windows": "The live scanner runs on iOS. Offer a text field for the code here."
+    "android": "The live scanner runs on iOS and the web. Offer a text field for the code here.",
+    "linux": "The live scanner runs on iOS and the web. Offer a text field for the code here.",
+    "macos": "The live scanner runs on iOS and the web. Offer a text field for the code here.",
+    "tvos": "The live scanner runs on iOS and the web. Offer a text field for the code here.",
+    "windows": "The live scanner runs on iOS and the web. Offer a text field for the code here."
   },
   "version": "0.1.0",
   "views": {

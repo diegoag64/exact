@@ -152,6 +152,7 @@ impl Server {
                         "text" | "name" | "focused" | "enabled" | "disabled" | "layout"
                     ]
                     | ["expect", "tree", "has" | "missing"]
+                    | ["remember", "layout" | "screenshot"]
             );
             if state || target {
                 let graph = self

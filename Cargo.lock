@@ -2744,6 +2744,7 @@ version = "0.1.0"
 dependencies = [
  "exact-gpu-device",
  "exact-gpu-manifest",
+ "exact-gpu-surface",
  "naga",
  "naga-types",
  "spirv",
@@ -2762,6 +2763,13 @@ dependencies = [
 
 [[package]]
 name = "exact-gpu-painter"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-device",
+]
+
+[[package]]
+name = "exact-gpu-surface"
 version = "0.1.0"
 dependencies = [
  "exact-gpu-device",

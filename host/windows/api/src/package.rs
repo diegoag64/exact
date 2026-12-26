@@ -172,6 +172,12 @@ pub fn describe(root: &Path, dev: bool) -> Result<App, String> {
             "app.id {id:?} needs letters, digits, dots, hyphens or underscores"
         ));
     }
+    if json["surfaces"]
+        .as_object()
+        .is_some_and(|rows| !rows.is_empty())
+    {
+        return Err("Windows does not draw app surfaces yet. Build this app for iOS or macOS, or leave the canvas out.".into());
+    }
     let name = json["app"]["name"].as_str().unwrap_or("Exact").trim();
     if name.is_empty() || name.len() > 100 || name.chars().any(char::is_control) {
         return Err("app.name needs 1 to 100 printable characters".into());

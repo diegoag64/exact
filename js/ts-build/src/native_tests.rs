@@ -128,11 +128,16 @@ export async function load(): Promise<number> {
     let keep = |auth: Option<&str>, headers: &[&str]| {
         let headers = headers.iter().map(|name| (*name).to_owned()).collect();
         let auth = auth.map(str::to_owned);
-        calls::compile_keeping_secrets(app.path(), declarations, &sources, &env, auth, headers)
+        let kept = calls::Reservations { auth, headers };
+        calls::compile_hostless(app.path(), declarations, &sources, &env, Some(&kept))
     };
     keep(None, &[]).unwrap();
-    let host = calls::compile(app.path(), declarations, &sources, false, &env).unwrap_err();
-    assert!(host.contains("cannot load `exact:secrets`"), "{host}");
+    let portable = calls::compile(app.path(), declarations, &sources, false, &env);
+    let opened = calls::compile_hostless(app.path(), declarations, &sources, &env, None);
+    for refused in [portable, opened] {
+        let why = refused.unwrap_err();
+        assert!(why.contains("cannot load `exact:secrets`"), "{why}");
+    }
     let auth = keep(Some("totp.entries"), &[]).unwrap_err();
     assert!(auth.contains("secret-name-auth"), "{auth}");
     let header = keep(None, &["totp.entries"]).unwrap_err();

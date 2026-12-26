@@ -483,18 +483,21 @@ if (JSON.stringify(t) !== JSON.stringify(['a 0', 'b 1'])) {
 #[test]
 fn a_refused_action_prop_points_at_the_callers_action() {
     let app_json = r#"{"name":"spans","id":"com.example.spans","app":{"id":"com.example.spans","name":"spans"}}"#;
-    let src = r#"component App
+    let src = r#"routes nav
+  tab home "/"
+
+component App
   state total = 0
   action add(k: number)
-    total = total + formatDecimal(k, 0).length
+    total = total + sharedFiles(top(nav), "a").pending
   action subtract(k: number)
-    total = total - formatDecimal(k, 0).length
+    total = total - sharedFiles(top(nav), "a").pending
   action reset(base: number, k: number)
     total = base + k
   view
     column
       text `total:${total}`
-      Stepper(up=add, down=reset(formatDecimal(total, 0).length))
+      Stepper(up=add, down=reset(sharedFiles(top(nav), "a").pending))
       Stepper(up=reset(0), down=subtract)
 
 component Stepper
@@ -508,14 +511,14 @@ component Stepper
 "#;
     let (_dir, env) = build_app(app_json, src, false);
     let expected = [
-        ("use_action:0:0", 3, 3),
-        ("use_action:0:1:c0", 12, 7),
-        ("use_action:1:1", 5, 3),
+        ("use_action:0:0", 6, 3),
+        ("use_action:0:1:c0", 15, 7),
+        ("use_action:1:1", 8, 3),
     ];
     assert_eq!(env.findings.len(), expected.len(), "{:?}", env.findings);
     for (d, (site, line, column)) in env.findings.iter().zip(expected) {
         assert_eq!(d.actual.as_deref(), Some(site), "{d:?}");
-        assert!(d.message.contains("FormatDecimal"), "{d:?}");
+        assert!(d.message.contains("SharedFiles"), "{d:?}");
         let range = d
             .range
             .as_ref()

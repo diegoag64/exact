@@ -630,7 +630,8 @@ impl<'a> Layout<'a> {
             }
         }
         // A test step's numbers are signed literals, not arithmetic:
-        // `drag 10 -4`, and `size 1200x800` is one word.
+        // `drag 10 -4`, and `size 1200x800` is one word. A layout check can subtract:
+        // `layout "guide" right - 8`.
         for step in file
             .launch
             .iter()
@@ -657,8 +658,9 @@ impl<'a> Layout<'a> {
             let line = self.tokens[start..]
                 .iter()
                 .take_while(|t| !matches!(t.kind, TokenKind::Newline | TokenKind::Eof));
+            let subtracts = matches!(step, crate::Step::ExpectLayout { .. });
             for (t, next) in line.clone().zip(line.skip(1)) {
-                if t.kind == TokenKind::Punct("-") {
+                if t.kind == TokenKind::Punct("-") && !subtracts {
                     self.prefixes.insert(t.span);
                 }
                 if matches!(step, crate::Step::Size { .. } | crate::Step::Resize { .. })

@@ -2,6 +2,10 @@
 use super::*;
 
 pub const PACKAGE_ID: &str = "@exact/barcode-scanner";
+/// The view for the web. `@decoder` stands for the address of the published [`DECODER`].
+pub const WEB: &str = include_str!("../web/scanner.mjs");
+/// The worker for browsers that cannot read codes. It needs `zxing-wasm` in the app.
+pub const DECODER: &str = include_str!("../web/decoder.mjs");
 
 /// The names of the Barcode Detection API (<https://wicg.github.io/shape-detection-api/>).
 const FORMATS: [&str; 13] = [
@@ -41,18 +45,23 @@ pub fn schema() -> ModuleSchema {
         ),
     ];
     let provider = &mut schema.providers[0];
-    provider.default_for_targets = vec![Target::Ios];
+    provider.default_for_targets = vec![Target::Ios, Target::Web];
     provider.targets = Target::ALL
         .into_iter()
         .map(|target| {
-            let supported = target == Target::Ios;
+            let binding = match target {
+                Target::Ios => Some("AVCaptureMetadataOutput"),
+                Target::Web => Some("BarcodeDetector"),
+                _ => None,
+            };
             TargetSupport {
                 target,
-                supported,
+                supported: binding.is_some(),
                 min_os: None,
-                binding: supported.then(|| "AVCaptureMetadataOutput".into()),
-                refusal_reason: (!supported).then(|| {
-                    "The live scanner runs on iOS. Offer a text field for the code here.".into()
+                binding: binding.map(Into::into),
+                refusal_reason: binding.is_none().then(|| {
+                    "The live scanner runs on iOS and the web. Offer a text field for the code here."
+                        .into()
                 }),
                 predicates: vec![],
                 receipt_class: ReceiptClass::Attended,
