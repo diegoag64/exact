@@ -76,7 +76,7 @@ pub struct Element {
     pub description: String,
     /// The keys that press it, as `aria-keyshortcuts` spells them.
     pub keys: Option<String>,
-    /// A slider's value, least, most, small step and large step.
+    /// Value, minimum, maximum and two steps. Progress has no steps.
     pub range: Option<[f64; 5]>,
     /// The visible part in client pixels. It is empty when scrolled away.
     pub bounds: Rect,
@@ -101,8 +101,7 @@ pub struct Tree {
 
 impl Tree {
     pub fn at(&self, id: Id) -> Option<&Element> {
-        let item = &self.items[self.place(id)? as usize];
-        Some(item)
+        self.items.get(self.place(id)? as usize)
     }
 
     pub fn place(&self, id: Id) -> Option<u32> {
@@ -329,6 +328,17 @@ fn build<C: Sources>(
                     .and_then(|c| Some(c.options.get(c.selected?)?.title.clone())),
                 _ => None,
             };
+            let range = match (kind, authored) {
+                #[cfg(feature = "slider")]
+                (Kind::Slider, _) => host
+                    .slider_value(node)
+                    .map(|s| [s.value, s.min, s.max, s.small_change, s.large_change]),
+                // The frame carries the filled fraction in millionths.
+                (Kind::Progress, Some(row)) if states & state::VALUED != 0 => {
+                    Some([f64::from(row.value) / 10_000., 0., 100., 0., 0.])
+                }
+                _ => None,
+            };
             let at = tree.items.len() as u32;
             tree.index.insert(node, at);
             if let Some(parent) = parent {
@@ -343,7 +353,7 @@ fn build<C: Sources>(
                 kind,
                 name,
                 value,
-                range: slider(host, node),
+                range,
                 bounds: grid.rect(rect.intersect(*clip)),
                 state: states,
                 enabled: flags & flag::DISABLED == 0 && usable,
@@ -379,17 +389,6 @@ fn build<C: Sources>(
         stack.extend(item.children.iter().rev().map(|&child| (child, inside)));
     }
     tree
-}
-
-#[cfg(feature = "slider")]
-fn slider<C: Sources>(host: &Host<C>, node: u32) -> Option<[f64; 5]> {
-    let s = host.slider_value(node)?;
-    Some([s.value, s.min, s.max, s.small_change, s.large_change])
-}
-
-#[cfg(not(feature = "slider"))]
-fn slider<C: Sources>(_: &Host<C>, _: u32) -> Option<[f64; 5]> {
-    None
 }
 
 /// What an element is, and its name. None passes its children to its parent.

@@ -120,6 +120,22 @@ fn seeded_a_reader_moves_a_slider() {
 }
 
 #[test]
+fn seeded_only_determinate_progress_has_a_range() {
+    let mut display = open(PAGE);
+    let watch = read(&mut display);
+    let tree = watch.tree();
+    let progress = |name: &str| {
+        tree.items
+            .iter()
+            .find(|e| e.kind == Kind::Progress && e.name == name)
+            .unwrap()
+    };
+    let [value, min, max, ..] = progress("Quarter").range.unwrap();
+    assert_eq!([value, min, max], [25., 0., 100.]);
+    assert!(progress("Waiting").range.is_none());
+}
+
+#[test]
 fn seeded_a_select_opens_and_takes_an_option() {
     let mut display = open(PAGE);
     let watch = read(&mut display);

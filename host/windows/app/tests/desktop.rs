@@ -302,6 +302,65 @@ fn seeded_the_smallest_program_names_its_page_and_takes_a_press() -> Result<()> 
 }
 
 #[cfg(feature = "standard")]
+#[path = "../../tests/desktop/range.rs"]
+mod range;
+
+#[cfg(feature = "standard")]
+#[test]
+#[ignore = "requires a signed-in Windows session for UI Automation"]
+fn seeded_progress_reports_changes_but_refuses_writes() -> Result<()> {
+    const PAGE: &str = r#"component App:
+  state done = 0
+  action slide(v: number):
+    done = v
+  view:
+    column:
+      input type="range" min=0 max=8 step=1 value=done input=slide aria-label="Files"
+      progress value=done max=8 aria-label="Upload" width=200 height=20
+      progress aria-label="Waiting" width=32 height=32
+"#;
+    unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
+        let window = Window::open(desktop, program)?;
+        let bar = |name: &str| until(name, || window.find(name));
+        let waiting = bar("Waiting");
+        assert_eq!(waiting.CurrentControlType()?, UIA_ProgressBarControlTypeId);
+        assert!(waiting.GetCurrentPattern(UIA_RangeValuePatternId).is_err());
+        let upload = bar("Upload");
+        assert_eq!(upload.CurrentControlType()?, UIA_ProgressBarControlTypeId);
+        let progress: IUIAutomationRangeValuePattern =
+            upload.GetCurrentPatternAs(UIA_RangeValuePatternId)?;
+        assert!(progress.CurrentIsReadOnly()?.as_bool());
+        assert_eq!(progress.CurrentMinimum()?, 0.);
+        assert_eq!(progress.CurrentMaximum()?, 100.);
+        assert!(progress.CurrentSmallChange()?.is_nan());
+        assert!(progress.CurrentLargeChange()?.is_nan());
+        assert!(progress.SetValue(50.).is_err());
+        assert_eq!(progress.CurrentValue()?, 0.);
+
+        let files: IUIAutomationRangeValuePattern =
+            window.pattern("Files", UIA_RangeValuePatternId);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let changes: IUIAutomationPropertyChangedEventHandler = range::Changes(tx).into();
+        window.client.AddPropertyChangedEventHandlerNativeArray(
+            &upload,
+            TreeScope_Element,
+            None,
+            &changes,
+            &[UIA_RangeValueValuePropertyId],
+        )?;
+        files.SetValue(3.)?;
+        let event = rx.recv_timeout(Duration::from_secs(8));
+        window
+            .client
+            .RemovePropertyChangedEventHandler(&upload, &changes)?;
+        assert_eq!(event.unwrap(), 37.5);
+        assert_eq!(progress.CurrentValue()?, 37.5);
+        window.close()
+    }
+    packaged(env!("CARGO_BIN_EXE_exact-windows-standard"), PAGE, check)
+}
+
+#[cfg(feature = "standard")]
 #[test]
 #[ignore = "requires a signed-in Windows session for UI Automation"]
 fn seeded_a_client_operates_every_control_and_a_setting_outlives_the_window() -> Result<()> {

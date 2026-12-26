@@ -328,6 +328,14 @@ impl Node {
         (editor.node == self.id.node).then_some(editor)
     }
 
+    fn range(&self, part: usize) -> Result<f64> {
+        match self.read(|e, _| (e.kind, e.range))? {
+            (_, None) => Err(retired()),
+            (Kind::Progress, _) if part >= 3 => Ok(f64::NAN),
+            (_, Some(values)) => Ok(values[part]),
+        }
+    }
+
     fn state(&self, bits: u32) -> Result<bool> {
         self.read(|e, _| e.state & bits != 0)
     }
@@ -355,7 +363,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
 
     #[allow(non_upper_case_globals)]
     fn GetPatternProvider(&self, id: UIA_PATTERN_ID) -> Result<IUnknown> {
-        let (kind, bits) = self.read(|e, _| (e.kind, e.state))?;
+        let (kind, bits, ranged) = self.read(|e, _| (e.kind, e.state, e.range.is_some()))?;
         let folds = bits & (state::EXPANDED | state::COLLAPSED) != 0;
         match (id, kind) {
             // The editor knows the caret, the selection and the composition.
@@ -368,16 +376,13 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             (UIA_SelectionItemPatternId, Kind::Tab | Kind::Radio) => {
                 self.pattern::<ISelectionItemProvider>()
             }
-            (UIA_ExpandCollapsePatternId, Kind::Choice) => {
-                self.pattern::<IExpandCollapseProvider>()
-            }
-            (UIA_ExpandCollapsePatternId, kind) if folds && kind.presses() => {
+            (UIA_ExpandCollapsePatternId, _) if kind == Kind::Choice || folds && kind.presses() => {
                 self.pattern::<IExpandCollapseProvider>()
             }
             (UIA_ValuePatternId, Kind::Field { secure: false } | Kind::Choice) => {
                 self.pattern::<IValueProvider>()
             }
-            (UIA_RangeValuePatternId, Kind::Slider) => self.pattern::<IRangeValueProvider>(),
+            (UIA_RangeValuePatternId, _) if ranged => self.pattern::<IRangeValueProvider>(),
             (UIA_ScrollItemPatternId, _) => self.pattern::<IScrollItemProvider>(),
             _ => Err(Error::empty()),
         }
@@ -402,8 +407,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                 Some(keys) => BSTR::from(keys.as_str()).into(),
                 None => VARIANT::default(),
             },
-            UIA_IsControlElementPropertyId => true.into(),
-            UIA_IsContentElementPropertyId => true.into(),
+            UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => true.into(),
             UIA_IsEnabledPropertyId => e.enabled.into(),
             UIA_IsKeyboardFocusablePropertyId => e.focusable.into(),
             UIA_HasKeyboardFocusPropertyId => (e.focused && self.root.active()).into(),
@@ -666,43 +670,39 @@ impl IValueProvider_Impl for Node_Impl {
     }
 }
 
-impl Node_Impl {
-    fn slider(&self, part: usize) -> Result<f64> {
-        let range = self.read(|e, _| e.range)?;
-        range.map(|all| all[part]).ok_or_else(retired)
-    }
-}
-
 impl IRangeValueProvider_Impl for Node_Impl {
     fn SetValue(&self, value: f64) -> Result<()> {
-        if !(self.slider(1)?..=self.slider(2)?).contains(&value) {
-            return Err(E_INVALIDARG.into());
+        match self.read(|e, _| (e.kind, e.range))? {
+            (Kind::Slider, Some([_, min, max, ..])) if (min..=max).contains(&value) => {
+                self.act(Action::Slide(value))
+            }
+            (Kind::Slider, Some(_)) => Err(E_INVALIDARG.into()),
+            _ => Err(code(UIA_E_INVALIDOPERATION)),
         }
-        self.act(Action::Slide(value))
     }
 
     fn Value(&self) -> Result<f64> {
-        self.slider(0)
+        self.range(0)
     }
 
     fn IsReadOnly(&self) -> Result<BOOL> {
-        self.read(|e, _| (!e.enabled).into())
+        self.read(|e, _| (!e.enabled || e.kind != Kind::Slider).into())
     }
 
     fn Maximum(&self) -> Result<f64> {
-        self.slider(2)
+        self.range(2)
     }
 
     fn Minimum(&self) -> Result<f64> {
-        self.slider(1)
+        self.range(1)
     }
 
     fn LargeChange(&self) -> Result<f64> {
-        self.slider(4)
+        self.range(4)
     }
 
     fn SmallChange(&self) -> Result<f64> {
-        self.slider(3)
+        self.range(3)
     }
 }
 
