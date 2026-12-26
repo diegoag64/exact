@@ -482,7 +482,9 @@ calls and says what to use instead. On Linux, an app with collections or
 | `writeHtml` | `html: string`, `text: string?` | `string` | `clipboard.write` |
 | `writeUrl` | `url: string`, `title: string?` | none | `clipboard.write` |
 | `writePng` | `png: bytes` | none | `clipboard.write` |
-| `clipboardKinds` | none | stream of `ClipboardKinds` | none |
+
+The [`clipboardKinds` stream](#show-paste-only-when-it-can-paste) follows
+the kinds of content on the clipboard. It needs no grant.
 
 `ClipboardText` is `{ text: string? }`, with no text when the clipboard
 is empty or holds only pictures or files. Send `readText` to a mutation
