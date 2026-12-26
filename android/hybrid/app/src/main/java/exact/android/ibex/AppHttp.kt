@@ -16,6 +16,7 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.nio.ByteBuffer
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -63,6 +64,10 @@ internal open class AppHttpClient {
  * The app's grants allowed an address, and `HttpURLConnection` looks the name up again and repeats
  * some requests after a lost connection. It therefore connects through a SOCKS proxy (RFC 1928) of
  * this request, which takes one connection and opens it to that address. TLS still sees the name.
+ *
+ * Android refuses plain HTTP to every name but [PLAIN_HTTP] (LLP 1133.036 D5), so such a request
+ * goes there with the name of its server in `Host`. A name of its own for each request keeps it
+ * apart from the cookies that a [java.net.CookieHandler] of the app may hold.
  */
 private class AppHttpRequest(frame: ByteBuffer) : Closeable {
     private val length = frame.long
@@ -112,11 +117,14 @@ private class AppHttpRequest(frame: ByteBuffer) : Closeable {
         val server = own(ServerSocket(0, 1, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))))
         server.soTimeout = TIMEOUT_MS
         thread(name = "exact-http-relay") { relay(server) }
-        val connection = url.openConnection(Proxy(Proxy.Type.SOCKS, server.localSocketAddress)) as HttpURLConnection
+        val plain = url.protocol == "http"
+        val target = if (plain) URL("http", "${UUID.randomUUID()}.$PLAIN_HTTP", url.port, url.file) else url
+        val connection = target.openConnection(Proxy(Proxy.Type.SOCKS, server.localSocketAddress)) as HttpURLConnection
         connection.requestMethod = request.method
         connection.instanceFollowRedirects = false
         connection.useCaches = false
         for ((name, value) in request.headers) connection.addRequestProperty(name, value)
+        if (plain) connection.setRequestProperty("Host", if (url.port < 0) url.host else "${url.host}:${url.port}")
         // The platform would keep the connection for a later request.
         connection.setRequestProperty("Connection", "close")
         if (length > 0 || request.method in setOf("POST", "PUT", "PATCH")) {
@@ -221,5 +229,8 @@ private class AppHttpRequest(frame: ByteBuffer) : Closeable {
         const val TIMEOUT_MS = 30_000
         const val STILL_MS = 60_000
         const val PART = 64 * 1024
+
+        /** The name that `exact-android-tool` writes into the network security configuration. */
+        const val PLAIN_HTTP = "plain-http.exact.invalid"
     }
 }

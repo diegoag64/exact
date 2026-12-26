@@ -170,9 +170,6 @@ impl HttpTransport for Sender {
         _: &mut dyn FnMut(usize) -> Result<(), CarrierError>,
     ) -> Result<HttpResponse<Box<dyn Read>>, CarrierError> {
         let error = |message: &str| CarrierError::Transport(message.into());
-        if request.origin.scheme == "http" && !ip.is_loopback() {
-            return Err(error("Use HTTPS outside loopback"));
-        }
         let bytes = request.body.len() as u64;
         let length = request.file.as_ref().map_or(bytes, |file| file.len);
         let mut frame = length.to_be_bytes().to_vec();

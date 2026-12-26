@@ -301,9 +301,12 @@ if [ -z "$play_input" ]; then
     host_tool exact-android-tool stage-icon "$app_dir" "$icon_res"
     if [ -d "$icon_res" ]; then export EXACT_ANDROID_ICON="$icon_res"; fi
 fi
+set -- "$stage/assets/app.plan" "$app_dir" "$nv_stage/src"
+# With all plain HTTP permitted, the bytecode has nothing to add.
+if [ "$allow_cleartext" = 0 ] && [ -s "$stage/assets/app.ibc" ]; then set -- "$@" "$stage/assets/app.ibc"; fi
 EXACT_AAPT2="$build_tools/aapt2" EXACT_ANDROID_JAR="$android_jar" EXACT_ANDROID_PACKAGE="$pkg" \
     R8_JAR="$r8_jar" KOTLIN_STDLIB="$kotlin_stdlib" host_tool exact-android-tool \
-    stage-native-views "$stage/assets/app.plan" "$app_dir" "$nv_stage/src" > "$stage/providers.meta"
+    stage-native-views "$@" > "$stage/providers.meta"
 provider_flag() {
     value=$(sed -n "s/^$1=//p" "$stage/providers.meta")
     case "$value" in

@@ -32,7 +32,7 @@ While it runs, press `I` to pick another Simulator, `l` to show the app's logs, 
 
 Use `exact dev ios --once` to check that the app builds for the development host. It selects a Simulator and builds a temporary iOS app without booting the Simulator, installing the app or building the web preview. It keeps no app, so one under `.exact/dev-ios` is from an earlier run. To install the new one, leave out `--once`. With `--sim <udid>`, Exact saves the selection only if the build succeeds.
 
-The app sends its own requests, so its HTTP data sources and `app.ts` work as they do in a built app. To use a server on your Mac, give its loopback address, such as `http://127.0.0.1:3000`. iOS blocks plain HTTP to other computers by default, so use HTTPS for those. An app with an `app.ts` needs the [TypeScript tools](../start.md#typescript-tools).
+The app sends its own requests, so its HTTP data sources and `app.ts` work as they do in a built app. To use a server on your Mac, give its loopback address, such as `http://127.0.0.1:3000`. iOS blocks plain HTTP to other computers by default, so use HTTPS for those, or [ask them from `app.ts`](../typescript.md#talk-to-a-device-on-the-local-network). An app with an `app.ts` needs the [TypeScript tools](../start.md#typescript-tools).
 
 The development host cannot do everything a built app can. `exact dev ios` stops with `dev.refused` for features the interactive Simulator host does not link, such as:
 

@@ -918,15 +918,12 @@ seconds there.
 iOS and macOS ask the person when the search starts. Android asks nothing. On
 Android 17 a person can take the access away in Settings.
 
-The app's own requests use HTTPS, which few devices at home speak. For
-`http://${host}:${port}`, call the device from an [app-owned
-module](AUTHORING.md):
-
-- On iOS and macOS, set `appTransportSecurity.allowsLocalNetworking` to `true`
-  under `host.ios` and `host.macos` in `app.json`. `URLSession` then accepts
-  plain HTTP to local hosts.
-- On Android, open a `Socket`. The system's HTTP clients refuse plain HTTP in a
-  built app.
+To talk to a device that you found, call a function in `app.ts` that requests
+`http://${host}:${port}`, with the grant `net.fetch local-network`. See [Talk to
+a device on the local
+network](../docs/site/pages/typescript.md#talk-to-a-device-on-the-local-network).
+A device that speaks something other than HTTP needs an [app-owned
+module](AUTHORING.md).
 
 In `app.test.contract`, send the services with `answer events`.
 

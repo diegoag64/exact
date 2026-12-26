@@ -163,6 +163,8 @@ pub(crate) struct HybridExpectation {
 /// External tool interface for Stage 1 & Stage 2 verification (mocked in hostless W1 tests).
 pub(crate) trait HybridTools {
     fn inspect(&self) -> Result<(String, String)>;
+    /// The text of a compiled XML file in the APK.
+    fn compiled_xml(&self, file: &str) -> Result<String>;
     fn needed(&self, entry_name: &str, library: &[u8]) -> Result<String>;
     fn exported(&self, entry_name: &str, library: &[u8]) -> Result<String>;
     fn dynamic_symbols(&self, entry_name: &str, library: &[u8]) -> Result<String>;
@@ -317,6 +319,12 @@ pub(crate) fn check_play_providers(stage: &Path, dex: &HashSet<String>) -> Resul
 impl HybridTools for ApkTools<'_, Option<&Path>> {
     fn inspect(&self) -> Result<(String, String)> {
         verify::inspect(self.sdk, self.apk)
+    }
+
+    fn compiled_xml(&self, file: &str) -> Result<String> {
+        let mut dump = self.sdk.command(&self.sdk.aapt2);
+        dump.args(["dump", "xmltree", "--file", file]).arg(self.apk);
+        run(&mut dump, &format!("read {file}"))
     }
 
     fn needed(&self, entry_name: &str, library: &[u8]) -> Result<String> {
@@ -1310,6 +1318,13 @@ pub(crate) fn verify_hybrid_with(
     }
     native_extraction(&tree)?;
     check_cleartext(&tree, expected.allow_cleartext)?;
+    native_views::network::verify(
+        &tree,
+        &entries,
+        ibc_bytes,
+        expected.allow_cleartext,
+        |file| tools.compiled_xml(file),
+    )?;
     let apk = delivery::Apk {
         expected: options.expect_delivery,
         allow_cleartext: expected.allow_cleartext,

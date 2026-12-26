@@ -48,13 +48,17 @@ enum Step {
 struct Transport(Sender<Step>);
 
 impl HttpTransport for Transport {
-    /// The grant check needs an address. A name that is not this machine's gets a public one.
+    /// The grant check needs an address. A `.local` name gets one of the local network, and any
+    /// other that is not this machine's a public one.
     fn resolve_ips(&self, host: &str) -> Result<Vec<IpAddr>, String> {
         let literal = host.trim_start_matches('[').trim_end_matches(']');
         Ok(match literal.parse() {
             Ok(ip) => vec![ip],
             Err(_) if host == "localhost" || host.ends_with(".localhost") => {
                 vec![Ipv6Addr::LOCALHOST.into(), Ipv4Addr::LOCALHOST.into()]
+            }
+            Err(_) if host.trim_end_matches('.').ends_with(".local") => {
+                vec![Ipv4Addr::new(169, 254, 1, 1).into()]
             }
             Err(_) => vec![Ipv4Addr::new(93, 184, 216, 34).into()],
         })

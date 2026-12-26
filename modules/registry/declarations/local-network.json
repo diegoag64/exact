@@ -160,7 +160,7 @@
   "targetRefusals": {
     "linux": "Let the person type the device's address instead. iOS, macOS and Android can search for it.",
     "tvos": "Let the person type the device's address instead. iOS, macOS and Android can search for it.",
-    "web": "Let the person type the device's address instead. iOS, macOS and Android can search for it.",
+    "web": "A page cannot search the local network, and one from HTTPS cannot talk to a device in plain HTTP. iOS, macOS and Android can do both.",
     "windows": "Let the person type the device's address instead. iOS, macOS and Android can search for it."
   },
   "version": "0.1.0",

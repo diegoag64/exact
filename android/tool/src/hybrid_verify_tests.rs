@@ -80,6 +80,10 @@ impl HybridTools for MockTools {
         Ok((self.badge.clone(), self.tree.clone()))
     }
 
+    fn compiled_xml(&self, file: &str) -> Result<String> {
+        Err(format!("no test reads {file}"))
+    }
+
     fn needed(&self, entry_name: &str, _library: &[u8]) -> Result<String> {
         if entry_name.contains("surface") {
             Ok(self.surface_needed.clone())

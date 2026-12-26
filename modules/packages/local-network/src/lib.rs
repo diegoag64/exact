@@ -69,11 +69,18 @@ pub fn schema() -> ModuleSchema {
                 target,
                 supported: adapter.is_some(),
                 min_os: None,
-                refusal_reason: adapter.is_none().then(|| {
-                    "Let the person type the device's address instead. \
-                     iOS, macOS and Android can search for it."
-                        .into()
-                }),
+                refusal_reason: match target {
+                    Target::Web => Some(
+                        "A page cannot search the local network, and one from HTTPS cannot \
+                         talk to a device in plain HTTP. iOS, macOS and Android can do both."
+                            .into(),
+                    ),
+                    _ => adapter.is_none().then(|| {
+                        "Let the person type the device's address instead. \
+                         iOS, macOS and Android can search for it."
+                            .into()
+                    }),
+                },
                 binding: adapter.map(|(binding, _)| binding.into()),
                 predicates: vec![],
                 receipt_class: ReceiptClass::Attended,

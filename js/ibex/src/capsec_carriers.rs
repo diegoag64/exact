@@ -399,6 +399,12 @@ impl ExactHttpCarrier {
         for hop in 0..=MAX_REDIRECT_HOPS {
             let (current_origin, url) = parse_http_origin(&current_url)?;
             if let Some(ref prev) = prev_origin {
+                if crosses_local_network(prev, &current_origin) {
+                    return Err(CarrierError::Transport(format!(
+                        "a redirect may not lead from {} to {}: one is on the local network and the other is not",
+                        prev.host, current_origin.host
+                    )));
+                }
                 if prev != &current_origin {
                     strip_cross_origin_credentials(&mut current_headers);
                 }
@@ -442,8 +448,7 @@ impl ExactHttpCarrier {
                     "DNS resolution returned no addresses".into(),
                 ));
             }
-            let mut chosen_ip = None;
-            for ip in ips {
+            for &ip in &ips {
                 if !self.is_resolved_ip_permitted(principal, &current_origin, current_method, ip) {
                     let denial = DenialRecord {
                         turn_id: self.session.turn_id(),
@@ -460,10 +465,8 @@ impl ExactHttpCarrier {
                     self.session.emit_denial(&denial);
                     return Err(CarrierError::Denied(denial));
                 }
-                if chosen_ip.is_none() {
-                    chosen_ip = Some(ip);
-                }
             }
+            let ip = choose_address(&current_origin, &ips)?;
 
             let req = HttpRequest {
                 url,
@@ -490,9 +493,7 @@ impl ExactHttpCarrier {
                 reserved = reserved.max(bytes);
                 Ok(())
             };
-            let resp = self
-                .transport
-                .send_hop(&req, chosen_ip.unwrap(), &mut reserve);
+            let resp = self.transport.send_hop(&req, ip, &mut reserve);
             self.session
                 .debit_response_bytes(&lease, 0)
                 .map_err(CarrierError::Denied)?;
@@ -645,10 +646,7 @@ impl ExactHttpCarrier {
         if is_disallowed_metadata_ip(ip) {
             return false;
         }
-        let ip_host = match ip {
-            IpAddr::V4(v4) => v4.to_string(),
-            IpAddr::V6(v6) => format!("[{v6}]"),
-        };
+        let ip_host = host_of(ip);
         // Non-global resolved IP (unspecified, loopback, private, link-local, CGNAT,
         // multicast, broadcast, documentation/reserved, or IPv4-compatible IPv6): require
         // explicit matching grant across app, package, and session grants.
@@ -677,6 +675,41 @@ impl ExactHttpCarrier {
             })
         };
         all_admit_ip(app_grants) && all_admit_ip(pkg_grants) && all_admit_ip(&session_grant)
+    }
+}
+
+/// The first address that the request may go to. In plain HTTP the name and the address belong to
+/// the same place, this device or the local network (LLP 1133.036 D5). So no name can lead such a
+/// request from one to the other, or from outside to either.
+fn choose_address(origin: &Origin, ips: &[IpAddr]) -> Result<IpAddr, CarrierError> {
+    let place = |host: &str| is_local_network(host, true).then(|| is_local_network(host, false));
+    let named = place(&origin.host);
+    let allowed =
+        |ip: &&IpAddr| origin.scheme != "http" || named.is_some() && named == place(&host_of(**ip));
+    // The address of a link needs the interface, which `IpAddr` does not carry.
+    let link = |ip: &&IpAddr| matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local());
+    let ip = ips.iter().filter(allowed).min_by_key(link);
+    ip.copied().ok_or_else(|| {
+        CarrierError::Transport(format!(
+            "Use HTTPS for {} at {}. Plain HTTP needs a local name and a local address",
+            origin.host, ips[0]
+        ))
+    })
+}
+
+/// Whether a redirect leaves a device that answers in plain HTTP for anything outside the local
+/// network, or leads there from outside.
+fn crosses_local_network(from: &Origin, to: &Origin) -> bool {
+    let local = |origin: &Origin| is_local_network(&origin.host, false);
+    let plain = |origin: &Origin| origin.scheme == "http" && local(origin);
+    local(from) != local(to) && (plain(from) || plain(to))
+}
+
+/// An address as a URL writes its host.
+fn host_of(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
     }
 }
 
