@@ -22,6 +22,8 @@ mod row_program;
 mod schemes;
 #[path = "semantics.rs"]
 mod semantics;
+#[path = "sets.rs"]
+mod sets;
 
 #[test]
 fn seeded_modal_suspend_keeps_the_page_and_retires_the_dialog() {

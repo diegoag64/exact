@@ -4,6 +4,7 @@
 plan_answers \
     --has-accent-color \
     --has-access-actions \
+    --has-access-sets \
     --has-app-sources \
     --has-atom-faces \
     --has-atom-press \
@@ -104,6 +105,7 @@ plan_answers \
 read -r \
     has_accent_color \
     has_access_actions \
+    has_access_sets \
     has_ibc \
     has_atoms \
     has_atom_press \

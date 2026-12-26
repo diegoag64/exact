@@ -5198,6 +5198,24 @@
       }
     },
     {
+      "name": "AccessSet",
+      "rows": "access_sets",
+      "feature": "access_sets",
+      "presented": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["position", "u32", "`aria-posinset`. In this record 0 is a number the author did not write."],
+        ["size", "u32", "`aria-setsize`. In this record 0xffffffff is a total the author does not know, and 0xfffffffe one the author did not write."],
+        ["rows", "u32", "`aria-rowcount`."],
+        ["columns", "u32", "`aria-colcount`."],
+        ["row", "u32", "`aria-rowindex`."],
+        ["column", "u32", "`aria-colindex`."],
+        ["multiselectable", "u32", "`aria-multiselectable`: 1 for `false` and 2 for `true`."],
+        ["role", "str", "`aria-roledescription`."]
+      ]
+    },
+    {
       "name": "ColourRoles",
       "rows": "colour_roles",
       "sparse_extension": true,
@@ -6020,6 +6038,7 @@
   "shortcuts_version_bit": 262144,
   "advisory_version_bit": 524288,
   "field_decorations_version_bit": 2097152,
+  "access_sets_version_bit": 4194304,
   "markdown_labels_version_bit": 1048576,
   "native_version": 342,
   "admission_version": 343,

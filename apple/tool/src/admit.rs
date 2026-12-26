@@ -276,6 +276,8 @@ fn minute_picker_supported(plan: &Plan, node: &NodesRow) -> bool {
 }
 
 pub const SPINBUTTON_REPAIR: &str = "Write the role on a `column`, `row` or `view` with `tabindex=0` and a `keydown` handler for `ArrowUp` and `ArrowDown`, and without `press`.";
+/// iOS presents a list and its items, and says which button is selected (LLP 1172.015 E2).
+pub const OWN_SET_REPAIR: &str = "On iOS, write `role=\"list\"` on the outer element and `role=\"listitem\"` on each item, with a `button` in it that has `aria-selected`.";
 pub const DATE_TIME_REPAIR: &str =
     "Write literal values as YYYY-MM-DDTHH:mm and put min before max.";
 
@@ -1160,6 +1162,19 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
                                 key,
                                 "UIKit cannot present the `paragraph` role implied by `p`.".into(),
                                 "Replace `p` with `text` and keep its contents.",
+                            );
+                        } else if let Role::Listbox
+                        | Role::Tree
+                        | Role::Treeitem
+                        | Role::Grid
+                        | Role::Treegrid
+                        | Role::Row
+                        | Role::Gridcell = role
+                        {
+                            refuse(
+                                key,
+                                format!("UIKit cannot present `role=\"{name}\"`."),
+                                OWN_SET_REPAIR,
                             );
                         } else {
                             refuse(

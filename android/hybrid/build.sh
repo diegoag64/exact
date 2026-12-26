@@ -474,6 +474,7 @@ for option in \
     "$has_key_routes:--cfg exact_key_routes" \
     "$has_key_shortcuts:--cfg exact_android_shortcuts" \
     "$has_access_actions:--cfg exact_access_actions" \
+    "$has_access_sets:--cfg exact_access_sets" \
     "$has_keyboard_dismissal:--cfg exact_keyboard_dismissal" \
     "$has_scroll_drags:--cfg exact_scroll_drags" \
     "$has_pull_refresh:--cfg exact_pull_refresh" \
@@ -907,6 +908,7 @@ for f in "$host_dir"/*.kt; do
         SharedElementsStub.kt) [ "$has_shared_elements" = 0 ] || f="$host_dir/motion/SharedElements.kt" ;;
         RouteZoomStub.kt) [ "$has_route_zoom" = 0 ] || f="$host_dir/motion/RouteZoom.kt" ;;
         SoundsStub.kt) [ "$has_sounds" = 0 ] || { set -- "$@" "$stage/SoundSession.kt" "$host_dir/sounds/SoundOutput.kt"; f="$host_dir/sounds/Sounds.kt"; } ;;
+        AccessSetsStub.kt) [ "$has_access_sets" = 0 ] || f="$host_dir/controls/AccessSets.kt" ;;
         ElementActionsStub.kt) [ "$has_access_actions" = 0 ] || f="$host_dir/press/ElementActions.kt" ;;
         NodeViewsStub.kt) [ "$has_keyboard$has_frames" = 00 ] || f="$host_dir/order/NodeViews.kt" ;;
         LinkRoleStub.kt) [ "$has_link_role" = 0 ] || f="$host_dir/links/LinkRole.kt" ;;
@@ -1222,7 +1224,7 @@ compile_host() {
             InputEditTextStubKt.class GrowingFieldStubKt.class DeliveryStubKt.class FieldLengthStubKt.class FieldDecorationsStubKt.class \
             WheelScrollStubKt.class ExactDocumentActivityStubKt.class \
             PressDetailStubKt.class ContextPressStubKt.class ExactExternalLinkStubKt.class \
-            HitSlopStubKt.class KeyframesStubKt.class PressFeedbackStubKt.class ElementActionsStubKt.class NodeViewsStubKt.class \
+            HitSlopStubKt.class KeyframesStubKt.class PressFeedbackStubKt.class ElementActionsStubKt.class AccessSetsStubKt.class NodeViewsStubKt.class \
             SharedElementsStubKt.class SharedElementsStub.class
     )
     if [ "$has_frames" = 0 ]; then

@@ -547,6 +547,27 @@ pub fn access_actions(plan: &Plan) -> bool {
     binds_property(plan, crate::vocab::PropId::AccessibilityActions)
 }
 
+/// Whether an app builds its own list box, tree or grid, or describes the place of an element
+/// in a list, a tree or a grid. A role that the plan does not close can be one of them.
+pub fn access_sets(plan: &Plan) -> bool {
+    use crate::vocab::PropId;
+    plan.bindings.iter().any(|b| {
+        let Some(prop) = PropId::from_wire(b.id).filter(|_| b.kind == BindingKind::Prop) else {
+            return false;
+        };
+        let mut set = prop.widget_aria().is_some();
+        if prop == PropId::AccessibilityRole {
+            let closed = closed_words(plan, &b, |words| {
+                set |= words
+                    .split_ascii_whitespace()
+                    .any(|word| matches!(word, "listbox" | "tree" | "grid" | "treegrid"));
+            });
+            set |= !closed;
+        }
+        set
+    })
+}
+
 /// Whether an element offers a description list to assistive technology.
 pub fn access_details(plan: &Plan) -> bool {
     binds_property(plan, crate::vocab::PropId::AccessibilityDetails)

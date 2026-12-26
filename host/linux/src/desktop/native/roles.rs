@@ -88,7 +88,7 @@ pub(super) fn role(c: &Control) -> Option<Ar> {
         Role::Link => Ar::Link,
         Role::Searchbox if c.kind == Kind::Field && !c.multiline => Ar::SearchBox,
         Role::Meter if c.kind == Kind::Progress && c.state & state::VALUED != 0 => Ar::Meter,
-        Role::Treeitem | Role::Option => return structure(c.role),
+        Role::Treeitem | Role::Option | Role::Row | Role::Gridcell => return structure(c.role),
         role if matches!(c.kind, Kind::Box | Kind::Text | Kind::Scroll) => return structure(role),
         _ => return None,
     })

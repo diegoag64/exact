@@ -11,6 +11,7 @@ pub(super) fn optional_headers(source: &Value, out: &std::path::Path) {
         select_standalone(&mut base, |name| {
             (shortcuts && name == "shortcuts") || (advisory && name == "advisory")
         });
+        omit(&mut base, &["tables"], "access_sets");
         if !decorations {
             omit(&mut base, &["tables", "records"], "field_decorations");
         }

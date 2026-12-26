@@ -258,6 +258,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             if preferences(row, control, colour) != prev.preferences
                 || carried::markdown_in(row.properties.carried().as_deref()) != prev.markup_markdown
                 || navigation(row) != prev.navigation
+                || widget(row) != prev.widget
                 || carried_str(row, PropId::HeadTitle) != prev.head_title
                 || carried_str(row, PropId::AccessibilityKeyShortcuts) != prev.aria_keyshortcuts
                 // Advisory titles are read on demand by command presenters.

@@ -59,7 +59,7 @@ const val FIT_NONE = 3
 const val FIT_SCALE_DOWN = 4
 internal const val FIT_MASK = 7
 
-class SceneNode(var id: Int) : DecoratedNode() {
+class SceneNode(var id: Int) : AccessSetNode() {
     var generation: Int = 0
     var kind: Int = KIND_BOX
     var role: Int = 0
@@ -217,6 +217,7 @@ class SceneNode(var id: Int) : DecoratedNode() {
         inputToken = null
         if (NATIVE_CONTROLS) nativeControl = false
         if (CONTEXT_MENUS) clearContext()
+        if (ACCESS_SETS) forgetAccessSet()
         layoutSample = null
         id = newId
         generation = 0; kind = KIND_BOX; role = 0; flags = 0; parentId = 0

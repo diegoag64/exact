@@ -961,6 +961,42 @@ fn android_check_warns_about_each_keyboard_event_it_does_not_send() {
 }
 
 #[test]
+fn a_check_names_each_widget_attribute_that_its_screen_reader_does_not_get() {
+    let source = r#"component App:
+  view:
+    column role="grid" aria-label="Month" aria-rowcount=6 aria-readonly=true:
+      row role="row" aria-rowindex=2:
+        text "4" role="gridcell"
+"#;
+    let warned = |target: &str| {
+        let out = run_app(&format!("exact check {target}"), source);
+        assert_eq!(out.exit_code, 0, "{target}: {:?}", out.findings);
+        let about = |f: &&exact_diag::Diagnostic| f.message.contains("its screen reader");
+        let read = |f: &exact_diag::Diagnostic| {
+            assert_eq!(f.id, "check.warning", "{f:?}");
+            assert!(f.message.contains("`aria-label`"), "{f:?}");
+            let attribute = f.message.split('`').nth(1).unwrap().to_owned();
+            (f.range.as_ref().unwrap().line, attribute)
+        };
+        out.findings
+            .iter()
+            .filter(about)
+            .map(read)
+            .collect::<Vec<_>>()
+    };
+    let named = |uses: &[(usize, &str)]| {
+        Vec::from_iter(uses.iter().map(|(line, name)| (*line, name.to_string())))
+    };
+    let readonly = (3, "aria-readonly");
+    let numbers = [(3, "aria-rowcount"), (4, "aria-rowindex")];
+    let mut mac = warned("macos");
+    mac.sort();
+    assert_eq!(mac, named(&[readonly, numbers[0], numbers[1]]));
+    assert_eq!(warned("android"), named(&[readonly]));
+    assert_eq!(warned("linux"), named(&numbers));
+}
+
+#[test]
 fn android_check_accepts_the_keys_of_a_canvas_and_of_what_is_around_it() {
     let warned = |tab: &str, action: &str| {
         let source = format!(

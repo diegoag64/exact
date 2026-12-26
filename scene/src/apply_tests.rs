@@ -259,6 +259,10 @@ pub(super) fn populate_all_sides_for_node(
     sides.hatches.insert(key, (Hatch::new(node), "marker\0{}".into()));
     #[cfg(exact_field_decorations)]
     sides.field_decorations.insert(key, (FieldDecorations::new(node), String::new()));
+    #[cfg(exact_access_sets)]
+    sides
+        .access_sets
+        .insert(key, (AccessSet { node, size: 200, ..Default::default() }, "deck".into()));
     #[cfg(exact_native)]
     {
         sides

@@ -24,6 +24,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         Some(reader.get(id)?.properties)
     }
 
+    /// The attributes of [`WidgetFacts`] on a node. The engine writes the position and the
+    /// size on the row that it wraps around each item of a virtualized list.
+    #[cfg(not(exact_core_no_std))]
+    pub fn widget_facts(&self, node: u32) -> Option<WidgetFacts> {
+        WidgetFacts::read(self.properties(node)?.carried()?.as_ref())
+    }
+
     /// The name that ties a mounted node to its place in another layout (LLP 1013.000).
     pub fn shared_element(&self, node: u32) -> Option<String> {
         owned_text(&self.properties(node)?, PropId::SharedElement)
@@ -56,12 +63,67 @@ pub(super) fn column_text(set: &dyn Set, key: PropId) -> Option<&Text> {
 }
 
 /// The finite number that a property holds.
-#[cfg(any(test, not(exact_core_product), exact_native, feature = "form-controls"))]
+#[cfg(any(
+    test,
+    not(exact_core_product),
+    not(exact_core_no_std),
+    exact_native,
+    feature = "form-controls"
+))]
 fn number(set: &dyn Set, key: PropId) -> Option<f64> {
     match set.get(key as u16)? {
         Value::Int(n) => Some(*n as f64),
         Value::Float(bits) => Some(f64::from_bits(*bits)).filter(|n| n.is_finite()),
         _ => None,
+    }
+}
+
+/// What the `aria-` attributes of an app's own list, tree or grid say about one element
+/// (LLP 1172.015 E2). A place is 0 where the author wrote none. A total can be 0, and is -1
+/// where the author does not know it.
+#[cfg(any(exact_access_sets, not(exact_core_no_std)))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WidgetFacts {
+    pub position: i32,
+    pub size: Option<i32>,
+    pub rows: Option<i32>,
+    pub columns: Option<i32>,
+    pub row: i32,
+    pub column: i32,
+    pub multiselectable: Option<bool>,
+    pub read_only: Option<bool>,
+    pub role_description: Option<String>,
+}
+
+#[cfg(any(exact_access_sets, not(exact_core_no_std)))]
+impl WidgetFacts {
+    /// None when the element has none of the attributes.
+    pub(super) fn read(set: &dyn Set) -> Option<Self> {
+        let total = |key| number(set, key).map(|n| n as i32);
+        let place = |key| total(key).unwrap_or(0);
+        let flag = |key| match set.get(key as u16)? {
+            Value::Bool(on) => Some(*on),
+            Value::Str(text) => text.with_str(|word| match word {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            }),
+            _ => None,
+        };
+        let facts = Self {
+            position: place(PropId::AccessibilityPosInSet),
+            size: total(PropId::AccessibilitySetSize),
+            rows: total(PropId::AccessibilityRowCount),
+            columns: total(PropId::AccessibilityColCount),
+            row: place(PropId::AccessibilityRowIndex),
+            column: place(PropId::AccessibilityColIndex),
+            multiselectable: flag(PropId::AccessibilityMultiSelectable),
+            read_only: flag(PropId::AccessibilityReadOnly),
+            role_description: column_text(set, PropId::AccessibilityRoleDescription)
+                .and_then(|text| text.try_string().ok())
+                .filter(|text| !text.trim().is_empty()),
+        };
+        (facts != Self::default()).then_some(facts)
     }
 }
 

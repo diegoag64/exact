@@ -39,6 +39,39 @@ pub fn unheeded_uses(plan: &Plan, target: &str) -> Vec<(AdmissionSite, String)> 
             }
         }
     }
+    let reader = match target {
+        "ios" => "iOS",
+        "macos" => "macOS",
+        "android" => "Android",
+        "linux" => "Linux",
+        _ => return uses,
+    };
+    let silent = |prop| match target {
+        // Android has no field for it.
+        "android" => prop == PropId::AccessibilityReadOnly,
+        // Neither GTK nor AccessKit passes these numbers to AT-SPI.
+        "linux" => matches!(
+            prop,
+            PropId::AccessibilityRowCount
+                | PropId::AccessibilityColCount
+                | PropId::AccessibilityRowIndex
+                | PropId::AccessibilityColIndex
+        ),
+        _ => true,
+    };
+    for (index, node) in plan.nodes.iter().enumerate() {
+        for id in node.bindings.iter() {
+            let binding = plan.binding(id);
+            let Some(prop) = PropId::from_wire(binding.id).filter(|&prop| binding.is_prop(prop))
+            else {
+                continue;
+            };
+            if let Some(attr) = prop.widget_aria().filter(|_| silent(prop)) {
+                let site = AdmissionSite::NodeBinding(NodesId(index as u32), id);
+                uses.push((site, format!("{reader} does not tell its screen reader about `{}`. What people need to know there belongs in the `aria-label` of the element.", attr.name)));
+            }
+        }
+    }
     if target != "android" {
         return uses;
     }

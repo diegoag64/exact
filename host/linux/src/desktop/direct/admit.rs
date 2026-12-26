@@ -171,7 +171,7 @@ fn binding(p: &Plan, kind: Option<NodeType>, b: &Binding) -> bool {
                 | ListItemKey
                 | ReachMargin
                 | ScrollDocument => true,
-                _ => false,
+                other => other.widget_aria().is_some(),
             }
         }),
         BindingKind::Style => StyleId::from_bit(b.id.into()).is_some_and(|id| {

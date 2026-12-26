@@ -18,6 +18,7 @@ pub(in crate::desktop) fn plain(c: &Control) -> bool {
         && c.menu.is_none()
         && !c.meta.toggle
         && c.meta.popover.is_none()
+        && c.meta.widget.is_none()
         && c.name.is_empty()
         && c.title.is_empty()
 }

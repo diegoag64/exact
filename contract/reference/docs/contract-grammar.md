@@ -605,7 +605,7 @@ The [WAI-ARIA attributes](https://www.w3.org/TR/wai-aria-1.2/) below accept the 
 
 Positions are whole numbers from 1 to 2,147,483,647. Sizes are whole numbers from 0 to the same limit, or `-1` for an unknown size. Contract refuses an invalid literal. The web omits a computed value while it is out of range.
 
-A role expression can have several results. At least one must allow the attribute. Linux and Windows refuse these attributes by name. iOS, macOS and Android accept them on supported roles and leave them out of the accessibility tree.
+A role expression can have several results. At least one must allow the attribute. Android passes these attributes to the screen reader, except `aria-readonly`. Linux passes them on, except the row and column numbers, and [some only in a window that the app draws](../../../docs/site/pages/accessibility.md#states). iOS and macOS accept them on supported roles and leave them out of the accessibility tree. `exact check` warns about each one that a host leaves out. Windows refuses them by name.
 
 `aria-actions` takes the literal ids of one or more buttons, separated by spaces. Each is a `button` with `press` in the same component. Use the attribute on a `text`, a `button`, a `link`, a box with `role="group" a11y-merge=true` or an element with a widget role. Put the named button beside a merged box, not inside it, so the box stays a single stop on iOS and Android. iOS, macOS and Android offer each press as an accessibility action on that element, the web writes the attribute, and the other targets refuse it.
 

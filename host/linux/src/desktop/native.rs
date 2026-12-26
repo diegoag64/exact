@@ -216,6 +216,7 @@ pub(super) struct Native {
     /// None until the control first says whether it is expanded.
     expanded_state: Option<bool>,
     described: bool,
+    widget_facts: Option<Box<exact_core_engine::WidgetFacts>>,
     applying: LazyCell<Rc<Cell<bool>>>,
     edit: Option<Rc<FieldEdit>>,
     tint: Option<gtk4::CssProvider>,
@@ -470,6 +471,7 @@ mod hints;
 mod pressable;
 mod roles;
 mod rows;
+mod sets;
 use content::replace_entry;
 pub(super) use content::{draw_input, mark_paint, replace_text};
 pub(super) use fields::{editor, Editors};
@@ -788,6 +790,7 @@ impl Native {
             pressed_state: false,
             expanded_state: None,
             described: false,
+            widget_facts: None,
             applying,
             edit,
             tint: None,
@@ -954,6 +957,7 @@ impl Native {
         if described {
             spoken.update_property(&[Property::Description(&c.description)]);
         }
+        sets::apply(spoken, &mut self.widget_facts, c.meta.widget.as_deref());
         let selected = c.state & state::SELECTED != 0;
         let checked = c.state & state::CHECKED != 0;
         let pressed = c.state & state::PRESSED != 0;
@@ -971,6 +975,10 @@ impl Native {
             Role::Tab | Role::Treeitem | Role::Option => {
                 w.update_state(&[State::Selected(Some(selected))])
             }
+            Role::Row | Role::Gridcell if selected => {
+                w.update_state(&[State::Selected(Some(true))])
+            }
+            Role::Row | Role::Gridcell => w.reset_state(gtk4::AccessibleState::Selected),
             Role::Radio | Role::Menuitemradio | Role::Menuitemcheckbox => {
                 w.update_state(&[State::Checked(tri(checked))])
             }

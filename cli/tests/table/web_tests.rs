@@ -1333,7 +1333,7 @@ fn widget_attributes_are_checked_by_host_and_named_in_refusals() {
       button "On" role="checkbox" aria-readonly=true
       button "Choice" role="radio" aria-setsize=-1 aria-posinset=2 aria-roledescription="dial"
 "#;
-    for host in ["web", "ios", "macos", "android"] {
+    for host in ["web", "ios", "macos", "android", "linux"] {
         let out = check(host, app);
         assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }
@@ -1350,17 +1350,14 @@ fn widget_attributes_are_checked_by_host_and_named_in_refusals() {
     ] {
         let attr = format!("aria-{name}");
         let source = format!("component App:\n  view:\n    box role=\"{role}\" aria-label=\"Probe\" {attr}={value}\n");
-        for host in ["linux", "windows"] {
-            let out = check(host, source.as_bytes());
-            assert_ne!(out.exit_code, 0, "{host} accepted {attr}");
-            assert!(
-                out.findings
-                    .iter()
-                    .any(|f| f.message.contains(&attr) && f.message.contains("Remove")),
-                "{host}: {:?}",
-                out.findings
-            );
-        }
+        let out = check("windows", source.as_bytes());
+        assert_ne!(out.exit_code, 0, "windows accepted {attr}");
+        let mut messages = out.findings.iter().map(|f| &f.message);
+        assert!(
+            messages.any(|m| m.contains(&attr) && m.contains("Remove")),
+            "{:?}",
+            out.findings
+        );
     }
 }
 

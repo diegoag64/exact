@@ -999,6 +999,34 @@ fn an_own_spinbutton_needs_the_focus_and_the_arrow_keys() {
 }
 
 #[test]
+fn an_own_list_box_or_tree_is_refused_with_the_list_that_ios_presents() {
+    let admit = |group: &str, item: &str| {
+        let (dir, plan) = compile_ios_plan(&format!(
+            r#"component App:
+  state day = 1
+  action choose:
+    day = 2
+  view:
+    column role="{group}" aria-label="Days":
+      row {item}:
+        button "Monday" aria-selected=(day == 2) press=choose
+"#
+        ));
+        admit_ios_plan(&plan, dir.path(), false)
+    };
+    for (group, item) in [
+        ("listbox", ""),
+        ("tree", ""),
+        ("list", r#"role="gridcell""#),
+    ] {
+        let refused = admit(group, item).unwrap_err();
+        assert_eq!(refused.len(), 1, "{group}: {refused:?}");
+        assert_eq!(refused[0].guidance.as_deref(), Some(OWN_SET_REPAIR));
+    }
+    admit("list", r#"role="listitem""#).unwrap();
+}
+
+#[test]
 fn range_requires_the_native_slider_and_its_own_role() {
     let (dir, plan) = compile_ios_plan(
         r#"component App:

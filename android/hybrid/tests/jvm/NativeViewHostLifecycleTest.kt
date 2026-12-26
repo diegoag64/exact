@@ -174,6 +174,7 @@ internal object NativeViewHostLifecycleTest {
         NativeStretchTest.runAll()
         testToggleState()
         testElementActions()
+        testAccessSets()
         testSpinbutton()
         testDisabledDynamicDescendantAndBypassProviderAccessibility()
         testOrdinaryDisabledHideCleanupInertAndFastExitAccessibility()
@@ -181,6 +182,7 @@ internal object NativeViewHostLifecycleTest {
         testCanvasAccessibilityVisibleIndexAndHoverOverflowAndLiftedReorder()
         testZeroHeightWrapperOcclusionScaleZeroAndPlainAppParity()
         testNamedGroupIsOneStopWhileItsContentsAreSilent()
+        testElementNamedByItsContentsIsOneStop()
         testFadingParent500SiblingsLinearBackdropScalingAndFailLoudApi()
         testNestedOpacityPixelBlendingRoundedAxOcclusionViewportClipAndOverflowCull()
     }

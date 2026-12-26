@@ -130,6 +130,87 @@ impl Drop for Window {
     }
 }
 
+#[test]
+fn a_reader_of_a_painted_page_gets_the_place_in_an_own_list_box() {
+    let window = Window::open(
+        r##"component App
+  view
+    column
+      column role="listbox" aria-label="Days" aria-multiselectable=true aria-roledescription="day picker"
+        for day in range(4).slice(1) key=day
+          text `Day ${day}` role="option" aria-posinset=day aria-setsize=200
+"##,
+        1,
+    );
+    let mut shown = access::Shown::default();
+    let update = shown.tree(&window.host, &HashMap::new(), HashMap::new());
+    let named = |name: &str| {
+        let mut nodes = update.nodes.iter();
+        &nodes.find(|(_, n)| n.label() == Some(name)).unwrap().1
+    };
+    let days = named("Days");
+    assert!(days.is_multiselectable());
+    assert_eq!(days.role_description(), Some("day picker"));
+    // AT-SPI adds 1 to the position and reads the size from the list box.
+    assert_eq!(days.size_of_set(), Some(200));
+    assert_eq!(named("Day 3").position_in_set(), Some(2));
+}
+
+#[test]
+fn a_reader_of_a_painted_list_gets_each_row_and_the_total_from_the_list() {
+    let years = (0..10).map(|i| format!(r#""Year {i}""#));
+    let source = r##"component App
+  state picked = -1
+  action choose(n: number)
+    picked = n
+  view
+    list virtualized=true listStyle="none" estimated-item-height=48 width="100%" height="100%"
+      for year, i in [YEARS] key=i
+        button display="flex" press=choose(i) width="100%" height=48 flex-shrink=0 appearance="none" align-items="center" justify-content="center" background-color=(picked == i ? "#ff0000" : "#445566")
+          text year color="#fff" font-size=14 text-align="center"
+"##;
+    let years = years.collect::<Vec<_>>().join(", ");
+    let window = Window::open(&source.replace("YEARS", &years), 1);
+    let list = &window.host.frame.controls[0];
+    assert!(list.port.as_ref().unwrap().program.is_some());
+    let mut shown = access::Shown::default();
+    let update = shown.tree(&window.host, &HashMap::new(), HashMap::new());
+    let mut nodes = update.nodes.iter();
+    let (row, year) = nodes.find(|(_, n)| n.label() == Some("Year 1")).unwrap();
+    assert_eq!(year.position_in_set(), Some(1));
+    // AT-SPI gives the size of an element to everything inside it.
+    let mut sized = update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.size_of_set().is_some());
+    let (_, list) = sized.next().unwrap();
+    assert_eq!(list.role(), accesskit::Role::List);
+    assert_eq!(list.size_of_set(), Some(10));
+    assert!(list.children().contains(row) && sized.next().is_none());
+}
+
+#[test]
+fn a_reader_gets_no_total_where_the_sets_of_one_container_differ() {
+    let window = Window::open(
+        r##"component App
+  view
+    column
+      text "Alone" role="option" aria-posinset=1 aria-setsize=9
+      column role="listbox" aria-label="Mixed"
+        text "Two" role="option" aria-posinset=1 aria-setsize=2
+        text "Five" role="option" aria-posinset=1 aria-setsize=5
+        text "Two again" role="option" aria-posinset=2 aria-setsize=2
+      column role="listbox" aria-label="Known and unknown"
+        text "Known" role="option" aria-posinset=1 aria-setsize=2
+        text "Unknown" role="option" aria-posinset=2 aria-setsize=-1
+"##,
+        1,
+    );
+    let mut shown = access::Shown::default();
+    let update = shown.tree(&window.host, &HashMap::new(), HashMap::new());
+    assert!(update.nodes.iter().all(|(_, n)| n.size_of_set().is_none()));
+}
+
 const CARDS: &str = r##"component App
   state liked = false
   state wide = false

@@ -229,7 +229,7 @@ final class KeyframesTest {
         check(heard.exposedVirtualIds().contains(2) == pressable, "the list of elements and touch disagree");
         check((heard.getVirtualViewAt(100, 40) == 2) == pressable, "TalkBack's touch and a press disagree");
         var text = new StringBuilder();
-        scene.descendantText(page, text, false, canvas::restingTransform$main);
+        scene.descendantText(page, text, false, false, canvas::restingTransform$main);
         check(text.toString().equals(pressable ? "Hello" : ""), "the text around it has " + text);
         check(LiveRegionTracker.Companion.hasNestedLiveBoundary(scene, page, canvas::restingTransform$main) == pressable,
                 "a live region around it disagrees");

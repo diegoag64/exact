@@ -864,6 +864,7 @@ internal class CanvasAccessibility(
             info.text = if (INLINE_PARAGRAPHS) scene.paragraphText(node) else node.text
         } else if (node.isPressable ||
             (isSemanticRole(node.role) && !isLiveOrContainer) ||
+            ACCESS_SETS && node.isNamedByText ||
             ((node.isAxLive || isLiveContainerRole(node.role)) && virtualChildren.isNullOrEmpty())
         ) {
             val sb = StringBuilder()
@@ -871,14 +872,21 @@ internal class CanvasAccessibility(
                 node,
                 sb,
                 skipNestedLive = node.isAxLive || isLiveContainerRole(node.role),
+                name = true,
                 transformFor = gestures::transformFor,
             )
-            if (sb.isNotEmpty()) info.text = sb.toString()
+            if (sb.isNotEmpty()) {
+                // TalkBack reads a text and then the texts in the element, but a description in place of both.
+                if (virtualChildren.isNullOrEmpty()) info.text = sb.toString() else info.contentDescription = sb.toString()
+            }
+            // One stop, also for a disabled control inside another one.
+            info.isScreenReaderFocusable = node.isPressable || sb.isNotEmpty()
         }
         if (SPINBUTTONS) node.describeSpinbutton(info)
         if (node.label.isNotEmpty()) {
             info.contentDescription = node.label
         }
+        if (ACCESS_SETS) scene.describeAccessSet(info, node)
         if (INLINE_ATOMS && !node.isDisabled && !node.isPointerNone) node.describeAtoms(info)
         if (info.isClickable) {
             info.addAction(AccessibilityAction.ACTION_CLICK)
@@ -962,7 +970,7 @@ internal class CanvasAccessibility(
         event.packageName = view.context.packageName
         event.className = when {
             scopedSnap != null -> "android.widget.TextView"
-            node != null -> accessibilityClassNameOf(node)
+            node != null -> (if (ACCESS_SETS) scene.accessSetClassOf(node) else null) ?: accessibilityClassNameOf(node)
             else -> "android.view.View"
         }
         event.setSource(view, id)
@@ -1167,6 +1175,7 @@ internal class CanvasAccessibility(
                 node.role == ROLE_IMAGE ||
                 isSemanticRole(node.role) ||
                 isContainerRole(node.role) ||
+                ACCESS_SETS && node.inAccessSet ||
                 node.isAxLive ||
                 node.isAxExpanded ||
                 node.isAxCollapsed ||
@@ -1176,7 +1185,8 @@ internal class CanvasAccessibility(
             )
 
         /** Whether a node can be a stop, by its own record alone. */
-        fun mayExpose(node: SceneNode): Boolean = isExposableNode(node) || isNamedGroup(node)
+        fun mayExpose(node: SceneNode): Boolean =
+            isExposableNode(node) || isNamedGroup(node) || ACCESS_SETS && node.isListItem
 
         private fun isNamedGroup(node: SceneNode): Boolean =
             node.role == ROLE_GROUP && node.label.isNotEmpty()
@@ -1186,7 +1196,8 @@ internal class CanvasAccessibility(
          * because TalkBack reads a named row of a scroller in place of its contents.
          */
         fun exposes(scene: SceneState, node: SceneNode): Boolean =
-            isExposableNode(node) || isNamedGroup(node) && !speaksInside(scene, node, 0)
+            isExposableNode(node) || isNamedGroup(node) && !speaksInside(scene, node, 0) ||
+                ACCESS_SETS && scene.isInPlainList(node)
 
         private fun speaksInside(scene: SceneState, node: SceneNode, depth: Int): Boolean =
             depth < MAX_SCENE_DEPTH && node.children.any { id ->

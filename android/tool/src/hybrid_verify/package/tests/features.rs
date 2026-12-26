@@ -602,6 +602,37 @@ fn only_aria_actions_ship_the_actions_of_an_element() {
 }
 
 #[test]
+fn only_an_apps_own_set_ships_its_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (attributes, ships) in [
+        (r#"role="group""#, false),
+        (r#"role="list""#, false),
+        (r#"role="tree""#, true),
+        (r#"role=(open ? "grid" : "group")"#, true),
+        (r#"role="group" aria-roledescription="slide""#, true),
+    ] {
+        let source = format!(
+            r#"component App:
+  state open = true
+  view:
+    column {attributes} aria-label="Files":
+      text "One"
+"#
+        );
+        write_contract(app, &source);
+        let plan = android::compile(app, Some(app), false).unwrap();
+        let sources = Features::for_plan(&plan)
+            .kotlin_sources(&root, app)
+            .unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("controls/AccessSets.kt"), ships, "{attributes}");
+        assert_eq!(has("AccessSetsStub.kt"), !ships, "{attributes}");
+    }
+}
+
+#[test]
 fn only_aria_keyshortcuts_ship_the_keys_of_a_button() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);

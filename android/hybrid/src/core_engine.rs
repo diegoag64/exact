@@ -167,6 +167,11 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
     {
         "aria-actions requires --cfg exact_native --cfg exact_access_actions"
     } else if cfg!(target_os = "android")
+        && !(native && cfg!(exact_access_sets))
+        && exact_core_plan::access_sets(plan)
+    {
+        "An app's own list box, tree or grid requires --cfg exact_native --cfg exact_access_sets"
+    } else if cfg!(target_os = "android")
         && !(native && cfg!(exact_android_shortcuts))
         && exact_core_plan::key_shortcuts(plan)
     {
