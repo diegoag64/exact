@@ -7,7 +7,7 @@ The sign-in flow depends on the host.
 - **iOS** signs in with OAuth 2.0 and PKCE, in an app that keeps its records per account (see [Keep records per account](#keep-records-per-account)). The host stores the tokens in the Keychain.
 - **The web** can use a public OAuth client on a static site or a server-managed cookie session. The page never sees a token (see [Sign in on the web](#sign-in-on-the-web)).
 - **Linux** supports a local provider for testing with an account-partitioned collection. Use `http://127.0.0.1:<port>` as the issuer, `/oauth/authorize` and `/oauth/token` on that issuer as the endpoints and `<app.id>:/oauth` as the callback. The only API request allowed is `GET <issuer>/api/me` with `Authorization: Bearer {secret:<auth.secret>}`.
-- **macOS** can build an [account app](#try-sign-in-on-macos), whose [windows share the sign-in](windows.md#share-an-account-between-mac-windows). The AppKit flow is **unverified for distribution**.
+- **macOS** can build an [account app](#try-sign-in-on-macos), whose [windows share the sign-in](windows.md#share-an-account-between-windows). The AppKit flow is **unverified for distribution**.
 - **Android** can [sign in and read an account](#sign-in-on-android) for the current activity using a browser Auth Tab.
 
 ## Show screens only to signed-in people
@@ -426,7 +426,7 @@ have a provider session.
 
 Start with `apps/notes/release`. Its `host.macos` block sets the minimum system version and window size. The app uses the same account partition, callback and provider as on iOS. Configure [UserInfo or identity fields](#what-the-token-endpoint-returns) for both sign-in and refresh.
 
-Run `exact check macos` in the app directory. Use plain fields with one `input` handler and a virtualized list. The app can [open several windows](windows.md#share-an-account-between-mac-windows). The checker refuses document windows and features the account archive cannot serve, including images, gestures, dialogs and bundled bytecode. Leave out `app.ts`, native stores and `delivery.json`.
+Run `exact check macos` in the app directory. Use plain fields with one `input` handler and a virtualized list. The app can [open several windows](windows.md#share-an-account-between-windows). The checker refuses document windows and features the account archive cannot serve, including images, gestures, dialogs and bundled bytecode. Leave out `app.ts`, native stores and `delivery.json`.
 
 Run one copy of the app. A second process launched with `open -n` shares the login and the account directory. Each account has a single writer. If the first copy has the collection open, the second cannot open it. Quit the first copy before reopening the app.
 

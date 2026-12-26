@@ -47,17 +47,6 @@ impl Collecting {
         pub fn development_sites(&mut self, bytes: &[u8]) -> Result<(), String>;
     }
 
-    /// Open here each location the app asked another window for. Whether there was one.
-    pub fn open_windows_here(&mut self) -> bool {
-        let mut opened = false;
-        for intent in self.engine.take_window_intents() {
-            if let WindowIntent::Open { url, .. } = intent {
-                opened |= self.open(&url).is_ok();
-            }
-        }
-        opened
-    }
-
     /// Close a presented dialog on a host that admits no Cancel or Close handlers.
     pub fn close_terminal_modal_silently(&mut self, id: &str) -> bool {
         let closed = self.engine.close_terminal_modal_silently(id);

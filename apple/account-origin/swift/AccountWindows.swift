@@ -1,12 +1,24 @@
-import AppKit
+import Foundation
 
-/// The windows of a signed-in app over its one account origin (LLP 1172.009.001 §3 to §5). The page
-/// of every window keeps this value, so it lives as long as a window does. A window's id is its
-/// page's session.
+/// A window of a signed-in app, as `AccountWindows` shows it.
 @MainActor
-final class MacAccountWindows: NSObject {
+protocol AccountWindow: AnyObject {
+  /// The page it shows; nil without one, or once that page is going.
+  var page: SessionView? { get }
+  /// Puts a page that shows `raw` from `url` on, or nothing, in the place of the one before.
+  func replace(at url: String, with raw: UnsafeMutableRawPointer?)
+  /// The login changed: its page goes in this turn with all that it presents. `opened` is false
+  /// for a window that has shown no mount yet.
+  func leave(opened: Bool)
+  /// Shows why the origin did not begin.
+  func refuse(_ why: String)
+}
+
+/// The windows of a signed-in app over its one account origin (LLP 1172.009.001 §3 to §5).
+@MainActor
+class AccountWindows: NSObject {
   private struct Shown {
-    weak var window: ExactWindow?
+    weak var window: (any AccountWindow)?
     /// Where its next page opens.
     var url: String
     /// The mount its page was made for; 0 while it shows none.
@@ -17,73 +29,28 @@ final class MacAccountWindows: NSObject {
   private var windows: [UInt64: Shown] = [:]
   private(set) var host: AccountOriginHost?
   private var origin: UnsafeMutableRawPointer?
-  /// How often the login changed. A place that is kept under one login does not open under another.
-  private var logins: UInt64 = 0
-  private weak var menu: NSMenu?
 
-  static func begin(in view: SessionView) {
-    if let windows = shared() { return windows.add(view) }
-    let windows = MacAccountWindows()
-    guard let host = MacAccountStartup.origin(under: view, windows.adapt) else { return }
-    windows.host = host
-    windows.add(view)
-    host.onRefusal = { [weak windows] why in windows?.pages.forEach { $0.presentRefusal(why) } }
-    host.onAuthorize = { [weak windows] url, callback, done in
-      guard let page = windows?.signingIn else { return done(1, nil) }
+  var isEmpty: Bool { windows.isEmpty }
+
+  /// Begins the app's origin, whose entries ``adapt(_:)`` changed.
+  func begin(_ host: AccountOriginHost) {
+    self.host = host
+    host.onRefusal = { [weak self] why in
+      self?.windows.values.forEach { $0.window?.refuse(why) }
+    }
+    host.onAuthorize = { [weak self] url, callback, done in
+      guard let page = self?.signingIn else { return done(1, nil) }
       accountOriginAuthorize(page, url, callback, done)
     }
-    windows.observe()
     host.begin()
   }
 
-  /// Opens each window that the page of `host` asked for.
-  static func open(askedBy host: SessionView) {
-    guard let windows = host.originStartupStorage as? MacAccountWindows, let registry = registry()
-    else { return }
-    // Opening a window can take this page out.
-    while let session = host.session, !host.retired {
-      var url: UnsafePointer<UInt8>?
-      var target: UnsafePointer<UInt8>?
-      var urlLength = 0
-      var targetLength = 0
-      var reuse = false
-      var epoch: UInt64 = 0
-      let kind = exact_account_view_take_window_intent(
-        session, &url, &urlLength, &target, &targetLength, &reuse, &epoch)
-      if kind == 0 { return }
-      // A Mac app closes its window by a host command, which this app does not take.
-      guard kind == 1 else { continue }
-      let text = { String(decoding: UnsafeBufferPointer(start: $0, count: $1), as: UTF8.self) }
-      registry.openWindow(
-        askedBy: host, url: text(url, urlLength), target: text(target, targetLength), reuse: reuse,
-        epoch: windows.logins)
-    }
-  }
-
-  private static func registry() -> MacWindowRegistry? {
-    (NSApp.delegate as? ExactMacAppDelegate)?.windowRegistryStorage as? MacWindowRegistry
-  }
-
-  private static func shared() -> MacAccountWindows? {
-    for window in NSApp.windows {
-      let storage = (window as? ExactWindow)?.sessionView?.originStartupStorage
-      if let windows = storage as? MacAccountWindows { return windows }
-    }
-    return nil
-  }
-
-  private var pages: [SessionView] {
-    windows.values.compactMap { $0.window?.sessionView }.filter { !$0.retired }
-  }
-
   private var signingIn: SessionView? {
-    guard let origin else { return nil }
-    let id = exact_account_origin_signing_in(origin)
-    return pages.first { $0.sessionId == id }
+    origin.flatMap { windows[exact_account_origin_signing_in($0)]?.window?.page }
   }
 
   /// The origin's entries, with every window opened as it begins and shown after each pump.
-  private func adapt(_ entries: inout AccountOriginEntries) {
+  func adapt(_ entries: inout AccountOriginEntries) {
     let (begin, pump) = (entries.begin, entries.pump)
     entries.begin = { [weak self] host, plan in
       let origin = begin(host, plan)
@@ -102,13 +69,11 @@ final class MacAccountWindows: NSObject {
     for (id, shown) in windows { open(id, shown.url) }
   }
 
-  private func add(_ view: SessionView) {
-    guard let window = view.window as? ExactWindow else { return }
-    view.originStartupStorage = self
-    windows[view.sessionId] = Shown(window: window, url: view.startURL)
-    NotificationCenter.default.addObserver(
-      self, selector: #selector(closed), name: NSWindow.willCloseNotification, object: window)
-    open(view.sessionId, view.startURL)
+  /// `id` names the window for the origin, and never names a second one.
+  func add(_ id: UInt64, _ window: any AccountWindow, at url: String) {
+    windows[id] = Shown(window: window, url: url)
+    open(id, url)
+    if let why = host?.refusal { window.refuse(why) }
   }
 
   private func open(_ id: UInt64, _ url: String) {
@@ -118,10 +83,8 @@ final class MacAccountWindows: NSObject {
     }
   }
 
-  @objc private func closed(_ note: Notification) {
-    guard let window = note.object as? ExactWindow,
-      let id = windows.first(where: { $0.value.window === window })?.key
-    else { return }
+  func remove(_ window: any AccountWindow) {
+    guard let id = windows.first(where: { $0.value.window === window })?.key else { return }
     windows[id] = nil
     if let origin { exact_account_origin_close_window(origin, id) }
     if windows.isEmpty { finish() }
@@ -131,63 +94,35 @@ final class MacAccountWindows: NSObject {
   private func show(_ origin: UnsafeMutableRawPointer) {
     if exact_account_origin_leaving(origin) { leave(origin) }
     for id in windows.keys.sorted() {
-      guard let shown = windows[id], let window = shown.window, let page = window.sessionView,
-        !page.retired
-      else { continue }
+      guard let shown = windows[id], let window = shown.window else { continue }
       let mount = exact_account_origin_window_mount(origin, id)
       if mount == shown.mount {
-        if mount != 0 { page.take() }
+        if mount != 0 { window.page?.take() }
         continue
       }
       windows[id]?.mount = mount
       if mount != 0 { windows[id]?.opened = true }
-      MacAccountStartup.replace(
-        page, in: window, at: shown.url,
-        with: mount == 0 ? nil : exact_account_origin_window_view(origin, id))
+      window.replace(
+        at: shown.url, with: mount == 0 ? nil : exact_account_origin_window_view(origin, id))
     }
   }
 
-  /// The login changed. Every page goes in this turn with all that it presents, and only then may
-  /// the origin answer. A window that has shown no page yet was asked for under the old login, so
-  /// it closes.
+  /// The login changed. Every page goes in this turn, and only then may the origin answer.
   private func leave(_ origin: UnsafeMutableRawPointer) {
-    logins += 1
-    menu?.cancelTrackingWithoutAnimation()
-    Self.registry()?.forgetRequests()
+    left()
     for (id, shown) in windows {
-      guard let window = shown.window, let page = window.sessionView, !page.retired else {
-        continue
-      }
-      if !shown.opened && !page.isPrimaryWindow {
-        window.close()
-        continue
-      }
       windows[id]?.mount = 0
       windows[id]?.url = "/"
-      window.sheets.forEach(window.endSheet)
-      MacAccountStartup.replace(page, in: window, at: "/", with: nil)
-      window.title = macAppName
-      window.undoManager?.removeAllActions()
-      // A menu that is tracking has the page on its stack until the run loop leaves its mode.
-      RunLoop.main.perform(inModes: [.default]) { withExtendedLifetime(page) {} }
+      shown.window?.leave(opened: shown.opened)
     }
     exact_account_origin_views_gone(origin)
   }
 
-  private func observe() {
-    let center = NotificationCenter.default
-    let menus = NSMenu.didBeginTrackingNotification
-    center.addObserver(self, selector: #selector(tracking), name: menus, object: nil)
-    let quits = NSApplication.willTerminateNotification
-    center.addObserver(self, selector: #selector(quits(_:)), name: quits, object: nil)
-  }
+  /// The login changed: what the app keeps of it outside its windows goes first.
+  func left() {}
 
-  @objc private func tracking(_ note: Notification) { menu = note.object as? NSMenu }
-
-  @objc private func quits(_: Notification) { finish() }
-
-  /// The app ends with its last window. It waits for the edits that its windows admitted.
-  private func finish() {
+  /// No window is left, or the app quits. It waits for the edits that its windows admitted.
+  func finish() {
     if let origin { exact_account_origin_finish(origin, 3000) }
   }
 }

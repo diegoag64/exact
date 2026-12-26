@@ -375,10 +375,10 @@ pub(super) fn startup(
     simulator: bool,
     clock: bool,
     probe: Option<Probe<'_>>,
-    account: Option<&str>,
+    account: Option<(&str, bool)>,
 ) {
-    if let Some(record) = account {
-        return super::account_origin::startup(header, swift, sources, record);
+    if let Some((record, windows)) = account {
+        return super::account_origin::startup(header, swift, sources, record, windows);
     }
     origin_session_links(header, swift, clock);
     *swift += r#"@inline(__always) func appSceneDelegate(_: SceneDelegate.Type) -> AnyClass { OriginStartup.self }

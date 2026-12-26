@@ -2,10 +2,7 @@
 //! and one carrier (LLP 1172.009.001). Each scenario runs with every fault that it must notice.
 use super::*;
 use crate::carrier::{Request, SendDone};
-use crate::view::{
-    exact_account_view_error, exact_account_view_free, exact_account_view_run,
-    exact_account_view_take,
-};
+use crate::view::{exact_account_view_error, exact_account_view_free, exact_account_view_run};
 use crate::windows::Mount;
 use exact_engine_api::Engine as _;
 use std::collections::BTreeMap;
@@ -376,17 +373,7 @@ fn a_window_that_the_app_asks_for_is_the_hosts_to_open() {
     let mut app = App::launch(&world);
     app.carrier.pick("acct-a");
     app.press(A, "sign-in");
-    let view = app.view(A);
     post(app.engine(A), "another", None);
-    // SAFETY: the origin made the view and is live.
-    let revision = unsafe { exact_account_view_take(view) };
-    if !revision.is_null() {
-        // SAFETY: the entry gives the revision to its caller.
-        drop(unsafe { Box::from_raw(revision.cast::<exact_scene::Revision>()) });
-    }
-    // SAFETY: nothing calls the view again.
-    unsafe { exact_account_view_free(view) };
-    assert_eq!(app.engine(A).url(), "/", "the window that asked stays");
     let intent = app.engine(A).pop_window_intent();
     let Some(exact_engine_api::WindowIntent::Open { url, .. }) = intent else {
         panic!("the app asked for no window: {intent:?}");

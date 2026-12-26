@@ -9,9 +9,9 @@ import UIKit
 /// begins, after any prewarm, and the scene keeps the delivery host, lending it to each mounted
 /// view: a change of login hands it back before the old view goes, so its health mark is never
 /// cancelled, and it closes with the scene. The origin and its observers hang off this
-/// controller and go with its scene (P12).
+/// controller and go with its scene (P12). `AccountScene` is the scene of an app with several.
 @MainActor
-final class AccountOriginStartup: UIViewController, UIWindowSceneDelegate {
+class AccountOriginStartup: UIViewController, UIWindowSceneDelegate {
   var window: UIWindow?
   private(set) var mounted: SessionView?
   private var host: AccountOriginHost?
@@ -22,34 +22,19 @@ final class AccountOriginStartup: UIViewController, UIWindowSceneDelegate {
     let area = view.safeAreaLayoutGuide.layoutFrame
     guard area.width > 0, area.height > 0 else { return }
     if let mounted { _ = mounted.resize(area) }
-    if host == nil { begin(area) }
+    begin(area)
   }
 
-  private var bodyFont: Float {
+  var bodyFont: Float {
     Float(UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection).pointSize)
   }
 
-  private func begin(_ area: CGRect) {
-    // https://developer.apple.com/documentation/foundation/filemanager/url(for:in:appropriatefor:create:)
-    let support =
-      (try? FileManager.default.url(
-        for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil,
-        create: false))?.path ?? ""
-    let entries = AccountOriginEntries.linked(
-      record: accountOriginRecord(), support: support, appId: Bundle.main.bundleIdentifier ?? "",
-      viewport: (Float(area.width), Float(area.height), bodyFont), measure: measureText)
-    // The delivery manifests are read only as the origin begins, once the app is active.
-    let plan = { [weak self] () -> String in
-      let delivered = self.flatMap { originDeliveryPlan($0) }
-      return delivered ?? Bundle.main.path(forResource: "origin", ofType: "plan") ?? ""
-    }
-    // https://developer.apple.com/documentation/uikit/uiapplication/protecteddatadidbecomeavailablenotification
-    // https://developer.apple.com/documentation/uikit/uiapplication/applicationstate
-    let host = AccountOriginHost(
-      entries: entries, planPath: plan,
-      isActive: { UIApplication.shared.applicationState == .active },
-      protectedData: UIApplication.protectedDataDidBecomeAvailableNotification,
-      becameActive: UIApplication.didBecomeActiveNotification)
+  /// What keeps the delivery host.
+  var deliveryOwner: NSObject { self }
+
+  func begin(_ area: CGRect) {
+    guard host == nil else { return }
+    let host = origin(area)
     host.onMount = { [weak self] session in
       guard let self else {
         // The controller went before the view it was handed: free it here.
@@ -68,19 +53,46 @@ final class AccountOriginStartup: UIViewController, UIWindowSceneDelegate {
     host.begin()
   }
 
-  private func mount(_ session: UnsafeMutableRawPointer?) {
+  /// The app's origin, which has not begun, with its entries as `adapt` leaves them.
+  func origin(
+    _ area: CGRect, _ adapt: (inout AccountOriginEntries) -> Void = { _ in }
+  ) -> AccountOriginHost {
+    // https://developer.apple.com/documentation/foundation/filemanager/url(for:in:appropriatefor:create:)
+    let support =
+      (try? FileManager.default.url(
+        for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil,
+        create: false))?.path ?? ""
+    var entries = AccountOriginEntries.linked(
+      record: accountOriginRecord(), support: support, appId: Bundle.main.bundleIdentifier ?? "",
+      viewport: (Float(area.width), Float(area.height), bodyFont), measure: measureText)
+    adapt(&entries)
+    // The delivery manifests are read only as the origin begins, once the app is active.
+    let plan = { [weak owner = deliveryOwner] () -> String in
+      let delivered = owner.flatMap { originDeliveryPlan($0) }
+      return delivered ?? Bundle.main.path(forResource: "origin", ofType: "plan") ?? ""
+    }
+    // https://developer.apple.com/documentation/uikit/uiapplication/protecteddatadidbecomeavailablenotification
+    // https://developer.apple.com/documentation/uikit/uiapplication/applicationstate
+    return AccountOriginHost(
+      entries: entries, planPath: plan,
+      isActive: { UIApplication.shared.applicationState == .active },
+      protectedData: UIApplication.protectedDataDidBecomeAvailableNotification,
+      becameActive: UIApplication.didBecomeActiveNotification)
+  }
+
+  func mount(_ session: UnsafeMutableRawPointer?, at url: String = "exact3:///") {
     mounted = remount { session.flatMap(self.shown) }
-    mounted?.open("exact3:///", launching: true)
+    mounted?.open(url, launching: true)
   }
 
   /// The view shown after the mounted one, which hands the delivery host back first.
   private func remount(_ make: () -> SessionView?) -> SessionView? {
     AccountOriginRemount.swap(
-      mounted, keep: { keepOriginDelivery(self, from: $0) },
+      mounted, keep: { keepOriginDelivery(self.deliveryOwner, from: $0) },
       dispose: {
         $0.dispose()
         $0.removeFromSuperview()
-      }, make: make, lend: { lendOriginDelivery(self, to: $0) })
+      }, make: make, lend: { lendOriginDelivery(self.deliveryOwner, to: $0) })
   }
 
   private func shown(_ session: UnsafeMutableRawPointer) -> SessionView? {
@@ -102,7 +114,7 @@ final class AccountOriginStartup: UIViewController, UIWindowSceneDelegate {
     return shown
   }
 
-  private func show(_ message: String) {
+  func show(_ message: String) {
     let label = UILabel()
     label.text = message
     label.font = .preferredFont(forTextStyle: .body)
@@ -133,21 +145,26 @@ final class AccountOriginStartup: UIViewController, UIWindowSceneDelegate {
 
   // https://developer.apple.com/documentation/uikit/uiscenedelegate/scenediddisconnect(_:)
   func sceneDidDisconnect(_ scene: UIScene) {
-    // Every view goes before the origin it was made from, and the delivery host with the scene.
+    // The view goes before the origin it was made from.
     mounted = remount { nil }
-    host = nil
-    closeOriginDelivery(self)
+    end()
     window = nil
+  }
+
+  /// The scene is gone, and its view. The origin and the delivery host go with it.
+  func end() {
+    host = nil
+    closeOriginDelivery(deliveryOwner)
   }
 }
 
 // Without delivery these private generic fallbacks compile to nothing; an app with
 // `delivery.json` carries the account scene's own in `Links.swift`, which outrank them.
 @inline(__always)
-private func originDeliveryPlan<T: UIViewController>(_: T) -> String? { nil }
+private func originDeliveryPlan<T: NSObject>(_: T) -> String? { nil }
 @inline(__always)
-private func lendOriginDelivery<T: UIViewController>(_: T, to _: SessionView) {}
+private func lendOriginDelivery<T: NSObject>(_: T, to _: SessionView) {}
 @inline(__always)
-private func keepOriginDelivery<T: UIViewController>(_: T, from _: SessionView) {}
+private func keepOriginDelivery<T: NSObject>(_: T, from _: SessionView) {}
 @inline(__always)
-private func closeOriginDelivery<T: UIViewController>(_: T) {}
+private func closeOriginDelivery<T: NSObject>(_: T) {}

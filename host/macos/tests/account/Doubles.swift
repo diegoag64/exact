@@ -74,6 +74,7 @@ struct AccountOriginEntries {
 
 final class AccountOriginHost {
   let entries: AccountOriginEntries
+  var refusal: String?
   var onMount: (UnsafeMutableRawPointer?) -> Void = { _ in }
   var onUpdate: () -> Void = {}
   var onRefusal: (String) -> Void = { _ in }

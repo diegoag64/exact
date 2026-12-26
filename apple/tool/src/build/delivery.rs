@@ -611,6 +611,10 @@ pub(super) fn archive_command(
             account.is_some_and(|a| a.archive.list_selection),
             "-list-selection",
         ),
+        (
+            account.is_some_and(|a| a.origin.account_windows),
+            "-windows",
+        ),
     ])
     .collect();
     // The account archive publishes the scene. Its array IDs must match Scene.swift.
@@ -650,6 +654,7 @@ pub(super) fn archive_command(
             (clipboard, "exact-apple-session/clipboard-writer"),
             (app.account_gestures, "exact-apple-session/gestures"),
             (app.account_files, "account-files"),
+            (app.account_windows, "windows"),
             (app.account_sources && !app.account_files, "app-sources"),
         ]) {
             args.extend(strings(&["--features", feature]));

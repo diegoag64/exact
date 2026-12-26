@@ -28,6 +28,15 @@ pub(super) struct Origin {
     pub(super) account_gestures: bool,
     pub(super) account_clipboard: bool,
     pub(super) account_files: bool,
+    /// The app can open a second window, so its scenes share one origin (LLP 1172.009.001).
+    pub(super) account_windows: bool,
+}
+
+impl Origin {
+    /// The sign-in record of an account product, and whether it shows several windows.
+    pub(super) fn signs_in(&self) -> Option<(&str, bool)> {
+        Some((self.account.as_deref()?, self.account_windows))
+    }
 }
 
 /// Only the standard storage interface can use the account worker's file codec.
@@ -171,6 +180,7 @@ pub(super) fn select_collection(
         Origin::select(source, target, compiled, collection_declaration_range)?;
     if let Some(account) = account {
         origin.account = Some(account.record);
+        origin.account_windows = super::publication::supports_multiple_scenes(&plan.0);
         if super::native_views::local::has_calls(&plan.0) {
             check_files(&plan.0, plan.1.compiled_app_root())
                 .map_err(|why| refusal(source, origin.range.clone(), why))?;
@@ -264,6 +274,7 @@ impl Origin {
                             account_images: false,
                             account_sources: false,
                             account_files: false,
+                            account_windows: false,
                             account_gestures: false,
                             account_clipboard: false,
                         },

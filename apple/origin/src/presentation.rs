@@ -12,7 +12,7 @@ use exact_engine_api::{Engine, Event, Verdict, Viewport};
 #[cfg(exact_native)]
 use exact_engine_api::{ShownIdentity, ShownInputs};
 use exact_engine_origin::Collecting as ViewEngine;
-use exact_scene::{Acknowledgement, Observation, Revision, Target};
+use exact_scene::{Acknowledgement, Observation, Target};
 #[cfg(any(test, feature = "timer"))]
 use std::collections::VecDeque;
 #[cfg(feature = "startup-probe")]
@@ -327,10 +327,6 @@ impl Presentation {
     fn prune(&mut self) {
         let engine = &mut self.started.engine.0;
         engine.forget_turns(engine.next_turn_index());
-    }
-
-    fn take_revision(&mut self) -> Option<Revision> {
-        self.call(Engine::take_revision).flatten()
     }
 
     fn call<T>(&mut self, f: impl FnOnce(&mut ViewEngine) -> Result<T, String>) -> Option<T> {

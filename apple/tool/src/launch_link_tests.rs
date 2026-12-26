@@ -812,8 +812,7 @@ fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
         "routes nav\n  home \"/\" Home\n    note \"/notes/:id: uint\" Note window=reuse\n  notfound NotFound\ncomponent App\n  view\n    main\n      outlet\ncomponent Home\n  view\n    text \"Home\"\ncomponent Note\n  props\n    id: number\n  view\n    text `${id}`\ncomponent NotFound\n  props\n    url: string\n  view\n    text url\n",
     )
     .unwrap();
-    assert!(publication::declares_multiple_scenes(&multi_plan, false));
-    assert!(!publication::declares_multiple_scenes(&multi_plan, true));
+    assert!(publication::supports_multiple_scenes(&multi_plan));
     let mut split_hooks = swift_hooks::SwiftHooks::default();
     split_hooks.configure_window_hosts(&multi_plan, true, true, false, false, false);
     let emitted = emit(split_hooks);

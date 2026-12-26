@@ -16,8 +16,10 @@ const ONE_WINDOW: &str = "      mount: { exact_account_origin_mount($0) },
       view: { exact_account_origin_view($0) },
 ";
 const EXAMPLE: &str = "\"com.example.app:/record\"";
-/// The unit's Swift host, compiled only into an account product.
+/// The unit's Swift host, compiled only into an account product, and its part for an app with
+/// several windows.
 const SOURCES: [&str; 2] = ["AccountOriginHost", "AccountOriginStartup"];
+const SCENES: [&str; 2] = ["AccountWindows", "AccountScenes"];
 /// The origin's C entry, kept by the link as the unit's root.
 pub(super) const START: &str = "_exact_account_origin_begin";
 /// The origin registry's Swift, which an account product's door replaces.
@@ -27,12 +29,12 @@ const REGISTRY: &str = "@_cdecl(\"exact_apple_origin_product_links\")";
 /// release's envelope as it begins; the scene keeps the delivery host and lends it to each
 /// mounted view for first pixel and the update check, and a view hands it back before it is
 /// disposed at a change of login, so its health mark is never cancelled; it closes with the
-/// scene.
+/// scene. The scenes of an app with several windows keep one between them.
 pub(super) const DELIVERY_HOOKS: &str = "\
-func originDeliveryPlan(_ startup: AccountOriginStartup) -> String? { DeliveryHost.originPlanPath(attachedTo: startup, withScript: Bundle.main.url(forResource: \"app\", withExtension: \"ibc\") != nil) }
-func lendOriginDelivery(_ startup: AccountOriginStartup, to view: SessionView) { DeliveryHost.attach(DeliveryHost.attached(to: startup), to: view) }
-func keepOriginDelivery(_ startup: AccountOriginStartup, from view: SessionView) { DeliveryHost.attach(nil, to: view) }
-func closeOriginDelivery(_ startup: AccountOriginStartup) { DeliveryHost.detach(from: startup) }
+func originDeliveryPlan(_ startup: NSObject) -> String? { DeliveryHost.originPlanPath(attachedTo: startup, withScript: Bundle.main.url(forResource: \"app\", withExtension: \"ibc\") != nil) }
+func lendOriginDelivery(_ startup: NSObject, to view: SessionView) { DeliveryHost.attach(DeliveryHost.attached(to: startup), to: view) }
+func keepOriginDelivery(_ startup: NSObject, from view: SessionView) { DeliveryHost.attach(nil, to: view) }
+func closeOriginDelivery(_ startup: NSObject) { DeliveryHost.detach(from: startup) }
 ";
 
 /// The sign-in record an account product carries: the manifest's validated `auth` block, one
@@ -143,6 +145,7 @@ impl Account {
         sources.push(unit.join("AccountStartup.swift"));
         if self.windows {
             sources.push(unit.join("AccountWindows.swift"));
+            sources.push(unit.join("MacAccountWindows.swift"));
         }
         sources.push(unit.join("AccountOriginHost.swift"));
         sources.push(root().join("apple/auth/swift/AuthHost.swift"));
@@ -152,17 +155,7 @@ impl Account {
         *header += C_HEADER;
         *header += super::auth::C_HEADER;
         *swift += &super::auth::hooks(&self.callback);
-        let hooks = hooks(&self.record);
-        *swift += &if self.windows {
-            *header += WINDOWS_HEADER;
-            // `MacAccountWindows` shows each window's mount itself.
-            hooks.replace(
-                ONE_WINDOW,
-                "      mount: { _ in 0 },\n      view: { _ in nil },\n",
-            )
-        } else {
-            hooks
-        };
+        *swift += &hooks(&self.record, self.windows, header);
         *swift += include_str!("../../../auth/swift/AccountSigning.swift");
         *swift += &format!("let macAccountSigningRemedy = {ACCOUNT_SIGNING_REMEDY:?}\n");
         *swift += r#"let exact_session_identifiers = exact_account_view_identifiers
@@ -230,9 +223,16 @@ pub fn selected(dir: &Path) -> std::result::Result<Option<String>, String> {
     .map_err(|error| error.to_string())
 }
 
-/// The hooks `Links.swift` carries for an account product with `record`.
-pub(super) fn hooks(record: &str) -> String {
-    HOOKS.replace(EXAMPLE, &format!("{record:?}"))
+/// The hooks `Links.swift` carries for an account product with `record`. An app with several
+/// `windows` declares their entries too, and `AccountWindows` shows each window's mount itself.
+fn hooks(record: &str, windows: bool, header: &mut String) -> String {
+    let hooks = HOOKS.replace(EXAMPLE, &format!("{record:?}"));
+    return_if!(!windows => hooks);
+    *header += WINDOWS_HEADER;
+    hooks.replace(
+        ONE_WINDOW,
+        "      mount: { _ in 0 },\n      view: { _ in nil },\n",
+    )
 }
 
 /// The account product's scene, its view entries and its Swift host, in place of the origin
@@ -243,6 +243,7 @@ pub(super) fn startup(
     swift: &mut String,
     sources: &mut Vec<PathBuf>,
     record: &str,
+    windows: bool,
 ) {
     *header += "#include \"Origin.h\"\n";
     *header += C_HEADER;
@@ -267,18 +268,23 @@ pub(super) fn startup(
             line => line,
         })
         .fold(String::new(), |out, line| out + line + "\n");
-    *swift += r#"@inline(__always) func appSceneDelegate(_: SceneDelegate.Type) -> AnyClass {
-  AccountOriginStartup.self
-}
-let exact_session_back = exact_account_view_back
+    let scene = if windows {
+        "AccountScene"
+    } else {
+        "AccountOriginStartup"
+    };
+    *swift += &format!("@inline(__always) func appSceneDelegate(_: SceneDelegate.Type) -> AnyClass {{ {scene}.self }}\n");
+    *swift += r#"let exact_session_back = exact_account_view_back
 let exact_session_dismiss_modal = exact_account_view_dismiss_modal
 let exact_session_set_modal_bounds = exact_account_view_set_modal_bounds
 let exact_session_url = exact_account_view_url
 @inline(__always) func defersAppSession(_: SessionView.Type) -> Bool { true }
 "#;
-    *swift += &hooks(record);
+    *swift += &hooks(record, windows, header);
     let unit = root().join("apple/account-origin/swift");
-    sources.extend(SOURCES.map(|name| unit.join(format!("{name}.swift"))));
+    let scenes = SCENES.into_iter().filter(|_| windows);
+    let names = SOURCES.into_iter().chain(scenes);
+    sources.extend(names.map(|name| unit.join(format!("{name}.swift"))));
 }
 
 /// Appends the sign-in archive of an app that signs in, unless the app is an account

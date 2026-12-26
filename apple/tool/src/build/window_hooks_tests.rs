@@ -963,3 +963,27 @@ fn a_routed_account_does_not_export_navigation_or_read_an_ordinary_session() {
         assert_eq!(code.contains("ensureWindowHost()"), !account_view);
     }
 }
+
+#[test]
+fn the_scenes_of_an_account_open_the_windows_that_it_asks_for() {
+    use super::super::SwiftHooks;
+
+    for (account_view, account_windows, drains) in [
+        (false, false, "ensureWindowHost().drainIntents(self)"),
+        (true, false, "drainWindowIntents() {}"),
+        (true, true, "AccountScenes.open(askedBy: self)"),
+    ] {
+        let hooks = SwiftHooks {
+            window_host: true,
+            account_view,
+            account_windows,
+            ..Default::default()
+        };
+        let mut code = String::new();
+        emit_session_hooks(&mut code, &hooks);
+        let drain = code
+            .lines()
+            .find(|line| line.contains("func drainWindowIntents()"));
+        assert!(drain.is_some_and(|line| line.contains(drains)), "{drain:?}");
+    }
+}

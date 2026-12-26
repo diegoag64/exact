@@ -107,7 +107,9 @@ fn a_macos_account_app_that_can_open_another_window_shares_its_origin() {
             let begins = |name: &str| swift.contains(&format!("{name}.begin(in: host)"));
             let found = [
                 selected.archive_plan.account_windows,
-                sources.iter().any(|p| p.ends_with("AccountWindows.swift")),
+                ["AccountWindows.swift", "MacAccountWindows.swift"]
+                    .iter()
+                    .all(|name| sources.iter().any(|p| p.ends_with(name))),
                 header.contains("exact_account_origin_open_window"),
                 begins("MacAccountWindows"),
                 swift.contains("MacAccountWindows.open(askedBy: host)"),
@@ -436,24 +438,18 @@ fn seeded_macos_account_retires_the_view_before_another_login() {
 #[cfg(target_os = "macos")]
 #[test]
 fn seeded_macos_account_windows_leave_together() {
-    let source = "../../apple/account-origin/swift/AccountWindows.swift";
-    let source = fs::read_to_string(source).unwrap();
+    let sources = ["AccountWindows.swift", "MacAccountWindows.swift"].map(|name| {
+        let path = std::path::Path::new("../../apple/account-origin/swift").join(name);
+        (name, fs::read_to_string(path).unwrap())
+    });
     let gone = "    exact_account_origin_views_gone(origin)\n";
     let place = "      windows[id]?.url = \"/\"\n";
     for (from, to, code) in [
         ("", "", Some(0)),
-        (
-            "    logins += 1\n",
-            &*format!("    logins += 1\n{gone}"),
-            Some(2),
-        ),
+        ("    left()\n", &*format!("    left()\n{gone}"), Some(2)),
         (place, "", Some(3)),
         ("    if windows.isEmpty { finish() }\n", "", Some(4)),
-        (
-            "      window.sheets.forEach(window.endSheet)\n",
-            "",
-            Some(2),
-        ),
+        ("    sheets.forEach(endSheet)\n", "", Some(2)),
         ("    Self.registry()?.forgetRequests()\n", "", Some(2)),
         (
             "    while let session = host.session, !host.retired {\n",
@@ -462,10 +458,15 @@ fn seeded_macos_account_windows_leave_together() {
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        assert!(from.is_empty() || source.matches(from).count() == 1);
-        let windows = dir.path().join("AccountWindows.swift");
-        fs::write(&windows, source.replacen(from, to, 1)).unwrap();
-        let probe = account_check(dir.path(), &[STARTUP.into(), windows], "Windows");
+        let mut startup = vec![STARTUP.into()];
+        let mut found = 0;
+        for (name, source) in &sources {
+            found += source.matches(from).count();
+            startup.push(dir.path().join(name));
+            fs::write(startup.last().unwrap(), source.replacen(from, to, 1)).unwrap();
+        }
+        assert!(from.is_empty() || found == 1, "{found} of {from:?}");
+        let probe = account_check(dir.path(), &startup, "Windows");
         assert_eq!(exits(&probe, "swap"), code, "without {from:?}");
     }
 }

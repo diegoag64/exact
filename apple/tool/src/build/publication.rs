@@ -221,18 +221,6 @@ pub(super) fn supports_multiple_scenes(plan: &exact_plan::Plan) -> bool {
             || exact_core_plan::native_tables::plan_uses_scene_links(plan))
 }
 
-/// Whether the app declares several scenes. One scene at a time can hold the store of a collection.
-pub(super) fn declares_multiple_scenes(plan: &exact_plan::Plan, collection: bool) -> bool {
-    !collection && supports_multiple_scenes(plan)
-}
-
-/// What `exact check ios` says of an app with an account collection that asks for a window.
-pub fn one_account_window(plan: &exact_plan::Plan) -> Option<&'static str> {
-    supports_multiple_scenes(plan).then_some(
-        "On iOS this app has one window, because only one at a time can hold the rows of an account. Its links and `openWindow` calls open in place.",
-    )
-}
-
 /// Derive a per-app RFC-3986 URL scheme from its bundle identifier so multiple
 /// installed `exact3` iOS apps do not collide on the global `exact3://` scheme
 /// when opened by external launchers.

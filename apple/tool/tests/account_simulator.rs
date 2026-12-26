@@ -17,8 +17,8 @@
 //! and Notebook select none of it (P9).
 #[path = "account_origin/link.rs"]
 mod link;
-#[path = "account_simulator/one_scene.rs"]
-mod one_scene;
+#[path = "account_simulator/scenes.rs"]
+mod scenes;
 #[path = "account_simulator/window_close.rs"]
 mod window_close;
 

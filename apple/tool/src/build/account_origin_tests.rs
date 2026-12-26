@@ -47,7 +47,7 @@ fn account_code(dir: &Path, select: Select) -> std::result::Result<Vec<String>, 
         false,
         false,
         None,
-        account.as_ref().map(|account| account.record.as_str()),
+        account.as_ref().map(|a| (a.record.as_str(), false)),
     );
     let names = |text: &str| {
         ["AccountOrigin", "exact_account"]
@@ -113,7 +113,7 @@ fn an_account_app_that_signs_in_selects_the_account_unit_with_its_record() {
         true,
         false,
         None,
-        Some(&record),
+        Some((&record, false)),
     );
     assert!(header.contains("void *exact_account_origin_begin("));
     assert!(
@@ -218,11 +218,77 @@ fn every_secret_the_app_keeps_is_granted_once() {
     assert!(!grants(&only.join("\n")).contains(&"notes.key"));
 }
 
+/// The scenes of an account app share its origin, and an app with one window links nothing for it.
+#[test]
+fn an_ios_account_app_that_can_open_another_window_shares_its_origin() {
+    for (line, several) in [
+        ("nav = push(nav, path(\"note\", \"other\"))", false),
+        ("openWindow(path(\"note\", \"other\"))", true),
+    ] {
+        let app = tempfile::tempdir().unwrap();
+        let notes = root().join("apps/notes/release");
+        fs::copy(notes.join("app.json"), app.path().join("app.json")).unwrap();
+        let mut source = fs::read_to_string(notes.join("app.contract")).unwrap();
+        let button = "        button \"Sign out\" press=signOut";
+        for (at, more) in [
+            (
+                "  action signOut:\n",
+                format!("  action other:\n    {line}\n"),
+            ),
+            (button, "        button \"Other\" press=other\n".into()),
+        ] {
+            assert_eq!(source.matches(at).count(), 1);
+            source = source.replace(at, &(more + at));
+        }
+        let path = app.path().join("app.contract");
+        fs::write(&path, source).unwrap();
+        let target = origin::Target::Standalone(app.path(), false);
+        let compiled = origin::compile_for_build(None, &path, target, false, |errors| {
+            contract::format_compile_errors(&errors).into()
+        });
+        let origin = compiled.unwrap().1.unwrap();
+        let archive = delivery::AccountArchive {
+            catalogue: "rust",
+            archive: origin.archive,
+            origin: &origin,
+            button_hints: false,
+            press_detail: false,
+            context_events: false,
+            popover_side: false,
+            popover_anchor: false,
+            background_layers: false,
+            live_options: false,
+        };
+        let target = catalogue::target(true);
+        let (_, archive) =
+            delivery::archive_command(target, "account-origin", Some(archive), false).unwrap();
+        let (mut header, mut swift, mut sources) = Default::default();
+        startup(
+            &mut header,
+            &mut swift,
+            &mut sources,
+            origin.account.as_deref().unwrap(),
+            origin.account_windows,
+        );
+        let compiles = |name: &str| sources.iter().any(|p: &PathBuf| p.ends_with(name));
+        let found = [
+            archive.iter().any(|arg| arg == "windows"),
+            header.contains("exact_account_origin_open_window"),
+            swift.contains("-> AnyClass { AccountScene.self }"),
+            !swift.contains("-> AnyClass { AccountOriginStartup.self }"),
+            !swift.contains("exact_account_origin_mount("),
+            compiles("AccountWindows.swift") && compiles("AccountScenes.swift"),
+        ];
+        assert_eq!(found, [several; 6], "{line}");
+        assert!(compiles("AccountOriginStartup.swift"));
+    }
+}
+
 #[test]
 fn an_account_app_with_delivery_names_the_account_scene() {
     let account = swift_hooks::account_delivery_hooks();
     assert_eq!(
-        account.matches("(_ startup: AccountOriginStartup").count(),
+        account.matches("(_ startup: NSObject").count(),
         4,
         "{account}"
     );
@@ -251,9 +317,9 @@ fn an_account_app_with_delivery_names_the_account_scene() {
     let source = include_str!("../../../account-origin/swift/AccountOriginStartup.swift");
     for needle in [
         "originDeliveryPlan($0)",
-        "keepOriginDelivery(self, from: $0)",
-        "lendOriginDelivery(self, to: $0)",
-        "closeOriginDelivery(self)",
+        "keepOriginDelivery(self.deliveryOwner, from: $0)",
+        "lendOriginDelivery(self.deliveryOwner, to: $0)",
+        "closeOriginDelivery(deliveryOwner)",
     ] {
         assert!(
             source.contains(needle),
