@@ -344,11 +344,10 @@ pub(super) fn plan_refusals(
             out.push(keyed("command.copyText", message));
         }
     }
-    let streams =
-        contract::Manifest::read(app_dir).and_then(|m| m.native_streams(plan, !is_origin));
-    if let Err(message) = streams {
-        out.push(keyed("event_streams", message));
-    }
+    // A manifest that does not read is no fault of a stream: the build refuses it by itself.
+    let streams = contract::Manifest::read(app_dir).ok();
+    let streams = streams.and_then(|m| m.native_streams(plan, !is_origin).err());
+    out.extend(streams.map(|message| keyed("event_streams", message)));
     if is_origin {
         out.extend(check_list_placement(plan, false).err());
     }
