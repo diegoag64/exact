@@ -346,7 +346,7 @@ fn seeded_progress_reports_changes_but_refuses_writes() -> Result<()> {
       progress aria-label="Waiting" width=32 height=32
 "#;
     unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
-        let window = Window::open(desktop, program)?;
+        let window = Window::open_dev(desktop, program)?;
         let bar = |name: &str| until(name, || window.find(name));
         let waiting = bar("Waiting");
         assert_eq!(waiting.CurrentControlType()?, UIA_ProgressBarControlTypeId);
