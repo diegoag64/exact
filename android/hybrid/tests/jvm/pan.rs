@@ -46,6 +46,7 @@ printf '%s\n' "$has_pan" "$f" "$rustflags""#,
                 .env("text_root", "0")
                 .env("gestures", "0")
                 .env("field_length", "0")
+                .env("dev_host", "0")
                 .env("installed", "1")
                 .env("export_kit", "")
                 .env("rustflags", "")

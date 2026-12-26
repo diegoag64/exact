@@ -102,6 +102,8 @@ const BUILT_IN_WORLDS: [&str; 5] = [
 pub struct HybridVerifyOptions {
     pub apk: PathBuf,
     pub host_dev: bool,
+    /// The host also has features that the plan does not use.
+    pub all_features: bool,
     #[cfg(any(windows, test))]
     pub expected_plan: Option<Vec<u8>>,
     #[cfg(any(windows, test))]
@@ -635,6 +637,7 @@ pub fn parse_verify_hybrid_args(
                     "conflicting verify-hybrid flags: --expect-native-views and --no-native-views");
             }
             "--host-dev" => opts.host_dev = true,
+            "--all-features" => opts.all_features = true,
             "--allow-cleartext" => opts.allow_cleartext = true,
             "--expect-dynamic-colours" => opts.expect_dynamic_colours = true,
             "--expect-delivery" => opts.expect_delivery = true,
@@ -1127,7 +1130,7 @@ pub(crate) fn verify_hybrid_with(
                 "non-ibc APK DEX leaked {IBEX_NATIVE_CLASS} (violates P9)");
             if let Some(leaked) = android_exports
                 .iter()
-                .find(|sym| sym.starts_with(IBEX_NATIVE_EXPORT_PREFIX))
+                .find(|sym| !options.all_features && sym.starts_with(IBEX_NATIVE_EXPORT_PREFIX))
             {
                 bail!("non-ibc APK {HYBRID_LIB} leaked JNI export {leaked} (violates P9)");
             }
@@ -1184,7 +1187,13 @@ pub(crate) fn verify_hybrid_with(
         &dex_classes,
         &android_dynsym,
     )?;
-    jni::verify(&decoded_plan, uses_calls, &dex_classes, &android_dynsym)?;
+    jni::bridges(
+        &decoded_plan,
+        uses_calls,
+        options.all_features,
+        &dex_classes,
+        &android_dynsym,
+    )?;
     // Native-view P9 isolation / presence check (LLP 1024).
     let uses_native_views = local_views || exact_core_link::plan_uses_native_views(&decoded_plan);
     if let Some(expected_nv) = options.expect_native_views {
@@ -1216,7 +1225,9 @@ pub(crate) fn verify_hybrid_with(
         let leaked = dex_classes.iter().find(|c| {
             let outer = c.split_once('$').map_or(c.as_str(), |(name, _)| name);
             match outer {
-                OVERFLOW_INDEX | "exact.android.SceneOverflowKt" => !overflow,
+                OVERFLOW_INDEX | "exact.android.SceneOverflowKt" => {
+                    !overflow && !options.all_features
+                }
                 // Call-only Kotlin libraries share the module API with native views.
                 NATIVE_VIEW_MODULE_CLASS
                 | NATIVE_VIEW_INSTANCE_CLASS
@@ -1335,7 +1346,9 @@ pub(crate) fn verify_hybrid_with(
         tree: &tree,
     };
     delivery::check(&apk, tools)?;
-    sounds::check(&decoded_plan, &entries, tools)?;
+    if !options.all_features || exact_core_plan::sounds_required(&decoded_plan) {
+        sounds::check(&decoded_plan, &entries, tools)?;
+    }
     crate::activity::verify_orientation(&tree, HYBRID_ACTIVITY, options.app_dir.as_deref())?;
     let service = dex_classes.contains("exact.android.PlaybackService");
     let background = |session| exact_core_link::android_background_playback(&decoded_plan, session);

@@ -59,7 +59,7 @@ create policy "own photos" on storage.objects for all to authenticated
 ```
 
 With the [Android build tools](https://exact.expo.dev/docs/platforms/android)
-installed, run `exact check android` and `exact build android --profile app-drop`
+installed, run `exact check android` and `exact build android`
 from this directory. Install the APK and send a batch. Close and reopen
 the app, send another batch and check that all four rows have the same
 author. Sign out and reopen. The app should stay signed out. A new guest

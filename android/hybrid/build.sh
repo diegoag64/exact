@@ -2,7 +2,8 @@
 set -eu
 
 # Build a release ARM64 Android APK for any Exact Contract app using the hybrid HWUI host.
-# Usage: ./android/hybrid/build.sh <app-dir> [--out <apk>] [--pkg <package>] [--name <label>] [--profile <web|release|host-dev>] [--core] [--tier2] [--back-to-first-tab] [--allow-cleartext] [--origin <from>=<to>] [--steps]
+# Usage: ./android/hybrid/build.sh <app-dir> [--out <apk>] [--pkg <package>] [--name <label>] [--profile <web|release|host-dev>] [--core] [--tier2] [--back-to-first-tab] [--allow-cleartext] [--origin <from>=<to>] [--steps] [--all-features]
+# `--all-features` builds a development host that later edits reuse. Do not share its APK.
 # `--steps` prints the steps alone, without the notes of the tools or the sizes of the APK.
 # `--origin` sends requests whose URL starts with <from> to <to> instead (a local replay server
 # reached through `adb reverse`). It is local-dev only: it needs `--allow-cleartext`, and the
@@ -10,7 +11,7 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 if [ $# -lt 1 ]; then
-    echo "usage: $0 <app-dir> [--out <apk>] [--pkg <package>] [--name <label>] [--profile <web|release|host-dev>] [--core] [--tier2] [--back-to-first-tab] [--allow-cleartext] [--origin <from>=<to>] [--steps]" >&2
+    echo "usage: $0 <app-dir> [--out <apk>] [--pkg <package>] [--name <label>] [--profile <web|release|host-dev>] [--core] [--tier2] [--back-to-first-tab] [--allow-cleartext] [--origin <from>=<to>] [--steps] [--all-features]" >&2
     exit 2
 fi
 
@@ -28,6 +29,7 @@ allow_cleartext="0"
 origin=""
 origin_set="0"
 report=1
+all_features=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -41,6 +43,7 @@ while [ $# -gt 0 ]; do
         --tier2) force_tier2="1"; shift ;;
         --allow-cleartext) allow_cleartext="1"; shift ;;
         --steps) report=0; shift ;;
+        --all-features) all_features=1; shift ;;
         --origin) origin="${2-}"; origin_set="1"; shift 2 ;;
         *) echo "unknown flag: $1" >&2; exit 2 ;;
     esac
@@ -349,6 +352,22 @@ fi
 
 echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profile)..." >&3
 . "$root/android/hybrid/plan-features.sh"
+app_ibc=$has_ibc app_vectors=$has_vectors
+dev_host=0
+# An edit of a development build compiles no host for a feature that the last build lacked
+# (LLP 1172.008.002 D1). The engine that shapes all text cannot draw pills, so its apps keep a
+# host of their own.
+if [ "$all_features$profile$installed$has_tier2$world_game$export_kit" = 1host-dev00 ]; then
+    dev_host=1 child_order=1 gestures=1 viewport_scheme=1 has_inputs=1 has_keyboard=1
+    [ "$sound_session" != 0 ] || sound_session=ambient
+    for feature in $(sed -n 's/^    \(has_[a-z_]*\) .*/\1/p' "$root/android/hybrid/plan-features.sh"); do
+        case $feature in
+            # These add a permission, a service or a declaration to the manifest, or another activity.
+            has_background_playback | has_frame_tabs | has_media_artwork | has_share | has_tier2) ;;
+            *) eval "$feature=1" ;;
+        esac
+    done
+fi
 . "$root/android/hybrid/sounds.sh"
 languages_source=clock/PreferredLanguagesStub.kt
 if [ "$has_catalogs" = 1 ]; then
@@ -372,7 +391,7 @@ fi
 has_app_http=0
 has_app_upload=0
 has_app_download=0
-if [ "$has_ibc" = "1" ]; then
+if [ "$app_ibc" = "1" ]; then
     if [ ! -s "$stage/assets/app.ibc" ]; then
         echo "error: app sources require nonempty assets/app.ibc" >&2
         exit 1
@@ -384,7 +403,9 @@ if [ "$has_ibc" = "1" ]; then
 else
     rm -f "$stage/assets/app.ibc"
 fi
-if [ "$has_vectors" = "1" ]; then
+app_http=$has_app_http app_upload=$has_app_upload app_download=$has_app_download
+if [ "$dev_host" = 1 ]; then has_app_http=1 has_app_upload=1 has_app_download=1; fi
+if [ "$app_vectors" = "1" ]; then
     host_tool exact-android-tool \
         bake-vectors "$stage/assets/app.plan" "$stage/assets/vectors.bin" >/dev/null
 fi
@@ -730,7 +751,7 @@ fi
 # signed updates, because an update brings another plan.
 links=""
 stub_gestures=0
-if [ "$use_core" = 1 ] && [ "$has_delivery" = 0 ] && {
+if [ "$use_core" = 1 ] && [ "$dev_host$has_delivery" = 00 ] && {
     [ "$profile" != host-dev ] || [ "$has_native_views$has_local_calls" = "00" ] ||
         { [ -z "$export_kit" ] && [ "$installed" = 0 ]; }
 }; then
@@ -783,7 +804,13 @@ compiled="$storage/compiled-$(printf '%s\n' "${CARGO_TARGET_DIR:-}" "$profile" "
 # shellcheck disable=SC2086
 printf '%s\n' $rustflags | sed -n 's/^exact_//p' | sort -u > "$stage/features"
 if [ "$installed" = 0 ] && [ ! -e "$compiled" ]; then
-    echo "Compiling the Android host with the features this app uses. This takes a few minutes, and later builds reuse it." >&3
+    which="with the features this app uses"
+    if [ "$dev_host" = 1 ]; then
+        which="for development, with features for later edits"
+    elif [ "$all_features$has_tier2" = 11 ]; then
+        echo "This app has text that the full text engine draws, so it needs a host of its own." >&3
+    fi
+    echo "Compiling the Android host $which. This takes a few minutes, and later builds reuse it." >&3
     if [ -f "$storage/features" ]; then
         echo "Features that only this build or only the last one has: $(comm -3 "$storage/features" "$stage/features" | tr -d '\t' | paste -sd ' ' -)" >&3
     fi
@@ -861,6 +888,7 @@ if [ -n "$world_game" ]; then
 fi
 
 echo "[3/6] Compiling Kotlin/Java sources..." >&3
+has_ibc=$app_ibc has_app_http=$app_http has_app_upload=$app_upload has_app_download=$app_download
 set --
 host_dir="$root/android/hybrid/app/src/main/java/exact/android"
 for f in "$host_dir"/*.kt; do

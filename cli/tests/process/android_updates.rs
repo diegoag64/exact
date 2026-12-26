@@ -63,6 +63,27 @@ pub fn left_out(
         let result: serde_json::Value = serde_json::from_slice(&build.stdout).unwrap();
         let message = result["findings"][0]["message"].as_str().unwrap();
         assert!(message.contains("error: no plan"), "{result}");
+        // Only a development build asks for a host with every feature.
+        let script =
+            r#"echo "$*"; while [ "$1" != --out ]; do shift; done; printf 'PK\003\004' > "$2""#;
+        std::fs::write(toolchain.join("android/hybrid/build.sh"), script).unwrap();
+        for (args, development) in [
+            (&[][..], true),
+            (&["--profile", "direct"], true),
+            (&["--profile", "app-drop"], false),
+            (&["--release"], false),
+        ] {
+            let build = command(&[&["build", "android"], args].concat())
+                .env("EXACT_TOOLCHAIN_ROOT", &toolchain)
+                .output()
+                .unwrap();
+            assert!(build.status.success(), "{args:?}: {build:?}");
+            let steps = String::from_utf8_lossy(&build.stderr);
+            assert_eq!(steps.contains("--all-features"), development, "{steps}");
+            let text = String::from_utf8_lossy(&build.stdout);
+            let share = "For an APK to give to someone, run exact build android --profile app-drop";
+            assert_eq!(text.contains(share), development, "{text}");
+        }
         std::fs::remove_dir_all(app.join(".exact")).unwrap();
         let direct = direct_build_warnings(app);
         let [warning] = direct.as_slice() else {

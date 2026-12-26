@@ -840,6 +840,11 @@ fn build_android(
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let staged = tempfile::tempdir_in(&out).map_err(|e| e.to_string())?;
     let apk = staged.path().join("app.apk");
+    let development = cfg!(unix)
+        && !request.flag("release")
+        && request
+            .string("profile")
+            .is_none_or(|name| name == "direct");
     #[cfg(windows)]
     package(&apk)?;
     #[cfg(unix)]
@@ -853,6 +858,7 @@ fn build_android(
             .arg("--out")
             .arg(&apk)
             .args(["--profile", flavor, "--core", "--steps"])
+            .args(development.then_some("--all-features"))
             .envs(exact_android_tool::builder_java()?)
             // Show the steps as they start. Standard output carries only the result.
             .stdout(std::io::stderr())
@@ -881,6 +887,9 @@ fn build_android(
     outcome.result["bundle"] = json!(path);
     outcome.result["signing"] = json!("local-test");
     outcome.text = format!("Android APK for local testing (test key): {path}");
+    if development {
+        outcome.text += "\nThis development build can carry features that the app does not use. For an APK to give to someone, run exact build android --profile app-drop.";
+    }
     outcome.artifacts.push(exact_op::Artifact {
         path,
         revision: exact_toolchain::digest(&bytes),

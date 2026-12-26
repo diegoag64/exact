@@ -43,7 +43,18 @@ pub(super) fn product(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &str) -> Result<()> {
+    bridges(plan, calls, false, dex, symbols)
+}
+
+pub(super) fn bridges(
+    plan: &Plan,
+    calls: bool,
+    all_features: bool,
+    dex: &HashSet<String>,
+    symbols: &str,
+) -> Result<()> {
     let placement = lists::places(plan);
     let settings = plan.root_settings_required();
     let wall_clock = exact_origin_state::time::reads_wall_clock(plan)
@@ -120,12 +131,12 @@ pub(crate) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &
     for &(class, required, methods) in classes {
         let name = format!("exact.android.{class}");
         let fix = if required { "add" } else { "remove" };
-        if dex.contains(&name) != required {
+        if dex.contains(&name) != required && (required || !all_features) {
             return Err(format!("{fix} DEX class {name}"));
         }
         for method in methods {
             let symbol = format!("Java_{}_{method}", name.replace('.', "_"));
-            if exports.contains(symbol.as_str()) != required {
+            if exports.contains(symbol.as_str()) != required && (required || !all_features) {
                 return Err(format!("{fix} JNI export {symbol}"));
             }
         }

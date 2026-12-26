@@ -200,7 +200,7 @@ In `app.contract`, change `Hello world` to `Hello Exact`. Check the new greeting
 | Web | `exact --static-web build . --out dist` | A static site in `dist`, ready to [serve and deploy](../../@main/web/AUTHORING.md#serve-and-deploy) |
 | iOS | `exact build ios --sdk simulator --host-pack ../ios-host-simulator` | An app bundle in `.exact/build/ios/simulator/`, after you [build the iOS host](platforms/ios.md#build-the-app) |
 | macOS | `exact build macos` | An app bundle in `.exact/build/macos/` |
-| Android | `exact build android --profile app-drop` | `.exact/build/android/app.apk`, to install with `adb install -r` |
+| Android | `exact build android`, with `--profile app-drop` for an APK to share | `.exact/build/android/app.apk`, to install with `adb install -r` |
 | Linux | `exact build linux` | An executable in `target/exact-linux/build/`, and a Debian package with `--release` |
 | Windows | `exact build windows` | A folder with the app's program in `target/exact-windows/build/`, and a zip of it with `--release` |
 | Terminal | `exact tui build terminal.contract app.ts -o my-app` | One executable, after you [write the terminal view and data function](platforms/terminal.md#write-a-terminal-app) |
