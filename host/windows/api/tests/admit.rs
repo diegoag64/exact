@@ -597,18 +597,24 @@ fn changing_options_name_the_select_once_and_offer_fixed_options() {
 }
 
 #[test]
-fn a_heading_in_a_select_is_refused_by_name() {
-    let refusals = admit(
-        &view("select aria-label=\"Plan\":\n        optgroup label=\"Paid\":\n          option \"Team\""),
-        &App::default(),
-    )
-    .unwrap_err();
-    assert!(
-        refusals
-            .iter()
-            .any(|r| r.message.contains("select.optgroup")),
-        "{refusals:?}"
-    );
+fn a_heading_and_a_second_line_in_a_select_are_refused_by_name() {
+    for (option, key) in [
+        (
+            "optgroup label=\"Paid\":\n          option \"Team\"",
+            "select.optgroup",
+        ),
+        (
+            "option value=\"team\":\n          text \"Team\"\n          text \"Ten people\"",
+            "select.option.subtitle",
+        ),
+    ] {
+        let select = format!("select aria-label=\"Plan\":\n        {option}");
+        let refusals = admit(&view(&select), &App::default()).unwrap_err();
+        assert!(
+            refusals.iter().any(|r| r.message.contains(key)),
+            "{refusals:?}"
+        );
+    }
 }
 
 #[test]

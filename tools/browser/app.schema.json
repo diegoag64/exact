@@ -494,7 +494,7 @@
     },
     "event_streams": {
       "type": "object",
-      "description": "Declared event streams require a capable publication target (LLP 1016.000).",
+      "description": "Declared event streams, which web, iOS and macOS read (LLP 1016.000).",
       "minProperties": 1,
       "additionalProperties": {
         "type": "object",
@@ -508,7 +508,7 @@
           "reconnect": {"type":"boolean"}
         }
       },
-      "x-ios-impact": "metadata-only"
+      "x-ios-impact": "native-binary"
     },
     "web_styled_markdown": {
       "type": "boolean",
@@ -1275,7 +1275,7 @@
     "background_tasks": {
       "type": "array",
       "uniqueItems": true,
-      "description": "Declared background tasks (LLP 1266.003). Each entry binds a logical task id to its exported handler, task kind (`refresh` or `processing`), and fixed platform constraints. iOS derives `UIBackgroundModes`, deduplicated physical `BGTaskSchedulerPermittedIdentifiers` slots, and pre-scene launch registration from this single declaration.",
+      "description": "Declared background tasks (LLP 1266.003). Each entry binds a logical task id to its exported handler, task kind (`refresh`, `processing` or `module`), and fixed platform constraints. iOS derives `UIBackgroundModes`, deduplicated physical `BGTaskSchedulerPermittedIdentifiers` slots, and pre-scene launch registration from this single declaration.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -1290,8 +1290,8 @@
           },
           "kind": {
             "type": "string",
-            "enum": ["refresh", "processing"],
-            "description": "Task class: `refresh` for short periodic checks (`BGAppRefreshTask` on iOS) or `processing` for longer maintenance (`BGProcessingTask` on iOS)."
+            "enum": ["refresh", "processing", "module"],
+            "description": "Task class: `refresh` for short periodic checks (`BGAppRefreshTask` on iOS), `processing` for longer maintenance (`BGProcessingTask` on iOS), or `module` for a handler that the app's own iOS module runs with `runBackgroundTask`, which the system never schedules and which takes no `constraints`."
           },
           "handler": {
             "type": "string",

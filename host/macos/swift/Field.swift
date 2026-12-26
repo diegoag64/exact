@@ -77,6 +77,41 @@ struct MacWritingSettings: Equatable {
   view.applySurfacePaint(paint, dark: dark)
 }
 
+private let macAreaInset = NSSize(width: 6, height: 6)
+
+/// What AppKit adds to the height of a field's line, and to the lines of a text area.
+/// A session reads this before it starts, because Core can run where no view can be made.
+let macFieldBorder: (line: Float, area: Float) = MainActor.assumeIsolated {
+  let field = NSTextField()
+  field.installLineCell(NSTextFieldCell(textCell: "0"))
+  let bordered = field.intrinsicContentSize.height
+  field.isBezeled = false
+  field.isBordered = false
+  let area = NSScrollView.frameSize(
+    forContentSize: NSSize(width: 0, height: 2 * macAreaInset.height), horizontalScrollerClass: nil,
+    verticalScrollerClass: nil, borderType: .bezelBorder, controlSize: .regular,
+    scrollerStyle: .overlay)
+  return (Float(bordered - field.intrinsicContentSize.height), Float(area.height))
+}
+
+/// The height that the system's own field asks for at this font, or an author's taller line.
+/// Any thread may ask for the size of a string. Layout marks a field without the border with 3.
+func withFieldBorder(
+  _ metrics: ExactSceneMetrics, _ paragraph: ExactSceneMeasureParagraph,
+  _ font: @autoclosure () -> NSFont
+) -> ExactSceneMetrics {
+  var height = metrics.height
+  if paragraph.field == 1 {
+    let line = NSAttributedString(string: "0", attributes: [.font: font()]).size().height
+    height = max(height, Float(ceil(line)) + macFieldBorder.line)
+  } else if paragraph.field == 2 {
+    height += macFieldBorder.area
+  }
+  return ExactSceneMetrics(
+    width: metrics.width, height: height,
+    baseline: metrics.baseline + (height - metrics.height) / 2)
+}
+
 private let macBareLight = NSColor(srgbRed: 0.45, green: 0.47, blue: 0.52, alpha: 0.78)
 private let macBareDark = NSColor(srgbRed: 0.62, green: 0.65, blue: 0.71, alpha: 0.78)
 private let macAreaLight = NSColor(srgbRed: 0.45, green: 0.47, blue: 0.52, alpha: 0.85)
@@ -224,6 +259,19 @@ extension MacInsetCell {
   // A bare cell uses the supplied frame directly, including for the first click.
   func editorFrame(_ rect: NSRect) -> NSRect {
     isBezeled || isBordered ? rect : contentRect(rect)
+  }
+
+  /// AppKit leaves room for its border inside any box. A padding has that room already, and with
+  /// both a line would not fit in the height that layout gives it.
+  func lineFrame(
+    _ inset: NSRect, of box: NSRect, within border: @autoclosure () -> NSRect
+  ) -> NSRect {
+    guard edges.top > 0 || edges.bottom > 0 else { return inset }
+    let border = border()
+    let top = max(box.minY, border.minY)
+    return NSRect(
+      x: inset.minX, y: top, width: inset.width,
+      height: max(0, min(box.maxY, border.maxY) - top))
   }
 
   func contentRect(_ rect: NSRect) -> NSRect {
@@ -513,11 +561,19 @@ class SceneTextAreaView: NSTextView {
 
   func applyContentBox(_ padding: NSEdgeInsets, in scroll: SceneTextAreaScroll) {
     let gutter = blockGutter(self)
-    let native = scroll.borderType != .noBorder && NSEdgeInsetsEqual(padding, NSEdgeInsets())
+    let bordered = scroll.borderType != .noBorder
+    let native = bordered && NSEdgeInsetsEqual(padding, NSEdgeInsets())
     let custom = !native || gutter > 0
     var edges = padding
     // The same room that a native box has around its text.
     if native, custom { edges = NSEdgeInsets(top: 6, left: 11, bottom: 6, right: 11) }
+    // Layout counts the border's own room into a padding above or below, and keeps AppKit's inset
+    // where there is none. Otherwise a full text area would scroll.
+    if bordered, !native {
+      let border = CGFloat(macFieldBorder.area) / 2 - macAreaInset.height
+      let inset = { $0 < 1 ? macAreaInset.height : max(0, $0 - border) }
+      (edges.top, edges.bottom) = (inset(padding.top), inset(padding.bottom))
+    }
     edges.left = max(edges.left, gutter)
     creditEditorPadding(self, scroll.contentView.contentInsets, &edges)
     if contentEdges.map({ custom && NSEdgeInsetsEqual($0, edges) }) ?? !custom { return }
@@ -528,7 +584,7 @@ class SceneTextAreaView: NSTextView {
     textContainerInset =
       custom
       ? NSSize(width: (edges.left + edges.right) / 2, height: (edges.top + edges.bottom) / 2)
-      : NSSize(width: 6, height: 6)
+      : macAreaInset
     invalidateTextContainerOrigin()
     needsDisplay = true
     syncPlaceholderVisibility()
@@ -550,7 +606,7 @@ class SceneTextAreaView: NSTextView {
     isEditable = true
     isSelectable = true
     drawsBackground = false
-    textContainerInset = NSSize(width: 6, height: 6)
+    textContainerInset = macAreaInset
     isVerticallyResizable = true
     // AppKit otherwise caps the document at the clip height, hiding later lines.
     maxSize.height = container.size.height

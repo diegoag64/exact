@@ -1,8 +1,11 @@
 package exact.android
 
+import android.app.AlertDialog
+import android.content.DialogInterface
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import exact.android.images.ImageStore
 import java.nio.ByteBuffer
@@ -41,6 +44,7 @@ class DialogAutofocusTest {
     )
     /** How often the host asked the app to close a dialog. */
     private val closes = AtomicInteger()
+    private val typed = mutableListOf<String>()
     private val owner = OwnerGate("DialogAutofocusTest")
     private val dialogs = ExactDialogHost(
         activity, scene, measurer, images, vectors, theme, owner,
@@ -49,7 +53,12 @@ class DialogAutofocusTest {
         onCreateSheetFieldHost = { root, canvas, active ->
             ExactFieldHost(
                 activity, activity.packageName, root, scene, canvas, isSurfaceActive = active,
-                onDispatchText = { _, _, _, _, _, _ -> }, onDispatchEnd = { _, _, _, _, _, _ -> },
+                onDispatchText = { id, _, gen, text, _, settled ->
+                    typed += text
+                    scene.nodes.getValue(id).text = text.uppercase()
+                    settled(gen, true, false)
+                },
+                onDispatchEnd = { _, _, _, _, _, _ -> },
                 onDispatchFocus = { _, _, _, _ -> },
             )
         },
@@ -81,12 +90,13 @@ class DialogAutofocusTest {
             .setSoftInputVisibilityHandler { keyboard = it }
     }
 
-    private fun show(kind: Int, open: Int, dark: Boolean = false, closedby: Int = 2) {
+    private fun show(kind: Int, open: Int, dark: Boolean = false, closedby: Int = 2, action: String? = null) {
         val tail = ByteBuffer.allocate(128).order(ByteOrder.LITTLE_ENDIAN)
         tail.putInt(ExactDialogHost.DIALOG_TAIL_MAGIC).putInt(1).putInt(10).putInt(1)
         tail.put(kind.toByte()).put(1).put(closedby.toByte()).put(open.toByte()).put(GRABBER_AUTO.toByte()).putInt(0)
         repeat(3) { tail.putInt(0) }
-        tail.putInt(0)
+        tail.putInt(if (action == null) 0 else 1)
+        if (action != null) tail.putInt(14).putInt(1).put(0).put(1).putInt(action.length).put(action.toByteArray()).putInt(0)
         if (open != 0) tail.putInt(1).putInt(10) else tail.putInt(0)
         tail.flip()
         dialogs.applyTail(tail)
@@ -132,6 +142,25 @@ class DialogAutofocusTest {
         show(0, open = 1, dark = true)
         assertNotSame(first, dialogs.topFields())
         assertEquals(13, focused())
+    }
+
+    /** Its buttons are Android's own, so no canvas hears the press. */
+    @Test fun aButtonOfAnAlertEndsTheCompositionFirst() {
+        val node = scene.nodes.getValue(12)
+        node.flags = FLAG_EDITABLE or FLAG_FIELD_POLICY or FLAG_FIELD_INPUT or FLAG_FIELD_COMPUTED
+        show(0, open = 1, action = "Send")
+        val edit = dialogs.topFields()!!.bindings.getValue(12).view
+        val keyboard = edit.onCreateInputConnection(EditorInfo())!!
+        keyboard.setComposingText("yes", 1)
+        show(0, open = 1, action = "Send")
+        assertEquals("yes", edit.text.toString())
+        val before = closes.get()
+        val alert = dialogs.presented.getValue(10).dialog as AlertDialog
+        alert.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        assertEquals("YES", edit.text.toString())
+        assertEquals(listOf("yes"), typed)
+        CountDownLatch(1).run { owner.post(::countDown); await() }
+        assertEquals(1, closes.get() - before)
     }
 
     @Test fun accessibilityServicesReachTheFieldOfAnAlertWhileItIsInFront() {

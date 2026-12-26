@@ -725,6 +725,8 @@ component App:
 
 The inner column has 12px of padding and 8px of margin on the right, with 4px of padding on the left. Changing the outer column to `direction="ltr"` swaps the sides.
 
+On the web, iOS, macOS and Android, `direction="rtl"` also mirrors sliders, progress bars and switches. A slider then has its lowest value at the right, and a drag to the left raises the value. Linux and Windows draw these controls from left to right in both directions.
+
 To set one side, use `padding-inline-start`, `padding-inline-end`, `margin-inline-start` or `margin-inline-end`. For a positioned element, use `inset-inline-start` or `inset-inline-end`. Keep each pair in one coordinate system. For example, `margin-inline-start` can share an element with `margin-top`, but either `margin-left` or `margin-right` could address the same edge.
 
 ## Size a box to its content

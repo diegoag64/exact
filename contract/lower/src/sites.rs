@@ -212,6 +212,8 @@ pub struct Sites {
     pub access_actions: Option<Span>,
     /// First `lang`, for host admission.
     pub text_language: Option<Span>,
+    /// First `-exact-scroll-clip-margin`, for host admission.
+    pub scroll_clip_margin: Option<Span>,
     /// Authored translation calls that contribute keys to the locale tables.
     pub translations: Option<std::collections::BTreeSet<Span>>,
     /// Authored commands and sends keyed by action and instruction offset.

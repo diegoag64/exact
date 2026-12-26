@@ -120,7 +120,7 @@ pub struct FontSize {
     pub weight: u16,
     pub direction: Direction,
     pub alignment: u8,
-    /// Bit 0: field, bits 1..=3: white_space (0..=4), bit 4: text_overflow, bit 5: single-line editor, bit 6: Markdown.
+    /// Bit 0: field, bits 1..=3: white_space (0..=4), bit 4: text_overflow, bit 5: single-line editor, bit 6: Markdown, bit 7: AppKit field without the system's border.
     flags: u8,
     /// A named style's leading times the size; `None` is normal.
     leading_bits: u32,
@@ -151,6 +151,15 @@ impl FontSize {
     }
     pub fn is_markdown(self) -> bool {
         self.flags & 64 != 0
+    }
+    /// The same field measured without AppKit's border.
+    #[cfg(exact_host_appkit)]
+    pub fn without_border(mut self) -> Self {
+        self.flags = (self.flags & !32) | 128;
+        self
+    }
+    pub fn is_bare_field(self) -> bool {
+        self.flags & 128 != 0
     }
     pub fn white_space(self) -> u8 {
         (self.flags >> 1) & 0x7
@@ -684,7 +693,7 @@ impl LayoutSeam {
     }
     pub(crate) fn require_container(&self, id: SlotId) -> Result<(), CoreFault> {
         let kind = self.row(id)?.kind;
-        if kind.is_leaf() && kind != LayoutKind::Select {
+        if kind.is_leaf() && !kind.holds_unlaid() {
             return Err(CoreFault::TypeMismatch);
         }
         Ok(())

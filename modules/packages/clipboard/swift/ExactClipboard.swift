@@ -156,6 +156,9 @@ public final class ExactClipboardSession: ExactClipboardCoreSlice {
     if raw.count > Self.maxClipboardBytes {
       throw Self.tooLarge("clipboard HTML")
     }
+    if let text = args.text, text.utf8.count > Self.maxClipboardBytes {
+      throw Self.tooLarge("clipboard text")
+    }
     #if os(tvOS)
       throw Self.noPasteboard
     #else
@@ -164,7 +167,7 @@ public final class ExactClipboardSession: ExactClipboardCoreSlice {
       switch exactClipboardSanitize(Array(raw), with: exact_clipboard_sanitize_html) {
       case .success(let bytes):
         clean = String(decoding: bytes, as: UTF8.self)
-        plain = try exactClipboardPlainText(sanitizedHtml: bytes)
+        plain = try args.text ?? exactClipboardPlainText(sanitizedHtml: bytes)
       case .failure(let refusal) where refusal.code == "PAYLOAD_TOO_LARGE":
         throw Self.tooLarge("clipboard HTML")
       case .failure(let refusal):

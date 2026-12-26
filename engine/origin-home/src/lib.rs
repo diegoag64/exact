@@ -184,6 +184,14 @@ impl<E: Reader> Home<E> {
         Some(&mut window.engine)
     }
 
+    /// Whether the writer has answered all that window `id` asked to read, whatever the
+    /// other windows wait for.
+    pub fn read_landed(&self, id: u64) -> bool {
+        self.read != Some(id)
+            && (self.windows.get(&id))
+                .is_some_and(|window| window.head.is_some() && window.read.is_none())
+    }
+
     /// Call into each open window's engine in turn.
     pub fn each(&mut self, mut call: impl FnMut(&mut E)) {
         let ids: Vec<_> = self.windows.keys().copied().collect();

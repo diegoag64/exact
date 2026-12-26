@@ -114,10 +114,22 @@ fn seeded_popup_measurement_and_changing_options_are_linked_only_where_used() {
     )
     .unwrap();
     let changing = contract::compile(include_str!("select/types.contract")).unwrap();
+    let grouped = contract::compile(include_str!("select/groups.contract")).unwrap();
     let config = MacosAppConfig::load(&app).unwrap();
     for release in [false, true] {
+        for plan in [&changing, &grouped] {
+            let (_, links) = emit_links(&select_for_plan(plan, &config, release));
+            for name in ["OptionGroups", "OptionLines"] {
+                let used = std::ptr::eq(plan, &grouped);
+                assert!(
+                    links.contains(&format!("macosHas{name}: Bool = {used}")),
+                    "{name}"
+                );
+            }
+        }
         for (plan, controls, popup, live) in [
             (&plan, true, true, false),
+            (&grouped, true, true, true),
             (&changing, true, true, true),
             (&plain, false, false, false),
             (&slider, true, false, false),
@@ -141,13 +153,9 @@ fn seeded_popup_measurement_and_changing_options_are_linked_only_where_used() {
     }
 }
 
-#[test]
-fn pickup_choices_keep_distinct_values_and_follow_the_hours() {
+fn opened(source: &str) -> (exact_core_engine::CoreEngine, exact_scene::Snapshot) {
     use exact_core_engine::{CoreEngine, HostInputs};
-    use exact_engine_api::{
-        Acknowledgement, Engine, Event, Metrics, StyledPlatform, Verdict, Viewport,
-    };
-    use exact_scene::{flag, Snapshot, Text};
+    use exact_engine_api::{Engine, Metrics, StyledPlatform, Viewport};
 
     struct Measure;
     impl StyledPlatform for Measure {
@@ -156,7 +164,6 @@ fn pickup_choices_keep_distinct_values_and_follow_the_hours() {
             Metrics::new(chars as f32 * 8., 16., 12.)
         }
     }
-    let plan = contract::compile(include_str!("select/app.contract")).unwrap();
     let host = HostInputs {
         viewport: Viewport {
             width: 360.,
@@ -166,19 +173,28 @@ fn pickup_choices_keep_distinct_values_and_follow_the_hours() {
         platform: Box::new(Measure),
         column: exact_core_plan::StyleColumn::Web,
     };
-    let mut engine = CoreEngine::new(&plan, 1, host).unwrap();
+    let mut engine = CoreEngine::new(&contract::compile(source).unwrap(), 1, host).unwrap();
     engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    let present = |engine: &mut CoreEngine, scene: &mut Snapshot| {
-        let revision = engine.take_revision().unwrap().unwrap();
-        scene.apply(&revision).unwrap();
-        let h = revision.header;
-        assert_eq!(
-            engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
-            Verdict::Accepted
-        );
-    };
+    let mut scene = exact_scene::Snapshot::default();
     present(&mut engine, &mut scene);
+    (engine, scene)
+}
+
+fn present(engine: &mut exact_core_engine::CoreEngine, scene: &mut exact_scene::Snapshot) {
+    use exact_engine_api::{Acknowledgement, Engine, Verdict};
+    let revision = engine.take_revision().unwrap().unwrap();
+    scene.apply(&revision).unwrap();
+    let h = revision.header;
+    let shown = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+}
+
+#[test]
+fn pickup_choices_keep_distinct_values_and_follow_the_hours() {
+    use exact_engine_api::{Engine, Event, Verdict};
+    use exact_scene::{flag, Snapshot, Text};
+
+    let (mut engine, mut scene) = opened(include_str!("select/app.contract"));
     let named = |label: &str| {
         scene
             .reading_order()
@@ -200,6 +216,29 @@ fn pickup_choices_keep_distinct_values_and_follow_the_hours() {
     present(&mut engine, &mut scene);
     assert!(!disabled(&scene));
     assert_eq!(scene.row::<Text>(park).unwrap().1, "Park open");
+}
+
+#[test]
+fn grouped_options_reach_the_scene_with_their_headings_and_lines() {
+    use exact_scene::Text;
+    let (_, scene) = opened(include_str!("select/groups.contract"));
+    let select = (scene.reading_order().into_iter())
+        .find(|&id| scene.name(id).as_deref() == Some("Note type"))
+        .unwrap();
+    let text = |id| scene.row::<Text>(id).map_or("", |(_, text)| text);
+    let children = |id| scene.item(id).unwrap().children.clone();
+    let shown: Vec<_> = (children(select).into_iter())
+        .map(|id| (scene.name(id).unwrap_or_default(), text(id), children(id)))
+        .collect();
+    let [(installed, _, two), (any, title, none), (suggested, _, lines)] = &shown[..] else {
+        panic!("{shown:?}");
+    };
+    assert_eq!((&**installed, &**suggested), ("Installed", "Suggested"));
+    assert_eq!((&**any, *title, none.len()), ("any", "Any", 0));
+    let texts = |ids: &[u32]| ids.iter().map(|&id| text(id)).collect::<Vec<_>>();
+    assert_eq!(texts(two), ["Basic", "Cloze"]);
+    assert_eq!(texts(lines)[1], "Listening\t\nA transcript on the front");
+    assert!(lines.iter().all(|&id| children(id).is_empty()));
 }
 
 #[test]

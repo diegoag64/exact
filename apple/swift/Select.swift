@@ -18,12 +18,57 @@ final class SceneSelect: UIButton {
 }
 
 extension Snapshot {
-  fileprivate func selectOption(_ id: UInt32) -> (
-    label: String, name: String?, value: String, disabled: Bool
-  ) {
-    let (label, (value, name)) = (text(id), option(id))
-    let disabled = (node(id)?.flags ?? 0) & (SceneFlag.disabled | SceneFlag.authoredInert) != 0
-    return (label.isEmpty ? name ?? value : label, name, value, disabled)
+  fileprivate typealias SelectOption = (
+    label: String, line: String?, name: String?, value: String, disabled: Bool, group: UInt32?
+  )
+
+  /// The options in their order, each with the group that holds it.
+  fileprivate func selectOptions(_ id: UInt32) -> [SelectOption] {
+    guard linksOptionGroups() else { return children(id).map { selectOption($0) } }
+    return children(id).flatMap { child -> [SelectOption] in
+      guard let kind = node(child)?.kind, kind != SceneKind.text.rawValue
+      else { return [selectOption(child)] }
+      return children(child).map { selectOption($0, in: child) }
+    }
+  }
+
+  private func selectOption(_ id: UInt32, in group: UInt32? = nil) -> SelectOption {
+    var (label, (value, name)) = (text(id), option(id))
+    var line: String?
+    if linksOptionLines(), let end = label.range(of: "\t\n") {
+      line = String(label[end.upperBound...])
+      label = String(label[..<end.lowerBound])
+    }
+    let off = SceneFlag.disabled | SceneFlag.authoredInert
+    let flags = (node(id)?.flags ?? 0) | (group.flatMap { node($0) }?.flags ?? 0)
+    return (label.isEmpty ? name ?? value : label, line, name, value, flags & off != 0, group)
+  }
+}
+
+extension Snapshot {
+  /// The actions of a group stand under its heading.
+  fileprivate func sections(_ actions: [UIAction], _ options: [SelectOption]) -> [UIMenuElement] {
+    guard linksOptionGroups() else { return actions }
+    var (sections, start) = ([UIMenuElement](), 0)
+    while start < options.count {
+      guard let group = options[start].group else {
+        sections.append(actions[start])
+        start += 1
+        continue
+      }
+      let end = options[start...].firstIndex { $0.group != group } ?? options.count
+      let held = Array(actions[start..<end])
+      sections.append(UIMenu(title: name(group), options: .displayInline, children: held))
+      start = end
+    }
+    return sections
+  }
+}
+
+extension UIMenu {
+  /// The options under every heading.
+  fileprivate var options: [UIMenuElement] {
+    linksOptionGroups() ? children.flatMap { ($0 as? UIMenu)?.children ?? [$0] } : children
   }
 }
 
@@ -44,7 +89,7 @@ extension SessionView {
     }
     select.isEnabled = node.flags & SceneFlag.disabled == 0 && !snapshot.inert(id)
     if let pick = selectPicks[id], select.menu === pick.menu { return }
-    let options = snapshot.children(id).map(snapshot.selectOption)
+    let options = snapshot.selectOptions(id)
     let chosen: Int?
     let bound: ExactSceneText? = snapshot.row(id, .text)
     if bound != nil {
@@ -56,19 +101,18 @@ extension SessionView {
     let generation = node.generation
     let actions = options.enumerated().map { index, option in
       UIAction(
-        title: option.label, attributes: option.disabled ? .disabled : [],
+        title: option.label, subtitle: option.line, attributes: option.disabled ? .disabled : [],
         state: index == chosen ? .on : .off
       ) { [weak self] action in
         guard !option.disabled, let self, let button = self.views[id] as? SceneSelect,
           button.isEnabled, let menu = button.menu
         else { return }
         // A menu can finish dismissing after a reorder or reuse.
-        if !menu.children.contains(where: { ($0 as? UIAction)?.identifier == action.identifier }) {
+        if !menu.options.contains(where: { ($0 as? UIAction)?.identifier == action.identifier }) {
           guard linksLiveOptions(), let live = self.snapshot,
             live.node(id)?.generation == generation,
-            live.children(id).contains(where: {
-              let item = live.selectOption($0)
-              return !item.disabled && item.value.utf8.elementsEqual(option.value.utf8)
+            live.selectOptions(id).contains(where: {
+              !$0.disabled && $0.value.utf8.elementsEqual(option.value.utf8)
             })
           else { return }
         }
@@ -84,7 +128,7 @@ extension SessionView {
       }
     }
     select.semanticContentAttribute =
-      node.flags & SceneFlag.layoutRtl != 0 ? .forceRightToLeft : .unspecified
+      node.flags & SceneFlag.layoutRtl != 0 ? .forceRightToLeft : .forceLeftToRight
     let direction = select.effectiveUserInterfaceLayoutDirection
     let style: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
     let alignment = style?.alignment ?? 0
@@ -133,10 +177,10 @@ extension SessionView {
     }
     select.configuration = face
     select.showsMenuAsPrimaryAction = !actions.isEmpty
-    select.menu = actions.isEmpty ? nil : UIMenu(children: actions)
+    select.menu = actions.isEmpty ? nil : UIMenu(children: snapshot.sections(actions, options))
     select.changesSelectionAsPrimaryAction = chosen != nil
     // The button keeps copies of the actions, without their labels.
-    for (action, option) in zip(select.menu?.children ?? [], options) {
+    for (action, option) in zip(select.menu?.options ?? [], options) {
       if let name = option.name { action.accessibilityLabel = name }
     }
     // Without a name UIKit gives the title.

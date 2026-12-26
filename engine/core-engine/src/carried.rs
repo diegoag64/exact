@@ -70,7 +70,7 @@ pub(super) fn column_text(set: &dyn Set, key: PropId) -> Option<&Text> {
     exact_native,
     feature = "form-controls"
 ))]
-fn number(set: &dyn Set, key: PropId) -> Option<f64> {
+pub(super) fn number(set: &dyn Set, key: PropId) -> Option<f64> {
     match set.get(key as u16)? {
         Value::Int(n) => Some(*n as f64),
         Value::Float(bits) => Some(f64::from_bits(*bits)).filter(|n| n.is_finite()),

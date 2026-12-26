@@ -443,22 +443,14 @@ fn apple_collection_preflight_selects_the_standalone_product() {
     assert!(supported.findings.is_empty(), "{supported:?}");
 
     let notes = std::str::from_utf8(source).unwrap();
-    // The app has one scene: requests for a window get one warning, at the collection.
+    // The app can open several windows.
     let asks = "column:\n      link href=\"/\" target=\"_blank\":\n        text \"One\"\n      link href=\"/\" target=\"_blank\":\n        text \"Two\"";
     let windows = notes.replace("column gap=8:", asks);
     assert_ne!(windows, notes);
     let files = [("app.contract", windows.as_bytes()), account[1]];
     let (out, _) = super::run("exact check ios", &files);
     assert_eq!(out.verdict, Verdict::Pass, "{out:?}");
-    let [warning] = out.findings.as_slice() else {
-        panic!("{:?}", out.findings);
-    };
-    assert!(
-        warning.message.contains("this app has one window"),
-        "{warning:?}"
-    );
-    let start = warning.range.as_ref().unwrap().start;
-    assert!(windows[start..].starts_with("collection notes"));
+    assert!(out.findings.is_empty(), "{:?}", out.findings);
 
     let ungranted = notes.replace("secret:auth.access_token", "secret:other.token");
     let files = [("app.contract", ungranted.as_bytes()), account[1]];
@@ -533,7 +525,7 @@ component Notes:
         assert_eq!(build, finding.message);
     };
     refuse(&bundled, "bundled `app.ibc`");
-    let window = "one window";
+    let window = "supports plain windows";
     let inputs = "Remove delivery.json";
     let native = "supports plain text";
     for file in ["delivery.json", "app.ts"] {
@@ -584,12 +576,11 @@ component Notes:
         "a field's `submit` handler",
     );
     let column = "column gap=8:";
-    change(
-        column,
-        "column:\n      link href=\"/\" target=\"_blank\":\n        text \"Open\"",
-        window,
-    );
     for (from, to) in [
+        (
+            column,
+            "column:\n      link href=\"/\" target=\"_blank\":\n        text \"Open\"",
+        ),
         (
             column,
             "column:\n      link href=\"/\":\n        text \"Open\"",

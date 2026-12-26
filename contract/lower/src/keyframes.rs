@@ -423,6 +423,9 @@ pub(crate) fn tokens(value: &str, theme: &[crate::theme::ThemeEntry]) -> Result<
             .iter()
             .find(|e| !part.is_empty() && (e.name == part || e.role.as_deref() == Some(part)))
         {
+            Some(e) if !e.open.is_empty() => Err(format!(
+                "`{part}` follows a dial that changes while the app runs, and a keyframe is folded once"
+            )),
             Some(e) if !e.slices.is_empty() => Err(format!(
                 "`{part}` varies by an app axis, and a keyframe is folded once"
             )),

@@ -69,7 +69,7 @@ button | disabled buttonStyle destructive | press
 link | href | press
 input | value type inputmode min max step maxlength placeholder enterkeyhint autocomplete autocapitalize autofocus disabled readonly checked name accept multiple | input change submit select selectionchange beforeinput
 textarea | value placeholder maxlength enterkeyhint | input change select selectionchange beforeinput
-select | value disabled | change
+select | value disabled multiple | change
 option | value
 time | datetime format
 progress | value max start end
@@ -78,8 +78,8 @@ scroll | scrollTop navigationScroll keyboardDismissMode | scroll scrollend
 dialog | closedby | cancel close
 
 ## rules
-- Payload follows captured args: text (field/`select`/date), bool (checkbox/switch), number (range), none (`press`/`submit`). `change=set(i.id)` calls `set(id, payload)`.
-- Text `input`/`change` can add an `InputEvent`.
+- Payload comes last: text (field/select/date), string[] (multiple; option selected), bool (checkbox), number (range), none (press/submit). `change=set(id)` calls `set(id, payload)`.
+- Text `input`/`change` may add `InputEvent`.
 
 ```contract
 component App:
@@ -94,7 +94,7 @@ component App:
       input(value=low, input=edit, inputmode="decimal", min=-40, aria-label="Low")
       input(type="checkbox", switch, checked=on, change=setOn, aria-label="On")
 ```
-- `select(value=v, change=set)` holds `option("Label", value="x")`. Tabs: `row(role="tablist")` + `button(role="tab", aria-controls="panel-x", aria-selected=…, press=…)`, panel `column(role="tabpanel", id="panel-x")`; `routes nav:`, `tab`, `select(nav, name)`.
+- `select(value=v, change=set)` holds `option("A", value="a")`. Tabs: `row(role="tablist")` + `button(role="tab", aria-controls="panel-x", aria-selected=…, press=…)`, panel `column(role="tabpanel", id="panel-x")`; `routes nav:`, `tab`, `select(nav, name)`.
 - A negative `min` adds ± to `inputmode="decimal"`.
 - `type T = { ... }`, `enum E = A | B`, `x with { f: v }`, `T?`, `x?.f`, `x ?? d`, `.find`/`.some`/`.every`, `elif`, `tag#id`, view `let`, `style=[...]`, `api`, `data x: T from "./f"`, `pages=…`, `assert`, `preview`.
 - `"symbol:<role>"`, or `symbol:sf/<name>` on Apple.
@@ -130,7 +130,7 @@ main(navigationKey=`${top(nav).id}`, navigationBack="back"):
             image("symbol:checkmark")
 ```
 ### a confirmation
-Or open with `showModal(id)`.
+Or `showModal(id)`.
 ```contract
 state n = 1
 action remove:

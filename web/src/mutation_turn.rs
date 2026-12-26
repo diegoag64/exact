@@ -47,7 +47,7 @@ pub(super) fn wire(
         crate::resource::guarded(plan, None) || plan.facts.expr_finite.get(),
         include_str!("finite.js"),
     );
-    let forgets = has_kept && !crate::web_keep::guarded(plan).is_empty();
+    let forgets = has_kept && plan.facts.route_options.fresh.is_some();
     let guarded_turn = host::guarded_turn(plan, forgets)?;
     let mut pairs = vec![
         ("/*finite*/", finite),

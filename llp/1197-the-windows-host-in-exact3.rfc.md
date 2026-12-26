@@ -1148,6 +1148,11 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     below child windows](https://learn.microsoft.com/en-us/windows/win32/api/dcomp/nf-dcomp-idcompositiondevice-createtargetforhwnd#remarks).
     Use the painter's [fit, clip, corners and opacity](../host/linux/src/paint/video.rs).
     A resize changes the visual without copying a paused frame again.
+    On `WM_PAINT`, wake the worker for a paused visual.
+    [Check the device](https://learn.microsoft.com/en-us/windows/win32/api/dcomp/nf-dcomp-idcompositiondevice-checkdevicestate)
+    before reusing the frame, even if its box has not moved. On device
+    loss, copy the same frame to the replacement chain without waiting
+    for another frame from the decoder.
     [Check](../host/windows/tests/player/surface.rs) the frame number and
     require mean contrast above 192 out of 255 between adjacent one-pixel
     lines in the 1080p buffer, both playing and after a paused seek.

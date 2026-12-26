@@ -142,7 +142,7 @@ class ExactCanvasView(
 
     // Give the ripple its own display list so its frames can reuse the recorded scene.
     private val rippleLayer = object : View(context) {
-        override fun onDraw(canvas: Canvas) { ripple.drawForTarget(canvas, scene, renderRootOverride) }
+        override fun onDraw(canvas: Canvas) { ripple.drawForTarget(canvas, scene, renderRootOverride, primitives) }
     }
     private val ripple: PressRipple = PressRipple(rippleLayer, density)
     private val press = if (PRESS_FEEDBACK) {
@@ -871,9 +871,11 @@ class ExactCanvasView(
             } else -1
             // A box inside the list is recorded unstretched, as the stretch moves its blur with it.
             val still = node.id != activeScrollId || (scene.backdrops.recording && scene.backdrops.blocksCache(node.id))
-            val more = edges.draw(canvas, if (still) 0 else node.id, wPx, hPx) { target ->
+            val pastX = node.clipPastX * density
+            val pastY = node.clipPastY * density
+            val more = edges.draw(canvas, if (still) 0 else node.id, wPx, hPx, pastX, pastY) { target ->
                 val scSave = target.save()
-                target.clipRect(0f, 0f, wPx, hPx)
+                target.clipRect(-pastX, -pastY, wPx + pastX, hPx + pastY)
                 val scrollX = node.scrollX
                 val scrollY = scene.shownScrollY(node)
                 target.translate(-(scrollX * density).roundToInt().toFloat(), -(scrollY * density).roundToInt().toFloat())

@@ -1,8 +1,8 @@
 //! Whether a property's check names something that runs. A `cargo` command's
 //! packages are resolved in the workspace; a `cargo test` must select at
-//! least one `#[test]` function of the targets it builds, read as the test
-//! harness reads its filters, so a check that would run nothing and exit 0 is
-//! refused. A command of another program is not resolved.
+//! least one `#[test]` function of the targets it builds, and one with each of
+//! its filters, read as the test harness reads them, so a check that would run
+//! nothing and exit 0 is refused. A command of another program is not resolved.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,8 +91,9 @@ impl Workspace {
     /// Resolves every `cargo` command in `check` (commands joined by `&&`).
     pub fn resolve(&self, check: &str) -> Result<(), String> {
         for command in check.split("&&") {
+            // Variables and wrappers, such as `env` and `xvfb-run`, come before `cargo`.
             let mut words = command.split_whitespace();
-            if words.next() != Some("cargo") {
+            if !words.any(|word| word == "cargo") {
                 continue;
             }
             let cargo = self.read_cargo(words)?;
@@ -228,15 +229,18 @@ impl Workspace {
     }
 }
 
+/// Whether the harness counts `filter` as a name of `test`.
+fn matches(c: &Cargo, filter: &str, test: &Test) -> bool {
+    if c.exact {
+        test.name == filter
+    } else {
+        test.name.contains(filter)
+    }
+}
+
 /// Whether the harness runs `test` under the command's filters.
 fn runs(c: &Cargo, test: &Test) -> bool {
-    let matches = |f: &str| {
-        if c.exact {
-            test.name == f
-        } else {
-            test.name.contains(f)
-        }
-    };
+    let matches = |f: &str| matches(c, f, test);
     let ignored_ok = match c.ignored {
         Ignored::Excluded => !test.ignored,
         Ignored::Only => test.ignored,
@@ -316,7 +320,7 @@ fn near<'a>(filter: &str, tests: &'a [Test]) -> impl Iterator<Item = &'a str> {
 }
 
 impl Workspace {
-    /// Whether a `cargo test` runs at least one test.
+    /// Whether a `cargo test` runs at least one test, and one for each of its filters.
     fn resolve_test(&self, c: &Cargo) -> Result<(), String> {
         if let Some(flag) = c.runs_nothing {
             return Err(format!(
@@ -327,17 +331,19 @@ impl Workspace {
         if c.packages.is_empty() {
             return Err("a test check names its packages with `-p`".into());
         }
-        let mut chosen = false;
+        let mut idle = c.filters.clone();
         for (name, dir) in &c.packages {
             let pkg = self.load_package(dir)?;
             let picked = selected(c, name, &pkg)?;
-            if picked.iter().flat_map(|t| &t.tests).any(|t| runs(c, t)) {
-                chosen = true;
-            } else if c.filters.is_empty() {
-                return Err(format!("the command runs no `#[test]` function of {name}"));
+            let mut run = picked.iter().flat_map(|t| &t.tests).filter(|t| runs(c, t));
+            if c.filters.is_empty() {
+                run.next()
+                    .ok_or_else(|| format!("the command runs no `#[test]` function of {name}"))?;
+            } else {
+                run.for_each(|t| idle.retain(|f| !matches(c, f, t)));
             }
         }
-        if chosen {
+        if idle.is_empty() {
             return Ok(());
         }
         let cache = self.targets.borrow();
@@ -348,13 +354,13 @@ impl Workspace {
             .flatten()
             .flat_map(|t| t.tests.iter().cloned())
             .collect();
-        let filters = c.filters.join("`, `");
+        let filters = idle.join("`, `");
         let mut message =
             format!("no `#[test]` function the command builds is selected by `{filters}`");
         if c.exact {
             message.push_str(" under `--exact`, which compares the whole name");
         }
-        let candidates: Vec<_> = c.filters.iter().flat_map(|f| near(f, &all)).collect();
+        let candidates: Vec<_> = idle.iter().flat_map(|f| near(f, &all)).collect();
         if !candidates.is_empty() {
             message.push_str(&format!(
                 "; the harness names it `{}`",

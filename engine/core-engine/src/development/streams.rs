@@ -1,4 +1,4 @@
-//! Test deliveries use the resource's live capability through the terminal turn.
+//! Test deliveries to every resource that reads a module call.
 use super::*;
 use exact_core_plan::WorkFailure;
 use exact_engine_api::Ticket;
@@ -7,93 +7,41 @@ use exact_plan::{ActionsId, Value};
 /// What a stream event wrote, and the callback that it refused.
 type Streamed = Result<(Vec<SlotsId>, Option<ActionError>), ActionError>;
 
-#[derive(Clone, Debug)]
-pub enum TestStream {
-    /// The arguments may have changed since the last event.
-    Subscribe,
-    Open(ActionsId),
-    Event(String, ActionsId),
-    /// A value for every resource that reads the call.
-    Sample(Value),
-    /// The latest value of the call, for the resources that joined it.
-    Join,
-    /// The connection dropped and another one will open.
-    Lost,
-    End(Option<&'static str>, Option<ActionsId>),
-}
-
-impl CoreEngine {
-    /// `ReplyRefused` leaves no turn. A refused callback leaves one, and a stream whose end
-    /// callback refuses has still ended, as failed.
-    pub fn test_stream(&mut self, cap: &Capability, event: &TestStream) -> Verdict {
-        if let Err(verdict) = self.check_reply_admitted(cap) {
-            return verdict;
-        }
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
+{
+    pub(crate) fn sample_readers(&mut self, cap: &Capability, value: &Value) -> Streamed {
         let shared = self.calls.streams.answered_by(cap);
-        let session = self.session.as_mut().expect("admitted stream");
-        let (action, result) = match event {
-            TestStream::Subscribe => match session.clear_stream(cap.record) {
-                Ok(None) => return Verdict::Accepted,
-                turn => (
-                    None,
-                    turn.map(|changed| (changed.unwrap_or_default(), None)),
-                ),
-            },
-            TestStream::Open(action) => {
-                let turn = session.stream_event(cap.record, None, *action);
-                (Some(*action), turn.map(|changed| (changed, None)))
-            }
-            TestStream::Sample(value) => {
-                let readers = self.readers(shared, cap);
-                let sampled = self.sample(&readers, value, false);
-                if let Some(at) = shared.filter(|_| sampled.is_ok()) {
-                    let stream = &mut self.calls.streams.shared[at];
-                    stream.latest = Some(value.clone());
-                    stream.joined.clear();
-                }
-                (None, sampled)
-            }
-            TestStream::Join => {
-                let stream = shared.map(|at| &mut self.calls.streams.shared[at]);
-                let Some((joined, value)) = stream
-                    .and_then(|s| Some((core::mem::take(&mut s.joined), s.latest.clone()?)))
-                    .filter(|(joined, _)| !joined.is_empty())
-                else {
-                    return Verdict::Dropped;
-                };
-                (None, self.sample(&joined, &value, true))
-            }
-            TestStream::Event(json, action) => {
-                let Some(value) = session.decode_http(cap.record, json.as_bytes()) else {
-                    return Verdict::ReplyRefused;
-                };
-                let turn = session.stream_event(cap.record, Some(value), *action);
-                (Some(*action), turn.map(|changed| (changed, None)))
-            }
-            TestStream::Lost => {
-                let turn = session.lose_stream(cap.record);
-                (None, turn.map(|changed| (changed, None)))
-            }
-            TestStream::End(why, action) => {
-                let failure = why.map(|why| WorkFailure::new("error", why, ""));
-                let readers = self.readers(shared, cap);
-                if let Some(at) = shared {
-                    self.calls.streams.shared.remove(at);
-                }
-                (*action, self.end(&readers, failure, *action))
-            }
-        };
-        let (changed, refused) = result.unwrap_or_else(|error| (Vec::new(), Some(error)));
-        let mut writes = Vec::new();
-        self.append_writes(&changed, &mut writes);
-        let windows = self.project_changes(&changed, false);
-        self.apply_changes(windows);
-        let verdict = refused.map_or(Verdict::Accepted, |error| {
-            let (reason, verdict) = refusal::Reason::delivery(action, error);
-            self.log.refused.push((self.recorded(), reason));
-            verdict
-        });
-        self.record(Cause::Deliver(cap.ticket()), verdict, writes)
+        let readers = self.readers(shared, cap);
+        let sampled = self.sample(&readers, value, false);
+        if let Some(at) = shared.filter(|_| sampled.is_ok()) {
+            let stream = &mut self.calls.streams.shared[at];
+            stream.latest = Some(value.clone());
+            stream.joined.clear();
+        }
+        sampled
+    }
+
+    /// `None` when no reader waits for a value.
+    pub(crate) fn sample_joined(&mut self, cap: &Capability) -> Option<Streamed> {
+        let at = self.calls.streams.answered_by(cap)?;
+        let stream = &mut self.calls.streams.shared[at];
+        let (joined, value) = (core::mem::take(&mut stream.joined), stream.latest.clone()?);
+        (!joined.is_empty()).then(|| self.sample(&joined, &value, true))
+    }
+
+    pub(crate) fn end_readers(
+        &mut self,
+        cap: &Capability,
+        failure: Option<WorkFailure>,
+        action: Option<ActionsId>,
+    ) -> Streamed {
+        let shared = self.calls.streams.answered_by(cap);
+        let readers = self.readers(shared, cap);
+        if let Some(at) = shared {
+            self.calls.streams.shared.remove(at);
+        }
+        self.end(&readers, failure, action)
     }
 
     fn readers(&self, shared: Option<usize>, cap: &Capability) -> Vec<Capability> {
@@ -152,7 +100,7 @@ impl CoreEngine {
             .collect()
     }
 
-    /// A call whose latest value waits for `TestStream::Join`.
+    /// A call whose latest value waits for `StreamTurn::Join`.
     pub fn joined_stream(&self) -> Option<Ticket> {
         let mut shared = self.calls.streams.shared.iter();
         let stream = shared.find(|stream| {

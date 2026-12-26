@@ -576,7 +576,7 @@ pub fn linux_providers(
             continue;
         };
         let mut schema = match provider_interface(id) {
-            clipboard::PACKAGE_ID => clipboard_provider(plan, id, schema)?,
+            clipboard::PACKAGE_ID => clipboard_provider(plan, id, schema, Target::Linux)?,
             _ => reminder_provider(plan, id, schema)?,
         };
         // Another target's rule can name a slice that this executable leaves out.

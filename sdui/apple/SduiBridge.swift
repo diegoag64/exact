@@ -29,6 +29,8 @@ private final class ArtifactJailNavigationDelegate: NSObject, WKNavigationDelega
 
 private final class ArtifactScriptMessageHandler: NSObject, WKScriptMessageHandler {
   var onEvent: ((String) -> Void)?
+  private var start = 0.0
+  private var count = 0
 
   func userContentController(
     _ userContentController: WKUserContentController,
@@ -39,7 +41,13 @@ private final class ArtifactScriptMessageHandler: NSObject, WKScriptMessageHandl
     guard let body = message.body as? String,
       body.utf8.count <= ExactSduiSessionBridge.maxArtifactEventBytes
     else { return }
-    onEvent?(body)
+    let now = ProcessInfo.processInfo.systemUptime
+    if now - start >= 1 {
+      start = now
+      count = 0
+    }
+    count += 1
+    if count <= 64 { onEvent?(body) }
   }
 }
 
@@ -76,6 +84,27 @@ public final class ExactSduiSessionBridge {
   fileprivate static let maxArtifactEventBytes = 4096
   private static let artifactRuleListId = "exact-sdui-artifact-jail"
   private static let artifactContentWorld = WKContentWorld.world(name: "exact-sdui-artifact")
+  /// The document has the same call as on Android and reaches no message handler. The call raises an
+  /// event, which `artifactListener` passes on from a world that the document cannot change.
+  private static let artifactCall = """
+    window.exactArtifactBridge = {
+      postMessage(text) {
+        dispatchEvent(new CustomEvent("exactArtifactBridge", { detail: text }));
+      },
+    };
+    """
+  /// Its count keeps an endless sender from filling the app's memory. It is on `window` because this
+  /// script runs again after `document.open()`, which removes the listener. The handler counts too,
+  /// because a document can get a new window from a `javascript:` address.
+  private static let artifactListener = """
+    window.sent ??= { start: -1000, count: 0 };
+    addEventListener("exactArtifactBridge", ({ detail: text }) => {
+      if (typeof text !== "string" || text.length > 4096) return;
+      const now = performance.now();
+      if (now - sent.start >= 1000) Object.assign(sent, { start: now, count: 0 });
+      if (++sent.count <= 64) webkit.messageHandlers.exactArtifactBridge.postMessage(text);
+    });
+    """
   private static let artifactBlockRules =
     #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#
   private static let artifactCsp =
@@ -459,6 +488,13 @@ public final class ExactSduiSessionBridge {
       contentWorld: Self.artifactContentWorld,
       name: Self.artifactBridgeName
     )
+    for (source, world) in [
+      (Self.artifactCall, WKContentWorld.page), (Self.artifactListener, Self.artifactContentWorld),
+    ] {
+      config.userContentController.addUserScript(
+        WKUserScript(
+          source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: world))
+    }
 
     // Neither the content policy nor the blocking rules cover WebRTC. WebKit runs no such script in
     // the first window of a child frame whose load is refused. The sandbox of the policy keeps the

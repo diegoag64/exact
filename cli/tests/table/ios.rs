@@ -1,5 +1,4 @@
 use super::{finding, finding_sites, run, Files};
-use std::path::Path;
 
 #[test]
 fn native_targets_report_each_unlinked_gap_at_its_authored_span() {
@@ -1176,95 +1175,6 @@ test "{status}":
 }
 
 #[test]
-fn clipboard_reads_answer_on_supported_hosts() {
-    let entry = include_str!("../../../modules/packages/clipboard/tests/paste/app.contract");
-    let manifest = include_str!("../../../modules/packages/clipboard/tests/paste/app.json");
-    let tests = include_bytes!("../../../modules/packages/clipboard/tests/paste/app.test.contract");
-    let files = [
-        ("app.json", manifest.as_bytes()),
-        ("app.contract", entry.as_bytes()),
-        ("app.test.contract", &tests[..]),
-    ];
-    for op in [
-        "exact check android",
-        "exact check linux",
-        "exact check web",
-        "exact test",
-    ] {
-        let (out, _) = run(op, &files);
-        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
-    }
-    let renamed = entry
-        .replace("use readText,", "use readText as clip,")
-        .replace("= readText()", "= clip()");
-    for (host, instead) in [
-        ("ios", "`paste`"),
-        ("macos", "`paste`"),
-        ("windows", "paste into"),
-    ] {
-        for entry in [entry, &renamed] {
-            let (out, _) = run(
-                &format!("exact check {host}"),
-                &[files[0], ("app.contract", entry.as_bytes())],
-            );
-            let [refusal] = &out.findings[..] else {
-                panic!("{host}: {:?}", out.findings)
-            };
-            let text = format!("{refusal:?}");
-            for part in [
-                "contract-module-target-unsupported",
-                "`readText` from `@exact/clipboard`",
-                "Android, Linux and the web",
-                instead,
-            ] {
-                assert!(text.contains(part), "{host}: {text}");
-            }
-        }
-    }
-    // A saved plan is refused with the sentence of its source, whatever host it was built for.
-    let app = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../modules/packages/clipboard/tests/paste/app.contract");
-    for built in ["android", "web"] {
-        let contract::PortCompiled::Ordinary(plan, _) =
-            contract::compile_path_ported_for_target(&app, built).unwrap()
-        else {
-            panic!()
-        };
-        for host in ["ios", "macos", "windows"] {
-            let errors = contract::check_plan_target(&plan, host, None, &app).unwrap_err();
-            let [error] = &errors[..] else {
-                panic!("{host}: {errors:?}")
-            };
-            let refusal =
-                format!("`readText` from `@exact/clipboard` is not available on `{host}`");
-            assert!(error.message.contains(&refusal), "{}", error.message);
-        }
-        for host in ["android", "linux"] {
-            assert!(contract::check_plan_target(&plan, host, None, &app).is_ok());
-        }
-    }
-    let ungranted = manifest.replace(r#""clipboard.read", "#, "");
-    // A host that refuses the call must not ask for its grant.
-    for host in ["ios", "macos", "windows"] {
-        let (out, _) = run(
-            &format!("exact check {host}"),
-            &[("app.json", ungranted.as_bytes()), files[1]],
-        );
-        let findings = format!("{:?}", out.findings);
-        assert_eq!(out.findings.len(), 1, "{host}: {findings}");
-        assert!(!findings.contains("manifest-grant-missing"), "{findings}");
-    }
-    for host in ["android", "linux", "web"] {
-        let (out, _) = run(
-            &format!("exact check {host}"),
-            &[("app.json", ungranted.as_bytes()), files[1]],
-        );
-        let refusal = format!("{:?}", out.findings);
-        assert!(refusal.contains("clipboard.read"), "{host}: {refusal}");
-    }
-}
-
-#[test]
 fn local_auth_answers_on_supported_hosts() {
     let entry = include_bytes!("../../../modules/packages/local-auth/tests/unlock/app.contract");
     let manifest = include_bytes!("../../../modules/packages/local-auth/tests/unlock/app.json");
@@ -1376,6 +1286,49 @@ fn compositionstart_needs_the_web_or_android() {
             "{host} {report:?}"
         );
     }
+}
+
+#[test]
+fn pointercancel_needs_the_web_or_a_range_on_linux() {
+    let app = |handles: &str, around: &str| {
+        format!(
+            r#"component App:
+  state page = 2
+  state saved = 2
+  action begin:
+    page = saved
+  action preview(n: number):
+    page = n
+  action commit(n: number):
+    saved = n
+  view:
+    column {around}:
+      input type="range" min=1 max=5 value=page {handles} input=preview change=commit aria-label="Page"
+"#
+        )
+    };
+    let press = "pointerdown=begin pointerup=begin pointercancel=begin";
+    let check = |host: &str, source: &str| {
+        let (report, _) = run(
+            &format!("exact check {host}"),
+            &[
+                ("app.contract", source.as_bytes()),
+                ("app.json", include_bytes!("../../../apps/hello/app.json")),
+            ],
+        );
+        (report.exit_code == 0, format!("{:?}", report.findings))
+    };
+    for host in ["web", "linux", "macos", "ios", "android", "windows"] {
+        let (admitted, text) = check(host, &app(press, "gap=0"));
+        assert_eq!(admitted, matches!(host, "web" | "linux"), "{host} {text}");
+        for part in ["pointercancel", "the value from its last `change`"] {
+            assert_eq!(text.contains(part), !admitted, "{host} {text}");
+        }
+    }
+    let (admitted, text) = check("linux", &app("", press));
+    assert!(!admitted && text.contains("only on an `input`"), "{text}");
+    let (admitted, text) = check("linux", &app("pointermove=begin", "gap=0"));
+    assert!(!admitted && text.contains("pointermove"), "{text}");
 }
 
 #[test]

@@ -54,8 +54,8 @@ fn page_zoom_preserves_the_scroll_anchor_native_geometry_and_window_insets() {
     let (_, links) = emit_links(&selected);
     let toolbar = &links[links.find("    let toolbar: NSToolbar?").unwrap()..];
     let toolbar = &toolbar[..toolbar.find("\n}").unwrap()];
-    let auxiliary = links
-        .split_once("registry.openAuxiliaryWindow(")
+    let auxiliary = include_str!("../../swift/Chrome.swift")
+        .split_once("_ = openAuxiliaryWindow(")
         .unwrap()
         .1
         .split_once("size: ")

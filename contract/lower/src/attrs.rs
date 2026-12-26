@@ -334,14 +334,15 @@ impl Lowerer<'_> {
             }
             _ => {}
         }
-        let heading = tag == "optgroup" && a.name == "label";
-        let known = if heading {
-            Some(tags::AttrTarget::Prop(
-                exact_kernel_style::PropId::AccessibilityLabel,
-            ))
-        } else {
-            tags::attr_valued(&a.name, &a.value)
+        // HTML's names: an `optgroup`'s heading, and an `option`'s state that CSS calls `:checked`.
+        let own = match (tag, a.name.as_str()) {
+            ("optgroup", "label") => Some(exact_kernel_style::PropId::AccessibilityLabel),
+            ("option", "selected") => Some(exact_kernel_style::PropId::Checked),
+            _ => None,
         };
+        let known = own
+            .map(tags::AttrTarget::Prop)
+            .or_else(|| tags::attr_valued(&a.name, &a.value));
         let Some(mut target) = known else {
             return Err(lint::unknown_attr(tag, a));
         };
@@ -372,7 +373,7 @@ impl Lowerer<'_> {
             && !(tag == "canvas" && a.name == "message")
             && !(tag == "image" && a.name == "load")
             && !module)
-            || (!matches!(tag, "iframe" | "video" | "audio") && a.name == "src")
+            || (!matches!(tag, "iframe" | "video" | "audio" | "source") && a.name == "src")
         {
             // HTML's `img src`: an `image`'s source is its argument.
             if tag == "image" && a.name == "src" {
@@ -717,6 +718,11 @@ impl Lowerer<'_> {
                 if prop == PropId::Lang {
                     if let Some(sites) = &mut self.sites {
                         sites.text_language.get_or_insert(a.span);
+                    }
+                }
+                if prop == PropId::ScrollClipMargin {
+                    if let Some(sites) = &mut self.sites {
+                        sites.scroll_clip_margin.get_or_insert(a.span);
                     }
                 }
                 if prop == PropId::NeutralValue {

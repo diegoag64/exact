@@ -144,7 +144,12 @@ fn seeded_workspace_needs_real_panes_and_matching_range_inputs() {
         workspace.validate(&changed).is_err(),
         "accepted swapped input handlers"
     );
-    for (from, to) in [("width=left,", "width=216,"), ("bind=middle", "bind=left")] {
+    let pointer = "pointerdown=fresh, bind=left, aria-label";
+    for (from, to) in [
+        ("width=left,", "width=216,"),
+        ("bind=middle", "bind=left"),
+        ("bind=left, aria-label", pointer),
+    ] {
         let changed =
             contract::compile(&include_str!("workspace.contract").replace(from, to)).unwrap();
         assert!(workspace.validate(&changed).is_err(), "accepted {to}");

@@ -107,6 +107,54 @@ fn gesture_attr_lowers_to_exact_gesture_dataset_and_refuses_invalid_dsl() {
 }
 
 #[test]
+fn every_gesture_that_a_choice_can_take_is_checked() {
+    let lower = |gesture: &str| {
+        let src = format!(
+            "component App:\n  state cues = true\n  state side = 0\n  state mode = \"card\"\n  view:\n    box gesture=({gesture})\n"
+        );
+        let file = contract_syntax::parse(&src).unwrap();
+        let checked = contract_types::check(&file, crate::tags::style).unwrap();
+        let analysis = contract_analyze::check(&checked).unwrap();
+        crate::lower(&checked, &analysis, None).map(|_| ())
+    };
+    for valid in [
+        r#"cues ? "swipe(both, knee=64, haptic=both)" : "swipe(both, knee=64, haptic=none)""#,
+        r#"cues ? "swipe(both, haptic=outward)" : """#,
+        r#"cues ? (side > 0 ? "swipe(right)" : "swipe(left)") : """#,
+        r#"match parseNumber("1") { case some(n) => "swipe(right)", case none => "" }"#,
+    ] {
+        lower(valid).unwrap();
+    }
+    for (invalid, reason) in [
+        (
+            r#"cues ? "swipe(both)" : "swipe(both, haptic=loud)""#,
+            "haptic must be outward, both, or none",
+        ),
+        (
+            r#"cues ? "swipe(both, knee=0%)" : "swipe(both)""#,
+            "over 0%",
+        ),
+        (
+            r#"cues ? "" : (side > 0 ? "swipe(up)" : "swipe(left)")"#,
+            "swipe direction",
+        ),
+        (r#"cues ? " " : "swipe(left)""#, "must not be empty"),
+        (
+            r#"match parseNumber("1") { case some(n) => "swipe(left)", case none => "swipe(up)" }"#,
+            "swipe direction",
+        ),
+        (
+            r#"match mode { case "card" => "swipe(left)", case _ => "swipe(up)" }"#,
+            "swipe direction",
+        ),
+    ] {
+        let error = lower(invalid).unwrap_err();
+        assert_eq!(error.id, "lower-gesture-spec", "{invalid}");
+        assert!(error.message.contains(reason), "{invalid}: {error:?}");
+    }
+}
+
+#[test]
 fn tap_event_only_belongs_to_a_position_handler() {
     let own = r#"type TapEvent = { x: number, y: number }
 component App:

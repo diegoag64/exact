@@ -500,7 +500,7 @@ impl WindowState {
                 workspace.observe(&c, &native.widget);
             }
             #[cfg(feature = "commands")]
-            if let (Some(select), Some(choices)) = (&native.select, &c.choices) {
+            if let (Some(forms::Kept::Select(select)), Some(choices)) = (&native.kept, &c.choices) {
                 select.update(choices.clone(), frame.receipt.id, &c.name);
             }
             #[cfg(feature = "transfers")]

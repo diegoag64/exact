@@ -14,5 +14,10 @@ requires bundled bytecode and refuses `delivery.json` with these tasks.
 Registration alone does not establish that the system will relaunch the
 installed app.
 
+When the wake comes from an iOS framework, such as HealthKit, your own
+Swift module can [run a handler of
+`app.ts`](../../../../modules/AUTHORING.md#read-new-health-samples-while-the-app-is-closed)
+for it.
+
 The Android and desktop scheduling adapters do not make the package
 operations callable from Contract. The web excludes the package.

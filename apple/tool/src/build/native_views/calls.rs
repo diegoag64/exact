@@ -240,6 +240,7 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, provider_type: &str, 
     }
 }
 
+#[derive(Debug)]
 pub(super) struct Operation {
     pub(super) key: String,
     pub(super) module: String,

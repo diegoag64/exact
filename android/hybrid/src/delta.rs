@@ -19,6 +19,9 @@ use crate::dynamic_colours;
 use crate::{fields::uses_insets, material};
 use crate::{Session, AX_VALUE_MAX, AX_VALUE_TAIL_MAGIC, MAX_SCENE_DEPTH};
 
+use bytes::{push_f32, push_floats, push_ids, push_records, push_row_str, push_u16};
+pub(crate) use bytes::{push_str, push_u32};
+use extent::scroll_extent;
 pub(crate) use positions::SentGeom;
 pub use positions::POSN_MAGIC;
 use whole::update_inert;
@@ -462,6 +465,11 @@ impl Session {
             #[cfg(all(exact_native, exact_context_events))]
             mark_rows!(context_menus, MASK_META_STR);
             mark_rows!(clips, MASK_CLIP);
+            #[cfg(any(
+                exact_scroll_clip,
+                not(any(target_os = "android", exact_no_scene_colours))
+            ))]
+            mark_rows!(scroll_clips, MASK_CLIP);
             mark_rows!(texts, MASK_TEXT_STR);
             mark_rows!(labels, MASK_META_STR);
             #[cfg(all(exact_native, any(exact_access_actions, not(target_os = "android"))))]
@@ -565,6 +573,11 @@ impl Session {
                     #[cfg(exact_canvas_images)]
                     Some(Table::ImageStyle) => MASK_TEXT_STYLE,
                     Some(Table::ClipRect) => MASK_CLIP,
+                    #[cfg(any(
+                        exact_scroll_clip,
+                        not(any(target_os = "android", exact_no_scene_colours))
+                    ))]
+                    Some(Table::ScrollClip) => MASK_CLIP,
                     Some(Table::Text) => MASK_TEXT_STR,
                     Some(Table::Label) => MASK_META_STR,
                     #[cfg(exact_native)]
@@ -1029,7 +1042,7 @@ impl Session {
                 }
                 let has_text_color = u8::from(text_color_opt.is_some());
 
-                let language = text_language(&self.snapshot, id);
+                let language = sparse::text_language(&self.snapshot, id);
                 if !language.is_empty() {
                     text_align |= 0x20;
                 }
@@ -1058,11 +1071,16 @@ impl Session {
 
             if mask & MASK_CLIP != 0 {
                 let clip = self.snapshot.row::<ClipRect>(id);
-                buf.push(u8::from(clip.is_some()));
+                // Bit 1 announces how far past the edges a scroller draws.
+                let past = sparse::scroll_clip(&self.snapshot, id);
+                buf.push(u8::from(clip.is_some()) | (u8::from(past.is_some()) << 1));
                 push_floats(
                     &mut buf,
                     clip.map_or([0.; 4], |(c, _)| [c.x, c.y, c.width, c.height]),
                 );
+                if let Some(past) = past {
+                    push_floats(&mut buf, past);
+                }
             }
 
             if mask & MASK_SCROLL != 0 {
@@ -1415,37 +1433,6 @@ impl Session {
     }
 }
 
-fn scroll_extent(snap: &Snapshot, item: &exact_scene::Item) -> (f32, f32) {
-    let (w, h) = snap
-        .row::<exact_scene::ScrollExtent>(item.node.node)
-        .map_or((0., 0.), |(e, _)| (e.width, e.height));
-    if w > 0. && h > 0. {
-        return (w, h);
-    }
-    let (iw, ih) = child_extent(snap, &item.children, 0., 0.);
-    (if w > 0. { w } else { iw }, if h > 0. { h } else { ih })
-}
-
-fn child_extent(snap: &Snapshot, ids: &[u32], ox: f32, oy: f32) -> (f32, f32) {
-    let mut mw = 0.0f32;
-    let mut mh = 0.0f32;
-    for &id in ids {
-        let Some(item) = snap.item(id) else {
-            continue;
-        };
-        let x = ox + item.node.x;
-        let y = oy + item.node.y;
-        mw = mw.max(x + item.node.width);
-        mh = mh.max(y + item.node.height);
-        if item.node.flags & flag::SCROLLS == 0 && !item.children.is_empty() {
-            let (iw, ih) = child_extent(snap, &item.children, x, y);
-            mw = mw.max(iw);
-            mh = mh.max(ih);
-        }
-    }
-    (mw, mh)
-}
-
 #[inline]
 pub fn wire_role(role: Role) -> u8 {
     role as u8
@@ -1456,78 +1443,14 @@ pub(crate) fn rgba_to_argb(rgba: u32) -> u32 {
     rgba.rotate_right(8)
 }
 
-#[inline]
-fn push_u16(buf: &mut Vec<u8>, v: u16) {
-    buf.extend_from_slice(&v.to_le_bytes());
-}
-
-#[inline]
-pub(crate) fn push_u32(buf: &mut Vec<u8>, v: u32) {
-    buf.extend_from_slice(&v.to_le_bytes());
-}
-
-fn push_records<const N: usize>(buf: &mut Vec<u8>, magic: u32, entries: &[[u32; N]]) {
-    if !entries.is_empty() {
-        push_u32(buf, magic);
-        push_u32(buf, entries.len() as u32);
-        for &value in entries.iter().flatten() {
-            push_u32(buf, value);
-        }
-    }
-}
-
-fn push_ids(buf: &mut Vec<u8>, ids: &[u32]) {
-    push_u32(buf, ids.len() as u32);
-    for &id in ids {
-        push_u32(buf, id);
-    }
-}
-
-#[inline]
-fn push_f32(buf: &mut Vec<u8>, v: f32) {
-    buf.extend_from_slice(&v.to_le_bytes());
-}
-
-fn push_floats<const N: usize>(buf: &mut Vec<u8>, values: [f32; N]) {
-    for value in values {
-        push_f32(buf, value);
-    }
-}
-
-fn push_row_str<R>(buf: &mut Vec<u8>, row: Option<&(R, String)>) {
-    push_str(buf, row.map_or("", |(_, s)| s.as_str()));
-}
-
-#[inline]
-pub(crate) fn push_str(buf: &mut Vec<u8>, s: &str) {
-    let bytes = s.as_bytes();
-    push_u32(buf, bytes.len() as u32);
-    buf.extend_from_slice(bytes);
-}
-
-#[cfg(any(
-    exact_text_language,
-    not(any(target_os = "android", exact_no_scene_colours))
-))]
-fn text_language(snapshot: &Snapshot, id: u32) -> &str {
-    snapshot
-        .row::<exact_scene::TextLanguage>(id)
-        .map_or("", |(_, tag)| tag)
-}
-
-#[cfg(not(any(
-    exact_text_language,
-    not(any(target_os = "android", exact_no_scene_colours))
-)))]
-fn text_language(_: &Snapshot, _: u32) -> &str {
-    ""
-}
-
+mod bytes;
 #[cfg(any(exact_android_child_order, not(target_os = "android")))]
 mod children;
 #[cfg(any(exact_list_reveals, exact_field_commands))]
 mod commands;
+mod extent;
 #[cfg(exact_native)]
 mod motion;
 mod positions;
+mod sparse;
 mod whole;

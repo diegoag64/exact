@@ -12,7 +12,7 @@ pub fn date_picker(plan: &Plan, canvas: bool, all_controls: bool) -> bool {
     DatePickers::select(plan, canvas, all_controls).any()
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct DatePickers {
     pub day: bool,
     pub time: bool,

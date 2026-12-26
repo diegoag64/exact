@@ -119,6 +119,8 @@ compile_kotlin() {
     shift
     # Both launchers must use only the standard library passed on the classpath.
     set -- -jvm-target 17 -no-stdlib -no-reflect "$@"
+    # The launcher's own limit of 512 MB is too small for a host with all features and a module.
+    [ -n "$kotlin_compiler_jar${JAVA_OPTS:-}" ] || set -- -J-Xmx1G "$@"
     if [ -n "$kotlin_compiler_jar" ]; then
         "$jvm" -cp "$kotlin_compiler_cp" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler "$@"
     elif [ -f "$kotlinc" ] && [ ! -x "$kotlinc" ]; then

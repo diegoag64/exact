@@ -101,7 +101,7 @@ struct Export {
     access: LinuxAccess,
     fields: Vec<String>,
     present: bool,
-    /// The window reads the clipboard. Nothing shows, so it holds no presentation's place.
+    /// The window reads and writes the clipboard. Nothing shows, so it holds no presentation's place.
     reads_clipboard: bool,
     result: Shape,
     stream: Option<StreamContract>,
@@ -126,7 +126,7 @@ fn arguments(names: &[String], args: &[Value]) -> Result<Fields, String> {
         .iter()
         .zip(fields)
         .map(|(key, v)| {
-            #[cfg(feature = "notifications")]
+            #[cfg(any(feature = "notifications", feature = "clipboard-rich"))]
             let v = match v {
                 Value::Option(None) => return Ok((key.clone(), Json::Null)),
                 Value::Option(Some(value)) => value,
@@ -369,9 +369,17 @@ pub struct Presentation {
     pub key: u64,
     cancelled: Arc<AtomicBool>,
     pub retired: Arc<AtomicBool>,
+    #[cfg(feature = "clipboard-read")]
+    output: Option<Arc<Output>>,
 }
 
 impl Presentation {
+    /// Where the values of a stream go. The stream ends when the last sender is dropped.
+    #[cfg(feature = "clipboard-read")]
+    pub fn sender(&mut self) -> Option<Sender<Json>> {
+        self.output.take().map(|output| Sender::new(output))
+    }
+
     pub fn live(&self) -> bool {
         !self.cancelled.load(Ordering::Acquire) && !self.retired.load(Ordering::Acquire)
     }
@@ -666,6 +674,8 @@ impl Calls for Services {
                 key,
                 cancelled: job.context.cancelled,
                 retired: self.workers[&export.package].retired.clone(),
+                #[cfg(feature = "clipboard-read")]
+                output: job.context.output,
             };
             let notice = if export.reads_clipboard {
                 Notice::Read(request)

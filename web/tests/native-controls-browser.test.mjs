@@ -208,6 +208,34 @@ test('a button renames and enables a group on a page with no other control', asy
     expect(await group()).toEqual(['For you', false, null]);
   });
 });
+const optionLines = e => e(`(() => {
+  const menu = document.querySelector('select');
+  const options = [...menu.options].filter(option => !option.hasAttribute('data-control-blank'));
+  return {
+    texts: options.map(option => option.text), value: menu.value,
+    attributes: options.flatMap(option => ['label', 'rows'].filter(name => option.hasAttribute(name))),
+  };
+})()`);
+const twoLines = {
+  texts: ['Listening Audio on front, transcript on back', 'Listening Transcript on front'],
+  value: 'listening', attributes: [],
+};
+test('an option shows its title and the line under it on one line', async () => {
+  await page('select-lines', async (e, send) => {
+    expect(await optionLines(e)).toEqual(twoLines);
+    await pointer(e, send, '[data-testid=revise]');
+    expect((await optionLines(e)).texts[0]).toBe('Listening Audio on front, picture on back');
+    await e("document.querySelector('select').blur()");
+    await selectByTyping(e, send, 'l', 'reading');
+    expect(await e("document.querySelector('[data-testid=accepted]').textContent")).toBe('reading');
+  });
+});
+test('two texts without a space between them fail that check', async () => {
+  // The page prints the text, and its script writes it again.
+  const joined = s => ['\t\n', '\\t\\n'].reduce((s, end) => once(s, `Listening${end}Transcript`, 'ListeningTranscript'), s);
+  const {texts} = await page('select-lines', optionLines, joined);
+  expect(texts).toEqual([twoLines.texts[0], 'ListeningTranscript on front']);
+});
 async function key(send,key,code,number){await send('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:number,...(key==='Enter'?{text:'\r'}:{})});await send('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:number})}
 async function pointer(e,send,selector,fraction=0.5){const [x,y]=await e(`(()=>{const b=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return [b.x+8+(b.width-16)*${fraction},b.y+b.height/2]})()`);await send('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});await send('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1})}
 test('activation shares a rejected boolean with the change listener',async()=>{await page('checkbox-activation',async(e,send)=>{await e(`document.querySelector('input').focus()`);await key(send,' ','Space',32);expect(await e(`document.querySelector('[data-testid=seen]').textContent`)).toBe('true');expect(await e(`document.querySelector('input').checked`)).toBe(false)})});
@@ -461,3 +489,83 @@ for (const engine of ['chromium', 'webkit', 'firefox']) {
     } finally { await host.close(); }
   }, 60000);
 }
+/** The filters that a page shows as chosen, and what its action has received. */
+const filters = page => page.evaluate(() => [
+  [...document.querySelector('select').selectedOptions].map(o => o.value).join(),
+  document.querySelector('[data-testid=got]').textContent,
+]);
+/** Clicks the option with this value as a person adds to or takes from a selection. */
+const toggleFilter = async (page, value) => {
+  // WebKit draws an option without a box that a locator could click.
+  const [x, y] = await page.locator(`option[value="${value}"]`).evaluate(option => {
+    const box = option.getBoundingClientRect();
+    return [box.x + 10, box.y + box.height / 2];
+  });
+  await page.keyboard.down('ControlOrMeta');
+  await page.mouse.click(x, y);
+  await page.keyboard.up('ControlOrMeta');
+};
+for (const engine of ['chromium', 'firefox', 'webkit']) for (const mode of ['release', 'development']) {
+  browserTest(`${engine} ${mode} keeps a multiple select on the state of its options`, async () => {
+    const host = await suiteBrowser(engine);
+    const page = await host.newPage({viewport: {width: 400, height: 500}});
+    const press = id => page.locator(`[data-testid=${id}]`).click();
+    try {
+      await page.setContent(readFileSync(resolve(temp, `several-${mode}.html`), 'utf8'));
+      expect(await filters(page)).toEqual(['deck-1,deck-2', '']);
+      expect(await page.locator('select').ariaSnapshot()).toContain('listbox "Filters"');
+      // One of two filters with the same label goes, then a third comes, in the options' order.
+      await toggleFilter(page, 'deck-1');
+      await toggleFilter(page, 'verbs');
+      let got = '[deck-2][deck-2,verbs]';
+      expect(await filters(page)).toEqual(['deck-2,verbs', got]);
+      // A state that refuses the choice sets the browser's selection back.
+      await press('lock');
+      await toggleFilter(page, 'deck-2');
+      got += '[verbs]';
+      expect(await filters(page)).toEqual(['deck-2,verbs', got]);
+      await press('lock');
+      await press('turn');
+      await toggleFilter(page, 'deck-1');
+      got += '[deck-2,verbs,deck-1]';
+      expect(await filters(page)).toEqual(['deck-2,verbs,deck-1', got]);
+      await press('reset');
+      expect(await filters(page)).toEqual(['deck-2', got]);
+    } finally { await page.close(); }
+  }, 30000);
+}
+for (const name of ['several', 'several-large']) browserTest(`${name}: a choice made before the script runs reaches the action before the next press`, async () => {
+  const host = await suiteBrowser();
+  const page = await host.newPage();
+  try {
+    const html = readFileSync(resolve(temp, `${name}-release.html`), 'utf8');
+    // The page adopts its own elements by position, so this script leaves none behind.
+    const early = `<script>document.querySelector("option[value=deck-1]").selected=false;document.currentScript.remove()</script>`;
+    const at = html.indexOf('<script', html.indexOf('</select>'));
+    expect(at).toBeGreaterThan(0);
+    await page.setContent(html.slice(0, at) + early + html.slice(at));
+    await page.locator('[data-testid=lock]').click();
+    await page.waitForFunction(() => document.querySelector('[data-testid=got]').textContent);
+    expect(await filters(page)).toEqual(['deck-2', '[deck-2]']);
+  } finally { await page.close(); }
+});
+for (const [name, shown, heard] of [
+  ['several', 'deck-1,deck-2,verbs', '[deck-1,deck-2,verbs]'],
+  // Nobody can choose here until the page lets go of the select again.
+  ['several-inert', 'deck-1,deck-2', ''],
+]) browserTest(`${name}: a choice that the browser restores reaches the action, or goes`, async () => {
+  const host = await suiteBrowser();
+  const page = await host.newPage();
+  try {
+    html = readFileSync(resolve(temp, `${name}-release.html`), 'utf8');
+    await page.goto(server.url.href);
+    if (name !== 'several') await page.locator('[data-testid=lock]').click();
+    await toggleFilter(page, 'verbs');
+    expect(await filters(page)).toEqual(['deck-1,deck-2,verbs', '[deck-1,deck-2,verbs]']);
+    await page.goto(new URL('/leave', server.url).href);
+    // The page's own `pageshow` listener runs before the event that ends this wait.
+    await page.goBack({waitUntil: 'load'});
+    await page.evaluate(() => new Promise(done => setTimeout(done)));
+    expect(await filters(page)).toEqual([shown, heard]);
+  } finally { await page.close(); }
+});

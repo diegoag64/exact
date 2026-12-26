@@ -110,12 +110,13 @@ class ExactClipboardSession(
         admit("writeHtml", context, needsActivation = false)
         val raw = args.html.toByteArray(Charsets.UTF_8)
         if (raw.size > MAX_CLIPBOARD_BYTES) throw tooLarge("clipboard HTML")
+        args.text?.let { if (utf8Length(it) > MAX_CLIPBOARD_BYTES) throw tooLarge("clipboard text") }
         val clean: String
         val plain: String
         try {
             val bytes = ExactClipboardSanitizer.sanitizeHtml(raw)
             clean = String(bytes, Charsets.UTF_8)
-            plain = String(ExactClipboardSanitizer.plainText(bytes), Charsets.UTF_8)
+            plain = args.text ?: String(ExactClipboardSanitizer.plainText(bytes), Charsets.UTF_8)
         } catch (refusal: IllegalArgumentException) {
             if (refusal.message == "PAYLOAD_TOO_LARGE") throw tooLarge("clipboard HTML")
             throw IllegalArgumentException("SANITIZE_FAILED: ${refusal.message}")

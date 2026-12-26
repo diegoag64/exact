@@ -73,6 +73,51 @@ component App:
 }
 
 #[test]
+fn only_the_web_and_apple_targets_read_an_event_stream() {
+    let app = App::new("event-stream-target");
+    let source = r#"source updates() -> string:
+  url "https://example.test/updates"
+component App:
+  resource value = updates() as shape string else empty()
+  state count = 0
+  action record:
+    count = count + 1
+  view:
+    text `${count} ${value}`
+"#;
+    app.write("app.contract", source);
+    let manifest = r#"{"app":{"id":"dev.exact.test","name":"Test"},
+      "event_streams":{"value":{"on_event":"record"}}}"#;
+    app.write("app.json", manifest);
+    for (target, read) in [
+        ("ios", true),
+        ("macos", true),
+        ("android", false),
+        ("linux", false),
+        ("windows", false),
+    ] {
+        let mut args = PLAIN.to_vec();
+        args.extend(["--target", target]);
+        let run = app.run(&args);
+        if read {
+            assert!(run.status.success(), "{target}: {run:?}");
+            continue;
+        }
+        let errors = diagnostics(&run, 1);
+        assert_eq!(errors[0]["id"], "event-stream-target", "{target}");
+        let message = errors[0]["message"].as_str().unwrap();
+        assert!(message.contains("Android") && message.contains("answers once"));
+    }
+    // A name outside the root component is an error on a native target too.
+    app.write("app.json", &manifest.replace("\"value\"", "\"other\""));
+    let mut args = PLAIN.to_vec();
+    args.extend(["--target", "ios"]);
+    let errors = diagnostics(&app.run(&args), 1);
+    let message = errors[0]["message"].as_str().unwrap();
+    assert!(message.contains("must select one declared root resource"));
+}
+
+#[test]
 fn typescript_requires_tools_and_names_the_entry_that_refuses_the_module() {
     let app = App::new("typescript-unsupported");
     app.write(

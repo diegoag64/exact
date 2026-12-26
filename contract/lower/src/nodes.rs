@@ -481,7 +481,13 @@ impl Lowerer<'_> {
             sites.stepper.get_or_insert(*at);
         }
         let expanded = stepper.as_ref().map_or(expanded, |(rest, _)| rest);
-        let kind = stepper.as_ref().map_or(control, |_| Some("stepper"));
+        let kind = if stepper.is_some() {
+            Some("stepper")
+        } else if contract_syntax::select_multiple(tag, expanded) {
+            Some("select multiple")
+        } else {
+            control
+        };
         let t = kind.map_or(t.clone(), |kind| controls::tag(kind, t.clone()));
         crate::roles::check_widgets(tag, &t, expanded)?;
         let face = self.control_children(tag, control, children, *span)?;
@@ -494,13 +500,28 @@ impl Lowerer<'_> {
                 sites.button_spinner = sites.button_spinner.or(spinner.map(Node::span));
             }
         }
-        controls::check_nesting(tag, parent_tag, *span)?;
+        options::check_nesting(tag, parent_tag, *span)?;
         // As written: the refusal of a `class` names it, not the rows it expands to.
-        controls::check_optgroup(tag, attrs, *span)?;
+        options::check_optgroup(tag, attrs, *span)?;
+        controls::multiple::check_options(tag, expanded, children)?;
+        media::check_sources(
+            (tag, parent_tag),
+            !positional.is_empty() || attrs.iter().any(|a| a.name == "src"),
+            attrs,
+            children,
+            self.cx.shortcut_platform,
+            *span,
+        )?;
+        let option_text = options::held_text(tag, positional, attrs, children, *span)?;
+        let (positional, children) = match &option_text {
+            Some((text, _)) => (std::slice::from_ref(text), &[][..]),
+            None => (positional.as_slice(), children),
+        };
         search::check_results(tag, parent_tag, expanded)?;
         search::check_placement(tag, self.in_header, expanded)?;
         search::check_scopes(tag, self.in_header, expanded)?;
         controls::check_neutral_value(kind, expanded)?;
+        crate::overflow::check_clip_margin(tag, expanded)?;
         controls::check_link_interactions(tag, t.node_type, expanded)?;
         crate::tables::check(tag, parent_tag, self.in_dl_group, expanded, children, *span)?;
         controls::check_progress(tag, expanded, children)?;
@@ -776,6 +797,12 @@ impl Lowerer<'_> {
                 ));
             }
         }
+        if let Some((_, true)) = option_text {
+            // The menu of a host splits the text. HTML has `rows` on a `textarea` only, so a page
+            // prints nothing for it here.
+            let rows = self.b.constant(&Value::Number(2.0));
+            bindings.push(prop_row(exact_kernel_style::PropId::Rows, rows, IMPLIED));
+        }
         if cells {
             let rows = self.b.constant(&Value::Bool(true));
             bindings.push(prop_row(
@@ -848,7 +875,7 @@ impl Lowerer<'_> {
             }
         }
         // @ref LLP 1048.003 D4 — the page scrolls where this does.
-        let positional = match positional.as_slice() {
+        let positional = match positional {
             [word] if contract_syntax::is_scroll_document(tag, word) => {
                 if let Some(bound) = attrs.iter().find(|a| a.name == "document") {
                     return err(
@@ -1173,7 +1200,8 @@ impl Lowerer<'_> {
             .iter()
             .map(|(e, a, c)| (*e, *a, c.as_slice()))
             .collect();
-        if !children.is_empty() && !t.node_type.can_hold_children() {
+        let listed = t.node_type == NodeType::Video && children.iter().all(media::is_source);
+        if !children.is_empty() && !t.node_type.can_hold_children() && !listed {
             return err(
                 "lower-leaf-children",
                 format!("`{tag}` cannot hold children"),
@@ -1311,6 +1339,8 @@ impl Lowerer<'_> {
             std::borrow::Cow::Owned(bodies)
         } else if let Some(children) = bar_children {
             std::borrow::Cow::Owned(children)
+        } else if option_text.is_some() {
+            std::borrow::Cow::Borrowed(&[][..])
         } else {
             std::borrow::Cow::Borrowed(written_children.as_slice())
         };

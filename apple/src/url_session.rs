@@ -3,8 +3,10 @@
 //! crate is linked. The capability's grant and address checks run before the sender.
 //!
 //! Each hop goes through a loopback relay that connects once to the checked address.
-//! SOCKS5 keeps the original URL for TLS. For destinations that bypass proxies,
-//! the sender uses the relay port in the URL and the original authority in Host.
+//! SOCKS5 keeps the original URL for TLS. For plain HTTP and for destinations that bypass
+//! proxies, the sender uses the relay's address in the URL and the original authority in Host.
+//! App Transport Security admits loopback, so a request to a device on the local network needs
+//! no exception that would also open the app's other requests (LLP 1133.036 D5).
 use exact_js_ibex::capsec_carriers::{
     CarrierError, HttpCalls, HttpEvent as Message, HttpRequest, HttpResponse, HttpTransport,
 };
@@ -13,6 +15,7 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::os::{fd::AsRawFd, unix::net::UnixStream};
 use std::sync::mpsc::{sync_channel, SyncSender};
+use std::time::Duration;
 
 #[cfg(any(exact_app_download, test))]
 pub(crate) mod download;
@@ -228,9 +231,6 @@ impl<C: Send + 'static> HttpTransport for Sender<C> {
         let target = SocketAddr::new(ip, req.origin.port);
         let host = req.origin.host.trim_end_matches('.');
         let plain = req.origin.scheme == "http";
-        if plain && !ip.is_loopback() {
-            return Err(error("Use HTTPS outside loopback"));
-        }
         if !plain && cfg!(target_os = "macos") && host == "localhost" {
             return Err(error(
                 "For HTTPS to localhost on macOS, grant and use a loopback IP",
@@ -241,7 +241,8 @@ impl<C: Send + 'static> HttpTransport for Sender<C> {
         let direct =
             plain || (ip.is_loopback() && host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok());
         let io_error = |e: std::io::Error| CarrierError::Transport(e.to_string());
-        let bind = if direct {
+        // Nothing outside this device may connect to the relay.
+        let bind = if direct && ip.is_loopback() {
             ip
         } else {
             Ipv4Addr::LOCALHOST.into()
@@ -298,11 +299,22 @@ impl<C: Send + 'static> HttpTransport for Sender<C> {
         .map_err(CarrierError::Transport)?;
         // Only a resumed task may open an upstream connection. A URLSession
         // retry after a lost reply (QA1941) finds no second accept.
+        let (refused, refusal) = sync_channel(1);
         std::thread::Builder::new()
             .name("exact-http-relay".into())
-            .spawn(move || forward(listener, target, direct, stop))
+            .spawn(move || {
+                let error = forward(listener, target, direct, stop).err();
+                let _ = refused.send(error.filter(|e| e.raw_os_error().is_some()));
+            })
             .map_err(io_error)?;
-        task.response(received, reserve)
+        task.response(received, reserve).map_err(|failed| {
+            // URLSession knows only that the relay closed the connection.
+            let relay = || refusal.recv_timeout(Duration::from_secs(1)).ok().flatten();
+            match failed {
+                CarrierError::Transport(_) => relay().map_or(failed, io_error),
+                failed => failed,
+            }
+        })
     }
 }
 

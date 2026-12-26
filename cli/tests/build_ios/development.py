@@ -426,16 +426,22 @@ component App:
             return data
 
         with patch.object(dev, "run", local):
-            required = {**REQUIRED, HEALTH: True}
-            for allowed in (None, False, 1, True):
+            background = HEALTH + ".background-delivery"
+            required = {**REQUIRED, HEALTH: True, background: True}
+            for refused, allowed in ((HEALTH, None), (HEALTH, False), (HEALTH, 1), (background, None),
+                                     (background, 1), (None, True)):
                 profile = self.root / "health.mobileprovision"
-                with patch.dict(self.profile["Entitlements"], {} if allowed is None else {HEALTH: allowed}):
+                permits = {HEALTH: True, background: True}
+                if refused:
+                    permits[refused] = allowed
+                permits = {key: value for key, value in permits.items() if value is not None}
+                with patch.dict(self.profile["Entitlements"], permits):
                     profile.write_bytes(self.cms(plistlib.dumps(self.profile)))
                 # A missing purpose during linking must still precede a HealthKit refusal.
                 snapshot = dev.prepare(self.root / "new", self.root / "unsigned", profile,
                                        self.pin, required, PHONE.lower())
-                if allowed is not True:
-                    with self.assertRaisesRegex(dev.Refusal, HEALTH):
+                if refused:
+                    with self.assertRaisesRegex(dev.Refusal, refused + "$"):
                         dev.sign(self.root / "unlinked", [], snapshot)
             self.assertEqual(snapshot["entitlements"], {**required, dev.APP: PREFIX + "." + ID,
                              dev.TEAM: TEAM, GROUPS: [PREFIX + "." + ID]})

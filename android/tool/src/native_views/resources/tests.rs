@@ -52,6 +52,7 @@ fn an_app_icon_needs_no_library_inventory() {
         "res/drawable-nodpi-v4/exact_app_icon.png",
         "res/mipmap-anydpi-v26/exact_app_icon.xml",
         "res/raw/exact_sound_0123456789abcdef.wav",
+        "res/xml/exact_network.xml",
     ];
     verify(&icon).unwrap();
     assert!(verify(&[&icon[..], &["res/layout/card.xml"]].concat()).is_err());

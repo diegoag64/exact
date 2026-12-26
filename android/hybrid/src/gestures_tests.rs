@@ -21,6 +21,28 @@ fn seeded_double_tap_reads_the_handling_nodes_last_lift() {
 }
 
 #[test]
+fn another_choice_of_cues_reaches_the_drag_that_goes_on() {
+    let [none, both] = ["none", "both"].map(|cue| format!("swipe(both, knee=64, haptic={cue})"));
+    let mut s = HybridGestureSession::new(8.);
+    assert_ne!(s.register_dsl(1, &none), 0);
+    let at = |s: &mut HybridGestureSession, phase, x: f64, time| {
+        let state = s.step_pointer(1, phase, 12. + x, 0., time, 100., 100., &[1]);
+        (state, s.take_haptics())
+    };
+    s.step_pointer(1, 0, 0., 0., 0., 100., 100., &[1]);
+    assert_eq!(at(&mut s, 1, 0., 0.1), (STATE_BEGAN, vec![]));
+    assert_eq!(at(&mut s, 1, 90., 0.2), (STATE_CHANGED, vec![]));
+    assert!(s.retune(1, &none, &both));
+    assert_eq!(at(&mut s, 1, 95., 0.3), (STATE_CHANGED, vec![]));
+    // The wire's 1 is a light cue.
+    assert_eq!(at(&mut s, 1, 30., 0.4), (STATE_CHANGED, vec![1]));
+    assert_eq!(at(&mut s, 1, 90., 0.5), (STATE_CHANGED, vec![1]));
+    assert!(s.retune(1, &both, &none));
+    assert_eq!(at(&mut s, 2, 90., 0.6), (STATE_ENDED, vec![]));
+    assert_eq!(s.take_commits().len(), 1);
+}
+
+#[test]
 fn named_height_uses_the_last_position_and_returns_on_no_write() {
     let mut s = HybridGestureSession::new(8.0);
     assert_ne!(s.register_height_handle(9), 0);

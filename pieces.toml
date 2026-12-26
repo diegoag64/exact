@@ -948,6 +948,7 @@ grow = [
   [9, "Show a page in an `iframe` on the Linux desktop."],
   [7, "Blur images on Android and keep detail in thumbnails."],
   [183, "Read the clipboard's text on Android and Linux, choose the platform of a test run, and report images and dialogs without a name."],
+  [9, "Ask for an Android development host only in an `exact build android` for the author, and name the command for an APK to share (LLP 1172.008.002 D1)."],
 ]
 
 [[piece]]
@@ -3536,6 +3537,8 @@ grow = [
   [27, "A guard that refuses a person's tab from the start leaves the open screen and the other tabs alone (LLP 1212.001 D1)."],
   [16, "End a kept answer when the server refuses it."],
   [3004, "Read the language around an element, report row swipes and scroll metrics, select list rows one at a time, keep rows beside changing content, share a module stream, and add text functions to Contract."],
+  [28, "A `reset` deletes every kept answer on native platforms, and an answer to a request from before it is not kept (LLP 1240.004 D2)."],
+  [26, "a `reset` in any window ends the kept answers of the app, and its host stores that at once"],
 ]
 
 [[piece]]
@@ -5209,6 +5212,7 @@ grow = [
   [2, "Send an app file or a range of it from exact:http on Android. `exactBodyFrom` of `fetch` was refused on Android."],
   [12, "Keep module ids distinct in Kotlin, Rust and TypeScript."],
   [225, "Build Android modules in Rust that stream, keep the reason of a special-use service, and give an iframe its own storage."],
+  [22, "Accept host features that the plan does not use, only in an Android development host (LLP 1172.008.002 D1)."],
 ]
 
 [[piece]]

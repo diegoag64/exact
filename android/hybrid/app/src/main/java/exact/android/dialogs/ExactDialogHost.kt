@@ -359,6 +359,7 @@ internal class ExactDialogHost(
         // Neither a press nor Return blurs the editor, and only a blur commits a `change` draft.
         // The draft can enable the action, so the engine decides after it runs `change`.
         record.sheetFieldHost?.run {
+            endComposition()
             for ((id, field) in bindings) {
                 field.view.clearFocus()
                 // A service can set text without focusing the editor.

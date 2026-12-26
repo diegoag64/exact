@@ -7,6 +7,11 @@ use exact_windows::modules::{Services, SessionGrants, Target};
 pub use exact_windows::{app_window, hold_shape, shaped};
 pub use exact_windows_api::Runner;
 use std::path::PathBuf;
+/// The app's own window or null, for a provider in a library of its own.
+#[cfg(windows)]
+pub extern "C" fn window() -> *mut std::ffi::c_void {
+    app_window().unwrap_or(std::ptr::null_mut())
+}
 /// The Win32 calls that a provider can make.
 #[cfg(windows)]
 pub use windows_sys;

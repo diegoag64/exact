@@ -50,9 +50,9 @@ pub use inline::{
     attach_shaper, attach_shaper_with_label_breaks, driver_all_with_inline,
     driver_block_with_inline,
 };
-use leaf::auto_ratio;
 #[cfg(test)]
 use leaf::CoreLeaf;
+use leaf::{auto_ratio, field_padding};
 pub use leaf::{with_text_fit, with_typography};
 pub use math::{with_lines, with_math, MathResolver};
 use modal::{refused, viewport_style};
@@ -1050,6 +1050,8 @@ impl LayoutDriver for CoreLayoutDriver {
                 || meta.style.content_sized_field() != style.content_sized_field()
                 || auto_ratio(kind, &meta.style) != auto_ratio(kind, style)
                 || font_size(kind, &meta.style) != font_size(kind, style)
+                || cfg!(exact_host_appkit)
+                    && field_padding(kind, &meta.style) != field_padding(kind, style)
                 || if self.typography.is_some() {
                     !meta.style.measures_text_as(style)
                 } else {

@@ -25,14 +25,19 @@ class ReadingText {
     element.append(this.root);
   }
 
-  setProps({ runs, revealed, scale = 0.5 }) {
+  setProps({ runs, revealed, highlighted, highlightColor, scale = 0.5 }) {
     if (!(scale > 0 && scale <= 1)) throw Error('Give scale a number above 0 and up to 1');
-    // Replacing the text would drop the selection, so a reveal only changes how the readings look.
+    const color = highlightColor ?? 'color-mix(in srgb, var(--exact-accent, AccentColor) 25%, transparent)';
+    const fill = `linear-gradient(${color} 0 0)`;
+    // `inherit` passes the first check alone, and `red, blue` the second.
+    if (!CSS.supports('color', color) || !CSS.supports('background', fill)) throw Error('Give highlightColor a CSS color');
+    // Replacing the text would drop the selection, so a reveal or a highlight only changes how it looks.
     const text = JSON.stringify(runs);
     if (this.text !== text) {
-      const readings = [];
-      this.root.replaceChildren(...runs.map(run => this.run(run, readings)));
+      const readings = [], bases = [];
+      this.root.replaceChildren(...runs.map(run => this.run(run, readings, bases)));
       this.readings = readings;
+      this.bases = bases;
       this.text = text;
     }
     for (const [id, rt] of this.readings) {
@@ -40,25 +45,32 @@ class ReadingText {
       // A hidden box keeps its place in the line and leaves the accessibility tree.
       rt.style.visibility = revealed.includes(id) ? 'visible' : 'hidden';
     }
+    for (const [id, base] of this.bases) {
+      // An inline box is taller than its characters and reaches into the reading.
+      base.style.background = highlighted?.includes(id) ? fill + ' center / 100% 1em no-repeat' : '';
+    }
   }
 
-  run(run, readings) {
+  run(run, readings, bases) {
     const { id, base, reading } = run;
-    const node = this.document.createElement(reading ? 'ruby' : 'span');
+    const text = this.document.createElement('span');
+    bases.push([id, text]);
     let at = 0;
     for (const span of ordered(run)) {
-      node.append(base.slice(at, span.start), this.part(span.id, base.slice(span.start, span.end)));
+      const part = this.part(span.id, base.slice(span.start, span.end));
+      bases.push([span.id, part]);
+      text.append(base.slice(at, span.start), part);
       at = span.end;
     }
-    node.append(base.slice(at));
-    if (reading) {
-      const rt = this.document.createElement('rt');
-      rt.textContent = reading;
-      // A selection and its copy hold the base text alone.
-      rt.style.cssText = '-webkit-user-select:none;user-select:none';
-      node.append(rt);
-      readings.push([id, rt]);
-    }
+    text.append(base.slice(at));
+    if (!reading) return text;
+    const node = this.document.createElement('ruby');
+    const rt = this.document.createElement('rt');
+    rt.textContent = reading;
+    // A selection and its copy hold the base text alone.
+    rt.style.cssText = '-webkit-user-select:none;user-select:none';
+    node.append(text, rt);
+    readings.push([id, rt]);
     return node;
   }
 
@@ -71,9 +83,10 @@ class ReadingText {
     part.style.cursor = 'pointer';
     const selected = () => {
       const selection = this.document.getSelection();
-      return !selection.isCollapsed && selection.containsNode(part, true) ? String(selection) : '';
+      if (selection.isCollapsed || !selection.containsNode(part, true)) return [];
+      return [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset];
     };
-    let before = '';
+    let before = [];
     part.onmousedown = () => {
       before = selected();
       // Chrome starts no selection when the press moves the focus here from the text that holds the caret.
@@ -83,7 +96,7 @@ class ReadingText {
     part.onclick = () => {
       // The click that ends a drag or a double click has selected text. A click in an older selection has not.
       const now = selected();
-      if (!now || now === before) this.events.emit('activated', id);
+      if (now.every((end, i) => end === before[i])) this.events.emit('activated', id);
       before = now;
     };
     part.onkeydown = event => {

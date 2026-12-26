@@ -226,6 +226,7 @@ fn swift_sender_honors_the_selected_address_and_heap_limit() {
     #[cfg(all(not(feature = "data-actor"), not(exact_core_product)))]
     cancellation_stops_a_hop_before_the_reply(&sender);
     each_hop_reaches_the_address_the_carrier_selected(&sender);
+    a_device_is_reached_through_loopback_and_its_refusal_is_told(&sender);
     response_headers_share_the_body_limit(&sender);
     upload::tests::an_app_file_goes_out_in_parts(&sender, &owner, &home);
     download::tests::a_reply_replaces_the_file_once_it_is_whole(&sender, &owner, &home);
@@ -264,6 +265,31 @@ fn each_hop_reaches_the_address_the_carrier_selected(sender: &Sender<()>) {
     for server in servers {
         server.join().unwrap();
     }
+}
+
+/// A relay on the device's address could not be bound, and one on this machine's address would be
+/// open to the network and closed to App Transport Security.
+fn a_device_is_reached_through_loopback_and_its_refusal_is_told(sender: &Sender<()>) {
+    let refusal = |ip: Ipv4Addr, port| {
+        let request = request(
+            &format!("http://speaker.example:{port}/"),
+            "speaker.example",
+            port,
+        );
+        match sender.send_hop(&request, ip.into(), &mut |_| Ok(())) {
+            Err(CarrierError::Transport(why)) => why,
+            other => panic!("{:?}", other.map(|reply| reply.status)),
+        }
+    };
+    // No machine has a route to this address (RFC 1122 §3.2.1.3).
+    let why = refusal(Ipv4Addr::new(0, 0, 0, 9), 1400);
+    assert!(why.starts_with("No route to host"), "{why}");
+    let port = {
+        let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        closed.local_addr().unwrap().port()
+    };
+    let why = refusal(Ipv4Addr::LOCALHOST, port);
+    assert!(why.starts_with("Connection refused"), "{why}");
 }
 
 fn the_carrier_stops_a_response_past_its_headroom_while_the_server_sends(sender: Sender<()>) {

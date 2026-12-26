@@ -616,6 +616,7 @@ fn completions_follow_the_unsaved_view_and_expression_scope() {
         complete(&format!("{view}select:\n      |")),
         ["optgroup", "option"]
     );
+    assert_eq!(complete(&format!("{view}video:\n      |")), ["source"]);
     let bare = complete(&format!("{view}button | "));
     assert!(bare.contains(&"press".into()) && !bare.contains(&"href".into()));
     assert_eq!(complete(&format!("{view}input type=\"em|\"")), ["email"]);

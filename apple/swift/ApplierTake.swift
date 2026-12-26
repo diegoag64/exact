@@ -139,6 +139,9 @@ extension SessionView {
         refreshUnpublishedPadding(self)
         drainWorldCommands()
         guard sequence == publication.sequence else { return }
+        // An answer or a timer can open or close a window and change nothing on the screen.
+        drainWindowIntents()
+        guard hatchSessionAlive(self, session), sequence == publication.sequence else { return }
       }
       #if FIELD
         settleFields(queuedEdits)

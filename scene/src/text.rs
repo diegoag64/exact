@@ -59,4 +59,9 @@ pub trait StyledPlatform {
     fn measure_field(&self, request: &Measurement<'_>) -> crate::Metrics {
         self.measure(request)
     }
+
+    /// An editor on AppKit without the border of the system.
+    fn measure_bare_field(&self, request: &Measurement<'_>) -> crate::Metrics {
+        self.measure_field(request)
+    }
 }

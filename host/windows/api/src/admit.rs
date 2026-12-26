@@ -826,6 +826,12 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
             Some(AdmissionSite::Node(id)),
         );
     }
+    for id in exact_core_plan::option_lines(plan) {
+        report.refuse(
+            "Windows does not support a second line of an option (select.option.subtitle). Give the option one text.".into(),
+            Some(AdmissionSite::Node(id)),
+        );
+    }
     for id in exact_core_plan::select_mounts(plan).collect::<BTreeSet<_>>() {
         report.refuse(
             "Windows does not support changing options in a select (select.options). Use fixed options or put a button for each choice in a column.".into(),
@@ -846,6 +852,10 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
             report.refuse(
                 if swipe {
                     "Windows does not support `toggle` on a row with swipe actions. Only Android reports it. Use explicit action buttons.".into()
+                } else if handler.event == EventKind::Pointercancel {
+                    exact_core_plan::lists::repair_for("handlers.event.pointercancel")
+                        .expect("a repair")
+                        .into()
                 } else if handler.event == EventKind::Compositionstart {
                     "Windows does not deliver `compositionstart` yet. Use `input`, which also runs while an input method composes.".into()
                 } else if matches!(handler.event, EventKind::Scrolldragstart | EventKind::Scrolldragend) {

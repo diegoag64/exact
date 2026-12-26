@@ -10,7 +10,9 @@ use crate::{
     native_route::SplitOutcome,
     plan::Plan,
     regions, resource,
-    route_loading::{holding, PANES, READER, ROUTE_TESTS, SURFACE, TOOLS, WEIGHT, WINDOW_MODE},
+    route_loading::{
+        holding, PANES, READER, ROUTE_TESTS, RUN_TIME_DIAL, SURFACE, TOOLS, WEIGHT, WINDOW_MODE,
+    },
     routes, tab_keys,
 };
 use exact_core_engine::DevStyleSnapshot;
@@ -189,6 +191,7 @@ pub(crate) fn blockers(plan: &Plan) -> Vec<&'static str> {
         (routes::split::selected(plan), PANES),
         (plan.facts.drawings.enabled(), SURFACE),
         (crate::window_mode::enabled(plan), WINDOW_MODE),
+        (crate::dial::enabled(plan), RUN_TIME_DIAL),
         (crate::webmcp::enabled(plan), TOOLS),
         (!plan.route_guards.is_empty(), "The routes table has guards"),
         (!plan.redirects.is_empty(), "The routes table has redirects"),

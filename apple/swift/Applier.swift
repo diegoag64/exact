@@ -947,6 +947,14 @@ final class SessionView: UIView {
       (interactiveDivergedNavs, interactiveChromeCoords) = ([:], [:])
     #endif
   }
+  /// A list, or another box or scroller whose role adds no stop. UIKit looks inside a view that is
+  /// no element, so VoiceOver would read the rows once in the view and once after it.
+  func isStructure(_ id: UInt32) -> Bool {
+    guard let view = views[id], !view.isAccessibilityElement, let node = snapshot?.node(id) else {
+      return false
+    }
+    return node.kind == SceneKind.box.rawValue || node.kind == SceneKind.scroll.rawValue
+  }
   func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
     #if ACCESSIBILITY
       return accessibleTree(root, forAutomation: forAutomation)

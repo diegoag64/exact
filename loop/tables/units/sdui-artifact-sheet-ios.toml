@@ -9,7 +9,7 @@ platform = "macos"
 
 package = "exact-sdui-server"
 
-paths = ["apple/tool/simulator-pin.json", "apple/vectors/swift", "host/macos/tests/NetworkRoads.swift", "sdui/apple", "sdui/include", "sdui/server/tests/artifact_network.rs"]
+paths = ["apple/tool/simulator-pin.json", "apple/vectors/swift", "host/macos/tests/NetworkRoads.swift", "sdui/apple", "sdui/include", "sdui/server/src/demo.rs", "sdui/server/tests/artifact_network.rs"]
 
 requires = ["xcrun --find simctl"]
 

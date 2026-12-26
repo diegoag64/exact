@@ -1126,7 +1126,7 @@ extension SessionView {
         let value = authored.flatMap {
           $0.state & macValuedMask != 0 ? Double($0.value) / 1_000_000 : nil
         }
-        progress.configureProgress(value)
+        progress.configureProgress(value, rtl: node.flags & SceneFlag.layoutRtl != 0)
         role = value == nil ? .busyIndicator : .progressIndicator
         subrole = nil
       }

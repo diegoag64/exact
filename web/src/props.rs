@@ -101,7 +101,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::Autofocus => Attribute("autofocus", Printer::Presence, Target::Any),
         P::Disabled => Attribute("disabled", Printer::Presence, Target::Disableable),
         P::Checked => Attribute("checked", Printer::Presence, Target::Input),
-        P::Multiple => Attribute("multiple", Printer::Presence, Target::Input),
+        P::Multiple => Attribute("multiple", Printer::Presence, Target::Html(&["input", "select"])),
         P::TabIndex => Attribute("tabindex", Printer::Number, Target::Any),
         P::AccessibilityHeadingLevel => Attribute("aria-level", Printer::Number, Target::Any),
         P::AccessibilityMultiSelectable | P::AccessibilityReadOnly =>
@@ -230,7 +230,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::TimeFormat => Attribute("data-exact-time", Printer::String, Target::Html(&["time"])),
         P::Dataset => Elsewhere("declared data words project to individual HTML attributes"),
         P::NativeId | P::Sandbox => NotYet("this element or compound value needs its browser cases"),
-        P::Src => Attribute("src", Printer::Media, media),
+        P::Src => Attribute("src", Printer::Media, Target::Html(&["video", "audio", "source"])),
         P::Poster => Attribute("poster", Printer::Image, Target::Html(&["video"])),
         P::Autoplay => Attribute("autoplay", Printer::Presence, media),
         P::Controls => Attribute("controls", Printer::Presence, media),
@@ -305,6 +305,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::ScrollFollowEnd | P::ScrollStart => {
             Inert("a list's window or a scroll's own script reads it, and admission refuses it elsewhere")
         }
+        P::ScrollClipMargin => Inert("the page's own rule widens the clip of the scroll it names"),
         P::ShowsScrollIndicator | P::Selectable | P::Focusable | P::ScrollLocked | P::NativeViewModuleName |
         P::NativeViewProps | P::ScrollTop | P::SwipeIndicator |
         P::ScrollLeft | P::EmojiPicker | P::ListItemKey |
@@ -349,6 +350,7 @@ pub(crate) fn inert_binding(binding: &exact_plan::BindingsRow) -> bool {
                 || binding.id == PropId::ScrollRestoration as u16
                 || binding.id == PropId::ScrollStart as u16
                 || binding.id == PropId::ScrollFollowEnd as u16
+                || binding.id == PropId::ScrollClipMargin as u16
                 || exact_kernel_style::safe_area::SCROLL_PROPERTIES
                     .iter()
                     .chain(&exact_kernel_style::safe_area::MARGIN_PROPERTIES)
@@ -401,7 +403,8 @@ fn state_attribute(node: &exact_plan::NodesRow, binding: &exact_plan::BindingsRo
                 || matches!(
                     NodeType::from_wire(node.node_type),
                     Some(NodeType::SvgFilter | NodeType::SvgFe)
-                ))
+                )
+                || binding.id == PropId::Rows as u16 && node.node_type == NodeType::Text as u8)
 }
 
 /// The document's markup already holds everything this binding can show.
@@ -439,6 +442,7 @@ pub(crate) fn live(plan: &Plan) -> bool {
 fn own_attribute(id: PropId, tag: &str) -> Option<(&'static str, Printer)> {
     match (id, tag) {
         (PropId::AccessibilityLabel, "optgroup") => Some(("label", Printer::String)),
+        (PropId::Checked, "option") => Some(("selected", Printer::Presence)),
         _ => crate::disclosure::attribute(id, tag),
     }
 }
@@ -491,6 +495,11 @@ fn inert(id: PropId) -> bool {
     )
 }
 
+/// The compiler marks an option with two lines for the native menus. HTML shows both on one.
+fn unprinted(id: PropId, tag: &str) -> bool {
+    inert(id) || id == PropId::Rows && tag == "option"
+}
+
 pub(crate) fn attribute(
     plan: Option<&Plan>,
     id: PropId,
@@ -507,7 +516,7 @@ pub(crate) fn attribute(
     if id == PropId::Dataset {
         return crate::expr::dataset::attributes(plan, value, &mut String::new());
     }
-    if inert(id) || id == PropId::ScrollDocument && value.as_bool() == Some(false) {
+    if unprinted(id, tag) || id == PropId::ScrollDocument && value.as_bool() == Some(false) {
         return Ok(String::new());
     }
     let (name, printer) = row(id, tag, namespace)?;
@@ -606,7 +615,7 @@ fn expression(
     tag: &str,
     namespace: &str,
 ) -> Result<String, String> {
-    if inert(id) || id == PropId::ScrollDocument && value == "false" {
+    if unprinted(id, tag) || id == PropId::ScrollDocument && value == "false" {
         return Ok("...{}".into());
     }
     if id == PropId::Href && namespace == super::nodes::HTML && crate::routes::enabled(plan) {

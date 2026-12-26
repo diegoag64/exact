@@ -387,16 +387,28 @@ fn gesture_refusal(tag: &str, a: &Attr) -> Option<LowerError> {
             span: a.span,
         });
     }
-    if let Expr::Str(text, _) = &a.value {
-        if let Err(e) = exact_motion::gesture::parse_gesture_dsl(text) {
-            return Some(LowerError {
-                id: "lower-gesture-spec",
-                message: format!("`gesture` declaration refused: {e}"),
-                span: a.span,
-            });
-        }
+    gesture_error(&a.value, false).map(|e| LowerError {
+        id: "lower-gesture-spec",
+        message: format!("`gesture` declaration refused: {e}"),
+        span: a.span,
+    })
+}
+
+/// The first refusal among the literals that a gesture is or chooses from. A choice can be an
+/// empty text, which is no gesture.
+fn gesture_error(value: &Expr, choice: bool) -> Option<exact_motion::gesture::GestureError> {
+    match value {
+        Expr::Str(text, _) if choice && text.is_empty() => None,
+        Expr::Str(text, _) => exact_motion::gesture::parse_gesture_dsl(text).err(),
+        Expr::Ternary(_, yes, no, _)
+        | Expr::Match {
+            some: yes,
+            none: no,
+            ..
+        } => gesture_error(yes, true).or_else(|| gesture_error(no, true)),
+        Expr::EnumMatch { arms, .. } => arms.iter().find_map(|arm| gesture_error(&arm.body, true)),
+        _ => None,
     }
-    None
 }
 
 /// CSS sizing of an embedded document (LLP 1241).

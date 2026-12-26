@@ -950,6 +950,10 @@ impl Display {
                 return self.shown_field(engine, t, FieldAction::Control(edit));
             }
             #[cfg(feature = "commands")]
+            Action::Contact(t, contact) => {
+                return self.shown_field(engine, t, FieldAction::Contact(contact));
+            }
+            #[cfg(feature = "commands")]
             Action::Choose(t, _, choice) => {
                 return self.shown_field(engine, t, FieldAction::Choose(choice));
             }

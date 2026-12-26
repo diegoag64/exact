@@ -421,6 +421,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         action: &exact_engine_api::FieldAction,
         writes: &mut Vec<Write>,
     ) -> Verdict {
+        #[cfg(feature = "contact-input")]
+        if let exact_engine_api::FieldAction::Contact(contact) = action {
+            return match self.contact_event(node, contact) {
+                Some((id, kind, record)) => self.deliver_action_args(id, kind, &[record], writes),
+                None => Verdict::Dropped,
+            };
+        }
         let session = self.session.as_ref().expect("mounted target");
         let reader = session.reader();
         let Some(id) = reader.resolve(node) else {
@@ -773,13 +780,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return Verdict::Dropped;
         };
         let mut picker = None;
-        let (value, commit) = match action {
+        let (value, kinds): (String, &[_]) = match action {
             Control(edit) => match self.control_edit(node, *edit) {
                 Some(value) => value,
                 None => return Verdict::Dropped,
             },
             Choose(choice) if self.choice_target(node, choice) == Ok(Some(target)) => {
-                (choice.value.clone(), true)
+                (choice.value.clone(), &crate::forms::COMMITTED)
             }
             Files(wire) => {
                 picker = self
@@ -788,11 +795,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 if picker.is_none() {
                     return Verdict::Dropped;
                 }
-                (wire.clone(), true)
+                (wire.clone(), &crate::forms::COMMITTED)
             }
             _ => return Verdict::Dropped,
         };
-        let events = self.control_events(id, commit);
+        let mut events = self.control_events(id, kinds.contains(&EventKind::Change));
+        events.0 &= kinds.contains(&EventKind::Input);
         let Some((payload, record)) = self.control_value(id, &value) else {
             return Verdict::Dropped;
         };
@@ -880,6 +888,40 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         })
     }
 
+    /// What a `select multiple` reports once a person has added or removed the first enabled option
+    /// with this value: the values of its chosen options, in their order.
+    #[cfg(not(exact_core_product))]
+    fn toggled_options(&self, id: SlotId, text: &str) -> Option<Value> {
+        use exact_core::scene_delta::StringProperty;
+        let (toggled, _) = self.enabled_option(id, text, None)?;
+        let reader = self.session.as_ref()?.reader();
+        let children = |parent| {
+            let order = reader.child_order(parent);
+            (0..order.len()).filter_map(move |i| order.get(i))
+        };
+        // An option has no child, so what a child holds is a group's options.
+        let options = children(id).flat_map(|child| core::iter::once(child).chain(children(child)));
+        let chosen = options.filter_map(|child| {
+            let row = reader.get(child)?;
+            if !(row.properties.string(StringProperty::SemanticTag)).is_some_and(|t| t == "option")
+            {
+                return None;
+            }
+            let selected = row.properties.flag(PropId::Checked as u16) == Some(true);
+            if selected == (child == toggled) {
+                return None;
+            }
+            Some(match row.properties.string(StringProperty::Value) {
+                Some(value) => value.with_str(Value::str),
+                None => (row.text).with_str(|label| {
+                    let words: Vec<_> = label.split_ascii_whitespace().collect();
+                    Value::str(&words.join(" "))
+                }),
+            })
+        });
+        Some(Value::list(chosen.collect()))
+    }
+
     #[cfg(not(any(exact_core_product, exact_engine_development)))]
     fn visible_mount(&self, id: SlotId) -> Option<u32> {
         let session = self.session.as_ref()?;
@@ -957,6 +999,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     "a radio takes its own `value`, or `on` without one",
                 )
             }
+            Kind::Select if props.flag(PropId::Multiple as u16) == Some(true) => (
+                self.toggled_options(id, text?)
+                    .map(|values| (values, control_event(&Value::str(""), false))),
+                "a `select multiple` takes the value of an enabled `option`, which it adds or removes",
+            ),
             Kind::Select => {
                 let text = text?;
                 option = self

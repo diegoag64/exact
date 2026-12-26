@@ -98,6 +98,35 @@ impl Formula {
     }
 }
 
+/// `text`, a colour or a `light-dark()` pair, with each side that is a
+/// formula replaced by its colour where the dial has the value `at` gives.
+/// None when no side follows a dial.
+pub fn resolved(text: &str, at: impl Fn(&str) -> Option<f64>) -> Option<String> {
+    if !text.contains(PROPERTY) {
+        return None;
+    }
+    let side = |text: &str| {
+        let (formula, dial) = Formula::parse(text)?;
+        Some(formula.at(at(dial)?).css())
+    };
+    let Some(pair) = text
+        .strip_prefix("light-dark(")
+        .and_then(|t| t.strip_suffix(')'))
+    else {
+        return side(text);
+    };
+    let mut depth = 0;
+    let comma = pair.find(|c| {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        c == ',' && depth == 0
+    })?;
+    let [light, dark] = [&pair[..comma], &pair[comma + 1..]].map(|t| {
+        let t = t.trim();
+        side(t).unwrap_or_else(|| t.to_owned())
+    });
+    Some(format!("light-dark({light}, {dark})"))
+}
+
 fn is_name(dial: &str) -> bool {
     dial.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && dial

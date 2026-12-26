@@ -882,16 +882,16 @@ component App:
       text `Level ${level}`
 "#,
     );
-    for host in ["web", "ios"] {
+    for host in ["web", "ios", "android"] {
         contract::preflight(&app.0, Some(host)).unwrap();
     }
-    for host in ["macos", "android", "linux", "windows", "tvos"] {
+    for host in ["macos", "linux", "windows", "tvos"] {
         let errors = contract::preflight(&app.0, Some(host)).unwrap_err();
         assert_eq!(errors.len(), 1, "{host}: {errors:?}");
         let remedy = &errors[0].remedy;
         assert!(remedy.contains(host), "{remedy}");
         assert!(
-            remedy.ends_with("Use playbackLevel only in a web or iOS app."),
+            remedy.ends_with("Use playbackLevel only in a web, iOS or Android app."),
             "{remedy}"
         );
     }
@@ -982,9 +982,14 @@ component App:
     for host in ["ios", "macos", "android"] {
         contract::preflight(&app.0, Some(host)).unwrap();
     }
-    for host in ["web", "linux", "windows", "tvos"] {
+    for (host, words) in [
+        ("web", "A page cannot search the local network"),
+        ("linux", "the device's address"),
+        ("windows", "the device's address"),
+        ("tvos", "the device's address"),
+    ] {
         let remedy = refusal(host, "contract-module-target-unsupported");
-        assert!(remedy.contains("the device's address"), "{remedy}");
+        assert!(remedy.contains(words), "{remedy}");
     }
 
     let mut silent = manifest.clone();
@@ -1114,4 +1119,119 @@ fn app_surfaces_are_drawn_on_ios_macos_and_linux_alone() {
             "{errors:?}"
         );
     }
+}
+
+#[cfg(unix)]
+struct Beacons(App);
+
+#[cfg(unix)]
+impl Beacons {
+    fn new() -> Self {
+        let app = App::new();
+        let read = |name: &str| json!([{"source":name,"answers":"string"}]);
+        let heard = json!({"event":"rise","on":"root","raised":"emit","args":["string"],"hold":1});
+        let mut dependencies = serde_json::Map::new();
+        for (name, names, views) in [
+            ("@vendor/beacon", read("sun"), json!({})),
+            ("@acme/beacon", read("moon"), json!({})),
+            ("@sound/beacon", json!([heard]), json!({})),
+            ("beacon", json!([]), json!({"beacon-lamp": {}})),
+            ("@vendor/clipboard", read("clip"), json!({})),
+            ("@acme/lamp", read("glow"), json!({})),
+        ] {
+            let interface = json!({"kind":"interface","name":name,"names":names,"views":views,
+                "shapes":{"Phase":{"lit":"bool"}}});
+            install(&app.0, name, "1.0.0", &interface);
+            dependencies.insert(name.into(), "1.0.0".into());
+        }
+        let package = json!({"dependencies": dependencies});
+        app.write("package.json", &package.to_string());
+        Self(app)
+    }
+
+    fn build(&self, target: &str, packages: [&str; 2], source: &str, status: i32) -> Vec<Value> {
+        self.0.write("app.contract", source);
+        let grants: &[&str] = match packages.contains(&"@exact/clipboard") {
+            true => &["clipboard.read"],
+            false => &[],
+        };
+        let app = json!({"id":"example.names","name":"Names"});
+        let manifest = json!({"app":app,"packages":packages,"grants":grants});
+        self.0.manifest(&manifest);
+        let args = [BUILD, &["--target", target]].concat();
+        self.0.run(&args, status)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn seeded_two_packages_of_one_short_name_are_refused_on_every_target() {
+    let app = Beacons::new();
+    let source = |used: &str, body: &str, root: &str| {
+        format!("use sun from \"@vendor/beacon\"\n{used}component App\n  resource a = sun() as shape string\n{body}  view\n    {root}\n      text a\n")
+    };
+    let moon = "use moon from \"@acme/beacon\"\n";
+    let night = "  resource b = moon() as shape string\n";
+    let rise = "use rise from \"@sound/beacon\"\n";
+    let rose = "  state last = \"\"\n  action rose(at: string)\n    last = at\n";
+    let lamp = "column\n      beacon-lamp";
+    let clips = "use clip from \"@vendor/clipboard\"\nuse readText, ClipboardText from \"@exact/clipboard\"\ncomponent App\n  resource a = clip() as shape string\n  mutation b as shape ClipboardText\n  action paste\n    send b = readText()\n  view\n    button \"Paste\" press=paste\n";
+    let all = contract::MODULE_TARGETS;
+    // The app calls, hears or places the second package. Three hosts read the clipboard.
+    for (packages, text, line, targets) in [
+        (
+            ["@vendor/beacon", "@acme/beacon"],
+            source(moon, night, "column"),
+            2,
+            all,
+        ),
+        (
+            ["@vendor/beacon", "@sound/beacon"],
+            source(rise, rose, "column rise=rose"),
+            2,
+            all,
+        ),
+        (["@vendor/beacon", "beacon"], source("", "", lamp), 6, all),
+        (
+            ["@vendor/clipboard", "@exact/clipboard"],
+            clips.into(),
+            2,
+            &["web", "android", "linux"],
+        ),
+    ] {
+        let [first, second] = packages;
+        let name = first.rsplit('/').next().unwrap();
+        let both = format!("`{first}` and `{second}` share the short name `{name}`");
+        for target in targets {
+            let errors = app.build(target, packages, &text, 1);
+            let error = &errors[0];
+            assert_eq!(error["id"], "bake-package-twice", "{target}: {errors:?}");
+            let message = error["message"].as_str().unwrap();
+            assert!(message.starts_with(&both), "{target}: {message}");
+            assert_eq!(error["line"], line, "{target}: {errors:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_app_can_name_two_packages_of_one_short_name_and_link_one() {
+    let app = Beacons::new();
+    let arms = "use sun from \"@vendor/beacon\"\nuse moon from \"@acme/beacon\"\ntype Page = { platform: string }\ncomponent App\n  resource page = exactPage() as shape Page\n  view\n    column\n      if page.platform == \"web\"\n        Day()\n      else\n        Night()\ncomponent Day\n  resource a = sun() as shape string\n  view\n    text a\ncomponent Night\n  resource b = moon() as shape string\n  view\n    text b\n";
+    let linked = |source: &str, target: &str| {
+        app.build(target, ["@vendor/beacon", "@acme/beacon"], source, 0);
+        let plan = std::fs::read(app.0 .0.join("app.plan")).unwrap();
+        let plan = exact_plan::Plan::decode(&plan).unwrap();
+        let modules = plan.modules.iter().map(|m| plan.str(m.package).to_owned());
+        modules.collect::<Vec<_>>()
+    };
+    assert_eq!(linked(arms, "web"), ["@vendor/beacon"]);
+    assert_eq!(linked(arms, "android"), ["@acme/beacon"]);
+    // A shape alone calls nothing.
+    let shape = "use sun from \"@vendor/beacon\"\nuse Phase from \"@acme/beacon\"\ncomponent App\n  state phases: Phase[] = []\n  resource a = sun() as shape string\n  view\n    text phases.length == 0 ? a : \"\"\n";
+    assert_eq!(linked(shape, "web"), ["@vendor/beacon"]);
+    let placed = "use Phase from \"@acme/beacon\"\ncomponent App\n  state phases: Phase[] = []\n  view\n    column\n      beacon-lamp\n      text phases.length == 0 ? \"off\" : \"on\"\n";
+    app.build("web", ["beacon", "@acme/beacon"], placed, 0);
+    let other = "use sun from \"@vendor/beacon\"\nuse glow from \"@acme/lamp\"\ncomponent App\n  resource a = sun() as shape string\n  resource b = glow() as shape string\n  view\n    text `${a}${b}`\n";
+    app.build("web", ["@vendor/beacon", "@acme/lamp"], other, 0);
 }

@@ -256,6 +256,7 @@ version = "0.1.0"
 dependencies = [
  "exact-gpu-device",
  "exact-gpu-manifest",
+ "exact-gpu-surface",
  "naga 31.0.1",
  "naga-types 31.0.1",
 ]
@@ -299,6 +300,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-gpu-surface"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-device",
+]
+
+[[package]]
 name = "exact-gpu-wgpu"
 version = "0.1.0"
 dependencies = [
@@ -313,12 +321,22 @@ version = "0.1.0"
 dependencies = [
  "exact-color",
  "exact-num",
+ "exact-svg-parse",
  "libm",
 ]
 
 [[package]]
 name = "exact-num"
 version = "0.1.0"
+
+[[package]]
+name = "exact-svg-parse"
+version = "0.1.0"
+dependencies = [
+ "exact-color",
+ "exact-num",
+ "serde_json",
+]
 
 [[package]]
 name = "find-msvc-tools"

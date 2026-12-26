@@ -32,6 +32,8 @@ pub(super) struct Surface {
     opacity: IDCompositionEffectGroup,
     picture: IDCompositionVisual,
     shown: Option<(VideoBox, Grid)>,
+    #[cfg(test)]
+    removed: bool,
 }
 
 impl Surface {
@@ -83,6 +85,8 @@ impl Surface {
                 opacity,
                 picture,
                 shown: None,
+                #[cfg(test)]
+                removed: false,
             })
         }
     }
@@ -102,6 +106,14 @@ impl Surface {
         unsafe {
             if fresh {
                 self.chain.Present(0, DXGI_PRESENT(0)).ok()?;
+            } else {
+                // A retained frame has no Present to report device loss.
+                let valid = self.composition.CheckDeviceState()?.as_bool();
+                #[cfg(test)]
+                let valid = valid && !self.removed;
+                if !valid {
+                    return Err(DXGI_ERROR_DEVICE_REMOVED.into());
+                }
             }
             if self.shown == Some((area, grid)) {
                 return Ok(());

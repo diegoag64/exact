@@ -559,10 +559,11 @@ assert "example/first/R$string.class" in entries and "example/third/R$layout.cla
         root.join("app.contract"),
         r#"use scheduleLocal from "@exact/notifications"
 component App:
+  resource volume = ask("speaker") as shape string else empty()
   action remind:
     scheduleLocal(id="a", title="Look", channelId="alarms")
   view:
-    button "Remind" press=remind
+    button volume press=remind
 "#,
     )
     .unwrap();
@@ -578,6 +579,15 @@ component App:
         sound.is_some_and(|entry| entry.starts_with("0:")),
         "{files}"
     );
+
+    // So does the network security configuration of an app that may send plain HTTP.
+    let module = super::network::tests::module(&["net.fetch local-network"]);
+    let sending = tmp.path().join("sending");
+    super::stage_hybrid(&plan, &root, &sending, Some(&module)).unwrap();
+    let files = fs::read_to_string(sending.join("ExactResources.json")).unwrap();
+    assert!(files.contains(super::network::FILE), "{files}");
+    let manifest = fs::read_to_string(sending.join("AndroidManifest.xml")).unwrap();
+    assert!(manifest.contains("@xml/exact_network"), "{manifest}");
 }
 
 #[test]

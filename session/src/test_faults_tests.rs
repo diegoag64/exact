@@ -176,6 +176,9 @@ fn a_test_can_name_each_clipboard_call() {
         browser_calls(&plan).collect(),
     ] {
         let calls: Vec<_> = calls.iter().collect();
-        assert_eq!(calls, ["readText", "writeHtml", "writePng", "writeText"]);
+        assert_eq!(
+            calls,
+            ["readText", "writeHtml", "writePng", "writeText", "writeUrl"]
+        );
     }
 }

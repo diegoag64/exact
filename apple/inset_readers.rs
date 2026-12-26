@@ -5,7 +5,7 @@ use exact_plan::bytecode::instructions_of;
 use exact_schema::{PropId, StyleId};
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct InsetReaders {
     pub routed: bool,
     pub controller: bool,

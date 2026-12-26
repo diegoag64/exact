@@ -705,6 +705,7 @@ fn link_product<const EMIT: bool>(
                 .any(has)
             || host == AdmissionHost::AppKit
                 && (has("command.saveFile.text")
+                    || plan_closes_window(p)
                     || plan::document_commands_required(p)
                     || plan::lists::uses_selection(p)),
     );

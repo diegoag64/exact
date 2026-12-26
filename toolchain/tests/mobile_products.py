@@ -1072,8 +1072,8 @@ class Products(ActivityRepack, AppleSigning, ArchiveIcons, AndroidDebugMetadata,
             with self.assertRaisesRegex(ValueError, "signin.apple"):
                 grants()
 
-            health = "com.apple.developer.healthkit"
-            for name in ("device.health-read", "device.health-write"):
+            for name, health in (("device.health-read", release.HEALTH), ("device.health-write", release.HEALTH),
+                                 ("device.health-background", release.HEALTH_BACKGROUND)):
                 config["grants"] = [name]
                 record.write_bytes(release.encode({"grants": [{"kind": "capability", "name": name}]}))
                 for allowed in (None, False, 1):

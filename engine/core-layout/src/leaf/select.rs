@@ -10,27 +10,36 @@ impl CoreLayoutDriver {
         }
     }
 
-    /// Each option can become the title without changing the pop-up's size.
+    /// Each option can become the title without changing the pop-up's size. The line under a title
+    /// shows in the menu only.
     pub(super) fn option_labels(&self, id: SlotId, kind: LayoutKind) -> Option<Rc<str>> {
         if kind != LayoutKind::Select || !self.native_button_sizing {
             return None;
         }
         let select = self.nodes.find(&crate::slot_key(id))?;
         let mut labels = String::new();
-        for child in select.captions.iter().flat_map(|ids| ids.iter()) {
+        self.collect_options(select, &mut labels);
+        Some(Rc::from(labels))
+    }
+
+    fn collect_options(&self, holder: &crate::NodeMeta, labels: &mut String) {
+        for child in holder.captions.iter().flat_map(|ids| ids.iter()) {
             let Some(option) = self.nodes.find(&crate::slot_key(*child)) else {
                 continue;
             };
+            if option.kind == LayoutKind::Container {
+                self.collect_options(option, labels);
+                continue;
+            }
             let label = match &*option.text {
                 "" => self.reservations.get(child).map_or("", |s| s.as_ref()),
-                text => text,
+                text => text.split("\t\n").next().unwrap_or_default(),
             };
             if !label.is_empty() {
                 labels.push_str(label);
                 labels.push('\n');
             }
         }
-        Some(Rc::from(labels))
     }
 }
 

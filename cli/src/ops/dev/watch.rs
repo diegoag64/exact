@@ -121,6 +121,13 @@ impl InputWatch {
         }
     }
 
+    /// Watch what `exact dev` builds for `host`. The web build reports the files that it read.
+    pub fn opens(&mut self, host: Option<&str>) {
+        if matches!(host, Some("macos" | "ios")) {
+            self.watch_typescript();
+        }
+    }
+
     pub fn watch_typescript(&mut self) {
         self.ts_imports = Some(
             exact_js_ts_build::calls::watch_inputs(&self.root)

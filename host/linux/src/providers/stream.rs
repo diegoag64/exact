@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 #[allow(dead_code)]
 #[path = "../../../../modules/rust-runtime/stream.rs"]
 mod line;
+pub(super) use line::Output as Outlet;
 pub use line::Sender;
 
 /// What a stream's senders and the page share.
@@ -46,13 +47,21 @@ pub(super) struct Output {
 }
 
 impl line::Output for Output {
-    fn line(&self) -> &line::Line {
-        &self.line.values
+    fn send(&self, value: Json) -> bool {
+        let first = self.line.values.send(value);
+        if first == Some(true) {
+            let mail = Mail::Sent(self.key, self.line.clone());
+            self.mailbox.put(mail);
+        }
+        first.is_some()
     }
 
-    fn sent(&self) {
-        let mail = Mail::Sent(self.key, self.line.clone());
-        self.mailbox.put(mail);
+    fn closed(&self) -> bool {
+        self.line.values.closed()
+    }
+
+    fn on_close(&self, hook: line::Hook) {
+        self.line.values.on_close(hook)
     }
 }
 
@@ -65,4 +74,4 @@ impl Drop for Output {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -43,6 +43,28 @@ fn exercise_types(out: &str, worker: bool, rows: &str) {
     );
 }
 
+#[test]
+#[ignore = "chooses under the headings of a native pop-up button offscreen"]
+fn options_stand_under_headings_with_a_line_under_their_titles() {
+    for (out, rows) in [
+        ("target/macos-groups-window", ""),
+        ("target/macos-worker-groups", ROWS),
+    ] {
+        let app = tempfile::tempdir().unwrap();
+        let manifest = r#"{"app": {"name": "Groups", "id": "org.example.groups"}}"#;
+        std::fs::write(app.path().join("app.json"), manifest).unwrap();
+        let source = [include_str!("groups.contract"), rows].concat();
+        std::fs::write(app.path().join("app.contract"), source).unwrap();
+        exercise_window(
+            app.path(),
+            &workspace_root().join(out),
+            "Groups",
+            include_str!("GroupsWindow.swift"),
+            false,
+        );
+    }
+}
+
 /// A virtualized list puts Core on a worker.
 const ROWS: &str = r#"      list virtualized=true height=100:
         for i in range(8) key=`r${i}`:
@@ -253,6 +275,36 @@ fn exercise_beside(out: &str, worker: bool, rows: &str) {
         &workspace_root().join(out),
         "Beside",
         include_str!("BesideWindow.swift"),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "measures native fields and text areas in an offscreen window"]
+fn a_field_has_the_height_that_appkit_asks_for() {
+    exercise_fields("target/macos-fields-window", false, "");
+}
+
+#[test]
+#[ignore = "measures native fields and text areas, with Core on a worker"]
+fn a_field_has_the_height_that_appkit_asks_for_on_a_worker() {
+    exercise_fields("target/macos-worker-fields", true, ROWS);
+}
+
+fn exercise_fields(out: &str, worker: bool, rows: &str) {
+    let app = tempfile::tempdir().unwrap();
+    let manifest = serde_json::json!({
+        "app": {"name": "Fields", "id": "org.example.fields"},
+        "host": {"macos": {"workerEngine": worker}},
+    });
+    std::fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    let source = [include_str!("fields.contract"), rows].concat();
+    std::fs::write(app.path().join("app.contract"), source).unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join(out),
+        "Fields",
+        include_str!("FieldsWindow.swift"),
         false,
     );
 }

@@ -18,6 +18,7 @@ const CANVAS_ROTATION: &str =
     "On a view, text, image or button with no children, rotate around the z axis. Supply a finite number of degrees as in rotate=(distance * 5), choose between literal angles or omit rotate.";
 const IOS_CANCEL_PRESS: &str =
     "Omit `cancel-press`. On iOS a swipe cancels the press when it runs its handler.";
+const IOS_SWIPE_HAPTIC: &str = "Omit `haptic`. On iOS a swipe plays one cue as it passes its knee.";
 const ANDROID_DETENT: &str =
     "Remove `navigationDetent` from this element. Android applies it only to `dialog` sheets. A modal route declares its heights as `detents=\"medium large\"`.";
 
@@ -36,7 +37,7 @@ fn check_standalone(
     map: &contract::SourceMap,
 ) -> Result<Option<Diagnostic>, String> {
     let arg = |name| request.args.get(name).and_then(|_| request.string(name));
-    // A check that names no host pack also serves the store build of a sign-in app.
+    // A check that names no host pack also serves the store build of such an app.
     let linked = request.verb == "build" || arg("host-pack").is_some();
     let Some((manifest, _)) = map.admitted_manifest().filter(|(m, _)| {
         m.json.get("controls").is_some()
@@ -45,7 +46,10 @@ fn check_standalone(
             || m.json.get("share_target").is_some()
             || (host == "ios"
                 && (m.json.get("watch").is_some()
-                    || (linked && (m.json.get("auth").is_some() || m.runs_at_launch()))))
+                    || (linked
+                        && (m.json.get("auth").is_some()
+                            || m.json.get("event_streams").is_some()
+                            || m.runs_at_launch()))))
     }) else {
         return Ok(None);
     };
@@ -68,6 +72,10 @@ fn check_standalone(
         // The prebuilt hosts link none of these features.
         let mut features = [
             ("auth", manifest.json.get("auth").is_some()),
+            (
+                "event_streams",
+                manifest.json.get("event_streams").is_some(),
+            ),
             ("share_target", manifest.json.get("share_target").is_some()),
             (LAUNCH, manifest.runs_at_launch()),
         ]
@@ -847,6 +855,9 @@ fn check_report(
                     (_, "ios", exact_core_plan::presentation::CANCEL_PRESS) => {
                         Some(IOS_CANCEL_PRESS.into())
                     }
+                    (_, "ios", exact_core_plan::presentation::SWIPE_HAPTIC) => {
+                        Some(IOS_SWIPE_HAPTIC.into())
+                    }
                     (_, "android", "command.openURL.reply") => {
                         android_url.as_ref().map(|(_, message)| message.clone())
                     }
@@ -1073,13 +1084,6 @@ fn check_report(
             if host == "ios" && !is_origin {
                 warned.extend(ios::development_styles(&plan, false));
                 sources = exact_apple_tool::build::resident::unlinked_sources(&plan, app_dir);
-            }
-            let account = (host == "ios" && is_origin)
-                .then(|| exact_apple_tool::build::one_account_window(&plan));
-            if let Some(message) = account.flatten() {
-                let mut warning = Diagnostic::new(ids::CHECK_WARNING, message);
-                warning.range = exact_apple_tool::build::collection_declaration_range(map);
-                findings.push(warning);
             }
             let warned = contract::by_message(warned).into_iter();
             for (sites, message) in warned.chain(sources.map(|why| ([].into(), why))) {

@@ -6,6 +6,20 @@ const mediaErrorCodes = [null, 'aborted', 'network', 'decode', 'src-not-supporte
 const mediaInitial = { volume: 1, playbackRate: 1, currentTime: 0 };
 let mediaHidden = false, mediaVisibilityHooked = false;
 
+/*media.listed{*/
+// A browser chooses among several files once. It has to choose again after a turn that gave one of
+// them another address, which can be the first turn, with a stored value.
+new MutationObserver(list => {
+  for (const el of new Set(list.map(e => e.target.parentNode))) {
+    const st = mediaStates.get(el);
+    if (!st || st.retired) continue;
+    el.load();
+    st.paused = undefined;
+    mediaSync(el, st.props, true);
+  }
+}).observe(r, { subtree: true, attributeFilter: ['src'] });
+/*}else{*//*}media.listed*/
+
 function mediaErrorCode(el) {
   return mediaErrorCodes[el?.error?.code] || 'error';
 }
@@ -196,6 +210,12 @@ function mediaState(el) {
     };
     el.addEventListener('loadedmetadata', st.onMeta);
     mediaStates.set(el, st);
+    /*media.listed{*/
+    // The browser tells each file that does not play, and not the player that none is left.
+    el.addEventListener('error', e => {
+      if (e.target !== el && e.target === el.lastElementChild && !st.retired) mediaEmitError(el, 'src-not-supported');
+    }, true);
+    /*}else{*//*}media.listed*/
     /*media.session{*/
     for (const type of ['play', 'pause', 'volumechange']) el.addEventListener(type, () => st.retired || mediaShow(el, st));
     /*}else{*//*}media.session*/
@@ -327,12 +347,12 @@ function mediaSyncVisibility(el, st) {
   st.observer.observe(el);
 }
 
-function mediaSync(el, props = {}) {
+function mediaSync(el, props = {}/*media.listed{*/, again/*}else{*//*}media.listed*/) {
   const st = mediaState(el);
   if (st.retired) return;
   const prev = st.applied;
   st.props = props;
-  let srcChanged = 'src' in prev && props.src !== prev.src;
+  let srcChanged = /*media.listed{*/again || /*}else{*//*}media.listed*/'src' in prev && props.src !== prev.src;
   /*media.loads{*/
   // The first command can be for a source that the page had stored, not for the published one.
   if (prev === mediaInitial) srcChanged = 'src' in props && props.src != (el._load?.src ?? el.getAttribute('src'));
@@ -416,6 +436,7 @@ function mediaUnmount(node) {
     /*}else{*//*}picture*/
       // Pausing alone leaves the last frame and buffered ranges available on the detached element.
       node.removeAttribute('src');
+      /*media.listed{*/node.replaceChildren();/*}else{*//*}media.listed*/
       node.load();
       mediaStates.delete(node);
     /*picture{*/}/*}else{*//*}picture*/

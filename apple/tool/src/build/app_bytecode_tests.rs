@@ -36,6 +36,7 @@ fn packages_the_authored_import_and_never_rescues_a_failed_edit() {
             None,
             &plan.encode(),
             Some(&bytecode),
+            true,
         )
         .unwrap();
         let installed = fs::read(product.path().join("app.ibc")).unwrap();
@@ -77,6 +78,7 @@ fn packages_the_authored_import_and_never_rescues_a_failed_edit() {
         None,
         &plain.encode(),
         None,
+        true,
     )
     .unwrap();
     assert!(!product.path().join("app.ibc").exists());

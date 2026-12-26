@@ -465,7 +465,7 @@ component App:
     picked = id
   view:
     column:
-      reading-text runs=sentence revealed=shown scale=0.45 activated=openPart width="100%" min-height=1
+      reading-text runs=sentence revealed=shown highlighted=[picked] scale=0.45 activated=openPart width="100%" min-height=1
       button "Show readings" press=reveal
       text picked
 ```
@@ -474,12 +474,21 @@ component App:
   reading keeps its space, so the lines, the selection and the scroll
   position stay in place when it appears. Assistive technology does not
   read it.
+- `highlighted` lists the IDs of runs or spans to highlight, as in
+  `highlighted=["capital"]`. The highlight covers the base and not its
+  reading. A run and one of its spans can both be highlighted, and an ID
+  that no run or span has does nothing. The lines, the selection and the
+  scroll position stay in place. Assistive technology hears no change, so
+  also say in text what a highlight means.
+- `highlightColor` is any CSS color, such as
+  `light-dark(#ffe08a, #6b5200)`. The default is the app's accent color
+  at a quarter of its strength.
 - `scale` is the size of a reading relative to its base, above 0 and up
   to 1. The default is 0.5.
 - `spans` marks the parts of a base that a person can press. `start` and
   `end` count UTF-16 code units from the start of the base. A span covers
   whole characters and overlaps no other. A click, a tap, Enter or Space
-  sends its ID to `activated`. A drag or a long press selects text.
+  sends its ID to `activated`. A drag selects text and sends nothing.
 
 Split a word where its reading ends. For 食べる, put 食 with the reading
 た in one run and べる in the next. A change to `runs` replaces the text
@@ -1348,7 +1357,8 @@ log on Android, under the tag `Exact`. That log does not have the panic’s
 line. To log it, set a panic hook in the provider. After a panic, the
 module’s later calls in that session fail too. Save files under
 `context.data_dir()`, which belongs to this module of this app. Create the
-directory first.
+directory first. On Windows, `context.app_window()` is the app’s window, for
+[a dialog that needs an owner](https://exact.expo.dev/docs/platforms/windows#open-a-dialog-over-the-apps-window).
 
 Arguments and results are those of a Linux operation, as in
 `type Page = { rows: Row[], best: Row? }`. A result has no enums.
@@ -1363,9 +1373,9 @@ under `context.data_dir()` and pass its name. On iOS and macOS, a module whose
 operations use `bytes` needs a provider in Swift. Linux and Windows refuse such
 a module, because `app.ts` cannot call a module there.
 
-A provider in Rust can [send a stream](#send-a-stream-from-rust) on Android. On
-other hosts, streams need a provider in the host’s own folder, if that host has
-them. So do views, published values and `present` operations on every host.
+A provider in Rust can [send a stream](#send-a-stream-from-rust) on Android and
+Windows. On iOS and macOS, streams need Swift. Views, published values and
+`present` operations need a provider in the host’s own folder on every host.
 
 The build needs [Rust](https://rustup.rs) and the target
 `aarch64-apple-ios`, `aarch64-apple-ios-sim` for the simulator,
@@ -1450,10 +1460,9 @@ version of the library or raise the app minimum and rebuild.
 
 ### Send a stream from Rust
 
-On Android, a provider in `rust/` can keep one connection open and send what
-arrives to the page. On iOS and macOS, write the stream in Swift. On Windows,
-the same Rust works in `windows/lib.rs`, without other crates. Linux has no
-streams. The check names a stream that a host refuses.
+On Android and Windows, a provider in `rust/` can keep one connection open and
+send what arrives to the page. On iOS and macOS, write the stream in Swift.
+Linux has no streams. The check names a stream that a host refuses.
 
 Declare the stream in `modules/room/module.contract`, with what happens when
 messages arrive faster than the page takes them:
@@ -1473,8 +1482,8 @@ module:
 
 In `modules/room/rust/lib.rs`, the function of a stream takes a `Sender`. Return
 soon, because the module’s other calls wait for it, and send the values from a
-thread. This provider reads lines from a server on your computer, which the
-device reaches after `adb reverse tcp:7000 tcp:7000`.
+thread. This provider reads lines from a server on your computer. An Android
+device reaches it after `adb reverse tcp:7000 tcp:7000`.
 
 ```rust
 use super::api::{Context, Message, MessagesArgs, Operations, PostArgs, Sender};
@@ -3700,7 +3709,9 @@ read access. When a selected iOS provider requires either health grant,
 the builder writes the corresponding purpose to `Info.plist` and requests
 the [HealthKit entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.healthkit).
 Enable HealthKit for the App ID and regenerate the provisioning profile
-before signing. Background delivery requires a separate capability.
+before signing. To [read new samples while the app is
+closed](#read-new-health-samples-while-the-app-is-closed) on iOS, add
+`device.health-background`.
 
 A Swift provider that uses
 [CloudKit](https://developer.apple.com/documentation/cloudkit) on iOS declares
@@ -4075,6 +4086,117 @@ The prebuilt iOS hosts have no launch hook. From an Exact checkout, run
 `exact build ios --sdk simulator` or `exact build ios --sdk device --unsigned`
 without a host pack, which links a standalone app. [Sign a device
 build](#sign-externally) separately.
+
+### Read new health samples while the app is closed
+
+iOS can start the app when HealthKit has new samples. Set a
+[HealthKit observer](https://developer.apple.com/documentation/healthkit/executing-observer-queries)
+in `launch()`, and declare these grants in `module.contract`:
+
+```contract
+module:
+  requires app.launch
+  requires device.health-read
+  requires device.health-background
+  present allow() -> bool
+  async samples() -> string
+  async show(text: string) -> bool
+  read shown(kept: bool) -> string
+```
+
+```json
+{
+  "packages": ["local/sleep"],
+  "grants": ["app.launch", "device.health-read", "device.health-background"],
+  "background_tasks": [{ "id": "nights", "kind": "module", "handler": "keepNights" }],
+  "apple": {
+    "permissions": { "NSHealthShareUsageDescription": "Shows how long you slept." }
+  }
+}
+```
+
+`device.health-background` signs the
+[background delivery entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.healthkit.background-delivery).
+It needs `device.health-read` and is for iOS only. For the App ID, turn on
+HealthKit with Background Delivery, then regenerate the provisioning profile.
+Give the reason as a whole sentence: HealthKit ends the app at the request when
+it is very short, such as `Shows sleep.`
+
+```swift
+final class SleepModule: ExactModule {
+  private let health = HKHealthStore()
+  private let sleep = HKCategoryType(.sleepAnalysis)
+  private var observer: HKObserverQuery?
+
+  func launch() { observe() }
+
+  func allow(context: CallContext, args: LocalSleep_AllowArgs) async throws -> Bool {
+    try await health.requestAuthorization(toShare: [], read: [sleep])
+    observe()
+    return true
+  }
+
+  private func observe() {
+    if let observer { health.stop(observer) }
+    let (health, sleep, context) = (health, sleep, context)
+    let query = HKObserverQuery(sampleType: sleep, predicate: nil) { _, answer, error in
+      // HealthKit takes the answer on any thread.
+      nonisolated(unsafe) let answer = answer
+      Task { @MainActor in
+        // HealthKit stops waking an app that leaves its deliveries unanswered.
+        defer { answer() }
+        guard error == nil, let kept = try? await read(sleep, from: health) else { return }
+        UserDefaults.standard.set(kept, forKey: "samples")
+        _ = await context.runBackgroundTask("nights")
+      }
+    }
+    health.execute(query)
+    health.enableBackgroundDelivery(for: sleep, frequency: .immediate) { _, _ in }
+    observer = query
+  }
+}
+```
+
+HealthKit cannot be read while the phone is locked. So call the completion
+handler, here `answer`, for a failed read too. Leave the observer running in
+`destroy()`: the app can lose its window and still get samples.
+A person can turn background delivery off for the app in
+Settings > General > Background App Refresh.
+
+`runBackgroundTask` runs a handler of `app.ts` that `background_tasks` lists
+with `"kind": "module"`, also while no window is open:
+
+```ts
+import { samples, show } from "local/sleep";
+
+type Sample = { start: number; end: number };
+
+export async function keepNights(): Promise<boolean> {
+  const nights = JSON.parse(await samples()) as Sample[];
+  const seconds = nights.reduce((sum, night) => sum + night.end - night.start, 0);
+  const hours = (seconds / 3600).toFixed(1);
+  return await show({ text: `${hours} hours asleep` });
+}
+```
+
+[SleepProbe](../apple/tool/tests/fixtures/sleep-probe/) is the whole app. Its
+`read` returns the samples of the last day as JSON.
+
+- Declare the handler in Contract as an [iOS background
+  task](../contract/reference/APP-JSON.md#background-tasks-on-ios), for
+  example `resource kept = keepNights() as shape bool`. That line also runs
+  it when the app opens.
+- `runBackgroundTask` returns `true` when the handler completed its task.
+  One handler runs at a time and a second call waits. After 30 seconds, or
+  when iOS ends the app's time, pending calls are cancelled and the result is
+  `false`.
+- The handler has no access to the app's state. It can await the `async`
+  operations of `local/*` packages, but not `fetch`. They run on a new instance
+  of the module, so keep what both need outside it, such as in `UserDefaults`,
+  or in an App Group for a widget.
+- Only the module object whose `launch()` ran can run a task. The build
+  refuses the task when no module requires `app.launch`, and refuses all
+  background tasks in an app with `delivery.json`.
 
 ## Open a link in the app
 

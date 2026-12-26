@@ -58,6 +58,8 @@ struct WindowRegistration {
 pub struct ExactApp {
     input: PlanInput,
     auth_epoch: AtomicU64,
+    /// Every `reset` in any window, also in an app without a guard.
+    pub(crate) resets: AtomicU64,
     /// Shared app-level color-scheme preference (`0 = system`, `1 = light`, `2 = dark`) owned once
     /// across all windows of this `ExactApp` (`LLP 1258.001` D3, `P12`).
     app_scheme: AtomicU8,
@@ -73,6 +75,7 @@ impl ExactApp {
         Arc::new(Self {
             input: plan.into_input(),
             auth_epoch: AtomicU64::new(0),
+            resets: AtomicU64::new(0),
             app_scheme: AtomicU8::new(0),
             fence: Mutex::new(AuthFence {
                 epoch: 0,
@@ -670,6 +673,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         #[cfg(exact_native)]
         self.select_declared_back_guards();
         self.window.seen_auth_epoch = app.auth_epoch();
+        self.window.seen_resets = app.resets.load(Ordering::Acquire);
         self.window.is_primary = is_primary;
         let target = self.target_content_identifier();
         app.register_window(self.view.scene.session(), target, wake);
@@ -747,6 +751,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// input or landing any async reply (`LLP 1212.000` D4, P14). Returns `true` if a
     /// sibling auth-fence was applied.
     pub fn sync_auth_fence(&mut self) -> bool {
+        self.hear_reset();
         let fenced = self.apply_sibling_fence();
         #[cfg(any(not(exact_core_product), exact_shared_settings))]
         self.adopt_saved_settings();
@@ -764,6 +769,19 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .swap(false, core::sync::atomic::Ordering::Relaxed);
         }
         false
+    }
+
+    /// Another window called `reset`. This window's kept answers are from before it.
+    fn hear_reset(&mut self) {
+        let app = self.window.app.as_ref();
+        let resets = app.map_or(0, |app| app.resets.load(Ordering::Acquire));
+        if resets != self.window.seen_resets {
+            self.window.seen_resets = resets;
+            self.drop_kept();
+            if let Some(session) = &mut self.session {
+                session.end_kept();
+            }
+        }
     }
 
     fn apply_sibling_fence(&mut self) -> bool {

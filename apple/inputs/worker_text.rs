@@ -44,6 +44,10 @@ impl StyledPlatform for ContextStyledMeasure {
     fn measure_field(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
         self.request(r, 2)
     }
+
+    fn measure_bare_field(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
+        self.request(r, 3)
+    }
 }
 
 impl ContextStyledMeasure {

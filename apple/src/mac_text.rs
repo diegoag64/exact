@@ -234,6 +234,10 @@ impl StyledPlatform for Labels {
         self.platform.measure_field(request)
     }
 
+    fn measure_bare_field(&self, request: &Measurement<'_>) -> Metrics {
+        self.platform.measure_bare_field(request)
+    }
+
     fn measure(&self, request: &Measurement<'_>) -> Metrics {
         let [run] = request.runs else {
             return self.platform.measure(request);
@@ -299,6 +303,13 @@ mod tests {
             }
         }
 
+        fn measure_bare_field(&self, request: &Measurement<'_>) -> Metrics {
+            Metrics {
+                height: 24.,
+                ..self.measure(request)
+            }
+        }
+
         fn measure(&self, _: &Measurement<'_>) -> Metrics {
             self.0.set(self.0.get() + 1);
             Metrics {
@@ -358,6 +369,7 @@ mod tests {
         assert_eq!(separate.measure(&r).height, 12.);
         assert_eq!(separate.measure_single_line_field(&r).height, 22.);
         assert_eq!(separate.measure_field(&r).height, 23.);
+        assert_eq!(separate.measure_bare_field(&r).height, 24.);
         assert_eq!(separate.measure(&r).height, 12.);
         assert_eq!(open().measure(&r).width, 2., "shared windows");
         r.width = AxisOffer::Definite(69.);

@@ -1209,7 +1209,7 @@ impl Session {
             }
             let accepted = self.run_displayed(revision, generation, ev.into(), now_ms, press);
             #[cfg(exact_dialogs)]
-            if kind == NativeEvent::ControlChange {
+            if matches!(kind, NativeEvent::ControlChange | NativeEvent::MarkedInput) {
                 self.dialogs.note_text(&self.snapshot, node, accepted);
             }
             accepted

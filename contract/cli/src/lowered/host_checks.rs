@@ -130,3 +130,28 @@ pub(super) fn sidebar_tabs(
     }
     Ok(())
 }
+
+/// Only the web has a control for a `select` of several values.
+pub(super) fn multiple_selects(
+    file: &File,
+    host: Option<&str>,
+) -> Result<(), contract_lower::LowerError> {
+    use contract_syntax::Node;
+    if matches!(host, None | Some("web")) {
+        return Ok(());
+    }
+    let mut nodes = (file.components.iter()).flat_map(|c| Node::walk(&c.view));
+    let word = nodes.find_map(|node| match node {
+        Node::Element { tag, attrs, .. } if tag == "select" => {
+            attrs.iter().find(|a| a.name == "multiple")
+        }
+        _ => None,
+    });
+    word.map_or(Ok(()), |a| {
+        Err(contract_lower::LowerError {
+            id: "lower-attr-tag",
+            message: "`select multiple` works only on the web. On this host, write an `input type=\"checkbox\" switch` for each choice, with `checked=` and `change=`, or a `select` of one value".into(),
+            span: a.span,
+        })
+    })
+}

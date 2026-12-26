@@ -64,6 +64,9 @@ pub fn host_note(name: &str) -> Option<&'static str> {
         "-exact-neutral-value" => Some(
             "Where the fill of an `input type=\"range\"` starts on iOS and macOS 26, such as 1 for a playback speed from 0.5 to 2. The fill runs from there to the value, and at the neutral value there is none. The value, its bounds, its step and what VoiceOver reads stay the same. Earlier systems fill from `min`.",
         ),
+        "-exact-scroll-clip-margin" => Some(
+            r#"How many pixels, from 0 to 64, a `scroll` shows past its edges, for the shadows of its cards. `scroll overflow-x="scroll" overflow-y="hidden" -exact-scroll-clip-margin=8` shows 8 above and 8 below. Its size, its snap positions and the area that takes touches stay the same, and a box around it that clips still does. The web and Android support it. On the web the cards are the scroll's own children, in `display="flex" flex-direction="row"` with `scrollbar-width="none"`. On the other targets leave room inside the scroll, such as `padding-top=8 padding-bottom=8`."#,
+        ),
         "-exact-button-role" => Some(
             r#""close", "cancel" or "confirm" on a button directly in a route's `header`, on iOS and macOS. A button with no title gets the system's: iOS draws its own symbol, macOS shows the word, and both speak it in the app's language. A title replaces what the button shows. An `aria-label` replaces the word and leaves the symbol. "confirm" is prominent on iOS. For Return on a Mac add `-exact-return-presses="default"`. The button's `press` or command still decides what happens. The web, Android, Linux and Windows show an ordinary button with its title, or with its `-exact-fallback-title`, and refuse a role without either."#,
         ),
@@ -167,6 +170,12 @@ pub const COMPILE_ATTRS: &[CompileAttr] = &[
         only: "an element; takes effect when it is a grouped list's row",
         note: "Yields background, border, padding and box-shadow rows to the grouped list's platform row. Elsewhere the element keeps its own look.",
     },
+    CompileAttr {
+        name: "selected",
+        accepts: "true or false",
+        only: "an `option` of `select multiple`, on web",
+        note: "Whether the option is chosen. The select's `change` hands its action the values of all chosen options as a `string[]`, in the order they are written, and the state it sets decides what stays chosen.",
+    },
 ];
 
 /// An attribute consumed before the ordinary lookup, if this name is one.
@@ -183,7 +192,7 @@ pub const CONTEXTUAL: &[(&str, &str)] = &[
     ("start", "`progress` with `end`"),
     ("end", "`progress` with `start`"),
     ("sandbox", "`iframe`"),
-    ("src", "`iframe` or `video`"),
+    ("src", "`iframe`, `video`, `audio` or `source`"),
     ("load", "`iframe`, `image` or a native module"),
     ("message", "`iframe`, `canvas` or a native module"),
     ("document", "`scroll`"),
@@ -276,7 +285,9 @@ pub const BUTTON_DEFAULT_NOTE: &str = button_default!();
 /// What a tag means beyond its node, where the hosts make more of it than
 /// the web: `contract vocab <tag>` prints it under the tag.
 pub const TAG_NOTES: &[(&str, &str)] = &[
-    ("optgroup", "In a `select`, options under a heading in the menu: `optgroup label=\"Installed\":` and its `option`s. `label` is required, and `disabled` disables them all. Web only."),
+    ("source", "In a `video` or `audio` without a `src`, one of its files: `source \"assets/clip.webm\" type=\"video/webm; codecs=vp9\"`. The browser plays the first that it can, by `type`. Web only."),
+    ("optgroup", "In a `select`, options under a heading in the menu: `optgroup label=\"Installed\":` and its `option`s. `label` is required, and `disabled` disables them all. Web, iOS and macOS."),
+    ("option", "One choice of a `select`: `option \"Team\" value=\"team\"`. On the web, iOS and macOS it can hold two `text`s, its title and the line under it in the menu, and then needs a `value`."),
     ("text", "A `text` can hold others, each with its own style, `href` or `press`: `contract vocab rich-text`."),
     (
         "iframe",
@@ -357,9 +368,10 @@ pub fn child(parent: &str, tag: &str) -> bool {
         return crate::svg::holds(parent, tag);
     }
     !crate::svg::is_element(tag)
-        && crate::controls::check_nesting(tag, Some(parent), Span::default()).is_ok()
+        && crate::options::check_nesting(tag, Some(parent), Span::default()).is_ok()
         && (tag != "legend" || parent == "fieldset")
         && (tag != "summary" || parent == "details")
+        && (tag == "source") == matches!(parent, "video" | "audio")
         && crate::tables::check(tag, Some(parent), false, &[], &[], Default::default()).is_ok()
 }
 

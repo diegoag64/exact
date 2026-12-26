@@ -99,6 +99,12 @@ func workerTextFrame(
   macTextFrame(text as NSAttributedString, width: width, clamp: clamp, maximum: 1_000_000).0
 }
 "#, optional(selected.inline_paragraphs, include_str!("../swift/WorkerFirstLine.swift"))]);
+        swift_sources!(swift; selected.worker_engine && selected.field => [r#"func workerFieldBorder(
+  _ owner: WorkerCoreTextMeasurer, _ metrics: ExactSceneMetrics, _ paragraph: ExactSceneMeasureParagraph
+) -> ExactSceneMetrics {
+  withFieldBorder(metrics, paragraph, owner.resolveFont(paragraph.strut) as NSFont)
+}
+"#]);
     }
     let vectors = selected.vectors || selected.template_icons;
     updates::emit(&mut swift, delivery, ibex, framed, vectors);
@@ -537,15 +543,17 @@ func refreshShownAuthority(_ session: UnsafeMutableRawPointer, _ snapshot: Snaps
         ));
     }
     swift.push_str("func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? {\n");
-    swift_sources!(swift; selected.archive_plan.switch_control => ["  _ = macSwitchSize\n  return"]);
+    swift_sources!(swift; selected.archive_plan.switch_control => ["  _ = macSwitchSize\n"]);
+    swift_sources!(swift; selected.field => ["  _ = macFieldBorder\n"]);
+    swift.push_str("  return ");
     if worker_fonts {
         header.push_str("void *exact_worker_create_mac_fonts(const uint8_t *, size_t, uint64_t, float, float, float, void *, ExactWorkerCtxDrop, ExactWorkerStyledMeasure, void *);\n");
-        swift.push_str("  exact_worker_create_mac_fonts(b, n, id, w, h, font, Unmanaged.passRetained(makeMacFontSeed()).toOpaque(), dropMacFontSeed, measureMacFontSeed, appLinks(openAtCreation))\n");
+        swift.push_str("exact_worker_create_mac_fonts(b, n, id, w, h, font, Unmanaged.passRetained(makeMacFontSeed()).toOpaque(), dropMacFontSeed, measureMacFontSeed, appLinks(openAtCreation))\n");
     } else if selected.worker_engine {
-        swift.push_str("  exact_worker_create_styled_ctx_inputs(b, n, id, w, h, font, createWorkerCoreTextContext, dropWorkerCoreTextContext, measureWorkerCoreText, appLinks(openAtCreation))\n");
+        swift.push_str("exact_worker_create_styled_ctx_inputs(b, n, id, w, h, font, createWorkerCoreTextContext, dropWorkerCoreTextContext, measureWorkerCoreText, appLinks(openAtCreation))\n");
     } else {
         swift.push_str(&format!(
-            "  exact_session_{create}(b, n, id, w, h, font, {callback}, appLinks(openAtCreation))\n"
+            "exact_session_{create}(b, n, id, w, h, font, {callback}, appLinks(openAtCreation))\n"
         ));
     }
     swift.push_str("}\n");
@@ -830,7 +838,9 @@ fn emit_field_cells(selected: &SelectedPlan, swift: &mut String) {
 
   override func drawingRect(forBounds rect: NSRect) -> NSRect {
     let box = contentRect(rect)
-    return isBezeled || isBordered ? super.drawingRect(forBounds: box) : box
+    guard isBezeled || isBordered else { return box }
+    return lineFrame(
+      super.drawingRect(forBounds: box), of: box, within: super.drawingRect(forBounds: rect))
   }
 
   override func edit(

@@ -5385,6 +5385,18 @@
         ["node", "u32"],
         ["tag", "str", "The BCP 47 tag that the text inherits from the nearest `lang`."]
       ]
+    },
+    {
+      "name": "ScrollClip",
+      "rows": "scroll_clips",
+      "feature": "scroll_clip",
+      "sparse_extension": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["x", "f32", "How far past its left and right edges a scroller draws its content. Hits keep the edges."],
+        ["y", "f32", "The same past its top and bottom edges."]
+      ]
     }
   ],
   "uikit_styles": {

@@ -476,6 +476,17 @@ impl PlanBuilder {
         self.plan.axes.push(AxesRow { name, values });
     }
 
+    /// A dial that changes while the app runs, and the derive that gives its value.
+    #[cfg(exact_dials)]
+    pub fn dial(&mut self, name: &str, value: DerivesId, initial: f64) {
+        let name = self.str(name);
+        self.plan.dials.push(DialsRow {
+            name,
+            value,
+            initial,
+        });
+    }
+
     /// An icon token the plan keeps (LLP 1121 D10): its SF Symbol, the
     /// SVG's viewBox and joined `d`, and the SVG's path, each empty for none.
     pub fn icon(&mut self, name: &str, sf: &str, view_box: &str, path: &str, svg: &str) {

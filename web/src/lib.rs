@@ -56,6 +56,7 @@ mod decorations;
 mod delivery;
 pub(crate) mod derive;
 pub(crate) mod diagnostic;
+mod dial;
 mod drawing;
 #[doc(hidden)]
 pub mod drawing_layout;
@@ -118,6 +119,7 @@ mod route_scroll;
 pub(crate) mod route_window;
 pub(crate) mod routes;
 pub mod sanitize;
+mod scroll_clip;
 mod scroll_start;
 pub mod sdui;
 mod shapes;
@@ -619,6 +621,7 @@ fn prepare_inner(
         census,
     )?;
     page_scroll::admit(&plan, census, standalone, snapshot.is_some());
+    scroll_clip::admit(&plan, census);
     let preview_head =
         previews.document_head(&census.frame_sizing, options.development, &mut assets);
     let control_mode_css = std::mem::take(&mut census.mode_css);

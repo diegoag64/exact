@@ -554,7 +554,7 @@ To keep the tapped point under the finger when zooming from 1× to 2.6×, add 1.
 
 | Clause, with its defaults (times in seconds) | Handler | The action receives |
 | --- | --- | --- |
-| `swipe(right\|left\|both, knee=64, resistance=0.2, commit=…, cancel-press=…, scroll=directional)` | `swiperight`, `swipeleft` | Nothing |
+| `swipe(right\|left\|both, knee=64, resistance=0.2, commit=…, cancel-press=…, haptic=…, scroll=directional)` | `swiperight`, `swipeleft` | Nothing |
 | `detents(translate, d0, d1, ..., resistance=0.2, scroll=directional)` | `detentrelease` | Target, velocity |
 | `detents(height, d0, d1, ...)`, `height-drag(min=0, max=600, detents=a b c, scroll=block)` | `heightrelease` | Height, velocity |
 | `photo-transform(min-scale=1, max-scale=4, cx=0, cy=0, scroll=block)` | `transformrelease` | x, y, scale, and their three velocities |
@@ -592,6 +592,36 @@ component Card:
 ```
 
 A finger that drags 40 pixels presses nothing on the web, with or without the option, because the browser sends no click after it. `cancel-press` has no default. iOS, macOS, Android and Linux refuse it with `prop.gesture.cancel-press`: leave it out there. Write it in the app's source, not in text that arrives with data.
+
+On Android and the web, `haptic=` in a `swipe(...)` chooses the feedback at the knee. With `haptic=both`, a light tap says that a release now runs the handler, and a second one says that it no longer does. Choose the value from state to follow a setting:
+
+```contract
+component Card:
+  state haptics = true
+  state result = ""
+  action toggle:
+    haptics = !haptics
+  action grade(value: string):
+    result = value
+  view:
+    column:
+      box width="100%" height=180 gesture=(haptics ? "swipe(both, knee=64, haptic=both)" : "swipe(both, knee=64, haptic=none)") swipeleft=grade("Retry") swiperight=grade("Done"):
+        text "Drag either way"
+      button "Haptics" press=toggle aria-pressed=haptics
+      text result
+```
+
+| Value | Feedback |
+| --- | --- |
+| `haptic=outward` | One cue each time the element passes the knee. It is the default on Android. |
+| `haptic=both` | A light tap each time the element passes the knee, and another when it comes back. |
+| `haptic=none` | None. The swipe still calls its handler. |
+
+Small movements around the knee play nothing more: the next cue waits until the element has moved 4 logical pixels away from it. A change of `haptic` during a drag counts from the next crossing and leaves the drag as it is. Any other change of `gesture` ends the drag.
+
+A page vibrates only if you write `haptic=outward` or `haptic=both`, in a browser that has [`navigator.vibrate`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/vibrate). Chrome on Android allows it after the first tap on the page. Safari has no vibration. The settings of an Android device can turn the feedback off.
+
+iOS, macOS and Linux refuse `haptic` with `prop.gesture.haptic`. macOS and Linux play no cue for a swipe and take `haptic=none`. iOS plays the outward cue. Write the option in the app's source, not in text that arrives with data.
 
 On macOS, hold the button of the mouse or trackpad to swipe. A two-finger swipe scrolls instead, or shows the actions of a list row or Delete on a [card with `delete`](interactions.md#let-people-swipe-a-card-to-delete-it).
 
@@ -724,7 +754,7 @@ On iOS, `apple.haptics` in `app.json` binds a cue to a [Core Haptics pattern](io
 }
 ```
 
-Gestures play cues on iOS: a swipe plays `impact-rigid` when it passes its knee, a drag plays `selection` at each detent, and a long press plays `impact-medium` as it begins. So this binding plays `snap.ahap` each time a `swipe(...)` gesture passes its knee. Android plays its own system haptics at these moments, and the web plays none.
+Gestures play cues on iOS: a swipe plays `impact-rigid` when it passes its knee, a drag plays `selection` at each detent, and a long press plays `impact-medium` as it begins. So this binding plays `snap.ahap` each time a `swipe(...)` gesture passes its knee. Android plays its own system haptics at these moments. The web plays none, unless a swipe [asks with `haptic=`](#gestures).
 
 The cue keys are `selection`, `impact`, `impact-light`, `impact-medium`, `impact-heavy`, `impact-soft`, `impact-rigid`, `success`, `warning` and `error`. `impact` means `impact-medium`, so bind only one of the two. `exact check ios` reports these problems under `apple.haptics`: a key that is not a cue, a path that is not a relative `.ahap` path under `haptics/` or that is a symlink, an app with no haptic action, press haptic, gesture or game to play its cues, and a malformed pattern.
 
@@ -735,7 +765,7 @@ A pattern is `Version` 1.0 with at least one event. Event types are `HapticTrans
 | Id | Hosts | When |
 | --- | --- | --- |
 | `lower-attr-value` | All | A `transition` names a layout property, has more than 8 entries or gives a spring a duration, or an `animation` uses a spring. |
-| `lower-gesture-spec` | All | A `gesture` string does not parse. |
+| `lower-gesture-spec` | All | A `gesture` string, or one of the strings it chooses from, does not parse. |
 | `lower-gesture-handler` | All | A gesture handler has no matching clause, such as `swiperight` on `swipe(left)`, or `pan=` sits beside `detents(...)`. |
 | `web.static-required` | Web | An `animation-timeline` with a custom clock. A `dblclick`, `longpress`, `swipeleft`, `swiperight` or `detentrelease` handler without `gesture` on the same element. A `transformgeometry` handler without `transformDragFor` or with `gesture` on the handle. |
 | `style.animation_timeline` | macOS, Android, Linux | `animation-timeline` with any value. |
@@ -744,6 +774,7 @@ A pattern is `Version` 1.0 with at least one event. Event types are `HapticTrans
 | `value.style.layout_transition` | Android | A layout transition on a `scroll`, a box whose `overflow` scrolls, a field, a video, a native view, a `dialog`, a popover or a `button` with children. |
 | `host.android.animation` | Android | An animation needs a literal or a choice between complete literal strings. |
 | `host.android.transition.<property>` | Android | A transition names `opacity`, `rotate` or `translate` but cannot play. |
+| `prop.gesture.haptic` | iOS, macOS, Linux | A swipe with `haptic=`. macOS and Linux take `haptic=none`. |
 | `value.style.press_haptic` | Android, Linux | `-exact-press-haptic`. |
 | `style-binding.computed` | iOS, macOS, Android, Linux | A computed `animation` value on iOS, a bound `transition` on Android, or a computed `touch-action` on macOS, Android or Linux. |
 | `resources.transient` | iOS, macOS, Android, Linux | `when env.reducedMotion:` in a `style` block. |

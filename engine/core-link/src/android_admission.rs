@@ -9,7 +9,7 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
     use exact_core_plan::vocab::{NodeType, PropId, StyleId::*};
 
     if crate::plan_uses_composition(plan) {
-        return Err("For compositionstart or compositionend on Windows, supply --host-pack STAGE built with the Android hybrid host for this plan.".into());
+        return Err("For compositionstart, compositionend or isComposing on Windows, supply --host-pack STAGE built with the Android hybrid host for this plan.".into());
     }
     let paragraphs = crate::plan_uses_paragraphs(plan);
     if plan.nodes.iter().any(|node| {

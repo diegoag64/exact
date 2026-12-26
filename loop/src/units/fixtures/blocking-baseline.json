@@ -228,7 +228,7 @@
   {"id": "piece-table", "check": "cargo test -p exact-piece-table", "package": "exact-piece-table", "platform": "linux"},
   {"id": "pin", "check": "bun test ./toolchain/tests/pin.test.mjs"},
   {"id": "plan-code-pool", "check": "cargo test -p exact-plan --lib code_pool::tests::"},
-  {"id": "scene-lib-tests-subset", "check": "cargo test -p exact-scene --lib --tests -- --skip product::generated_receipt_shapes", "package": "exact-scene"},
+  {"id": "scene-lib-tests-subset", "check": "cargo test -p exact-scene --lib --tests", "package": "exact-scene"},
   {"id": "session-api", "check": "cargo test -p exact-session-api", "package": "exact-session-api"},
   {"id": "session-build-why-standalone", "check": "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --test build_why_standalone", "prepare": "cargo build -p exact-cli --bins && cargo test -p exact-session --test build_why_standalone --no-run"},
   {"id": "session-calls-cli-lib-ignored", "check": "EXACT_SESSION_TEST_PREBUILT=1 cargo test -p exact-session --lib --test calls_cli -- --ignored caltrain_", "prepare": "cargo build -p exact-cli --bins && cargo test -p exact-session --no-run"},

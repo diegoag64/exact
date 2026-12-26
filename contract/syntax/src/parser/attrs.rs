@@ -91,16 +91,16 @@ impl Parser<'_> {
                     span: aspan,
                     written: true,
                 });
-            } else if matches!(self.peek_kind(), TokenKind::Ident(name) if name == "autofocus") {
+            } else if let Some(name) = self.boolean_attr(element.map_or("", |(tag, _)| tag)) {
                 let aspan = self.bump();
-                if attrs.iter().any(|a| a.name == "autofocus") {
+                if attrs.iter().any(|a| a.name == name) {
                     return self.err(
                         "syntax-duplicate-attr",
-                        "attribute `autofocus` appears twice",
+                        format!("attribute `{name}` appears twice"),
                     );
                 }
                 attrs.push(Attr {
-                    name: "autofocus".into(),
+                    name: name.into(),
                     value: Expr::Bool(true, aspan),
                     span: aspan,
                     written: true,

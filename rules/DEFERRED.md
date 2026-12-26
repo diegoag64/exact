@@ -165,7 +165,7 @@ than the beta still needs that reason answered.
 
 - **`@exact/passkeys`** (LLP 1133.011, requested 2026-12-25). An app can register a passkey, sign in with it and derive a secret on iOS, macOS, Android 14 and the web. Conditional sign-in, security keys on Apple's systems, `largeBlob` and earlier Android stay out.
 
-- **`@exact/local-network`** (LLP 1133.036, the owner's standing waiver of 2026-12-23 for requested features). A companion app can find its device by the service that it announces on iOS, macOS and Android. Plain HTTP to that device, announcing a service, Linux and Windows stay out.
+- **`@exact/local-network`** (LLP 1133.036, the owner's standing waiver of 2026-12-23 for requested features). A companion app can find its device by the service that it announces on iOS, macOS and Android, and talk to it in plain HTTP from `app.ts`. Announcing a service, Linux and Windows stay out.
 
 - **`@exact/dictionary`** (LLP 1172.008.000 §3.7, the owner's standing waiver of 2026-12-23 for requested features). Study cards can check for a definition and show it in the system dictionary on iOS and macOS. Android, the web, Linux and Windows stay out, because they have no system dictionary to open.
 
@@ -431,7 +431,8 @@ than the beta still needs that reason answered.
 - **Declared web SSE and selected Markdown replies** (2026-12-13, LLP 1016.000 and
   LLP 1264.002 D4). The project owner pulled declared streaming HTTP into beta.
   The owner waiver of 2026-12-23 also covers declared web WebSocket streams, and
-  arguments, `with` values, `pointer` and `reconnect` on both kinds.
+  arguments, `with` values, `pointer` and `reconnect` on both kinds. It covers
+  declared SSE on iOS and macOS too. Android and Linux still refuse the key.
   Keep ordinary app output unchanged. General actor streaming, CRDTs and
   rich-text editing keep their prior milestones.
 

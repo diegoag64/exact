@@ -1,7 +1,7 @@
 //! The calls from `RustStream.kt` to an app's Rust provider (LLP 1172.008.003 D3). The build
 //! compiles this file into the provider's own crate if `module.contract` declares a stream.
 use super::{
-    module::Context,
+    module::{Context, Json},
     native::{array, write, Env, Object},
     stream::{self, Line},
 };
@@ -17,8 +17,16 @@ const STREAM: u8 = 0xff;
 struct Output(Arc<Line>);
 
 impl stream::Output for Output {
-    fn line(&self) -> &Line {
-        &self.0
+    fn send(&self, value: Json) -> bool {
+        self.0.send(value).is_some()
+    }
+
+    fn closed(&self) -> bool {
+        self.0.closed()
+    }
+
+    fn on_close(&self, hook: stream::Hook) {
+        self.0.on_close(hook)
     }
 }
 

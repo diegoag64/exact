@@ -95,7 +95,7 @@ pub(super) fn presentation(envelope: &CollectionPlan) -> Result<(), String> {
                 Contextmenu if presenter::COLLECTION_MENUS => {}
                 #[cfg(feature = "providers")]
                 Navigate if exact_module_schema::local::routed_reminders(p) => {}
-                Hover if cfg!(feature = "commands") => {}
+                Hover | Pointerdown | Pointerup | Pointercancel if cfg!(feature = "commands") => {}
                 Cancel | Close if cfg!(feature = "commands") && tag("dialog") => {}
                 Focus | Blur if field => {}
                 Submit if field && !tag("textarea") => {}

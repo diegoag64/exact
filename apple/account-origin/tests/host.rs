@@ -15,6 +15,7 @@
 //! login hands the scene's delivery host back before the old view goes, so it closes only with
 //! the scene; a sheet the origin asks for reaches the controller and its end comes back; and
 //! the host frees its origin, releases its carrier once and lets its session's delegate go.
+//! `scenes` checks the scenes of an app with several windows.
 //! The harness runs as a process of its own, so a host that crashes is reported. Each seeded
 //! mutation of the host fails the harness. The scene controller and the hooks `Links.swift`
 //! carries typecheck for the Simulator beside the sign-in hooks, with and without the account
@@ -22,6 +23,8 @@
 #![cfg(target_os = "macos")]
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+mod scenes;
 
 const HARNESS: &str = r#"
 import Foundation
@@ -590,6 +593,13 @@ fn seeded_swift_host_mutations_are_refused() {
 const APP: &str = r#"
 import UIKit
 class SceneDelegate: UIResponder {}
+final class AppDelegate: UIResponder, UIApplicationDelegate {
+  func allocateSessionId() -> UInt64 { 1 }
+}
+func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -> String { "" }
+func exact_session_url(
+  _: UnsafeMutableRawPointer, _: UnsafeMutablePointer<Int>
+) -> UnsafePointer<UInt8>? { nil }
 final class SessionView: UIView {
   var session: UnsafeMutableRawPointer?
   var font: Float = 17
@@ -600,6 +610,7 @@ final class SessionView: UIView {
   func take() {}
   func dispose() {}
 }
+func attachRangeReader(_ view: SessionView, _ session: UnsafeMutableRawPointer) {}
 func measureText(
   _ bytes: UnsafePointer<UInt8>?, _ count: Int, _ size: Float, _ width: Float,
   _ output: UnsafeMutablePointer<ExactSceneMetrics>?
@@ -626,7 +637,7 @@ fn delivery() -> String {
     source[from..from + length].replace("\\\"", "\"")
 }
 
-/// Typechecks the scene controller, its host and the hooks for the Simulator, with `links`
+/// Typechecks the scene controllers, their host and the hooks for the Simulator, with `links`
 /// after the hooks in `Links.swift`.
 fn typecheck(links: &str) -> Result<(), String> {
     let dir = tempfile::tempdir().unwrap();
@@ -637,15 +648,13 @@ fn typecheck(links: &str) -> Result<(), String> {
         path
     };
     let read = |file: &str| std::fs::read_to_string(manifest().join("swift").join(file)).unwrap();
-    let header = format!(
-        "#include \"{}\"\n#include \"{}\"\n",
-        manifest()
-            .join("include/exact_apple_account_origin.h")
-            .display(),
-        manifest()
-            .join("../auth/include/exact_apple_auth.h")
-            .display()
-    );
+    let header = [
+        "include/exact_apple_account_origin.h",
+        "include/exact_apple_account_windows.h",
+        "../auth/include/exact_apple_auth.h",
+    ]
+    .map(|file| format!("#include \"{}\"\n", manifest().join(file).display()))
+    .concat();
     let header = write("Bridge.h", &header);
     let sources = [
         write("App.swift", APP),
@@ -658,6 +667,8 @@ fn typecheck(links: &str) -> Result<(), String> {
             "AccountOriginStartup.swift",
             &read("AccountOriginStartup.swift"),
         ),
+        manifest().join("swift/AccountWindows.swift"),
+        manifest().join("swift/AccountScenes.swift"),
         manifest().join("../auth/swift/AuthHost.swift"),
     ];
     let cache = manifest().join("../../target/swift-cache");
@@ -685,7 +696,7 @@ fn the_scene_controller_and_hooks_typecheck_for_the_simulator() {
     // With `delivery.json`, the account scene's own hooks outrank its private fallbacks.
     typecheck(&delivery()).unwrap();
     // The seed: the origin start's delivery hooks name a scene an account app does not have.
-    let origin = delivery().replace("AccountOriginStartup", "OriginStartup");
+    let origin = delivery().replace("_ startup: NSObject", "_ startup: OriginStartup");
     let refused = typecheck(&origin).unwrap_err();
     assert!(refused.contains("OriginStartup"), "{refused}");
 }

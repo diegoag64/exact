@@ -473,20 +473,27 @@ fn the_painters_charge_against_the_device() {
     // KiB on an M5 Pro, held after every resource is released, not made
     // again): the first gallery is read and reported, and not judged.
     row("first gallery in the process", &measure(64, 64, &gallery));
-    let cases = [
-        ("empty canvas", measure(64, 64, &[PaintList::default()])),
-        ("gallery", measure(64, 64, &gallery)),
-        ("every pipeline", measure(64, 64, &[every_pipeline()])),
-        ("64 MiB of images", measure(256, 256, &[images()])),
-        ("hostile lists", measure(64, 64, &hostile)),
-        (
-            "atlas overflow",
-            measure(2048, OVERFLOW_ROWS, &[stripes_deep(OVERFLOW_ROWS)]),
-        ),
+    let overflow = || measure(2048, OVERFLOW_ROWS, &[stripes_deep(OVERFLOW_ROWS)]);
+    let measures: [(&str, &dyn Fn() -> Case); 6] = [
+        ("empty canvas", &|| measure(64, 64, &[PaintList::default()])),
+        ("gallery", &|| measure(64, 64, &gallery)),
+        ("every pipeline", &|| measure(64, 64, &[every_pipeline()])),
+        ("64 MiB of images", &|| measure(256, 256, &[images()])),
+        ("hostile lists", &|| measure(64, 64, &hostile)),
+        ("atlas overflow", &overflow),
     ];
-    for (name, case) in &cases {
-        row(name, case);
-    }
+    // macOS 27 makes one more such allocation, 1 MiB, in a later case that
+    // differs by GPU. So a case over its law is read again: what the painter
+    // keeps is there again, and what Metal made once is not.
+    let cases = measures.map(|(name, read)| {
+        let mut case = read();
+        row(name, &case);
+        if !law(name, &case, 0).is_empty() {
+            case = read();
+            row(&format!("{name}, read again"), &case);
+        }
+        (name, case)
+    });
     eprintln!("decoded images are charged to the adapter's {IMAGE_BYTES} B, on the CPU");
     let failures: Vec<_> = cases
         .iter()

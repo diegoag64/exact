@@ -31,6 +31,8 @@ impl Collecting {
         pub fn take_terminal_dialog_change(&mut self) -> bool;
         pub fn take_prevented(&mut self) -> bool;
         pub fn take_window_close(&mut self) -> bool;
+        /// The next window that the app asked for, on a host that opens one.
+        pub fn pop_window_intent(&mut self) -> Option<WindowIntent>;
         pub fn take_clipboard_writes(&mut self, emit: impl FnMut(&str));
         pub fn take_delivery_check(&mut self) -> bool;
         /// Drain committed feedback from the collection's current engine.
@@ -43,17 +45,6 @@ impl Collecting {
         pub fn native_decision(&self) -> exact_scene::NativeDecision;
         /// Install the compiler's site table for the plan with its collection window.
         pub fn development_sites(&mut self, bytes: &[u8]) -> Result<(), String>;
-    }
-
-    /// Open here each location the app asked another window for. Whether there was one.
-    pub fn open_windows_here(&mut self) -> bool {
-        let mut opened = false;
-        for intent in self.engine.take_window_intents() {
-            if let WindowIntent::Open { url, .. } = intent {
-                opened |= self.open(&url).is_ok();
-            }
-        }
-        opened
     }
 
     /// Close a presented dialog on a host that admits no Cancel or Close handlers.

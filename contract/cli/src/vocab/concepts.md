@@ -271,8 +271,10 @@ test "a course is picked"
 - In a test or a drive, `type` picks an option by its `value`; a tap does not open the menu.
 - An option whose `value` is `""` stands for none chosen ("None", "Choose…"). Two to five
   short options are a `choice` (a segmented control).
-- On the web, `optgroup label="Installed"` around some of the options puts them under a
-  heading in the menu, and its `disabled` disables them all. The other hosts refuse it.
+- On the web, iOS and macOS, `optgroup label="Installed"` around some of the options puts them
+  under a heading in the menu, and its `disabled` disables them all. A second `text` in an
+  option stands under its title in the menu (on the web, beside it), and the option then needs
+  a `value`. The other hosts refuse both.
 - A `select` is no wider than what holds it (an implied `max-width: 100%`), however long its
   options. Beside a label in a row it keeps its width until the row is full: let the row
   wrap (`flex-wrap="wrap"`), or give the select `min-width=0` to shrink with the row.
@@ -1318,7 +1320,7 @@ A test opens one with `tap "sort"`, a long-press one with `tap "row-1" contextme
 taps the item. A row whose `popovertarget` names another menu is its submenu.
 
 ## search: the bar's search field, filtering a list or querying a server, and a search tab
-names: searchable, searchbar, search-bar, UISearchBar, UISearchController, search bar, search field, hidesSearchBarWhenScrolling, hideWhenScrolling, sticky search, search tab, UISearchTab, Tab(role: .search), automaticallyActivatesSearch
+names: searchable, searchbar, search-bar, UISearchBar, UISearchController, search bar, search field, hidesSearchBarWhenScrolling, hideWhenScrolling, sticky search, search tab, UISearchTab, Tab(role: .search), automaticallyActivatesSearch, searchTabSelection
 
 An `input type="search"` in a route's `header` is the bar's search field: on iOS UIKit's
 search controller (a magnifier, a clear button, Cancel), on the web a field under the title.
@@ -1410,8 +1412,9 @@ More: docs/recipes/list-rows.md
 and later, UIKit shows a `UISearchTab` with the tab's own symbol and label.
 
 With no search field, iOS 26.5 sets the tab apart at the trailing end of the bar.
-iOS 27.0 and 27.2 group it with the other tabs. The web, the Mac's sidebar and the
-other hosts keep the tab where it is written.
+iOS 27.0 and 27.2 group it with the other tabs. The Mac's sidebar and Android keep the
+tab where it is written. The web, Linux and Windows refuse `rel` on a tab; leave it out
+in an app for them.
 
 To add a search field, put `input type="search"` in the `header` of the tab's root route.
 On iOS, `autofocus` only requests focus when the field appears. In the example below,
@@ -1456,6 +1459,9 @@ component App
           text "Speakers"
 ```
 
+- For Cancel to return to the tab the search was opened from, keep `nav.tab` in the action
+  that opens Search and give the field a `cancel` action that selects it again. Only iOS
+  sends `cancel`. The tabs recipe has the whole app.
 - A field on a list's own screen filters that list (`contract vocab search`); a search tab
   searches the app. Never push a route for the bar's search.
 - A tablist accepts only tabs, so `role="search"` on a tab is an error. A second
@@ -1631,9 +1637,10 @@ the keyboard and assistive technology reach it.
 
 `-exact-menu="selection only"` shows the action in that menu alone. The page has no button and no
 gap for it, and Tab and VoiceOver do not find one there. VoiceOver reads the action in the menu.
-Give the button `aria-keyshortcuts` when a person with a hardware keyboard needs the action often,
-and put it inside `if` to take the action away. A Contract test taps it by its `testId`. Without
-`only`, a button that `display="none"` hides is not in the menu either.
+Give the button `aria-keyshortcuts` when a person with a hardware keyboard needs the action often.
+Set `disabled` to dim the action in the menu. To remove it, put the field and the button together
+inside `if`: an `if` around the button alone is refused. A Contract test taps the button by its
+`testId`. Without `only`, a button that `display="none"` hides is not in the menu either.
 
 The menu offers the action while the field has one unbroken selection and no input method is
 composing. Choosing it runs `press` if the field still has the same text and selection. The handler

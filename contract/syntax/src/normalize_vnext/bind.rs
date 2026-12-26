@@ -481,6 +481,12 @@ fn control_pair(
 ) -> Result<(&'static str, &'static str, Option<&'static str>), SyntaxError> {
     Ok(match tag {
         "textarea" => ("value", "input", Some("string")),
+        "select" if crate::ast::select_multiple(tag, attrs) => {
+            return Err(bind_error(
+                span,
+                "`bind=` holds one value. On `select multiple`, write `change=` with an action that takes a `string[]`, and `selected=` on each `option`",
+            ))
+        }
         "select" => ("value", "change", None),
         "input" => {
             let kind = match attrs.iter().find(|a| a.name == "type").map(|a| &a.value) {

@@ -252,6 +252,7 @@ impl Manifest {
                     || (ios_development
                         && (m.frame_health_core()
                             || m.json.get("auth").is_some()
+                            || m.json.get("event_streams").is_some()
                             || m.json.get("watch").is_some()
                             || m.runs_at_launch()))
                     || ((ios_development || matches!(host, "macos" | "linux" | "windows"))
@@ -302,6 +303,37 @@ impl Manifest {
             return Err("app.json/dataActor requires a standalone development build. Use the source CLI on a Mac with Xcode and run `exact build ios --sdk simulator` or `exact build macos`. Release builds refuse it. Remove dataActor for other products.".into());
         }
         Ok(())
+    }
+
+    /// The declared streams as a native build gives them to its engine. One row for each:
+    /// the resource, `on_event`, `on_open`, `on_end`, `idle_ms` and `reconnect`, with `-` for
+    /// an action it does not name.
+    pub fn native_streams(
+        &self,
+        plan: &exact_plan::Plan,
+        standalone: bool,
+    ) -> Result<String, String> {
+        let Some(streams) = self.json["event_streams"].as_object() else {
+            return Ok(String::new());
+        };
+        if !standalone || self.draws_in_rust() || self.json.get("auth").is_some() {
+            return Err("event_streams needs a standalone app with no canvas, world, collection, sign-in or host pack. Remove those from this target, or read a separate source that answers once.".into());
+        }
+        let rows = streams.iter().map(|(name, options)| {
+            let stream = <EventStream as serde::Deserialize>::deserialize(options)
+                .map_err(|error| format!("event_streams.{name}: {error}"))?;
+            let bound = stream.resolve(plan, name)?;
+            Ok(format!(
+                "{name} {} {} {} {} {}",
+                stream.on_event,
+                stream.on_open.as_deref().unwrap_or("-"),
+                stream.on_end.as_deref().unwrap_or("-"),
+                bound.idle,
+                u8::from(bound.reconnect),
+            ))
+        });
+        rows.collect::<Result<Vec<_>, String>>()
+            .map(|rows| rows.join("\n"))
     }
 
     /// App-owned packages linked ahead of use in the primary executable.

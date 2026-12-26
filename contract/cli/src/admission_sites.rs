@@ -693,6 +693,7 @@ impl SourceMap {
         let (full, map) = self.unpruned().map_or((plan, self), |(p, m)| (p, m));
         let sites = &map.sites;
         let mut errors = image_refusals(full, target, Some(map));
+        errors.extend(map.dial_refusals(full, target));
         errors.extend(crate::module_targets::reminder_refusal(full, target));
         errors.extend(writing_mode_refusals(full, target, Some(map)));
         errors.extend(column_refusals(full, target, Some(map)));
@@ -757,6 +758,12 @@ impl SourceMap {
         if let Some(error) = sites
             .text_language
             .and_then(|span| crate::module_targets::text_language_refusal(target, span))
+        {
+            errors.push(error);
+        }
+        if let Some(error) = sites
+            .scroll_clip_margin
+            .and_then(|span| crate::module_targets::scroll_clip_margin_refusal(target, span))
         {
             errors.push(error);
         }

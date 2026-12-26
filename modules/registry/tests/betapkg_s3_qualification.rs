@@ -179,7 +179,7 @@ const SLICE3_SPECS: &[BetaSlice3Spec] = &[
         kotlin_interface: None,
         rust_native_rel: "src/native.rs",
         swift_rel: Some("swift/PlaybackLevel.swift"),
-        kotlin_rel: None,
+        kotlin_rel: Some("android/PlaybackLevel.kt"),
         web_rel: Some("web/playback.mjs"),
         web_test_rel: "web/playback.test.mjs",
         web_forbidden_symbol: Some("startAudioRecording"),
@@ -1254,12 +1254,12 @@ fn betapkg_slice3_hostless_digests_parity_codegen_and_honest_declared_only_gate(
 
     assert_eq!(
         required_cells.len(),
-        22,
+        23,
         "supported Slice 3 cells derived from HostSupportTable"
     );
     for (slice, targets) in [
         ("video", &[Target::Ios][..]),
-        ("playback", &[Target::Ios, Target::Web]),
+        ("playback", &[Target::Ios, Target::Android, Target::Web]),
     ] {
         let cells = required_cells.iter();
         let served: Vec<_> = cells

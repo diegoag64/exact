@@ -106,6 +106,7 @@ internal class PressRipple(
     private var heldUntilMs = UNSET_MS
     private var painted = false
     private var pressHits: CanvasHitResult? = null
+    private var clips: List<PressClip> = emptyList()
     /** The pressed node, or 0 when no wave shows or waits. */
     var targetId = 0
         private set
@@ -186,6 +187,7 @@ internal class PressRipple(
             inScroller = hits.canScrollAny(scene),
         )
         pressHits = hits
+        clips = hits.pressableClips
         targetId = pressed.id
         targetGeneration = hits.pressableGen
     }
@@ -225,6 +227,7 @@ internal class PressRipple(
         releaseMs = UNSET_MS
         painted = false
         pressHits = null
+        clips = emptyList()
         targetId = 0
     }
 
@@ -271,11 +274,28 @@ internal class PressRipple(
         return true
     }
 
-    fun drawForTarget(canvas: Canvas, scene: SceneState, rootOverride: Int = 0): Boolean =
-        !dropDeadTarget(scene, rootOverride) && draw(canvas, scene)
+    fun drawForTarget(canvas: Canvas, scene: SceneState, rootOverride: Int = 0, primitives: CanvasPrimitives? = null): Boolean =
+        !dropDeadTarget(scene, rootOverride) && draw(canvas, scene, primitives)
+
+    /** The layer turns and scales with the pressed node. The boxes that cut it stand still. */
+    private fun CanvasPrimitives.clipRipple(canvas: Canvas, scene: SceneState) {
+        if (scale == 0f || scaleY == 0f) return
+        val x = rect.centerX()
+        val y = rect.centerY()
+        canvas.scale(1f / scale, 1f / scaleY, x, y)
+        canvas.rotate(-rotation, x, y)
+        for (clip in clips) {
+            val node = scene.nodes[clip.id] ?: continue
+            canvas.translate(clip.x * density, clip.y * density)
+            clipContent(canvas, node, node.shownWidth * density, clip.height * density)
+            canvas.translate(-clip.x * density, -clip.y * density)
+        }
+        canvas.rotate(rotation, x, y)
+        canvas.scale(scale, scaleY, x, y)
+    }
 
     /** Draw the active ripple frame. Returns `true` while the ripple remains active. */
-    fun draw(canvas: Canvas, scene: SceneState? = null): Boolean {
+    fun draw(canvas: Canvas, scene: SceneState? = null, primitives: CanvasPrimitives? = null): Boolean {
         if (startMs == UNSET_MS || rect.isEmpty) return waiting
         // Re-check scrollability before painting the first frame in case content grew after touch-down.
         if (!painted && releaseMs == UNSET_MS && scene != null && pressHits?.canScrollAny(scene) == true) {
@@ -302,6 +322,7 @@ internal class PressRipple(
             releaseMs = UNSET_MS
             painted = false
             pressHits = null
+            clips = emptyList()
             targetId = 0
             return false
         }
@@ -317,6 +338,7 @@ internal class PressRipple(
         paint.color = (state.alpha shl 24) or (colour and 0x00FFFFFF)
         val save = canvas.save()
         canvas.translate(-host.left.toFloat(), -host.top.toFloat())
+        if (clips.isNotEmpty() && scene != null) primitives?.clipRipple(canvas, scene)
         if (hasRadius) {
             path.rewind()
             path.addRoundRect(rect, radii, Path.Direction.CW)

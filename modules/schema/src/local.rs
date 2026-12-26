@@ -546,7 +546,8 @@ fn add_sources(
                         target.as_str(),
                         target.as_str()
                     );
-                    if schema.views.iter().any(|view| view.name == "reading-text") {
+                    let reads = schema.views.iter().any(|view| view.name == "reading-text");
+                    if slug == "reading-text" && reads && target != Target::Web {
                         reason += ". `exact module install` has one for the web. On this host, show the sentence in a `text` without its readings.";
                     }
                     reason
@@ -1039,13 +1040,20 @@ pub fn request_slice(request: &str) -> Option<&str> {
     Some(slice)
 }
 
+/// Whether this call reads how loud an `audio` plays.
+pub fn reads_level(package: &str, declared: &str) -> bool {
+    provider_interface(package) == media::PACKAGE_ID && declared == media::PLAYBACK_LEVEL
+}
+
 /// Whether the target's host links a provider for this call of a standard package.
 pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> bool {
     match (package, slice, declared) {
         (media::PACKAGE_ID, media::VIDEO, name) => {
             target == "ios" && media::VIDEO_CALLS.contains(&name)
         }
-        (media::PACKAGE_ID, media::PLAYBACK, media::PLAYBACK_LEVEL) => target == "ios",
+        (media::PACKAGE_ID, media::PLAYBACK, media::PLAYBACK_LEVEL) => {
+            matches!(target, "ios" | "android")
+        }
         (media::PACKAGE_ID, media::AUDIO, media::START | media::STOP | media::LEVEL)
         | (browser::PACKAGE_ID, browser::CORE, browser::OPEN)
         | (device::PACKAGE_ID, device::CORE, _)
@@ -1061,6 +1069,9 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
         (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::READ_TEXT) => {
             matches!(target, "android" | "linux")
         }
+        (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_HTML)
+        | (clipboard::PACKAGE_ID, clipboard::LINK, clipboard::WRITE_URL)
+        | (clipboard::PACKAGE_ID, clipboard::KINDS, clipboard::CHANGES) => target == "linux",
         (webview::PACKAGE_ID, webview::BROWSER, _) => target == "macos",
         (scanner::PACKAGE_ID, _, _) => matches!(target, "ios" | "android" | "web"),
         (dictionary::PACKAGE_ID | translation::PACKAGE_ID, _, _) => {
@@ -1117,22 +1128,47 @@ pub fn browser_provider(
     )
 }
 
-/// The operation carries the grant, because the other operations of its slice write.
+/// Keeps only the calls of the plan. Each carries its own grant, because the calls of one slice
+/// need different ones.
 pub fn clipboard_provider(
     plan: &exact_plan::Plan,
     id: &str,
     schema: ModuleSchema,
+    target: Target,
 ) -> Result<ModuleSchema, String> {
+    use clipboard::*;
+    let calls = [
+        (CORE, READ_TEXT),
+        (CORE, WRITE_HTML),
+        (LINK, WRITE_URL),
+        (KINDS, CHANGES),
+    ];
+    let rows = || plan.modules.iter().filter(|m| plan.str(m.package) == id);
+    let called = |slice| -> Vec<&str> {
+        let linked = calls.into_iter().filter(|(of, name)| {
+            *of == slice
+                && links_call(PACKAGE_ID, slice, name, target.as_str())
+                && rows().any(|m| plan.str(m.declared) == *name)
+        });
+        linked.map(|(_, name)| name).collect()
+    };
+    let (core, link, kinds) = (called(CORE), called(LINK), called(KINDS));
     let mut schema = linked_slice(
         plan,
         id,
         schema,
-        &[(clipboard::CORE, &[clipboard::READ_TEXT])],
+        &[(CORE, &core), (LINK, &link), (KINDS, &kinds)],
         include_bytes!("../../registry/declarations/clipboard.json"),
     )?;
-    schema.slices[0].grants = schema.operations[0].grants.clone();
-    // A read changes nothing that another read must wait for.
-    schema.operations[0].resources.clear();
+    for slice in &mut schema.slices {
+        let calls = schema.operations.iter().filter(|op| op.slice == slice.name);
+        let grants: BTreeSet<_> = calls.flat_map(|op| op.grants.iter().cloned()).collect();
+        slice.grants = grants.into_iter().collect();
+    }
+    // Each call reads or replaces the whole clipboard at once, so none waits for another.
+    for op in &mut schema.operations {
+        op.resources.clear();
+    }
     Ok(schema)
 }
 
@@ -1258,6 +1294,8 @@ pub fn recording_schema(
         vec![(media::AUDIO, &[media::START, media::STOP, media::LEVEL])];
     if target == Target::Ios {
         allowed.push((media::VIDEO, media::VIDEO_CALLS));
+    }
+    if matches!(target, Target::Ios | Target::Android) {
         allowed.push((media::PLAYBACK, &[media::PLAYBACK_LEVEL]));
     }
     linked_slice(

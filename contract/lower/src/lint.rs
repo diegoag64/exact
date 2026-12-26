@@ -437,10 +437,8 @@ pub(crate) fn attr_refusal(tag: &str, a: &Attr, replacement: Option<&str>) -> Lo
              (`playsinline=true` plays inline instead of entering full screen)"
                 .into()
         }
-        // Every host ends a hold the system took (a scroll, an alert, the
-        // window losing focus) with the hold's `pointerup`.
-        None if matches!(a.name.as_str(), "pointercancel" | "touchcancel" | "lostpointercapture") => {
-            "; a cancelled pointer ends with `pointerup` (its `buttons` 0), so the `pointerup` handler that ends a hold covers it".into()
+        None if matches!(a.name.as_str(), "touchcancel" | "lostpointercapture") => {
+            "; a cancelled pointer ends with `pointercancel`, or with `pointerup` (its `buttons` 0) on an element without a `pointercancel` handler".into()
         }
         None if a.name == "compositionupdate" => {
             "; each change during a composition is an `input` whose `InputEvent` has `isComposing` true. `compositionstart` and `compositionend` mark its two ends".into()

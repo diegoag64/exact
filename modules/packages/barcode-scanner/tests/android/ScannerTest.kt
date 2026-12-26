@@ -76,7 +76,7 @@ fun main() {
         "the whole codes of a sheet were not read"
     }
     val module = exactModule(ExactModuleContext(activity))
-    val events = ExactNativeEvents({ _, _ -> }, { _, _ -> })
+    val events = ExactNativeEvents({ _, _ -> }, { _, _, _ -> })
     val scanner = module.views.getValue("barcode-scanner").create(module, mapOf("torch" to "true"), events)
     val view = scanner.view as TextureView
     fun values() = JSONObject.sent.map { event ->

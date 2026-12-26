@@ -5,6 +5,8 @@ use exact_plan_analysis::device::{
     ICLOUD_DOCUMENTS, ICLOUD_ENVIRONMENT, ICLOUD_GRANTS, UBIQUITY_CONTAINERS,
 };
 
+const HEALTH_BACKGROUND: &str = "device.health-background";
+
 #[derive(Default, serde::Serialize)]
 pub struct AppleAccess {
     pub names: Vec<String>,
@@ -126,6 +128,7 @@ pub(super) fn check_background_requirements(
             "reach the container through CloudKit Web Services",
         ),
         (ICLOUD_DOCUMENTS, "read a file that the person picks"),
+        (HEALTH_BACKGROUND, "read new samples when the app opens"),
     ] {
         if requires(grant) && target != Target::Ios {
             return Err(format!(
@@ -177,7 +180,7 @@ fn signed_row(name: &str) -> Option<&'static Device> {
     row(name).filter(|row| {
         matches!(
             row.name,
-            "health-read" | "health-write" | "cloudkit" | "icloud-documents"
+            "health-read" | "health-write" | "health-background" | "cloudkit" | "icloud-documents"
         )
     })
 }

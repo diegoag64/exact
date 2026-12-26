@@ -357,6 +357,7 @@ fn a_named_style_in_the_last_slot_is_marked() {
 fn select_control_accepts_option_children_while_other_form_controls_stay_leaves() {
     assert!(LayoutKind::Select.accepts_child(LayoutKind::Container));
     assert!(LayoutKind::Select.accepts_child(LayoutKind::Text));
+    assert!(LayoutKind::Video.accepts_child(LayoutKind::Container));
     assert!(!LayoutKind::Checkbox.accepts_child(LayoutKind::Text));
     assert!(!LayoutKind::Range.accepts_child(LayoutKind::Container));
 }

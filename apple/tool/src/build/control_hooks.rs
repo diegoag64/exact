@@ -195,7 +195,11 @@ impl SwiftHooks {
             self.file_picker => [&flag("FileCancel", self.file_cancel)];
             self.slider || self.stepper => [&flag("SliderText", self.slider_text)];
             self.slider => [&flag("SliderNeutral", self.slider_neutral)];
-            self.select_control => [&flag("LiveOptions", self.live_options)];
+            self.select_control => [
+                &flag("LiveOptions", self.live_options),
+                &flag("OptionGroups", self.option_groups),
+                &flag("OptionLines", self.option_lines)
+            ];
             self.radio_segments && self.scroll_touch => ["extension RadioSegments: SceneTapTarget {}\n"];
             !self.radio_segments => [r#"struct RadioGroups {
   @inline(__always) func dispose() {}

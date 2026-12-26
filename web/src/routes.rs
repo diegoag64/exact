@@ -354,7 +354,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
             || (split::selected(plan) || crate::route_window::enabled(plan))
                 && !plan.handlers.is_empty()
             || crate::admission::live(plan)
-            || crate::window_mode::enabled(plan)
+            || crate::window_mode::repaints(plan)
             || has_pattern_shell(plan)
             || !plan.query_params.is_empty()
             || !plan.route_guards.is_empty()
@@ -629,7 +629,7 @@ pub(crate) fn session_state(plan: &Plan) -> bool {
         || crate::admission::live(plan)
         || joined(plan)
         || crate::drawing::Drawings::any_surface(plan)
-        || crate::window_mode::enabled(plan)
+        || crate::window_mode::repaints(plan)
         || crate::app_data::esm::enabled(plan)
         || plan.router.is_some() && moving_stack(plan)
         || enabled(plan) && reached(plan).stack && reached(plan).depth

@@ -99,12 +99,13 @@ impl Resources {
                 .args(["--proguard-minimal-keep-rules", "--proguard"])
                 .arg(dir.join("layouts.pro"))
                 .arg(archive);
-            let sounds = dir.join(super::channels::SOUNDS);
-            link.args(sounds.exists().then_some(sounds));
             for ext in [".json", ".ttf", ".otf"] {
                 link.args(["-0", ext]);
             }
         }
+        // The manifest can name one of these resources.
+        let small = dir.join(super::channels::SOUNDS);
+        link.args(small.exists().then_some(small));
         run(&mut link)?;
         let mut linked = Linked::default();
         if components {
@@ -291,6 +292,7 @@ impl Receipt {
             let sounds = format!("res/raw/{}", super::channels::SOUND);
             let own = |name: &String| {
                 name == "resources.arsc"
+                    || name == super::network::FILE
                     || name.contains("/exact_app_icon.")
                     || name.starts_with(&sounds)
             };

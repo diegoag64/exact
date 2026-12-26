@@ -12,6 +12,54 @@ pub fn uses_audio(plan: &Plan) -> bool {
     plan.nodes.iter().any(|node| is_audio(plan, &node))
 }
 
+/// Whether the app reads how loud an audio plays. `reads` knows the call by its package and name.
+/// The app needs an audio for each `id` that it reads.
+#[cfg(not(exact_core_product))]
+pub fn reads_audio_level(
+    plan: &Plan,
+    reads: impl Fn(&str, &str) -> bool,
+) -> Result<bool, &'static str> {
+    let mut calls = plan.modules.iter();
+    let Some(call) = calls.find(|m| reads(plan.str(m.package), plan.str(m.declared))) else {
+        return Ok(false);
+    };
+    let source = plan.sources[call.source.0 as usize].name;
+    let levels = plan.resources.iter().filter(|r| r.source == source);
+    for id in levels.map(|level| level_id(plan, &level)) {
+        // A computed id can be any.
+        let heard = plan.nodes.iter().any(|node| {
+            let own = node_bindings(plan, &node).filter(|b| b.is_prop(PropId::Id));
+            is_audio(plan, &node)
+                && own.last().is_some_and(|own| {
+                    id.zip(literal_string(plan, own.expr))
+                        .is_none_or(|(id, own)| id == own)
+                })
+        });
+        if !heard {
+            return Err("playbackLevel needs a sound. Pass the id of an audio.");
+        }
+    }
+    Ok(true)
+}
+
+/// The `id` that this resource reads, or none if the app computes it.
+#[cfg(not(exact_core_product))]
+fn level_id<'a>(plan: &'a Plan, level: &exact_plan::ResourcesRow) -> Option<&'a str> {
+    let mut id = None;
+    for arg in level.args.iter() {
+        let (code, _) = plan.read_code_at(plan.args[arg.0 as usize].expr);
+        for ins in exact_plan::bytecode::instructions_of(code) {
+            let ins = ins.ok()?;
+            match ins.op {
+                Opcode::Str if id.is_none() => id = Some(plan.str(StrId(ins.args[0] as u32))),
+                Opcode::Record | Opcode::Return => {}
+                _ => return None,
+            }
+        }
+    }
+    id
+}
+
 #[cfg(feature = "desktop-audio")]
 pub(crate) fn desktop_media(plan: &Plan, n: &NodesRow, tables: &NativeTables) -> bool {
     use crate::vocab::PropId::*;

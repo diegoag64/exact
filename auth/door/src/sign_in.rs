@@ -345,6 +345,12 @@ where
         self.attempt.as_ref().map(|attempt| &attempt.ticket)
     }
 
+    /// The window that asked for the open attempt.
+    pub fn signing_in(&self) -> Option<u64> {
+        let attempt = self.attempt.as_ref();
+        attempt.map(|attempt| crate::windows::asking(&attempt.call))
+    }
+
     /// Drop the open attempt: its engine retired. The controller releases it if it still
     /// awaits its callback.
     pub(crate) fn drop_sign_in(&mut self) {

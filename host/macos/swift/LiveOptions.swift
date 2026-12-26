@@ -46,9 +46,6 @@ final class LiveSelectView: SceneSelectView, NSMenuDelegate {
     guard let opened else { return true }
     guard let snapshot = host?.snapshot, snapshot.node(nodeId)?.generation == opened
     else { return false }
-    return !held
-      || snapshot.children(nodeId).contains {
-        option($0, snapshot).map { $0.enabled && $0.hasValue(choice.value) } ?? false
-      }
+    return !held || menuChoices(snapshot).contains { $0.enabled && $0.hasValue(choice.value) }
   }
 }

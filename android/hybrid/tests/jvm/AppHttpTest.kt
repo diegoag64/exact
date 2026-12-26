@@ -4,6 +4,9 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.lang.management.ManagementFactory
+import java.net.CookieHandler
+import java.net.CookieManager
+import java.net.CookiePolicy
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -222,6 +225,27 @@ object AppHttpTest {
                 it.getInputStream().read()
                 it.answer("400 Bad Request")
             }, "https") { url -> client.put(url, 1000).let { check("SSL" in it || "TLS" in it) { it } } }
+        },
+        "a device sees its own name and nothing that the app did not write" to { client ->
+            // A module can install one for the whole process.
+            CookieHandler.setDefault(CookieManager(null, CookiePolicy.ACCEPT_ALL))
+            try {
+                repeat(2) {
+                    serving({ socket ->
+                        val head = socket.requestHead()
+                        val device = "speaker.example:${socket.localPort}"
+                        check(head.startsWith("PUT /part?volume=3 HTTP/1.1\r\n") && "Host: $device\r\n" in head) { head }
+                        check("invalid" !in head && "Cookie" !in head && "Authorization" !in head) { head }
+                        socket.answer("200 OK\r\nSet-Cookie: session=1")
+                    }) { url ->
+                        val status = client.put(url.replace("127.0.0.1", "speaker.example") + "?volume=3", 0)
+                        check(status == "200") { status }
+                        client.step(4)
+                    }
+                }
+            } finally {
+                CookieHandler.setDefault(null)
+            }
         },
         "closing a request ends its blocked body" to { client ->
             val closed = CompletableFuture<List<Closeable>>()

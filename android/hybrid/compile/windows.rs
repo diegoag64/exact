@@ -36,6 +36,7 @@ pub(crate) struct Features {
     decoration: bool,
     language: bool,
     overflow: bool,
+    scroll_clip: bool,
     scroll_snap: bool,
     pull_refresh: bool,
     rounded_clips: bool,
@@ -89,6 +90,7 @@ impl Features {
         let material = link::material_sp(plan);
         let decoration = link::plan_uses_text_decoration(plan);
         let language = exact_core_plan::text_language(plan);
+        let scroll_clip = exact_core_plan::scroll_clip_margin(plan);
         let typography =
             tier2 || images || material.is_some() || link::plan_uses_android_typography(plan);
         let keyboard = crate::uses_ime(plan);
@@ -111,6 +113,7 @@ impl Features {
         flags.extend(typography.then_some("--cfg=exact_typography"));
         flags.extend(decoration.then_some("--cfg=exact_text_decoration"));
         flags.extend(language.then_some("--cfg=exact_text_language"));
+        flags.extend(scroll_clip.then_some("--cfg=exact_scroll_clip"));
         flags.extend(tier2.then_some("--cfg=exact_tier2_text"));
         flags.extend(images.then_some("--cfg=exact_canvas_images"));
         flags.extend(image_sizes.then_some("--cfg=exact_android_image_sizes"));
@@ -156,6 +159,7 @@ impl Features {
             backdrop_blur: link::plan_uses_progressive_blur(plan),
             material_backdrop: crate::needs_material_backdrop(plan),
             overflow: link::plan_uses_android_overflow(plan),
+            scroll_clip,
             scroll_snap: exact_core_plan::native_tables::uses_scroll_snap(plan),
             pull_refresh: link::plan_uses_refresh(plan),
             rounded_clips: link::plan_uses_android_rounded_clips(plan),
@@ -242,6 +246,7 @@ impl Features {
             (self.localized, "clock", "ExactWallClock"),
             (self.overflow, "scroll", "WheelScroll"),
             (self.overflow, "scroll", "SceneOverflow"),
+            (self.scroll_clip, "scroll", "ScrollClip"),
             (self.scroll_snap, "scroll", "ScrollSnap"),
             (self.scroll_drags, "scroll", "ScrollDrags"),
             (self.pull_refresh, "scroll", "PullRefresh"),

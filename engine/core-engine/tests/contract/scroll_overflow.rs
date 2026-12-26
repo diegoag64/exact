@@ -572,6 +572,41 @@ fn wide_content_of_a_right_to_left_page_shows_its_start() {
     }
 }
 
+/// A native build leaves a box with `overflow: auto` a view when it is reversed or paints a gradient,
+/// and a button always. No host scrolls these.
+#[test]
+fn a_right_to_left_box_that_stays_a_view_shows_its_start() {
+    let cards = r#"
+      for i in range(3) key=i:
+        view width=100 height=40 flex-shrink=0 background-color="gray""#;
+    let label = r#"
+      text "abcdefgh" flex-shrink=0"#;
+    let row = |tag, flow, width, content| {
+        let style = r#"direction="rtl" display="flex" overflow-x="auto" height=40"#;
+        format!(
+            "component App:\n  view:\n    {tag} {style} flex-direction=\"{flow}\" width={width}:{content}\n"
+        )
+    };
+    for (source, expected) in [
+        (row("view", "row", 200, cards), &[100., 0., -100.][..]),
+        (row("view", "row-reverse", 200, cards), &[0., 100., 200.]),
+        (
+            row("button padding=0 border-width=0", "row", 20, label),
+            &[-44.],
+        ),
+    ] {
+        let plan = contract::compile(&source).unwrap();
+        let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        super::present(&mut engine, &mut scene);
+        let children = &scene.item(scene.tables().roots[0]).unwrap().children;
+        let left = |&child| scene.item(child).unwrap().node.x;
+        let found: Vec<_> = children.iter().map(left).collect();
+        assert_eq!(found, expected, "{source}");
+    }
+}
+
 #[test]
 fn a_resize_that_reverses_a_scroll_container_is_refused_by_its_key() {
     let plan = contract::compile(
@@ -603,4 +638,55 @@ component App:
     let refusal = engine.resize_refusal().unwrap();
     assert_eq!(refusal.detail, "layout.reverse-scroll");
     assert_eq!(engine.resize(VIEWPORT), Verdict::Accepted);
+}
+
+#[test]
+fn a_clip_margin_widens_the_paint_beside_the_scroll_axis_and_moves_nothing() {
+    let open = |margin: &str| {
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      scroll overflow-x="scroll" overflow-y="hidden" height=120 {margin}:
+        view width=600 height=120
+      scroll overflow-x="hidden" overflow-y="scroll" height=120 {margin}:
+        view width=100 height=600
+      text "Below"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        super::present(&mut engine, &mut scene);
+        scene
+    };
+    let plain = open("");
+    let wide = open("-exact-scroll-clip-margin=8");
+    let children = |scene: &Snapshot| {
+        let root = scene.item(scene.tables().roots[0]).unwrap();
+        root.children.to_vec()
+    };
+    let (before, after) = (children(&plain), children(&wide));
+    for (i, past) in [Some((0., 8.)), Some((8., 0.)), None]
+        .into_iter()
+        .enumerate()
+    {
+        let row = wide.row::<exact_scene::ScrollClip>(after[i]);
+        assert_eq!(row.map(|(r, _)| (r.x, r.y)), past);
+        assert!(plain.row::<exact_scene::ScrollClip>(before[i]).is_none());
+        let frame = |scene: &Snapshot, id| {
+            let node = scene.item(id).unwrap().node;
+            let clip = scene.row::<exact_scene::ClipRect>(id);
+            (
+                [node.x, node.y, node.width, node.height],
+                clip.map(|(c, _)| [c.x, c.y, c.width, c.height]),
+            )
+        };
+        assert_eq!(frame(&plain, before[i]), frame(&wide, after[i]));
+    }
+    let zero = open("-exact-scroll-clip-margin=0");
+    assert!(zero
+        .row::<exact_scene::ScrollClip>(children(&zero)[0])
+        .is_none());
 }

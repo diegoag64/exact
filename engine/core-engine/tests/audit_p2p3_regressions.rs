@@ -14,7 +14,8 @@ impl StyledPlatform for Fixed {
     fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
         let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
         let size = r.runs[0].style.font_size;
-        Metrics::new((text.len() as f32) * (size / 2.), size, size * 0.75)
+        let lines = text.split('\n').count() as f32;
+        Metrics::new((text.len() as f32) * (size / 2.), size * lines, size * 0.75)
     }
 }
 

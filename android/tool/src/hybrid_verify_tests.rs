@@ -80,6 +80,10 @@ impl HybridTools for MockTools {
         Ok((self.badge.clone(), self.tree.clone()))
     }
 
+    fn compiled_xml(&self, file: &str) -> Result<String> {
+        Err(format!("no test reads {file}"))
+    }
+
     fn needed(&self, entry_name: &str, _library: &[u8]) -> Result<String> {
         if entry_name.contains("surface") {
             Ok(self.surface_needed.clone())
@@ -196,7 +200,7 @@ fn hybrid_verify_accepts_plain_and_asset_backed_world_apks() {
         allow_cleartext: false,
     };
     let tools = MockTools::plain(&exp.package, false);
-    let verify = |descriptor, plan: &[u8]| {
+    let verify_as = |opts: &_, descriptor, plan: &[u8]| {
         let apk = build_zip(
             &[
                 ("AndroidManifest.xml", b"manifest", 0),
@@ -207,8 +211,20 @@ fn hybrid_verify_accepts_plain_and_asset_backed_world_apks() {
             ],
             true,
         );
-        verify_hybrid_with(&apk, &opts, &exp, &tools)
+        verify_hybrid_with(&apk, opts, &exp, &tools)
     };
+    let verify = |descriptor, plan: &[u8]| verify_as(&opts, descriptor, plan);
+    // Only a development host has features that its plan does not use.
+    let mut development = opts.clone();
+    development.all_features = true;
+    for (unused, name) in [
+        ("Lexact/android/HapticNative;", "HapticNative"),
+        ("Lexact/android/SceneOverflowIndex;", "SceneOverflowIndex"),
+    ] {
+        let refused = verify(unused, minimal_plan_bytes()).unwrap_err();
+        assert!(refused.contains(name), "{refused}");
+        verify_as(&development, unused, minimal_plan_bytes()).unwrap();
+    }
     let overflow = "Lexact/android/SceneOverflowIndex$Child;";
     assert!(verify(overflow, minimal_plan_bytes())
         .unwrap_err()

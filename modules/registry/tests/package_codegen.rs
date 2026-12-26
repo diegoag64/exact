@@ -18,9 +18,9 @@ use exact_module_schema::{CallbackDecl, ModuleSchema, TypeRef};
 use std::collections::BTreeMap;
 
 /// Roster packages that declare more than one slice.
-const MULTI_SLICE_PACKAGES: usize = 9;
+const MULTI_SLICE_PACKAGES: usize = 10;
 /// Roster slices whose siblings reach a type they do not.
-const SLICES_WITH_FOREIGN_TYPES: usize = 16;
+const SLICES_WITH_FOREIGN_TYPES: usize = 19;
 
 fn slices(schema: &ModuleSchema) -> Vec<&str> {
     schema.slices.iter().map(|s| s.name.as_str()).collect()

@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 mod host_checks;
 mod selected;
 pub(crate) use host_checks::word;
-use host_checks::{icon_rows, selection_actions, sidebar_tabs};
+use host_checks::{icon_rows, multiple_selects, selection_actions, sidebar_tabs};
 pub(crate) use selected::CheckedSelection;
 use selected::{compile_loaded_lowered_with_holes, declare_inferred_types};
 
@@ -392,9 +392,12 @@ fn compile_loaded_once(
     holes_out: Option<&mut TypedHoles>,
     refused: &mut sources::Refused,
 ) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
+    // Arms of different platforms can use different packages of one short name.
+    let every_arm = cx.selected.is_some();
     crate::search_controls::check(&file, host)
         .and_then(|()| selection_actions(&file, host))
         .and_then(|()| sidebar_tabs(&file, host))
+        .and_then(|()| multiple_selects(&file, host))
         .and_then(|()| icon_rows(&file, host))
         .and_then(|()| crate::text_ranges::refuse(&file, host))
         .map_err(|e| vec![sources.resolve(e.into())])?;
@@ -473,11 +476,18 @@ fn compile_loaded_once(
         return Err(vec![sources.resolve(error.into())]);
     }
     let tests = host.is_none() && (cx.authored_test || capture == CaptureSites::Verification);
-    if !tests && !sources.allow_web_options && manifest.json.get("event_streams").is_some() {
+    let streams = manifest.json.get("event_streams").is_some();
+    let apple = matches!(host, Some("ios" | "macos"));
+    if streams && apple {
+        manifest
+            .event_streams(file.components.first())
+            .map_err(|message| invalid_manifest(message, &app_root.join("app.json")))?;
+    }
+    if streams && !tests && !sources.allow_web_options && !apple {
         return Err(vec![CompileError {
             pass: "app",
             id: "event-stream-target".into(),
-            message: "Declared event_streams require the web publisher. Use a web entry or a separate one-answer source on this target.".into(),
+            message: "Only web, iOS and macOS builds read event_streams. For Android, Linux, Windows or a terminal, remove the declaration and read a separate source that answers once.".into(),
             file: Some(app_root.join("app.json").into()),
             span: Span::default(),
             related: Box::new([]),
@@ -737,6 +747,10 @@ fn compile_loaded_once(
                 &binds,
                 &v.agent,
             );
+        }
+        if !every_arm {
+            package_views::check_names(plan, &file, &sources)
+                .map_err(|e| vec![sources.resolve(e.into())])?;
         }
         native::implementation_imports(path, &app_root, plan, &manifest.json)?;
         reach::from_manifest(path, &app_root, &file, plan, manifest, &sources)

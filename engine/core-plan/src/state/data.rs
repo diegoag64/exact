@@ -466,7 +466,10 @@ impl Staging<'_> {
     }
 
     /// Settle an ended stream's flags and keep its last value.
-    #[cfg(all(feature = "app-modules", not(exact_core_product)))]
+    #[cfg(all(
+        feature = "app-modules",
+        any(not(exact_core_product), exact_event_streams)
+    ))]
     pub fn end(
         &mut self,
         turn: &mut Turn<'_>,
@@ -526,12 +529,12 @@ impl Staging<'_> {
 pub(super) enum Sample {
     Value(Value),
     /// Show the placeholder. The request stays pending.
-    #[cfg(not(exact_core_product))]
+    #[cfg(any(not(exact_core_product), exact_event_streams))]
     Clear,
     /// Wait for another connection and keep the last value.
-    #[cfg(not(exact_core_product))]
+    #[cfg(any(not(exact_core_product), exact_event_streams))]
     Lost,
-    #[cfg(not(exact_core_product))]
+    #[cfg(any(not(exact_core_product), exact_event_streams))]
     End {
         failure: Option<Failure>,
         current: bool,
@@ -581,6 +584,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 data.forget_answer(index);
             }
         }
+    }
+    /// Another window called `reset`.
+    pub fn end_kept(&mut self) {
+        if let Some(state) = self.state.as_mut() {
+            state.end_kept();
+        }
+    }
+    /// Whether the answer to `cap` may be kept: no `reset` came after its request.
+    pub fn keeps(&self, cap: Capability) -> bool {
+        (self.state.as_ref()).is_some_and(|state| cap.ticket() >= state.kept_from)
     }
     pub fn work_state(&self, cap: Capability) -> TicketState {
         self.data().map_or(TicketState::Unknown, |d| d.state(cap))

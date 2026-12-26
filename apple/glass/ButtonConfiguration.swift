@@ -18,6 +18,7 @@ enum ButtonImageKey: Equatable {
 
 struct ButtonFaceOverride: Equatable {
   static let borderedProminent: UInt32 = 8
+  static let prominentGlass: UInt32 = 10
 
   var style: UInt32 = 0
   var controlSize: UInt32 = 0
@@ -58,6 +59,7 @@ struct ButtonFaceSignature: Equatable {
   let legibilityWeight: UILegibilityWeight
   let image: ButtonImageKey
   var subtitle: AnyHashable?
+  var keepsInk = false
   #if TEXT_STYLES
     var textStyle: ExactSceneTextStyle?
     static func == (l: Self, r: Self) -> Bool {
@@ -65,7 +67,8 @@ struct ButtonFaceSignature: Equatable {
         l.isSelected == r.isSelected, l.isRtl == r.isRtl, l.title == r.title,
         l.titleFont == r.titleFont, l.titleInk == r.titleInk,
         l.contentSizeCategory == r.contentSizeCategory,
-        l.legibilityWeight == r.legibilityWeight, l.image == r.image, l.subtitle == r.subtitle
+        l.legibilityWeight == r.legibilityWeight, l.image == r.image, l.subtitle == r.subtitle,
+        l.keepsInk == r.keepsInk
       else { return false }
       guard let a = l.textStyle, let b = r.textStyle else {
         return l.textStyle == nil && r.textStyle == nil
@@ -115,7 +118,7 @@ private func platformConfiguration(_ style: UInt32) -> UIButton.Configuration {
   case 9:
     if #available(iOS 26.0, *) { return .glass() }
     return .bordered()
-  case 10:
+  case ButtonFaceOverride.prominentGlass:
     if #available(iOS 26.0, *) { return .prominentGlass() }
     return .borderedProminent()
   case 11:

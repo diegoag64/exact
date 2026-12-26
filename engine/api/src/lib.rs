@@ -133,7 +133,8 @@ pub enum WindowIntent {
         reuse: bool,
         issued_epoch: u64,
     },
-    /// Internal-only close request (emitted on secondary guarded windows when auth-fence fires).
+    /// Closes this window. An action asks with `close()`. A sign-out in another window asks the
+    /// secondary windows of a guarded app with `force`.
     Close { force: bool, issued_epoch: u64 },
 }
 
@@ -287,6 +288,9 @@ pub enum FieldAction {
     Blur,
     Submit,
     Control(ControlEdit),
+    /// The start or the end of a press on a shown range.
+    #[cfg(feature = "contact-input")]
+    Contact(Box<Contact>),
     Choose(Box<FieldChoice>),
     /// The session's Picked metadata. Only the presenting window can resolve its handles.
     Files(String),
@@ -327,6 +331,31 @@ impl MouseRelease {
     }
 }
 
+/// The start or the end of a press that a host tells an app.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Contact {
+    pub edge: ContactEdge,
+    pub at: MouseRelease,
+    pub pointer: PointerType,
+    /// From 0 to 1.
+    pub pressure: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContactEdge {
+    Down,
+    Up,
+    /// The system or the app ended the press.
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointerType {
+    Mouse,
+    Touch,
+    Pen,
+}
+
 /// A displayed command button, or a dismissal request addressed to the
 /// dialog itself when there is no button. The worker retains the visit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -342,7 +371,12 @@ pub struct DialogInput {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ControlEdit {
     Toggle,
-    Adjust { value: f64, commit: bool },
+    Adjust {
+        value: f64,
+        commit: bool,
+    },
+    /// The end of a drag. Its adjustments already sent `input`, so only `change` follows.
+    Commit(f64),
 }
 
 /// The displayed option. Equal titles or values need not identify the same child.
@@ -1237,7 +1271,8 @@ pub trait KeptAnswers: Engine {
     /// `Refusal` (fix: call `open`).
     fn open_kept(&mut self, url: &str, kept: &[u8]) -> Result<String, Refusal>;
     /// The whole image to store in place of the last, once a committed turn since the last
-    /// take changed a kept answer; `None` otherwise. Never per frame.
+    /// take changed a kept answer; `None` otherwise. Never per frame. No bytes mean that nothing
+    /// is kept any more: the host stores them for every window, and an image only for the primary one.
     fn take_kept(&mut self) -> Option<Vec<u8>>;
 }
 

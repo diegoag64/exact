@@ -218,6 +218,7 @@ struct AppShortcutInput {
         sender.sendEvent(event)
       case .key(let event), .equivalent(let event):
         guard let sender = macKeyRecipient(host, window, event) else { return }
+        if sender !== host.window && dispatchAppChord(host, event) { continue }
         if replayMacEdit(host, window, event) { continue }
         if macFocusEvents, case .equivalent = input,
           window.performKeyEquivalent(with: event)

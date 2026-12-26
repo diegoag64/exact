@@ -1,34 +1,46 @@
 package exact.android
 
 import android.content.Context
+import android.content.res.AssetFileDescriptor
 import android.media.MediaPlayer
 import android.net.Uri
 import exact.android.images.AppFiles
+import java.io.FileDescriptor
 import java.io.FileInputStream
 
+/** Gives a new player its source. False means that it may not open this one. */
+internal fun MediaPlayer.open(
+    context: Context, src: String, bundled: Boolean, types: String, address: (String) -> String,
+): Boolean = openSource(
+    context, src, bundled, types, address,
+    { setDataSource(it.fileDescriptor, it.startOffset, it.length) }, { setDataSource(it) }, { setDataSource(context, it) },
+)
+
 /**
- * Gives a new player the `src` of a `video` or an `audio`: a bundled asset, a file in the app's
- * storage or a web address. False means that no player may open it.
+ * Opens the `src` of a `video` or an `audio`: a bundled asset, a file in the app's storage or a web address.
  * `types` are the extensions of a bundled asset, as in `.mp4 .m4v`. `address` maps a web address to the server that answers for it.
  */
-internal fun MediaPlayer.open(
+internal inline fun openSource(
     context: Context,
     src: String,
     bundled: Boolean,
     types: String,
     address: (String) -> String,
+    asset: (AssetFileDescriptor) -> Unit,
+    stored: (FileDescriptor) -> Unit,
+    web: (Uri) -> Unit,
 ): Boolean {
     if (bundled) {
-        val asset = normalizeBundledAssetPath(src, types) ?: return false
-        context.assets.openFd(asset).use { setDataSource(it.fileDescriptor, it.startOffset, it.length) }
+        val path = normalizeBundledAssetPath(src, types) ?: return false
+        context.assets.openFd(path).use(asset)
     } else if (src.startsWith("app:/")) {
         val file = AppFiles.forApp(context.filesDir, context.cacheDir).path(src) ?: return false
-        FileInputStream(file.toFile()).use { setDataSource(it.fd) }
+        FileInputStream(file.toFile()).use { stored(it.fd) }
     } else {
         val uri = Uri.parse(address(src).trim())
         val scheme = uri.scheme?.lowercase()
         if (scheme != "https" && scheme != "http" || uri.host.isNullOrEmpty()) return false
-        setDataSource(context, uri)
+        web(uri)
     }
     return true
 }

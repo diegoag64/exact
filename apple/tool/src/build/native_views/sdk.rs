@@ -10,7 +10,7 @@ pub(super) fn run(program: &str, args: &[String]) -> crate::Result<String> {
     crate::run_in(Path::new("."), program, args)
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Graph {
     packages: BTreeMap<String, PathBuf>,
     frameworks: BTreeMap<String, PathBuf>,

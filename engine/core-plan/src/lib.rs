@@ -300,7 +300,8 @@ pub use links::{
 };
 pub(crate) use links::{forest, held};
 pub use regions::{
-    option_groups, paragraph_regions, select_mounts, DescriptionMargins, RegionLinks, RegionTree,
+    option_groups, option_lines, paragraph_regions, select_mounts, DescriptionMargins, RegionLinks,
+    RegionTree,
 };
 pub use theme::{
     colour_with as theme_colour_with, css_colours as theme_css_colours,
@@ -588,6 +589,11 @@ pub fn text_language(plan: &Plan) -> bool {
     binds_property(plan, crate::vocab::PropId::Lang)
 }
 
+/// Whether a `scroll` draws its content past the edges beside its axis.
+pub fn scroll_clip_margin(plan: &Plan) -> bool {
+    binds_property(plan, crate::vocab::PropId::ScrollClipMargin)
+}
+
 fn binds_property(plan: &Plan, prop: crate::vocab::PropId) -> bool {
     plan.bindings
         .iter()
@@ -763,6 +769,11 @@ impl Links {
         native_tables::uikit_scene(self.admission_host(), self.style_column)
     }
 
+    /// Whether `close()` reaches this host among its window intents, beside `openWindow`.
+    pub fn closes_by_intent(self) -> bool {
+        self.uikit_scene() || self.admission_host().presenter() == AdmissionHost::AndroidCanvas
+    }
+
     fn admission_host(self) -> AdmissionHost {
         // The test runner can select UIKit without a presenter. Linux can select GTK.
         #[cfg(any(not(exact_core_product), not(exact_native), target_os = "linux"))]
@@ -935,6 +946,10 @@ impl Links {
                 .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
                 .or_else(|| metadata((appkit || authored) && matches!(key,
                     "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup")))
+                .or_else(|| metadata(authored && key == "handlers.event.pointercancel"))
+                // A range tells the start and the end of a press. The walk refuses other elements.
+                .or_else(|| metadata(host == AdmissionHost::Gtk && matches!(key,
+                    "handlers.event.pointerdown" | "handlers.event.pointerup" | "handlers.event.pointercancel")))
                 .or_else(|| metadata(appkit && (key == "timers.wait.2"
                     || (support::WHEEL_ROWS && support::APPKIT_WHEEL_EVENTS.contains(&key)))))
                 .or_else(|| metadata(selected & HOST_COMMANDS != 0 && match key {

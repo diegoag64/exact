@@ -583,7 +583,7 @@ pub(crate) fn menu_only(
     if let Some(display) = attrs.iter().find(|a| a.name == "display") {
         return err(
             "lower-menu-placement",
-            "a button with `-exact-menu=\"selection only\"` has no box, so `display` has no effect. Remove it, and put the button inside `if` to take the action away",
+            "a button with `-exact-menu=\"selection only\"` has no box, so `display` has no effect. Remove it. To take the action away, set `disabled`, or put the button and its field together inside `if`",
             display.span,
         );
     }

@@ -309,7 +309,14 @@ class GestureController(
         val it = registrations.entries.iterator()
         while (it.hasNext()) {
             val (id, registered) = it.next()
-            if (next[id] != registered) {
+            val wanted = next[id]
+            if (wanted != registered) {
+                // A swipe that only plays other cues keeps the finger it follows.
+                if (wanted != null && wanted.copy(spec = registered.spec) == registered &&
+                    Native.gestureRetune(h, id.toLong(), registered.spec, wanted.spec)) {
+                    registered.spec = wanted.spec
+                    continue
+                }
                 settlements.remove(id)?.let { hostView.removeCallbacks(it) }
                 delivered.remove(id)
                 pending.remove(id)

@@ -277,11 +277,23 @@ final class AccessibilityChecks {
       if !groups.contains(where: { $0 === group }) { failures.append("replaced \(name)") }
     }
   }
+  /// UIKit looks inside a listed view that is no element, so nothing in it may be listed too.
+  private func checkOnce(_ objects: [NSObject]) {
+    for case let view as UIView in objects where !view.isAccessibilityElement {
+      let inside = objects.compactMap { $0 as? UIView }
+        .filter { $0 !== view && $0.isDescendant(of: view) }
+      if let first = inside.first {
+        let name = first.accessibilityLabel ?? "row"
+        failures.append("\(type(of: view)) and its \(name) are listed at step \(step)")
+      }
+    }
+  }
   private var listen: UIAccessibilityCustomAction?
   /// The sentence and the viewless link offer the button's press until it is disabled, and
   /// again from the button that replaces it. Returns whether the press has been published.
   private func checkActions(_ host: SessionView, _ snapshot: Snapshot) -> Bool {
     let objects = (host.accessibilityElements ?? []).compactMap { $0 as? NSObject }
+    checkOnce(objects)
     let owners = ["Example sentence", "Speed"].compactMap { name in
       objects.first { $0.accessibilityLabel == name }
     }

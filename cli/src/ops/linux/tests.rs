@@ -308,6 +308,7 @@ fn seeded_only_a_package_with_an_iframe_lets_its_app_start_a_sandbox() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn seeded_a_package_holds_the_library_of_its_surfaces() {
     use std::{fs, process::Command};
@@ -976,7 +977,9 @@ fn seeded_linux_reminder_presenters_match_the_sdk() {
         match build(&reading).err() {
             None => assert!(!collection && !script, "{lock} links a clipboard reader"),
             Some(reason) => assert!(
-                reason.contains("omit readText from an app with collections or app.ts"),
+                reason.contains(
+                    "omit any clipboard call but writeText from an app with collections or app.ts"
+                ),
                 "{lock} gave {reason:?}"
             ),
         }

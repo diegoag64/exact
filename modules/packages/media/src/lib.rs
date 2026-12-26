@@ -159,7 +159,7 @@ impl CaptureSession {
 pub fn schema() -> ModuleSchema {
     let video_hint =
         format!("Use {START_VIDEO}, {MUTE_VIDEO} and {STOP_VIDEO} only in an iOS app.");
-    let playback_hint = format!("Use {PLAYBACK_LEVEL} only in a web or iOS app.");
+    let playback_hint = format!("Use {PLAYBACK_LEVEL} only in a web, iOS or Android app.");
     let no_capture = format!(
         "No camera or microphone capture on this host. Record on iOS or take photos on the web. {playback_hint}"
     );
@@ -540,7 +540,7 @@ pub fn schema() -> ModuleSchema {
         }
         let mut served = vec![AUDIO.into(), "camera".into()];
         let mut hint = video_hint.clone();
-        if target.target == Target::Web {
+        if matches!(target.target, Target::Web | Target::Android) {
             served.push(PLAYBACK.into());
         } else {
             hint = format!("{hint} {playback_hint}");

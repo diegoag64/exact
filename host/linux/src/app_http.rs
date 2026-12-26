@@ -96,9 +96,6 @@ impl HttpTransport for Sender {
         ip: IpAddr,
         reserve: &mut dyn FnMut(usize) -> Result<(), CarrierError>,
     ) -> Result<HttpResponse<Box<dyn Read>>, CarrierError> {
-        if req.origin.scheme == "http" && !ip.is_loopback() {
-            return Err(CarrierError::Transport("Use HTTPS outside loopback".into()));
-        }
         let invalid = |e: ureq::http::Error| CarrierError::InvalidInput(e.to_string());
         let mut request = Request::builder().method(req.method.as_str()).uri(&req.url);
         for (name, value) in &req.headers {

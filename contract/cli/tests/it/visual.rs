@@ -267,20 +267,24 @@ fn native_buttons_accept_touch_feedback_and_distinguish_action_outcomes() {
     }
 }
 
-/// A cancelled pointer is a `pointerup` on every host, and the refusal of
-/// `pointercancel` says so.
+/// The refusal of the names that a browser also has for a cancelled press.
 #[test]
-fn pointercancel_names_the_pointerup_that_ends_a_hold() {
-    let e = contract::compile(
-        "component App\n  state held = false\n  action up\n    held = false\n  view\n    button pointerup=up pointercancel=up\n      text \"Hold\"\n",
-    )
-    .unwrap_err();
-    assert_eq!(e.id, "lower-unknown-attr");
-    assert!(
-        e.message
-            .contains("a cancelled pointer ends with `pointerup` (its `buttons` 0)"),
-        "{e}"
-    );
+fn a_cancelled_press_has_one_handler() {
+    let compile = |name: &str| {
+        contract::compile(&format!(
+            "component App\n  state x = 0\n  action end(e: PointerEvent)\n    x = e.clientX\n  view\n    button pointerup=end {name}=end\n      text \"Hold\"\n",
+        ))
+    };
+    compile("pointercancel").unwrap();
+    for name in ["touchcancel", "lostpointercapture"] {
+        let e = compile(name).unwrap_err();
+        assert_eq!(e.id, "lower-unknown-attr");
+        assert!(
+            e.message
+                .contains("a cancelled pointer ends with `pointercancel`"),
+            "{e}"
+        );
+    }
 }
 
 /// An agent who knows CSS writes `animationend=`: the refusal names the timer.

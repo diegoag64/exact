@@ -47,13 +47,22 @@ const SHOUT: &str = "export const shout = (word: string): string => word.toUpper
 const METER: &str = "import { read } from \"local/meter\";
 export const shout = async (word: string): Promise<string> => `";
 
+/// The write, sent by `app.ts` in place of the Contract source.
+const POST: &str = r#"import { fetch } from "exact:http";
+export const grants = "net.fetch ORIGIN";
+export function post(word: string): { saved: string } {
+  const reply = fetch("ORIGIN/save", { method: "POST", body: JSON.stringify({ word }) });
+  return { saved: String(reply.status) };
+}
+"#;
+
 /// Write the app and answer its two requests.
 fn serve(app: &Path, code: &str) -> Receiver<(String, String)> {
     std::fs::create_dir_all(app).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     std::fs::write(app.join("app.contract"), APP.replace("ORIGIN", &origin)).unwrap();
-    std::fs::write(app.join("app.ts"), code).unwrap();
+    std::fs::write(app.join("app.ts"), code.replace("ORIGIN", &origin)).unwrap();
     let manifest = r#"{"app":{"id":"org.example.interactive","name":"Interactive"}}"#;
     std::fs::write(app.join("app.json"), manifest).unwrap();
     let (sent, received) = mpsc::channel();
@@ -138,14 +147,21 @@ fn prebuilt_interactive_host_sends_requests_and_runs_app_code() {
     assert_eq!(word, "TEA");
 }
 
-/// The body also carries an answer that `app.ts` awaits from the app's own Swift. An edit
-/// to `app.ts` changes it without changing the executable.
+/// The body also carries an answer that `app.ts` awaits from the app's own Swift, and `app.ts`
+/// sends it through `exact:http`. An edit to `app.ts` changes it without changing the executable.
+/// A second launch finds the module SDK of the first.
 #[test]
 #[ignore = "packs the simulator module SDK and launches an app linked with it"]
 fn prebuilt_module_host_sends_requests_and_runs_app_code_beside_swift() {
     let dir = root().join(format!("target/module-http-{}", std::process::id()));
-    let (app, pack) = (dir.join("app"), dir.join("pack"));
-    let received = serve(&app, &format!("{METER}${{await read()}}`;\n"));
+    let app = dir.join("app");
+    let received = serve(&app, &format!("{METER}${{await read()}}`;\n{POST}"));
+    let edit = |file: &str, from: &str, to: &str| {
+        let text = std::fs::read_to_string(app.join(file)).unwrap();
+        assert!(text.contains(from), "{file}: {from}");
+        std::fs::write(app.join(file), text.replace(from, to)).unwrap();
+    };
+    edit("app.contract", "desk.save(loud)", "post(loud)");
     let manifest =
         r#"{"app":{"id":"org.example.modules","name":"Modules"},"packages":["local/meter"]}"#;
     std::fs::write(app.join("app.json"), manifest).unwrap();
@@ -154,7 +170,18 @@ fn prebuilt_module_host_sends_requests_and_runs_app_code_beside_swift() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    dev_host::pack_dev_sim(&pack, &"a".repeat(40)).unwrap();
+    let launch = |prepare: &dyn Fn()| {
+        dev_host::checkout_pack(&app, || {
+            prepare();
+            Ok(())
+        })
+        .unwrap()
+    };
+    let pack = launch(&|| ());
+    assert_eq!(
+        launch(&|| panic!("the second launch built another SDK")),
+        pack
+    );
     let executable = module_pack::SimulatorLink::default();
     let build = |out: &str| -> StampResult {
         assemble(
@@ -182,11 +209,7 @@ fn prebuilt_module_host_sends_requests_and_runs_app_code_beside_swift() {
         .unwrap()
     };
     let first = build("first");
-    std::fs::write(
-        app.join("app.ts"),
-        format!("{METER}${{word}} ${{await read()}}`;\n"),
-    )
-    .unwrap();
+    edit("app.ts", "${await read()}", "${word} ${await read()}");
     let second = build("second");
     let product = &second.product;
     let word = written(&product.bundle, &product.identifier, &received);

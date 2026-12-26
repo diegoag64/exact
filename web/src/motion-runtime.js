@@ -339,25 +339,43 @@ export async function engine({
   /*percent{*/// The module takes a knee as a number. The default one stands until a press measures the element.
   const withKnee = (dsl, width) => dsl.replace(/(\bknee\s*=)([^,)%]*)%/g, (text, name, percent) =>
     percent > 0 && percent <= 100 ? name + (percent * width / 100 || 64) : text);
-  /*}else{*//*}percent*//*knee{*/// The module does not know `cancel-press`. Each node keeps the swipes that have it, by program,
-  // with the test of whether the swipe commits at `x`.
-  const CANCEL = /,\s*cancel-press\s*=\s*knee\b|\bcancel-press\s*=\s*knee\b\s*,?/g;
-  const knees = new Map();
-  const keepKnees = (node, dsl, first) => {
+  /*}else{*//*}percent*//*rules{*/// The module does not know `cancel-press` or `haptic`. Each node keeps the rules of its swipes, by program.
+  /*knee{*/const CANCEL = /,\s*cancel-press\s*=\s*knee\b|\bcancel-press\s*=\s*knee\b\s*,?/g;
+  /*}else{*//*}knee*//*haptic{*/const HAPTIC = /,\s*haptic\s*=\s*(outward|both|none)\b|\bhaptic\s*=\s*(outward|both|none)\b\s*,?/g;
+  // The module still refuses the option in every other clause.
+  const withoutCues = dsl => dsl.replace(/\bswipe\s*\([^)]*/g, swipe => swipe.replace(HAPTIC, ''));
+  /*}else{*//*}haptic*/const rules = new Map();
+  const rulesOf = (dsl, first) => {
     const swipes = new Map();
     // Clauses take programs in order. A combinator takes none.
     const clauses = dsl.split(/[;,](?![^(]*\))/).filter(c => !/^\s*(simultaneous|exclusive|sequence|require-failure)\b/.test(c));
     for (const [i, clause] of clauses.entries()) {
-      if (clause.search(CANCEL) < 0) continue;
+      if (!/^\s*swipe\b/.test(clause)) continue;
       const side = clause.match(/\(\s*(\w+)\s*[,)]/)?.[1];
-      const knee = clause.match(/\bknee\s*=\s*([^\s,)]+)/)?.[1] ?? w.m_gesture(0);
-      swipes.set(first + i, x => (/^(both|either)$/.test(side) ? Math.abs(x) : /^(left|negative)$/.test(side) ? -x : x) >= knee);
+      swipes.set(first + i, {
+        sides: /^(both|either)$/.test(side) ? [1, -1] : /^(left|negative)$/.test(side) ? [-1] : [1],
+        knee: +(clause.match(/\bknee\s*=\s*([^\s,)]+)/)?.[1] ?? w.m_gesture(0)),
+        /*knee{*/takesPress: clause.search(CANCEL) >= 0,
+        /*}else{*//*}knee*//*haptic{*/haptic: clause.match(/.*\bhaptic\s*=\s*(\w+)/s)?.[1],
+        /*}else{*//*}haptic*/
+      });
     }
-    knees.set(node, swipes);
+    return swipes;
   };
-  /*}else{*//*}knee*/const gestureProgram = {
+  /*haptic{*/// How often a swipe that now stands at `x` crossed its knee, as `Paired` in the motion crate counts it.
+  const crossings = (rule, x) => {
+    const past = rule.sides.map(side => side * x - rule.knee);
+    // 2 is past the knee and -2 short of it. 1 and -1 are the same for a drag that crossed
+    // and has not gone 4 px on. A drag that began that near is at 0.
+    const zone = (d, was) => d > 4 ? 2 : d < -4 ? -2 : was === -2 && d >= 0 ? 1 : was === 2 && d <= 0 ? -1 : was;
+    const before = rule.zones ?? past.map(d => zone(d, 0));
+    rule.zones = past.map((d, i) => zone(d, before[i]));
+    return rule.zones.filter((now, i) => now * before[i] < 0).length;
+  };
+  const vibrate = kind => globalThis.navigator?.vibrate?.(kind === 'commit' ? [12, 60, 12] : 12);
+  /*}else{*//*}haptic*//*}else{*//*}rules*/const gestureProgram = {
     registerDsl(node, dsl) {
-      return w.m_gp_register_dsl?.(node, put(dsl/*knee{*/?.replace(CANCEL, '')/*}else{*//*}knee*/ ?? '')) ?? 0;
+      return w.m_gp_register_dsl?.(node, put(/*haptic{*/withoutCues(/*}else{*//*}haptic*/dsl/*knee{*/?.replace(CANCEL, '')/*}else{*//*}knee*/ ?? ''/*haptic{*/)/*}else{*//*}haptic*/)) ?? 0;
     },
     registerSwipe(node, direction = 0, knee = 64, resistance = 0.2, committedTarget = null) {
       return w.m_gp_register_swipe?.(node, direction, knee, resistance, committedTarget != null ? 1 : 0, committedTarget ?? 0) ?? 0;
@@ -392,8 +410,8 @@ export async function engine({
       return d < 0 ? null : d;
     },
     cancelNode(node) {
-      /*knee{*/knees.delete(node);
-      /*}else{*//*}knee*/return gpResult(w.m_gp_cancel_node?.(node));
+      /*rules{*/rules.delete(node);
+      /*}else{*//*}rules*/return gpResult(w.m_gp_cancel_node?.(node));
     },
     attachProgram(el, programId, { onEvent, onPresent, onHaptic, onCommit, ancestorScrollAxes, cancelNodeOnDetach, handleBinding } = {}) {
       const id = handleBinding?.node ?? viewId(el);
@@ -426,7 +444,7 @@ export async function engine({
           if (ev.type === 'lifecycle') {
             if (ev.kind === 'began') {
               /*knee{*/// A captured pointer sends its click here, and not to a button inside. The knee captures it.
-              const waits = knees.get(ev.node)?.has(ev.programId);
+              const waits = rules.get(ev.node)?.get(ev.programId)?.takesPress;
               /*}else{*//*}knee*/if (move?.isTrusted && ev.node === id/*knee{*/ && !waits/*}else{*//*}knee*/) el.setPointerCapture(move.pointerId);
               /*surface{*/
               // The surface inside another one can be the first to hear of the other's drag.
@@ -441,17 +459,34 @@ export async function engine({
                 applyLiveProp(targetEl, ev.property, ev.committedTarget);
               }
             }
-            onEvent?.(ev, { ancestorScrollAxes });
+            /*haptic{*/const rule = rules.get(ev.node)?.get(ev.programId);
+            if (rule) {
+              rule.live = null;
+              if (ev.kind === 'began') rule.zones = null;
+            }
+            /*}else{*//*}haptic*/onEvent?.(ev, { ancestorScrollAxes });
           } else if (ev.type === 'present') {
             if (targetEl) applyLiveProp(targetEl, ev.property, ev.value);
+            /*rules{*/const rule = rules.get(ev.node)?.get(ev.programId);
             /*knee{*/// The release can be the first sample past the knee. Its click can land outside the element.
-            if (sample?.isTrusted && targetEl && knees.get(ev.node)?.get(ev.programId)?.(ev.value[0])) {
+            if (sample?.isTrusted && targetEl && rule?.takesPress && rule.sides.some(side => side * ev.value[0] >= rule.knee)) {
               if (move && ev.node === id) el.setPointerCapture(move.pointerId);
               if (targetEl.$press?.pointer === sample.pointerId) takeClick(targetEl);
             }
-            /*}else{*//*}knee*/onPresent?.(ev);
+            /*}else{*//*}knee*//*haptic{*/if (rule) rule.live = ev;
+            // A silent swipe still keeps its place, for a choice that changes under the finger.
+            for (let n = rule ? crossings(rule, ev.value[0]) : 0; n && rule.haptic === 'both'; n--) {
+              vibrate('impact-light');
+              onHaptic?.({ type: 'haptic', node: ev.node, kind: 'impact-light' });
+            }
+            /*}else{*//*}haptic*//*}else{*//*}rules*/onPresent?.(ev);
           } else if (ev.type === 'haptic') {
-            onHaptic?.(ev);
+            /*haptic{*/// The module plays each swipe outward. The next event that names a program names the one that plays.
+            const {programId} = events.slice(events.indexOf(ev)).find(next => next.programId) ?? {};
+            const choice = rules.get(ev.node)?.get(programId)?.haptic;
+            if (choice === 'outward') vibrate(ev.kind);
+            else if (choice) continue;
+            /*}else{*//*}haptic*/onHaptic?.(ev);
           } else if (ev.type === 'commit') {
             const ok = targetEl?.isConnected && !inertAncestor(targetEl) && !targetEl.closest?.(':is([disabled],:disabled):not(fieldset)');
             if (ok) {
@@ -518,8 +553,8 @@ export async function engine({
             const sized = withKnee(dsl, box.offsetWidth);
             if (sized === box.$sized) continue;
             gestureProgram.cancelNode(key);
-            /*knee{*/const first = /*}else{*//*}knee*/gestureProgram.registerDsl(key, box.$sized = sized);/*knee{*/
-            keepKnees(key, sized, first);/*}else{*//*}knee*/
+            /*rules{*/const first = /*}else{*//*}rules*/gestureProgram.registerDsl(key, box.$sized = sized);/*rules{*/
+            rules.set(key, rulesOf(sized, first));/*}else{*//*}rules*/
           }
           /*}else{*//*}percent*//*surface{*/if (e.isPrimary) {
             el.$press = e.isTrusted && {pointer, x: e.clientX, y: e.clientY};
@@ -612,8 +647,8 @@ export async function engine({
       if (id == null) return null;
       const pid = gestureProgram.registerDsl(id, /*percent{*/(el.$sized = withKnee(dsl, 0)) || /*}else{*//*}percent*/dsl);
       if (!pid) return null;
-      /*knee{*/keepKnees(id, el.$sized ?? dsl, pid);
-      /*}else{*//*}knee*/const bindsHeight = /\b(?:height-drag|detents\s*\(\s*height\b)/.test(dsl);
+      /*rules{*/rules.set(id, rulesOf(el.$sized ?? dsl, pid));
+      /*}else{*//*}rules*/const bindsHeight = /\b(?:height-drag|detents\s*\(\s*height\b)/.test(dsl);
       if (bindsHeight) {
         gpHeightNodes.add(id);
         if (heights.has(id)) observeHeight(id, heights.get(id));
@@ -628,7 +663,22 @@ export async function engine({
       el.$gestureDetach = detach;
       return detach;
     },
-    swipe(el) {
+    /*haptic{*/// Whether `dsl` changes only what the swipes of `el` play. A held one goes on.
+    retune(el, dsl) {
+      const kept = [...rules.get(viewId(el))?.values() ?? []];
+      const rest = dsl => dsl && withoutCues(dsl).replace(/\s*([(),;=])\s*/g, '$1').trim();
+      if (!kept.length || !dsl || rest(el.$gestureDsl) !== rest(dsl)) return false;
+      for (const {haptic} of rulesOf(dsl, 0).values()) {
+        const rule = kept.shift();
+        rule.haptic = haptic;
+        // The page wrote the whole style of `el` again, without where the finger holds it.
+        if (rule.live) applyLiveProp(el, rule.live.property, rule.live.value);
+      }
+      el.$gestureDsl = dsl;
+      return true;
+    },
+    holds(el) { return [...rules.get(viewId(el))?.values() ?? []].some(rule => rule.live); },
+    /*}else{*//*}haptic*/swipe(el) {
       if (el.$swiping) return;
       el.$swiping = true;
       const id = viewId(el);
@@ -834,7 +884,12 @@ export async function mountMotion(root, options = {}) {
     /*photo{*/const name = el.getAttribute('data-transformdragfor');
     if (name) { updatePhoto(el, name, key, record); return; }
     /*}else{*//*}photo*/
-    if (record && (dsl !== record.dsl || key !== record.key /*photo{*/ || record.target /*}else{*//*}photo*/)) {
+    /*haptic{*/if (record && dsl !== record.dsl && key === record.key && mo.retune(el, dsl)) {
+      record.dsl = dsl;
+      // The finger, and not the page, says where a held element is.
+      if (mo.holds(el)) return;
+    }
+    /*}else{*//*}haptic*/if (record && (dsl !== record.dsl || key !== record.key /*photo{*/ || record.target /*}else{*//*}photo*/)) {
       retire(el);
       record = undefined;
     }

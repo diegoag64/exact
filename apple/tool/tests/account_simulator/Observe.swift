@@ -7,8 +7,9 @@ import XCTest
 ///
 /// - `activate` brings the app, already launched, to the front, and `launch` launches it cold;
 /// - `wait <label>` waits for an element with that label, and `gone <label>` for its absence;
+/// - `away` waits until the app has left the front, where it may not answer the other steps;
 /// - `tap <label>` taps the button with that label, and `type <label>=<text>` types into the
-///   field with that label;
+///   field with that label, in the front window if several have one;
 /// - `sheet` continues past the system's prompt to sign in, when it asks, and `sheet required`
 ///   fails unless it asks;
 /// - `see <name>` prints every label the app shows at once, as `ACCOUNT SEEN <name> <json>`;
@@ -37,13 +38,14 @@ final class Observe: XCTestCase {
       case "launch": app.launch()
       case "wait": done = Observe.labelled(app, rest).waitForExistence(timeout: Observe.bound)
       case "gone": done = Observe.vanished(Observe.labelled(app, rest))
+      case "away": done = Observe.left(app)
       case "tap":
-        let button = app.buttons[rest]
+        let button = app.buttons[rest].firstMatch
         done = button.waitForExistence(timeout: Observe.bound)
         if done { button.tap() }
       case "type":
         let (label, text) = Observe.split(rest, at: "=")
-        let field = app.textFields[label]
+        let field = app.textFields[label].firstMatch
         done = field.waitForExistence(timeout: Observe.bound)
         if done {
           field.tap()
@@ -96,6 +98,13 @@ final class Observe: XCTestCase {
     let gone = XCTNSPredicateExpectation(
       predicate: NSPredicate(format: "exists == false"), object: element)
     return XCTWaiter().wait(for: [gone], timeout: bound) == .completed
+  }
+
+  static func left(_ app: XCUIApplication) -> Bool {
+    let away = XCTNSPredicateExpectation(
+      predicate: NSPredicate { app, _ in (app as? XCUIApplication)?.state != .runningForeground },
+      object: app)
+    return XCTWaiter().wait(for: [away], timeout: bound) == .completed
   }
 
   /// Every nonempty label the app shows, read from one snapshot of its tree, in order.

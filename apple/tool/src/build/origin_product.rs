@@ -94,7 +94,12 @@ pub fn build_target_origin_archive_with_options(
         archive_directory(out, private.as_deref(), false, (selected.collection, timer));
     if !flags.is_empty() || plan.debug_info {
         // Each set of choices has a folder of its own, so a change of plan rebuilds nothing else.
-        let choices = [plan.development, plan.debug_info, plan.app_module_views];
+        let choices = [
+            plan.development,
+            plan.debug_info,
+            plan.app_module_views,
+            plan.account_windows,
+        ];
         let set = format!("{flags:?}{choices:?}");
         let set = exact_apple_stamp::host_manifest::sha256_hex(set.as_bytes());
         directory
@@ -122,6 +127,9 @@ pub fn build_target_origin_archive_with_options(
                 "exact-apple-session/app-module-views",
             ]));
         }
+    }
+    if plan.account_windows {
+        args.extend(strings(&["--features", "windows"]));
     }
     if plan.debug_info {
         args.push("--config".into());
@@ -367,10 +375,10 @@ pub(super) fn startup(
     simulator: bool,
     clock: bool,
     probe: Option<Probe<'_>>,
-    account: Option<&str>,
+    account: Option<(&str, bool)>,
 ) {
-    if let Some(record) = account {
-        return super::account_origin::startup(header, swift, sources, record);
+    if let Some((record, windows)) = account {
+        return super::account_origin::startup(header, swift, sources, record, windows);
     }
     origin_session_links(header, swift, clock);
     *swift += r#"@inline(__always) func appSceneDelegate(_: SceneDelegate.Type) -> AnyClass { OriginStartup.self }

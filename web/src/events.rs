@@ -13,6 +13,8 @@ pub(crate) enum Carried {
     Selection,
     Checked,
     Files,
+    /// The values of a `select multiple`, read before the state sets the selection again.
+    Choices,
     Number,
     Key,
     Scroll,
@@ -162,6 +164,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Panrelease => Disposition::Lowered(Lowered { dom: "panrelease", inline: false, carried: Carried::Fixed(PAN_RELEASE_ARGS), attachment: Attachment::LayoutPan }),
         E::Pointerdown => Disposition::Lowered(Lowered { dom: "pointerdown", inline: false, carried: Carried::Fixed(POINTER_ARGS), attachment: Attachment::Pointer }),
         E::Pointerup => Disposition::Lowered(Lowered { dom: "pointerup", inline: false, carried: Carried::Fixed(POINTER_ARGS), attachment: Attachment::Pointer }),
+        E::Pointercancel => Disposition::Lowered(Lowered { dom: "pointercancel", inline: false, carried: Carried::Fixed(POINTER_ARGS), attachment: Attachment::Pointer }),
         E::Pointermove => Disposition::Lowered(Lowered { dom: "pointermove", inline: false, carried: Carried::Fixed(POINTER_ARGS), attachment: Attachment::Pointer }),
         E::Copy => Disposition::Lowered(Lowered { dom: "copy", inline: false, carried: Carried::Fixed(COPY_ARGS), attachment: Attachment::Clipboard }),
         E::Cut => Disposition::Refused("cut needs its own web delivery mechanism"),
@@ -231,6 +234,7 @@ pub(crate) fn on_control(mut row: Lowered, kind: &str) -> Lowered {
         row.carried = match kind {
             "checkbox" => Carried::Checked,
             "file" => Carried::Files,
+            "select multiple" => Carried::Choices,
             "range" => Carried::Number,
             _ => Carried::Text,
         };
@@ -468,6 +472,7 @@ pub(crate) fn arguments(
         Carried::Location => &["e.location"],
         Carried::Text => &[crate::control_emission::PAYLOAD, INPUT_DETAIL],
         Carried::Files => &[picked!()],
+        Carried::Choices => &["e.values", INPUT_DETAIL],
         Carried::Checked => &[crate::control_emission::CHECKED, INPUT_DETAIL],
         Carried::Number => &[crate::control_emission::NUMBER, INPUT_DETAIL],
         Carried::Control => &[crate::control_emission::CONTROL, INPUT_DETAIL],
@@ -520,10 +525,13 @@ pub(crate) mod drops;
 #[path = "reach.rs"]
 pub(crate) mod reach;
 use drops::DropTokens;
-/// Keeps an event from the elements around its handler. They hear a press and its lift too, unless
+/// Keeps an event from the elements around its handler. They hear a press and its end too, unless
 /// the action calls `stopPropagation()`.
 pub(crate) fn stop(kind: EventKind) -> &'static str {
-    let passes = matches!(kind, EventKind::Pointerdown | EventKind::Pointerup);
+    let passes = matches!(
+        kind,
+        EventKind::Pointerdown | EventKind::Pointerup | EventKind::Pointercancel
+    );
     pick(!passes, "e.stopPropagation();")
 }
 pub(crate) fn handles(plan: &Plan, node: &NodesRow, kind: EventKind) -> bool {
@@ -558,6 +566,7 @@ pub(crate) fn extended_events(
         EventKind::Pointerdown,
         EventKind::Pointermove,
         EventKind::Pointerup,
+        EventKind::Pointercancel,
     ];
     nodes.any(|n| n.handlers.len > 1) || events.any(|event| EXTENDED.contains(&event))
 }
@@ -604,6 +613,22 @@ pub(crate) fn selects_source(plan: &Plan) -> bool {
         .iter()
         .any(|h| h.event == EventKind::Selectionchange)
         && plan.nodes.iter().any(|node| source_selection(plan, &node))
+}
+
+/// Whether the plan has a `select multiple`. One on another route counts: a page can open that
+/// route in place, with the event runtime it has.
+pub(crate) fn chooses_several(plan: &Plan) -> bool {
+    use exact_kernel_style::PropId;
+    let holds = |node: &NodesRow, id: PropId, word: Option<&str>| {
+        node.bindings.iter().map(|b| plan.binding(b)).any(|b| {
+            b.kind == exact_plan::BindingKind::Prop
+                && b.id == id as u16
+                && word.is_none_or(|word| mentions(plan, &b, word))
+        })
+    };
+    plan.nodes.iter().any(|node| {
+        holds(&node, PropId::Multiple, None) && holds(&node, PropId::Type, Some("select"))
+    })
 }
 
 pub(crate) fn dataset(binding: &BindingsRow) -> bool {
@@ -748,6 +773,7 @@ pub(crate) fn runtime_for_plan(
             pan_start: pan_start(plan),
             fieldset,
             source_selection: selects_source(plan),
+            choices: chooses_several(plan),
             field_press: presses_field(plan),
             menu_pointer: plan.handlers.iter().any(|h| menu_record(plan, &h)),
             character: plan.names_character(),
@@ -1080,6 +1106,12 @@ fn runtime_for(
         out.push_str(&crate::control_emission::owned(&compact_script(
             include_str!("composition-start.js"),
         )));
+    }
+    if hooks.choices {
+        removal.push_str(&compact_script(include_str!("choices.js")));
+        out.push_str(
+            "if(row.event[0]==='change'&&n.type==='select-multiple'){attachChoices(n,run);return;}",
+        );
     }
     let selects = kinds.contains(&EventKind::Selectionchange) || kinds.contains(&EventKind::Select);
     if selects {

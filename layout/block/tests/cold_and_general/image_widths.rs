@@ -121,3 +121,30 @@ fn a_container_is_as_wide_as_the_image_in_it() {
         }
     }
 }
+
+/// A row of a definite height gives it to a column, whose content width still counts an image with
+/// its natural width, also where the height shrinks the image to nothing. The boxes are Chromium's
+/// and Firefox's.
+#[test]
+fn a_column_is_as_wide_as_an_image_that_its_height_shrinks() {
+    for (height, image) in [(10., [0., 0.]), (12., [4., 2.]), (40., [60., 30.])] {
+        let mut grows = style(Display::Block);
+        grows.flex_grow = 1.;
+        grows.align_self = AlignSelf::Start;
+        grows.overflow = [Overflow::Hidden; 2];
+        let mut rigid = style(Display::Block);
+        rigid.flex_shrink = 0.;
+        rigid.size[0] = px(20.);
+        let mut column = style(Display::Flex);
+        column.flex_direction = FlexDirection::Column;
+        let mut row = style(Display::Flex);
+        row.size[1] = px(height);
+        let content = node(column, vec![host_image(grows), host_image(rigid)]);
+        let root = node(style(Display::Block), vec![node(row, vec![content])]);
+        for layout in LAYOUTS {
+            let boxes = boxes(&layout(&root));
+            let [_, _, w, h] = boxes[3];
+            assert_eq!((boxes[2][2], [w, h]), (40., image), "at {height}");
+        }
+    }
+}

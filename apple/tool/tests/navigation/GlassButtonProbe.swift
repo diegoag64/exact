@@ -286,6 +286,88 @@ private func checkSubtitle(_ host: SessionView, _ snap: Snapshot) {
   host.views[20] = nil
 }
 
+/// A written colour reaches the title, the subtitle and the symbol of a prominent-glass button.
+@MainActor
+private func checkProminentGlassInk(_ host: SessionView, _ snap: Snapshot) {
+  let button = SceneButton(type: .system)
+  button.frame = CGRect(x: 20, y: 200, width: 300, height: 80)
+  host.addSubview(button)
+  host.views[30] = button
+  (button.host, button.tag) = (host, 30)
+  let star = UIImage(systemName: "star.fill")!
+  button.symbolImage = star
+  snap.subtrees[30] = [30, 31, 32]
+  snap.captions[31] = (first: 31, title: "Title")
+  let row = ButtonFaceOverride(
+    style: 10, flags: 1 << 6, tintLight: 0xFFF4_E4FF, tintDark: 0xFFF4_E4FF)
+  func present(_ face: ButtonFaceOverride, disabled: Bool = false) {
+    let flags = SceneFlag.pressable | (disabled ? SceneFlag.disabled : 0)
+    snap.nodes[30] = ExactSceneNode(node: 30, flags: flags)
+    snap.faces[30] = face
+    button.isEnabled = !disabled
+    host.buttonFace(30)
+    refreshButton(button)
+  }
+  // UIKit's filter passes over a text that has a background colour and over an original image.
+  func kept(_ line: UIConfigurationTextAttributesTransformer?) -> Bool {
+    line?(AttributeContainer()).uiKit.backgroundColor == .clear
+  }
+  func keepsTitle() -> Bool { kept(button.configuration?.titleTextAttributesTransformer) }
+  func keepsSymbol() -> Bool { button.configuration?.image?.renderingMode == .alwaysOriginal }
+  // UIKit wraps a view that it recolours in a layer with a filter.
+  func filtered(_ view: UIView?) -> Bool { view?.layer.superlayer?.filters?.isEmpty == false }
+
+  present(row)
+  check(!keepsTitle() && !keepsSymbol(), "a title without a written colour lost UIKit's contrast")
+  if #available(iOS 27.0, *) {
+    check(
+      filtered(button.titleLabel) && filtered(button.imageView),
+      "UIKit no longer recolours a prominent-glass title and symbol")
+  }
+  snap.inks[31] = (light: 0x120B_12FF, dark: 0x120B_12FF)
+  present(row)
+  check(keepsTitle(), "prominent glass recoloured a written title")
+  check(keepsSymbol(), "prominent glass recoloured the symbol beside a written title")
+  if #available(iOS 27.0, *) {
+    check(
+      !filtered(button.titleLabel) && !filtered(button.imageView),
+      "UIKit recoloured a written title or its symbol")
+  }
+
+  host.tintAdjustmentMode = .dimmed
+  check(
+    !keepsTitle() && button.configuration?.image === star,
+    "a prominent-glass button under a presentation kept its full colours")
+  host.tintAdjustmentMode = .automatic
+  check(keepsTitle() && keepsSymbol(), "a restored prominent-glass button lost its written colour")
+
+  button.symbolPainted = true
+  button.faceSignature = nil
+  present(row)
+  check(button.configuration?.image === star, "the title's colour replaced a symbol's own colours")
+  button.symbolPainted = false
+
+  present(row, disabled: true)
+  check(
+    !keepsTitle() && button.configuration?.image === star,
+    "a disabled prominent-glass button kept its full colours")
+  snap.effects[30] = ExactSceneEffect(node: 30, disabled_styled: 1)
+  present(row, disabled: true)
+  check(keepsTitle(), "prominent glass recoloured a styled disabled title")
+  snap.effects[30] = nil
+
+  var column = row
+  column.imagePlacement = 3
+  snap.captions[32] = (first: 32, title: "Subtitle")
+  snap.inks[32] = (light: 0x7A00_10FF, dark: 0x7A00_10FF)
+  present(column)
+  check(
+    keepsTitle() && kept(button.configuration?.subtitleTextAttributesTransformer),
+    "prominent glass recoloured two written lines")
+  button.removeFromSuperview()
+  host.views[30] = nil
+}
+
 /// A spinner stands beside the title in the place of the symbol, and says what it waits for.
 @MainActor
 private func checkSpinner(_ host: SessionView, _ snap: Snapshot) {
@@ -847,6 +929,8 @@ struct GlassButtonProbeMain {
         "uncolored disabled_styled bordered button must resolve active tintColor")
       btn.isEnabled = true
       snap.effects.removeValue(forKey: 1)
+
+      checkProminentGlassInk(host, snap)
 
       host.detachMaterialHost()
       print("GLASS_BUTTON_PROBE_PASSED")

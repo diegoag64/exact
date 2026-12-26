@@ -83,6 +83,7 @@ extern "C" fn cancel(worker: &Worker, ticket: u64) {
 extern "C" fn close(_: Box<Worker>) {}
 "#;
 
+#[derive(Debug)]
 pub(super) struct Library {
     provider: Provider,
     api: String,

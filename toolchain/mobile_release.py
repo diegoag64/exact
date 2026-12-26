@@ -28,6 +28,7 @@ DOMAINS = "com.apple.developer.associated-domains"
 APP_GROUPS = "com.apple.security.application-groups"
 APPLE_SIGN_IN = "com.apple.developer.applesignin"
 HEALTH = "com.apple.developer.healthkit"
+HEALTH_BACKGROUND = HEALTH + ".background-delivery"
 ICLOUD_CONTAINERS = "com.apple.developer.icloud-container-identifiers"
 ICLOUD_ENVIRONMENT = "com.apple.developer.icloud-container-environment"
 ICLOUD_SERVICES = "com.apple.developer.icloud-services"
@@ -651,10 +652,12 @@ def profile_grants(profile, meta):
               "Enable Sign in with Apple for the App ID. Regenerate the distribution "
               f'provisioning profile with {APPLE_SIGN_IN} = ["Default"] and build again.')
         grants[APPLE_SIGN_IN] = ["Default"]
-    if meta.get("healthkit"):
-        check(permissions.get(HEALTH) is True,
-              "Enable HealthKit for the App ID and regenerate the distribution profile.")
-        grants[HEALTH] = True
+    for field, key, name in (("healthkit", HEALTH, "HealthKit"),
+                             ("healthkit_background", HEALTH_BACKGROUND, "HealthKit Background Delivery")):
+        if meta.get(field):
+            check(permissions.get(key) is True,
+                  f"Enable {name} for the App ID and regenerate the distribution profile.")
+            grants[key] = True
     icloud = {service: meta[field] for service, field in
               (("CloudDocuments", "icloud_documents"), ("CloudKit", "icloud_container")) if meta.get(field)}
     if icloud:
@@ -1044,7 +1047,8 @@ def approve(app, root, approval, platform, version, build):
             if "notifications.push" in grants:
                 meta["push"] = True
             for name, flag in (("signin.apple", "apple_sign_in"), ("device.health-read", "healthkit"),
-                               ("device.health-write", "healthkit")):
+                               ("device.health-write", "healthkit"),
+                               ("device.health-background", "healthkit_background")):
                 if name in selected:
                     check(isinstance(grants, list) and name in grants,
                           f"Approve {name} in app.json grants or remove the provider and rebuild.")

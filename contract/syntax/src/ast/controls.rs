@@ -139,6 +139,12 @@ pub fn is_positional_keyword(tag: &str, value: &Expr) -> bool {
     is_scroll_document(tag, value) || is_input_switch(tag, value) || is_input_multiple(tag, value)
 }
 
+/// Whether the element is HTML's `select multiple`, whose `change` carries the values of every
+/// chosen option as a `string[]`. The parser writes the bare word as `multiple=true`.
+pub fn select_multiple(tag: &str, attrs: &[Attr]) -> bool {
+    tag == "select" && attrs.iter().any(|a| a.name == "multiple")
+}
+
 /// The form control an `input` is, by its literal `type` (LLP 1069.001 D1):
 /// `Some("checkbox")` for a checkbox (a switch is one too), whose `change`
 /// and `input` carry a bool; `Some("radio")` for a radio, whose carry its
@@ -192,6 +198,7 @@ pub fn payload_control(tag: &str, attrs: &[Attr]) -> Option<&'static str> {
             Some(a) if !matches!(&a.value, Expr::Str(m, _) if m == "none") => "markdown",
             _ => "field",
         }),
+        "select" if select_multiple(tag, attrs) => Some("select multiple"),
         _ => input_control(tag, attrs),
     }
 }

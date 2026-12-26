@@ -440,7 +440,7 @@ fn staging_refuses_an_optional_asset_it_cannot_remove() {
     for name in ["app.ibc", "launch.exls"] {
         let bundle = tempfile::tempdir().unwrap();
         let path = bundle.path().join(name);
-        let stage = || stage_bundle_assets(bundle.path(), None, None, b"plan", None);
+        let stage = || stage_bundle_assets(bundle.path(), None, None, b"plan", None, true);
         fs::write(&path, b"stale").unwrap();
         stage().unwrap();
         assert!(!path.exists());

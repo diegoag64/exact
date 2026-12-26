@@ -915,6 +915,9 @@ fn refine_element_handlers(
     let file = control == Some("file");
     let range = control == Some("range");
     let choice = match control {
+        Some("select") if contract_syntax::select_multiple(tag, attrs) => {
+            Ty::List(Box::new(Ty::String))
+        }
         Some("select") => crate::ids::choice_ty(attrs, scope, shapes),
         _ => Ty::String,
     };

@@ -45,7 +45,8 @@ impl IosAdmissionRefusal {
     }
 }
 
-pub(crate) const STANDALONE_BUILD: &str = "From an Exact checkout, build a standalone app with `cargo run --locked -p exact-apple-tool -- build simulator --app <path/to/app.contract> development`.";
+pub(crate) const STANDALONE_BUILD: &str =
+    "On a Mac with an Exact checkout, `exact dev ios` builds that app and opens it.";
 
 const WRAP_HINT: &str = "Write a literal `overflow-wrap=\"anywhere\"` or `\"break-word\"` on the outermost `text` of the paragraph.";
 
@@ -456,44 +457,6 @@ pub fn picture_refusal(plan: &Plan) -> Option<(&'static str, &'static str)> {
     Some(("command.requestPictureInPicture", repair))
 }
 
-/// The id that each `playbackLevel` reads, or none where the app computes it.
-fn playback_levels(plan: &Plan) -> impl Iterator<Item = Option<&str>> {
-    use exact_plan::{bytecode::instructions_of, Opcode, StrId};
-    use modules::media::{PACKAGE_ID, PLAYBACK_LEVEL};
-    let source = plan.modules.iter().find_map(|m| {
-        let package = modules::provider_interface(plan.str(m.package));
-        (package == PACKAGE_ID && plan.str(m.declared) == PLAYBACK_LEVEL)
-            .then(|| plan.str(plan.sources[m.source.0 as usize].name))
-    });
-    let readers = plan.resources.iter();
-    readers
-        .filter(move |r| source == Some(plan.str(r.source)))
-        .map(|r| {
-            let mut id = None;
-            for arg in r.args.iter() {
-                for ins in instructions_of(plan.read_code_at(plan.args[arg.0 as usize].expr).0) {
-                    let ins = ins.ok()?;
-                    match ins.op {
-                        Opcode::Str if id.is_none() => {
-                            id = Some(plan.str(StrId(ins.args[0] as u32)));
-                        }
-                        Opcode::Record | Opcode::Return => {}
-                        _ => return None,
-                    }
-                }
-            }
-            id
-        })
-}
-
-/// Whether a node can have this id. A computed id can be any.
-fn may_have_id(plan: &Plan, node: &NodesRow, id: Option<&str>) -> bool {
-    last_prop(plan, node, PropId::Id).is_some_and(|own| {
-        let own = exact_core_plan::native_tables::literal_string(plan, own.expr);
-        id.zip(own).is_none_or(|(id, own)| id == own)
-    })
-}
-
 pub(crate) fn playback(
     plan: &Plan,
     manifest: &serde_json::Value,
@@ -519,11 +482,8 @@ pub(crate) fn playback(
         "command.fastSeek",
         "Give fastSeek the id of a video or an audio.",
     ));
-    let levels: Vec<_> = playback_levels(plan).collect();
-    reject_if!(levels.iter().any(|id| !players().any(|n| may_have_id(plan, &n, *id))) => (
-        "module.playbackLevel",
-        "playbackLevel needs a sound. Pass the id of an audio.",
-    ));
+    let audio_level = exact_core_plan::native_tables::reads_audio_level(plan, modules::reads_level)
+        .map_err(|repair| ("module.playbackLevel", repair))?;
     let policy = unlinked_video_policy(plan);
     let events = unlinked_video_events(plan);
     let picture = unlinked_video_picture(plan);
@@ -563,7 +523,7 @@ pub(crate) fn playback(
                 !n.handlers.is_empty() || last_prop(plan, &n, PropId::CurrentTime).is_some()
             }),
         audio_ticks: players().any(|n| ticks(&n)),
-        audio_level: !levels.is_empty(),
+        audio_level,
         video_seek: video_seek.is_some(),
         video_reports: events.is_some(),
         video_ticks: plan.nodes.iter().any(|n| !is_audio(&n) && ticks(&n)),
@@ -651,6 +611,9 @@ pub fn check_ios_plan(
     }
     if let Err(message) = manifest.admit_data_actor(standalone, true) {
         refusals.push(app_error(Some("dataActor".into()), message, None));
+    }
+    if let Err(message) = manifest.native_streams(plan, standalone) {
+        refusals.push(app_error(Some("event_streams".into()), message, None));
     }
     if let Err(message) = build::clipboard::select(plan, &manifest.json, standalone) {
         refusals.push(app_error(Some("command.copyText".into()), message, None));
@@ -875,7 +838,7 @@ fn style_binding(plan: &Plan, site: u32, name: &str) -> Option<exact_plan::Bindi
 }
 
 /// Styles the prebuilt development host refuses. `exact check ios` warns about each
-/// one that a standalone app draws, before `exact dev ios` stops on it.
+/// one that a standalone app draws.
 pub fn development_styles(plan: &Plan, canvas: bool) -> Vec<(AdmissionSite, String)> {
     let refused = |tier2| selection::style_refusals_for_product(plan, tier2, canvas);
     // Only a standalone app without a canvas links the inline text renderer.

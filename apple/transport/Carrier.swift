@@ -40,6 +40,8 @@ public final class URLCarrier: NSObject, URLSessionDataDelegate, @unchecked Send
   let turn = DispatchSpecificKey<Bool>()
   private var client: URLSession!, observer: CFRunLoopObserver?
   private var closed = false
+  /// Runs after each pump, so after each turn, also one that sends and answers nothing.
+  public var pumped: (() -> Void)?
   private var tasks: [UInt64: URLSessionDataTask] = [:]
   private var requests: [Int: UnsafeMutableRawPointer] = [:]
   private var bodies: [Int: Data] = [:], responses: [Int: HTTPURLResponse] = [:],
@@ -345,7 +347,7 @@ public final class URLCarrier: NSObject, URLSessionDataDelegate, @unchecked Send
     public func takeKept() -> Data? {
       guard !closed, let engine else { return nil }
       var count = 0
-      guard let raw = exact_carrier_take_kept(engine, &count), count > 0 else { return nil }
+      guard let raw = exact_carrier_take_kept(engine, &count) else { return nil }
       let data = Data(bytes: raw, count: count)
       exact_carrier_free_bytes(UnsafeMutablePointer(mutating: raw), count)
       return data
@@ -376,6 +378,7 @@ public final class URLCarrier: NSObject, URLSessionDataDelegate, @unchecked Send
         first(released.count > before.0, before.1)
       }
     #endif
+    pumped?()
   }
   private func retire(_ ticket: UInt64) -> Bool {
     admission.withLock { live.remove(ticket) != nil }

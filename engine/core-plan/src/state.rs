@@ -166,6 +166,8 @@ struct State {
     /// (e.g. `when account.state == "signed-in"`) hydrate immediately when their gate first opens
     /// (`LLP 1172.009` step 3). `None` when no kept image was supplied at boot (`P9`).
     kept_seed: Option<Box<exact_core_data::kept::KeptImage>>,
+    /// The first ticket whose answer may be kept. Earlier requests were sent before a `reset`.
+    kept_from: u64,
     #[cfg(not(exact_core_no_std))]
     action_hook: Option<alloc::rc::Rc<core::cell::RefCell<dyn hooks::ActionHook>>>,
     #[cfg(not(exact_core_no_std))]
@@ -192,6 +194,11 @@ struct State {
 type MountedRoutes = Box<dyn core::borrow::BorrowMut<exact_core_eval::routes::Routes>>;
 
 impl State {
+    /// After a `reset` no screen starts with a kept answer, and none that is on its way is kept.
+    fn end_kept(&mut self) {
+        self.kept_seed = None;
+        self.kept_from = self.data.as_ref().map_or(0, |data| data.next_ticket());
+    }
     fn routes_mut(&mut self) -> Option<&mut exact_core_eval::routes::Routes> {
         Some(self.routes.as_mut()?.0.as_mut().borrow_mut())
     }
@@ -273,7 +280,10 @@ pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
 mod splits;
-#[cfg(all(feature = "app-modules", not(exact_core_product)))]
+#[cfg(all(
+    feature = "app-modules",
+    any(not(exact_core_product), exact_event_streams)
+))]
 mod streams;
 pub use geometry::{
     geometry_auxiliary, geometry_bar, geometry_chrome, geometry_hierarchy, geometry_insets,
@@ -762,6 +772,9 @@ struct ActionIntents {
     #[cfg(exact_send_keys)]
     send_key: Option<Value>,
     commands: Vec<(String, Vec<Value>)>,
+    /// How many of `sends` a clipboard text already carries.
+    #[cfg(feature = "clipboard-order")]
+    carried: usize,
     #[cfg(any(not(exact_core_product), exact_reveal_results))]
     around: Vec<reveals::Around>,
     head: Option<usize>,
@@ -1062,7 +1075,12 @@ impl<const DATA: bool, const SELECT: u32> Scope for Image<'_, DATA, SELECT> {
         self.turn = callee.turn;
         Ok(())
     }
-    fn command(&mut self, name: StrId, args: Vec<Value>, pc: usize) -> Result<(), Trap> {
+    fn command(
+        &mut self,
+        name: StrId,
+        #[cfg_attr(not(feature = "clipboard-order"), expect(unused_mut))] mut args: Vec<Value>,
+        pc: usize,
+    ) -> Result<(), Trap> {
         let Some((plan, _)) = self.allowed else {
             return Err(Trap::Malformed { pc });
         };
@@ -1076,6 +1094,18 @@ impl<const DATA: bool, const SELECT: u32> Scope for Image<'_, DATA, SELECT> {
         #[cfg(any(not(exact_core_product), exact_reveal_results))]
         if exact_plan::command_result(plan.str(name)).is_some() {
             self.turn.around.push(self.context.addresses().collect());
+        }
+        #[cfg(feature = "clipboard-order")]
+        if crate::clipboard_command(plan, plan.str(name)) {
+            let sends = self.turn.sends.iter().skip(self.turn.carried);
+            let calls = sends.map(|s| {
+                Value::record(vec![
+                    Value::str(plan.str(s.source)),
+                    Value::list(s.args.clone()),
+                ])
+            });
+            args.push(Value::list(calls.collect()));
+            self.turn.carried = self.turn.sends.len();
         }
         self.turn.commands.push((plan.str(name).to_owned(), args));
         Ok(())

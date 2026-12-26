@@ -143,6 +143,7 @@ fn measurement_names_the_kind_of_editor() {
     assert_eq!(platform.measure(&request).height, 0.);
     assert_eq!(platform.measure_single_line_field(&request).height, 1.);
     assert_eq!(platform.measure_field(&request).height, 2.);
+    assert_eq!(platform.measure_bare_field(&request).height, 3.);
 }
 
 #[test]

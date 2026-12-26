@@ -351,7 +351,11 @@ pub(crate) fn check_select(
     shapes: &Shapes,
     sink: &mut Sink,
 ) {
-    let ty = choice_ty(attrs, scope, shapes);
+    let ty = if contract_syntax::select_multiple("select", attrs) {
+        Ty::List(Box::new(Ty::String))
+    } else {
+        choice_ty(attrs, scope, shapes)
+    };
     let mut inner = scope.clone();
     inner.push(vec![(CHOICE.into(), Ref::Local(0), ty)]);
     crate::checks::check_view(children, &inner, shapes, sink);
@@ -392,6 +396,11 @@ pub(crate) fn check_option(
                 "this `option`'s `value` is `{have}`, but its `select` chooses `{want}`{}",
                 mismatch_hint(want, &have)
             ),
+            value.span(),
+        ),
+        (Ty::List(_), Ty::Id(..)) => err(
+            "type-id-raw",
+            format!("this `option`'s `value` is `{have}`, but a `select multiple` hands its action strings: write `formatId(...)` here"),
             value.span(),
         ),
         (Ty::String, Ty::Id(entity, _)) => err(

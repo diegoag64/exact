@@ -1063,6 +1063,8 @@ pub(super) fn measure_points<const SELECT: u32>(
         };
         let m = if r.single_line_field {
             platform.measure_single_line_field(&request)
+        } else if r.bare_field {
+            platform.measure_bare_field(&request)
         } else if r.field {
             platform.measure_field(&request)
         } else {
@@ -1337,6 +1339,26 @@ pub(super) fn publish_overflow<const SELECT: u32>(
         .ok_or("missing scrollport layout")?
         .scroll_port(extended);
     side(sides, ClipRect::new(node, p.left, p.top, p.width, p.height));
+    #[cfg(any(
+        exact_scroll_clip,
+        not(any(target_os = "android", target_os = "ios", exact_no_scene_colours))
+    ))]
+    if SELECT & exact_core_plan::CARRIED != 0 {
+        let margin = row.properties.carried().and_then(|set| {
+            crate::carried::number(
+                set.as_ref(),
+                exact_core_plan::vocab::PropId::ScrollClipMargin,
+            )
+        });
+        if let Some(margin) = margin.map(|m| m as f32).filter(|m| *m > 0.) {
+            let (x, y) = if extended.is_some_and(|e| e.horizontal_scroll()) {
+                (0., margin)
+            } else {
+                (margin, 0.)
+            };
+            side(sides, exact_scene::ScrollClip::new(node, x, y));
+        }
+    }
     // A short document can be smaller than the owner. Filling the port
     // there would turn UIKit's adjusted insets into extra travel.
     let span = |owner, travel: f64| {

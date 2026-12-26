@@ -173,6 +173,15 @@ const checks = {
     } else {
       skip("clipboard", "HTML pastes as plain text", "the engine asks the user before a read");
     }
+    const linked = await gesture(() => host.writeUrl({ url: "https://example.org/?a=1&b=2", title: "Käse & Tee" }));
+    check("clipboard", "an address written inside a click reaches the clipboard", linked === null, JSON.stringify(linked));
+    if (engine === "chromium") {
+      const items = await gesture(() => navigator.clipboard.read());
+      const [text, link] = await Promise.all(["text/plain", "text/html"].map(async (kind) => (await items[0].getType(kind)).text()));
+      check("clipboard", "an address pastes as text and as a named link", text === "https://example.org/?a=1&b=2" && link.includes('<a href="https://example.org/?a=1&amp;b=2">Käse &amp; Tee</a>'), JSON.stringify({ text, link }));
+    } else {
+      skip("clipboard", "an address pastes as text and as a named link", "the engine asks the user before a read");
+    }
     host.destroy();
     bare.destroy();
     check("clipboard", "a destroyed session refuses", (await host.writeText({ text: "x" }))?.error === "SESSION_DESTROYED");

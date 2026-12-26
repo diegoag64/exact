@@ -179,9 +179,18 @@ pub fn plan_uses_glass_button(p: &Plan) -> bool {
             "glass" | "prominent-glass" | "clear-glass" | "prominent-clear-glass"
         )
     };
+    plan_uses_button_style(p, is_glass_style)
+}
+
+/// Whether a button of `p` can take `prominent-glass`, on which UIKit recolours a title.
+pub fn plan_uses_prominent_glass(p: &Plan) -> bool {
+    plan_uses_button_style(p, |name| name == "prominent-glass")
+}
+
+fn plan_uses_button_style(p: &Plan, matches: fn(&str) -> bool) -> bool {
     p.bindings
         .iter()
-        .any(|b| b.is_prop(PropId::ButtonStyle) && word_binding_active(p, &b, is_glass_style))
+        .any(|b| b.is_prop(PropId::ButtonStyle) && word_binding_active(p, &b, matches))
 }
 
 /// Whether `p` declares any native `<button>` carrying non-default `Table::ButtonFace`
@@ -291,7 +300,13 @@ fn window_command(name: &str, argc: u64) -> bool {
 
 /// Only a bare focus() brings a window forward. Named focus targets a field.
 pub fn plan_uses_window_commands(p: &Plan) -> bool {
-    exact_core_plan::any_command(p, window_command)
+    plan_closes_window(p) || exact_core_plan::any_command(p, window_command)
+}
+
+/// Whether an action closes its window. `close("id")` closes a dialog instead. Only a Mac takes
+/// this from its host commands.
+pub fn plan_closes_window(p: &Plan) -> bool {
+    exact_core_plan::any_command(p, |name, argc| name == "close" && argc == 0)
 }
 
 /// Host commands share one ordered drain (LLP 1258.001 D3).
@@ -785,9 +800,10 @@ pub fn plan_uses_composition_end(p: &Plan) -> bool {
         .any(|h| h.event == exact_plan::EventKind::Compositionend)
 }
 
-/// Whether `p` hears either end of a composition. One Android observer serves both.
+/// Whether `p` hears an end of a composition, or that an `input` is in the middle of one.
+/// One Android observer serves all three.
 pub fn plan_uses_composition(p: &Plan) -> bool {
-    plan_uses_composition_start(p) || plan_uses_composition_end(p)
+    plan_uses_composition_start(p) || plan_uses_composition_end(p) || p.reads_composing()
 }
 
 /// Whether `p` declares any `textarea` with literal `field-sizing="content"` (`LLP 1245.001`, `P9`).

@@ -5,7 +5,7 @@ use exact_plan::{EventKind, NodesRow, Opcode};
 
 pub(crate) const SVG: &str = "http://www.w3.org/2000/svg";
 pub(crate) const HTML: &str = "http://www.w3.org/1999/xhtml";
-pub(crate) const SELECT_ROLE: &str = "combobox";
+const SELECT_ROLE: &str = "combobox";
 pub(crate) const FILE_INPUT: &str =
     "file inputs need picker and file-record delivery; use an app web module with pickFiles";
 
@@ -118,7 +118,8 @@ impl Target {
                 tag,
                 "feColorMatrix" | "feTurbulence" | "feFuncR" | "feFuncG" | "feFuncB" | "feFuncA"
             ),
-            Target::Type | Target::FormControl => form_control(),
+            Target::Type => form_control() || tag == "source",
+            Target::FormControl => form_control(),
             Target::Disableable => {
                 form_control() || matches!(tag, "option" | "optgroup" | "fieldset")
             }
@@ -137,7 +138,7 @@ impl Target {
 }
 
 pub(crate) fn is_void(tag: &str) -> bool {
-    matches!(tag, "input" | "img" | "hr")
+    matches!(tag, "input" | "img" | "hr" | "source")
 }
 
 pub(crate) fn keep_style(tag: &str, id: u16, written: bool) -> bool {
@@ -157,7 +158,9 @@ pub(crate) fn keep_style(tag: &str, id: u16, written: bool) -> bool {
     }
     match (tag, written) {
         (_, true) => true,
-        ("option" | "optgroup", false) => id != exact_kernel_style::StyleId::Display as u16,
+        ("option" | "optgroup" | "source", false) => {
+            id != exact_kernel_style::StyleId::Display as u16
+        }
         // The browser fixes an open modal dialog to the viewport.
         // It also scrolls a tall one, which a native sheet leaves to its `scroll`.
         ("dialog", false) => !matches!(
@@ -186,16 +189,36 @@ fn control_row(kind: exact_kernel_style::ControlKind) -> Result<&'static str, St
     })
 }
 
+/// Whether the element is a `select multiple`, whose options hold its state. Its `change` listener
+/// keeps the browser's selection to them, so the control writer leaves it alone.
+pub(crate) fn several(plan: &exact_plan::Plan, site: usize) -> bool {
+    super::props::binding(plan, site, PropId::Multiple).is_some()
+        && super::props::direct(plan, site, PropId::Type) == Some("select")
+}
+
+/// Whether the document can show a `select multiple`. Its script starts with the page: at the next
+/// press, a choice made before the script would come too late for that press's action.
+pub(crate) fn shows_several(plan: &crate::plan::Plan) -> bool {
+    let mut nodes = plan.nodes.iter().enumerate();
+    nodes.any(|(site, node)| several(plan, site) && crate::regions::emitted_node(plan, &node))
+}
+
+/// The role that the browser gives a select.
+pub(crate) fn select_role(plan: &crate::plan::Plan, site: usize) -> &'static str {
+    crate::control_emission::choose(several(plan, site), "listbox", SELECT_ROLE)
+}
+
 // Returning to the implicit role must clear the previous attribute on a retained select.
 pub(crate) fn live_select_role(
     plan: &crate::plan::Plan,
     code: exact_plan::Code,
+    implicit: &str,
     scope: &crate::expr::Scope,
 ) -> Result<String, String> {
     let mut scope = scope.clone();
     scope.finite_items = true;
     let (role, _) = crate::expr::finite(plan, code, &scope, &mut |v| match v.as_str() {
-        Some(SELECT_ROLE) => Ok("null".into()),
+        Some(role) if role == implicit => Ok("null".into()),
         Some(role) => Ok(crate::resource::quote(role)),
         None => Err("A select role needs text".into()),
     })?;
@@ -215,9 +238,9 @@ pub(crate) fn inline_run(tag: &str, href: bool) -> &str {
 /// The semantic tags that name their own HTML element.
 const SEMANTIC: &[&str] = &[
     "a", "option", "optgroup", "time", "hr", "main", "label", "section", "article", "aside", "nav",
-    "header", "footer", "dialog", "progress", "ul", "ol", "li", "span", "strong", "em", "table",
-    "caption", "form", "fieldset", "legend", "details", "summary", "thead", "tbody", "tfoot", "tr",
-    "th", "td", "dl", "dt", "dd",
+    "source", "header", "footer", "dialog", "progress", "ul", "ol", "li", "span", "strong", "em",
+    "table", "caption", "form", "fieldset", "legend", "details", "summary", "thead", "tbody",
+    "tfoot", "tr", "th", "td", "dl", "dt", "dd",
 ];
 
 pub(crate) fn element(kind: NodeType, props: &PropList) -> Result<(&str, &'static str), String> {
@@ -304,6 +327,9 @@ pub(crate) fn needs_control(
         return false;
     };
     if tag != "select" && !(tag == "input" && node.node_type == NodeType::Control as u8) {
+        return false;
+    }
+    if several(plan, site) {
         return false;
     }
     // A file change needs the real FileList, not the control writer's value snapshot.

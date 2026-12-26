@@ -27,7 +27,7 @@ const PROVIDER_LIBRARY_RULES = [
   ['library-unload', 'unloads a library, so another build could take its place', code => !/\b(?:dlclose|FreeLibrary\w*)\b/.test(code)],
   ['library-path', 'takes the library from another place than the folder of the program', code =>
     (code.match(/\bLibrary::new\(/g) ?? []).length === 1 &&
-      /let program = std::env::current_exe\(\)[^;]*;\s*let path = program\.with_file_name\(file\);\s*Self::linked\(bytes, move \|\| Box::new\(Library::new\(path, build\)\)\)/.test(code)],
+      /let program = std::env::current_exe\(\)[^;]*;\s*let path = program\.with_file_name\(file\);\s*Self::linked\(bytes, move \|\| Box::new\(Library::new\(path, build, window\)\)\)/.test(code)],
 ];
 
 /** Opens the system's WebKitGTK for an `iframe`, while the file holds `SYSTEM_LIBRARY_RULES`. */

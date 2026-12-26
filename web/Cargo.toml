@@ -87,6 +87,7 @@ path = "tests/support/wprops-test.rs"
 brotli = "9"
 contract-difftest = { path = "../semantics/difftest" }
 exact-canvas = { path = "../canvas" }
+exact-color = { path = "../color" }
 exact-core-engine = { path = "../engine/core-engine", features = ["development"] }
 exact-core-link = { path = "../engine/core-link" }
 exact-engine-slice = { path = "../engine/slice" }

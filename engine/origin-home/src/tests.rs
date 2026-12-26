@@ -896,6 +896,26 @@ fn a_busy_window_does_not_hold_up_the_rows_of_another() {
     seeded(scenario, &[Seed::NoTurns]);
 }
 
+/// C opens while A keeps the writer busy. A host shows C as soon as its rows are there.
+#[test]
+fn a_windows_rows_land_whatever_another_waits_for() {
+    let mut launch = Launch::pair(Seed::None);
+    launch.add(A, "a");
+    assert!(launch.serve());
+    launch.open(C);
+    let mut waited = 0;
+    while !launch.home.read_landed(C) {
+        assert_eq!(launch.titles(C), [""; 0]);
+        waited += 1;
+        assert!(waited < 24, "the rows of C never land");
+        launch.enter(A, Notes::read_again);
+        launch.step();
+        launch.deliver(0);
+    }
+    assert_eq!(launch.titles(C), ["a"]);
+    assert!(waited > 1 && !launch.home.read_landed(A));
+}
+
 #[test]
 fn a_collection_that_a_source_serves_has_no_home() {
     let source = r#"type Product = {

@@ -345,8 +345,8 @@
         "progress-keeps-value"
       ],
       "infrastructure": false,
-      "find": "      if let bar = view as? UIProgressView {\n        bar.setProgress(accessValue(id), animated: false)\n      } else if let spinner = view as? UIActivityIndicatorView {\n",
-      "replace": "      if let bar = view as? UIProgressView {\n        if !(seeded(\"progress-keeps-value\") && bar.progress != 0) {\n          bar.setProgress(accessValue(id), animated: false)\n        }\n      } else if let spinner = view as? UIActivityIndicatorView {\n"
+      "find": "      if let bar = view as? UIProgressView {\n        bar.setProgress(accessValue(id), animated: false)\n",
+      "replace": "      if let bar = view as? UIProgressView {\n        if !(seeded(\"progress-keeps-value\") && bar.progress != 0) {\n          bar.setProgress(accessValue(id), animated: false)\n        }\n"
     },
     {
       "file": "../accessibility/Accessibility.swift",
@@ -956,8 +956,8 @@
         "button-ignores-colour"
       ],
       "infrastructure": false,
-      "find": "    if let ink {\n      config.baseForegroundColor = packedControlColour(ink.light, ink.dark)\n    }\n",
-      "replace": "    if let ink, !seeded(\"button-ignores-colour\") {\n      config.baseForegroundColor = packedControlColour(ink.light, ink.dark)\n    }\n"
+      "find": "    if let inkColour { config.baseForegroundColor = inkColour }\n",
+      "replace": "    if let inkColour, !seeded(\"button-ignores-colour\") {\n      config.baseForegroundColor = inkColour\n    }\n"
     },
     {
       "file": "Chrome.swift",

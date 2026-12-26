@@ -2,7 +2,7 @@
 use super::*;
 use crate::test_faults::{local_stream, Table};
 use contract_syntax::StreamEvent;
-use exact_core_engine::TestStream;
+use exact_core_engine::StreamTurn;
 use exact_engine_api::{Deadline, TestClock};
 use exact_js_value::Shape;
 use std::sync::Arc;
@@ -118,21 +118,23 @@ fn wait_ms(tries: u32) -> f64 {
 }
 
 impl Subscription {
-    fn take(&mut self, end: Option<exact_plan::ActionsId>) -> Result<TestStream, String> {
+    fn take(&mut self, end: Option<exact_plan::ActionsId>) -> Result<StreamTurn, String> {
         if let Some(action) = self.open.take() {
-            return Ok(TestStream::Open(action));
+            return Ok(StreamTurn::Open(action));
         }
         let (_, event) = &self.fixture.events[self.next];
         self.next += 1;
         Ok(match event {
             StreamEvent::Value(json) => match &self.fixture.provider {
-                Provider::Http(spec) => TestStream::Event(json.clone(), spec.on_event),
+                Provider::Http(spec) => StreamTurn::Event(json.clone(), spec.on_event),
                 Provider::Module(shape) => {
-                    TestStream::Sample(exact_js_value::from_json_text(json, shape)?)
+                    StreamTurn::Sample(exact_js_value::from_json_text(json, shape)?)
                 }
             },
-            StreamEvent::Close => TestStream::End(None, end),
-            StreamEvent::Error => TestStream::End(Some("Stream interrupted"), end),
+            StreamEvent::Close => StreamTurn::End(None, end),
+            StreamEvent::Error => {
+                StreamTurn::End(Some(("error", "Stream interrupted".into())), end)
+            }
         })
     }
 
@@ -235,7 +237,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             },
         );
         if work.method == "GET" {
-            let event = TestStream::Subscribe;
+            let event = StreamTurn::Subscribe;
             self.engine.test_stream(cap, &event);
             self.absorb(Some((ticket, Entry::Stream(ticket, event))));
         }
@@ -371,27 +373,30 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             Provider::Module(_) => None,
         };
         let next = if joined {
-            Ok(TestStream::Join)
+            Ok(StreamTurn::Join)
         } else {
             stream.take(end)
         };
         let next = match next {
             // A clean end reconnects too, because a server closes a connection to recycle it.
-            Ok(TestStream::End(..)) if stream.reconnects() => {
+            Ok(StreamTurn::End(..)) if stream.reconnects() => {
                 stream.lose(now);
-                Ok(TestStream::Lost)
+                Ok(StreamTurn::Lost)
             }
             next => next,
         };
-        if matches!(next, Ok(TestStream::Event(..))) {
+        if matches!(next, Ok(StreamTurn::Event(..))) {
             stream.tries = 0;
         }
         let mut invalid = next.is_err();
-        let mut event = next.unwrap_or(TestStream::End(Some("Invalid stream value"), end));
+        let mut event = next.unwrap_or(StreamTurn::End(
+            Some(("error", "Invalid stream value".into())),
+            end,
+        ));
         loop {
             let (cap, work) = &self.books.held[&ticket];
             let verdict = self.engine.test_stream(cap, &event);
-            let ending = matches!(event, TestStream::End(..));
+            let ending = matches!(event, StreamTurn::End(..));
             let refused = matches!(verdict, Verdict::ReplyRefused | Verdict::CommitRefused);
             let rejected = !refused && verdict != Verdict::Accepted;
             if rejected {
@@ -410,7 +415,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 break;
             }
             invalid |= verdict == Verdict::ReplyRefused;
-            event = TestStream::End(Some("Invalid stream event"), end);
+            event = StreamTurn::End(Some(("error", "Invalid stream event".into())), end);
         }
         // A refused callback is reported by its own turn. A reader that could not take the value
         // has left the call, which goes on for the others.
@@ -431,7 +436,7 @@ impl<C> Books<C> {
         &mut self,
         engine: &mut impl Carries<Capability = C>,
         ticket: Ticket,
-        event: &TestStream,
+        event: &StreamTurn,
     ) -> Result<(), String> {
         let (cap, _) = self.held.get(&ticket).ok_or("stream was never released")?;
         let verdict = engine.test_stream(cap, event);
@@ -439,7 +444,7 @@ impl<C> Books<C> {
         if !matches!(verdict, Verdict::Accepted | Verdict::CommitRefused) {
             return Err(format!("stream delivery replays as {verdict:?}"));
         }
-        if matches!(event, TestStream::End(..)) {
+        if matches!(event, StreamTurn::End(..)) {
             self.outstanding.remove(&ticket);
         }
         Ok(())

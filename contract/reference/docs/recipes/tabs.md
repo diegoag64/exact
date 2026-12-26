@@ -136,3 +136,117 @@ component App:
 Tabs mount on selection and keep stacks, drafts and scroll. Reselecting pops.
 Hide a tab with `display="none"`, never `if`; while hidden, drop route padding and gate its
 resources with [`when`](../../../../docs/site/pages/contract.md#read-a-resource).
+
+## Return from a search tab
+
+**Targets** iOS, Android, macOS
+
+On iOS, Cancel in a search field in a route's `header` sends the field's `cancel`.
+To go back to the tab the search was opened from, keep that tab's name and
+select it again. Its stack is kept, so a card opened from Library comes back
+with the same Back button.
+
+The field is mounted only while Search is selected, so `autofocus` opens it on
+every visit. Clearing the text sends `input` and stays in Search. A link to
+`/find` does not set `prior`, so Cancel then selects the tab it last held, at
+first Library.
+
+For an ordinary landing page, leave out `autofocus` and `cancel`: Cancel then
+clears the text and stays in Search.
+
+Only iOS sends `cancel` from this field. On other hosts, people leave Search by
+selecting another tab. The web, Linux and Windows refuse `rel` on a tab; leave
+it out in an app for them.
+
+```contract
+routes nav:
+  tab library "/":
+    card "/card/:id"
+  tab stats "/stats"
+  tab find "/find"
+
+component App:
+  state prior = "library"
+  state query = ""
+  action pick(name: string):
+    nav = select(nav, name)
+  action follow(url: string):
+    nav = go(nav, url)
+  action edit(value: string):
+    query = value
+  action find:
+    if nav.tab != "find":
+      prior = nav.tab
+    nav = select(nav, "find")
+  action leave:
+    if nav.tab == "find":
+      query = ""
+      nav = select(nav, prior)
+  view:
+    main navigationKey=`${top(nav).id}`
+      navigationBack="back"
+      navigate=follow
+      width="100%"
+      height="100%"
+      display="flex"
+      flex-direction="column"
+      column flex=1 min-height=0 position="relative":
+        for t in nav.tabs key=t.name:
+          column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0:
+            for e in t.stack key=e.id:
+              column navigationKey=`${e.id}`
+                navigationScroll=`content-${e.id}`
+                position="absolute"
+                inset=0
+                display="flex"
+                flex-direction="column"
+                header:
+                  text (e.name == "library" ? "Library" : e.name == "stats" ? "Stats" : e.name == "find" ? "Search" : `Card ${e.params.id}`)
+                    role="heading"
+                    aria-level=(e.name == "card" ? 2 : 1)
+                  if e.name == "find" && nav.tab == "find":
+                    input type="search"
+                      autofocus=true
+                      value=query
+                      input=edit
+                      cancel=leave
+                      aria-label="Search"
+                      testId="search"
+                scroll id=`content-${e.id}` flex=1 min-height=0:
+                  if e.name == "library":
+                    link href=path("card", "1") testId="card-1":
+                      text "Card 1"
+                  elif e.name == "card":
+                    link href=path("card", `${e.params.id}1`) testId=`related-${e.params.id}`:
+                      text "Related card"
+                  elif e.name == "find":
+                    text `Results for ${query}`
+                  else:
+                    text "No reviews yet."
+      row role="tablist":
+        button role="tab"
+          aria-controls="panel-library"
+          aria-selected=(nav.tab == "library")
+          press=pick("library")
+          testId="tab-library"
+          flex=1
+          image "symbol:home"
+          text "Library"
+        button role="tab"
+          aria-controls="panel-stats"
+          aria-selected=(nav.tab == "stats")
+          press=pick("stats")
+          testId="tab-stats"
+          flex=1
+          image "symbol:chart"
+          text "Stats"
+        button role="tab"
+          rel="search"
+          press=find
+          aria-controls="panel-find"
+          aria-selected=(nav.tab == "find")
+          testId="tab-find"
+          flex=1
+          image "symbol:search"
+          text "Search"
+```

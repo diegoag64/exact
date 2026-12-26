@@ -60,7 +60,7 @@ Run these in the app's directory. The first build for a platform compiles its ho
 | Web | `exact dev web` serves the app with live reload. `exact --static-web build . --out dist` writes a static site. |
 | iOS Simulator | `exact dev ios` |
 | macOS | `exact dev macos` |
-| Android | `exact build android --profile app-drop`, then `adb install .exact/build/android/app.apk` |
+| Android | `exact build android`, then `adb install .exact/build/android/app.apk` |
 | [Windows](host/windows/README.md) | `contract build app.contract --target windows -o app.plan`, then `exact-windows app.plan` |
 | Terminal | `exact tui dev terminal.contract app.ts` runs with live reload. `exact tui build terminal.contract app.ts -o my-app` writes one executable. |
 

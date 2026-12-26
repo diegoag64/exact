@@ -682,7 +682,15 @@ component App:
         );
 
         write("app.contract", plain);
-        let refusal = Resident::preflight_interactive("dev", app.path()).unwrap_err();
+        let preview = Resident::preflight_interactive("dev", app.path());
+        if cfg!(target_os = "macos") {
+            assert!(matches!(
+                preview.unwrap().host,
+                InteractiveHost::Standalone(_)
+            ));
+            continue;
+        }
+        let refusal = preview.unwrap_err();
         let refusal = refusal.to_string();
         assert!(
             refusal.contains(&format!("host.ios.{field}"))
@@ -804,8 +812,7 @@ fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
         "routes nav\n  home \"/\" Home\n    note \"/notes/:id: uint\" Note window=reuse\n  notfound NotFound\ncomponent App\n  view\n    main\n      outlet\ncomponent Home\n  view\n    text \"Home\"\ncomponent Note\n  props\n    id: number\n  view\n    text `${id}`\ncomponent NotFound\n  props\n    url: string\n  view\n    text url\n",
     )
     .unwrap();
-    assert!(publication::declares_multiple_scenes(&multi_plan, false));
-    assert!(!publication::declares_multiple_scenes(&multi_plan, true));
+    assert!(publication::supports_multiple_scenes(&multi_plan));
     let mut split_hooks = swift_hooks::SwiftHooks::default();
     split_hooks.configure_window_hosts(&multi_plan, true, true, false, false, false);
     let emitted = emit(split_hooks);

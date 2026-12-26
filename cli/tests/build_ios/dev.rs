@@ -158,13 +158,19 @@ component App:
         assert!(finding.contains("simulator matches `missing`"), "{finding}");
     }
 
+    // A Mac links the whole app from this checkout and goes on to the Simulator.
+    let whole = cfg!(target_os = "macos");
     let finding = dev("moduleConfig", serde_json::json!({"meter": {}}));
-    assert_eq!(finding["actual"], "/moduleConfig", "{finding}");
     let message = finding["message"].as_str().unwrap();
-    assert!(message.contains("`moduleConfig` requires"), "{message}");
-    assert!(!message.contains("this provider"), "{message}");
+    if whole {
+        assert!(message.contains("simulator matches `missing`"), "{message}");
+    } else {
+        assert_eq!(finding["actual"], "/moduleConfig", "{finding}");
+        assert!(message.contains("`moduleConfig` requires"), "{message}");
+        assert!(!message.contains("this provider"), "{message}");
+    }
 
-    // The check says the same before the launch, and does not refuse the app. It names a style
+    // The check names what the prebuilt hosts lack, and does not refuse the app. It names a style
     // that only a standalone app presents in a warning of its own.
     let mut linked = base.clone();
     linked["data"] = serde_json::json!(["trip"]);
@@ -195,10 +201,46 @@ component App:
         assert_eq!(said.is_some(), !keys.is_empty(), "{check:?}");
         let Some(said) = said else { continue };
         let dev = findings(dev_ios(app, "missing").arg("--once"));
-        assert_eq!(said["message"], dev[0]["message"]);
+        let message = dev[0]["message"].as_str().unwrap();
+        if whole {
+            assert!(message.contains("simulator matches `missing`"), "{message}");
+        } else {
+            assert_eq!(said["message"], message);
+        }
         for key in keys {
             assert!(said["message"].as_str().unwrap().contains(key), "{said}");
         }
+    }
+}
+
+#[test]
+fn dev_ios_links_an_app_whole_only_from_a_checkout() {
+    let dir = dev_ios_fixture();
+    let app = dir.path();
+    let source = "component App:\n  view:\n    text \"Tea\" text-wrap-style=\"balance\"\n";
+    fs::write(app.join("app.contract"), source).unwrap();
+    for installed in [false, true] {
+        let mut dev = dev_ios(app, "missing");
+        if installed {
+            let file = serde_json::json!({
+                "sha256": "a".repeat(64), "bytes": 1, "executable": true,
+            });
+            let manifest = serde_json::json!({
+                "version": 2, "commit": "a".repeat(40), "target": exact_toolchain::TARGET,
+                "component": "core", "files": {format!("bin/exact{}", std::env::consts::EXE_SUFFIX): file}, "parts": {},
+            });
+            fs::write(app.join("manifest.json"), manifest.to_string()).unwrap();
+            dev.env("EXACT_TOOLCHAIN_ROOT", app);
+        }
+        let output = dev.arg("--once").output().unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let message = result["findings"][0]["message"].as_str().unwrap();
+        let expected = if installed || !cfg!(target_os = "macos") {
+            "balance"
+        } else {
+            "simulator matches `missing`"
+        };
+        assert!(message.contains(expected), "{message}");
     }
 }
 

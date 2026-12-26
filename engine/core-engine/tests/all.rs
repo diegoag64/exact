@@ -29,3 +29,4 @@ mod shared_settings;
 mod surface_messages;
 mod targets;
 mod wave2_image_sizes;
+mod window_close;

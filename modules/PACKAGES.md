@@ -21,7 +21,9 @@ On **iOS, Android, macOS and Linux**, Contract can call
   On iOS this requires an app without Canvas drawers or `worlds`.
 - Standalone Android apps without collections, and Linux apps without
   collections or `app.ts`, can read the clipboard's text with
-  [`readText`](#exactclipboard).
+  [`readText`](#exactclipboard). Those Linux apps can also copy HTML and
+  addresses with `writeHtml` and `writeUrl`, and follow what the clipboard
+  holds with `clipboardKinds`.
 - Standalone iOS and Android apps without collections can read the device's
   position with [`@exact/location`](#exactlocation). On iOS, the app must
   also omit Canvas drawers and `worlds`.
@@ -48,8 +50,9 @@ On **iOS, Android, macOS and Linux**, Contract can call
   codes with the camera through
   [`@exact/barcode-scanner`](#exactbarcode-scanner). On iOS, the app must also
   omit Canvas drawers and `worlds`.
-- Standalone iOS apps without collections, Canvas drawers or `worlds`, and web
-  apps, can read the [level of a playing sound](#show-the-level-of-a-playing-sound).
+- Standalone iOS and Android apps without collections, and web apps, can read
+  the [level of a playing sound](#show-the-level-of-a-playing-sound). On iOS,
+  the app must also omit Canvas drawers and `worlds`.
 - Standalone iOS, macOS and Android apps without collections, and web apps,
   can use [`@exact/passkeys`](#exactpasskeys). On iOS, the app must also omit
   Canvas drawers and `worlds`.
@@ -89,7 +92,7 @@ Check each package's entry for browser requirements.
 | [`@exact/auth-session`](#exactauth-session) | Sign in through the system browser | `openAuthSession` |
 | [`@exact/background`](#exactbackground) | Recurring and one-shot background sync | Refused |
 | [`@exact/barcode-scanner`](#exactbarcode-scanner) | Show the camera and report barcodes and QR codes | `barcode-scanner`, `getSupportedFormats` |
-| [`@exact/clipboard`](#exactclipboard) | Read and write the clipboard | `readText`, `writeText`, `writeHtml` |
+| [`@exact/clipboard`](#exactclipboard) | Read and write the clipboard | `readText`, `writeText`, `writeHtml`, `writeUrl` |
 | [`@exact/contacts`](#exactcontacts) | Let a person choose contacts | `selectContacts` |
 | [`@exact/device`](#exactdevice) | Device and network details | `getInfo`, `getNetwork`, `networkChanges` |
 | [`@exact/dictionary`](#exactdictionary) | Look a word up in the system dictionary | Refused |
@@ -115,7 +118,8 @@ Contract imports operations, result shapes, sets of names such as
 Android and web `barcode-scanner` view from `@exact/barcode-scanner`, the web
 `shader` surface from `@exact/shader`, the macOS `Browser` view from `@exact/webview`, the
 `audioLevel` and `playbackLevel` streams from `@exact/media`, the `networkChanges`
-stream from `@exact/device`, the `nearbyServices` stream from
+stream from `@exact/device`, the `clipboardKinds` stream from
+`@exact/clipboard`, the `nearbyServices` stream from
 `@exact/local-network` and, on the web, the `pushEvents`
 stream from `@exact/notifications`.
 For other standard streams and views, such as `transferProgress` or
@@ -466,17 +470,21 @@ Android, Linux and the web support `readText`. On iOS and macOS, use the
 [`paste` event](BUILTINS.md#read-the-html-of-a-paste) of a text field to receive the text that a
 person pastes. On Windows, let a person paste into a text field.
 
-Only the web supports `writeHtml`. It sanitizes the HTML, writes it with a plain-text copy and
-returns the sanitized HTML. The HTML keeps `ruby`, `rt` and `rp` without
-their attributes. The plain text omits the contents of `rt` and `rp`, so
-`<ruby>日<rt>ひ</rt></ruby>` pastes as `日` into a plain-text field.
+Linux and the web support `writeHtml` and `writeUrl`. Only Linux supports
+`clipboardKinds`. On the other hosts, `exact check` refuses each of these
+calls and says what to use instead. On Linux, an app with collections or
+`app.ts` can use only `writeText`.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
 | `readText` | none | `ClipboardText` | `clipboard.read` |
 | `writeText` | `text: string` | none | `clipboard.write` |
-| `writeHtml` | `html: string` | `string` | `clipboard.write` |
+| `writeHtml` | `html: string`, `text: string?` | `string` | `clipboard.write` |
+| `writeUrl` | `url: string`, `title: string?` | none | `clipboard.write` |
 | `writePng` | `png: bytes` | none | `clipboard.write` |
+
+The [`clipboardKinds` stream](#show-paste-only-when-it-can-paste) follows
+the kinds of content on the clipboard. It needs no grant.
 
 `ClipboardText` is `{ text: string? }`, with no text when the clipboard
 is empty or holds only pictures or files. Send `readText` to a mutation
@@ -503,16 +511,74 @@ the person that the app pasted from the clipboard. On Linux, a read fails
 after five seconds when the app that copied the text does not answer, and
 the app can open a dialog, copy or read again meanwhile.
 
+All six targets refuse a Contract import of `writePng` with
+`contract-module-bytes` because Contract cannot pass its `bytes` argument.
+On the web, [call it from `app.ts`](#call-a-package-from-typescript) with a
+`Uint8Array`.
+
+#### Copy HTML or an address
+
+`writeHtml` sanitizes the HTML, writes it and returns the sanitized HTML. A
+plain-text field gets `text`, or the text of the HTML when you leave `text`
+out. The HTML keeps `ruby`, `rt` and `rp` without their attributes. Its text
+omits the contents of `rt` and `rp`, so `<ruby>日<rt>ひ</rt></ruby>` pastes
+as `日`.
+
+`writeUrl` writes an absolute address, such as `https://example.org/a` or
+`mailto:ada@example.org`. A plain-text field gets the address. With a
+`title`, formatted text gets a link that shows the title, for `http`,
+`https` and `mailto` addresses. On Linux, apps that take addresses, such as
+browsers, also get it as one. The call fails with `INVALID_URL` for an
+address without a scheme, or with a space in it.
+
+On Linux, the calls of a press run in their order, so its last write stays on
+the clipboard. On the web, write once in a press: after two writes, either can
+be the one that stays.
+
+```contract
+use writeHtml, writeUrl from "@exact/clipboard"
+
+component App:
+  mutation copied as shape string
+  action message:
+    send copied = writeHtml(html="<b>Tea</b> at four", text="*Tea* at four")
+  action address:
+    writeUrl(url="https://example.org/tea", title="Tea")
+  view:
+    column:
+      button "Copy the message" press=message
+      button "Copy the link" press=address
+```
+
+#### Show Paste only when it can paste
+
+On Linux, `clipboardKinds` tells an app what the clipboard holds without
+reading it. It has four bools: `text`, `url`, `html` and `image`. `url` is
+also true for copied files. The values follow the clipboard while the window
+is active, and update when it becomes active again.
+
+```contract
+use clipboardKinds, ClipboardKinds from "@exact/clipboard"
+
+component App:
+  resource kinds = clipboardKinds() as shape ClipboardKinds
+  view:
+    column:
+      if kinds.text:
+        text "There is text to paste"
+```
+
+The web refuses it, because a page can learn what the clipboard holds only
+by asking to read it. In a test, answer it with
+`answer events "kinds" with [at 0 {"text":true,"url":false,"html":false,"image":false}]`.
+
+#### Test clipboard calls
+
 In [`exact test`](../docs/site/pages/testing.md), `readText` returns what the
 app copied with `writeText` or `copyText`, and never the computer's clipboard.
 A test does not check for a press, so a timer's call succeeds there too.
 To stand for text from another app, use
 `answer call "readText" with {"text":"https://example.org"}`.
-
-All six targets refuse a Contract import of `writePng` with
-`contract-module-bytes` because Contract cannot pass its `bytes` argument.
-On the web, [call it from `app.ts`](#call-a-package-from-typescript) with a
-`Uint8Array`.
 
 ### `@exact/contacts`
 
@@ -918,15 +984,12 @@ seconds there.
 iOS and macOS ask the person when the search starts. Android asks nothing. On
 Android 17 a person can take the access away in Settings.
 
-The app's own requests use HTTPS, which few devices at home speak. For
-`http://${host}:${port}`, call the device from an [app-owned
-module](AUTHORING.md):
-
-- On iOS and macOS, set `appTransportSecurity.allowsLocalNetworking` to `true`
-  under `host.ios` and `host.macos` in `app.json`. `URLSession` then accepts
-  plain HTTP to local hosts.
-- On Android, open a `Socket`. The system's HTTP clients refuse plain HTTP in a
-  built app.
+To talk to a device that you found, call a function in `app.ts` that requests
+`http://${host}:${port}`, with the grant `net.fetch local-network`. See [Talk to
+a device on the local
+network](../docs/site/pages/typescript.md#talk-to-a-device-on-the-local-network).
+A device that speaks something other than HTTP needs an [app-owned
+module](AUTHORING.md).
 
 In `app.test.contract`, send the services with `answer events`.
 
@@ -1135,9 +1198,9 @@ records video with sound. The web records audio and takes photos.
 Standalone iOS, Android and macOS apps can use the two audio operations
 [where packages run](#where-packages-run). The same iOS apps can use the
 three video operations. All four hosts support the
-[`audioLevel` stream](#show-a-live-recording-level). On the web and in the same
-iOS apps, [`playbackLevel`](#show-the-level-of-a-playing-sound) follows a playing
-`audio`.
+[`audioLevel` stream](#show-a-live-recording-level). On the web, iOS and
+Android, [`playbackLevel`](#show-the-level-of-a-playing-sound) follows a
+playing `audio`.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -1258,10 +1321,11 @@ component App:
 
 #### Show the level of a playing sound
 
-On the web and in a standalone iOS app without collections, Canvas drawers or
-`worlds`, `playbackLevel(id="…")` reads how loud an `audio` is at the moment
-that is heard, about every 60 ms. Silence is 0 and full scale is 1. Add
-`@exact/media` to `packages`. It needs no microphone and no grant.
+On the web and in a standalone iOS or Android app without collections,
+`playbackLevel(id="…")` reads how loud an `audio` is at the moment that is
+heard, about every 60 ms. Silence is 0 and full scale is 1. On iOS, the app must
+also omit Canvas drawers and `worlds`. Add `@exact/media` to `packages`. It
+needs no microphone and no grant.
 
 ```contract
 use playbackLevel from "@exact/media"
@@ -1289,13 +1353,14 @@ each row its own `id`, such as `id=note.id`.
 An iOS app that reads a level measures each of its sounds as the player decodes
 it. For a live stream (HLS) the resource fails, and the sound plays on.
 
-When a sound starts to play, a web page also reads its file for the level. Until
-it has the file, the level is 0. The resource fails, and the sound plays on, if
+When a sound starts to play, a web page or an Android app also reads its file
+for the level. Until it has that part of the file, the level is 0. The resource
+fails, and the sound plays on, if
 
-- the file comes from another site that does not allow the page to read it
-  with [CORS](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS),
-- the sound is longer than 10 minutes, or
-- it is a live stream.
+- the sound is longer than 10 minutes,
+- it is a live stream, or
+- on the web, the file comes from another site that does not allow the page to
+  read it with [CORS](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS).
 
 After a failure, run `retry level` in an action, for example when it changes
 the `src`. Other hosts refuse `playbackLevel`.

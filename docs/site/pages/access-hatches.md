@@ -83,7 +83,7 @@ Exact looks for the constant named `exactModule`. That one class receives every 
 
 ## Build it
 
-`exact build ios` and `exact dev ios` cannot add your Swift to an app. The build stops with `build.stamp-refused` as soon as `app.json` declares `hatches` or `data`. Build from the root of the clone instead:
+`exact build ios` and the `exact dev ios` of an installed toolchain cannot add your Swift to an app. The build stops with `build.stamp-refused` as soon as `app.json` declares `hatches` or `data`. Build from the root of the clone instead:
 
 ```sh
 cargo run --locked -p exact-apple-tool -- build simulator --app ../my-app/app.contract core

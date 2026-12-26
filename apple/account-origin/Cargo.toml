@@ -13,6 +13,8 @@ doctest = false
 [features]
 app-sources = ["dep:exact-js-ibex"]
 account-files = ["app-sources", "dep:base64"]
+# The C entries show each window of an app with several (LLP 1172.009.001).
+windows = []
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(exact_range_frames)", "cfg(exact_no_system_spacing)", "cfg(exact_bundle_version)", "cfg(exact_canvas_images)", "cfg(exact_native)"] }
@@ -24,6 +26,7 @@ exact-apple-auth = { path = "../auth" }
 exact-apple-session = { path = ".." }
 exact-auth-door = { path = "../../auth/door" }
 exact-auth-oauth = { path = "../../auth/oauth" }
+exact-core-engine = { path = "../../engine/core-engine" }
 exact-engine-api = { path = "../../engine/api" }
 exact-plan = { path = "../../plan" }
 exact-scene = { path = "../../scene" }

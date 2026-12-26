@@ -242,13 +242,15 @@ pub(crate) struct RootMeta {
 }
 
 impl super::NodeMeta {
-    /// How far a scroll container's content continues to the left of its start, in 1/64 px.
+    /// How far a scroll view's content continues to the left of its start, in 1/64 px. A box that
+    /// no host scrolls keeps its start in view.
     pub(crate) fn travel_left(&self) -> Option<i32> {
         let Some(LayoutInterior::Scroll(bounds)) = self.interior.as_deref() else {
             return None;
         };
         let travel = bounds.overflow_width.saturating_sub(bounds.width);
-        (travel > 0 && self.style.scrolls_left()).then_some(travel)
+        let scrolls = self.kind == LayoutKind::Scroll && self.style.scrolls_left();
+        (travel > 0 && scrolls).then_some(travel)
     }
     pub(crate) fn root(
         space: Option<Constraints>,

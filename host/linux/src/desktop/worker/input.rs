@@ -181,6 +181,8 @@ pub(in crate::desktop) enum Action {
     #[cfg(feature = "commands")]
     Control(Target, exact_core_engine::forms::ControlEdit),
     #[cfg(feature = "commands")]
+    Contact(Target, Box<exact_engine_api::Contact>),
+    #[cfg(feature = "commands")]
     Command(Target, Option<commands::Chord>),
     /// Press a status item or a row of its menu: its node and generation.
     #[cfg(feature = "tray")]

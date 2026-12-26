@@ -1,4 +1,5 @@
-//! Runs `VideoPlaybackTest.kt` and `AudioPlaybackTest.kt` on the JVM against the real hosts.
+//! Runs `VideoPlaybackTest.kt`, `AudioPlaybackTest.kt` and `PlaybackLevelTest.kt` on the JVM
+//! against the real hosts.
 
 use super::tools;
 use std::ffi::OsStr;
@@ -27,6 +28,15 @@ pub fn check(
         assert_eq!(source.matches(setting).count(), 1);
         let seeded = source.replace("const val ENABLED = true", &format!("{setting}{controls}"));
         std::fs::write(&test, seeded).unwrap();
+        // One of the two apps reads how loud its audio plays.
+        let level: &[PathBuf] = if controls {
+            &[
+                app.join("audio/PlaybackLevel.kt"),
+                root.join("tests/jvm/PlaybackLevelTest.kt"),
+            ]
+        } else {
+            &[app.join("PlaybackLevelStub.kt")]
+        };
         let built = kotlinc()
             .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-cp"])
             .arg(classes)
@@ -40,6 +50,7 @@ pub fn check(
             .arg(app.join("media/MediaSeek.kt"))
             .arg(app.join("media/MediaArtwork.kt"))
             .arg(app.join("audio/ExactAudioHost.kt"))
+            .args(level)
             .arg(root.join("tests/jvm/playback"))
             .arg(root.join("tests/jvm/AudioPlaybackTest.kt"))
             .arg(app.join("media/MediaSource.kt"))
@@ -57,7 +68,12 @@ pub fn check(
             .chain(std::env::split_paths(classes))
             .collect();
         let path = std::env::join_paths(path).unwrap();
-        for suite in ["VideoPlaybackTest", "AudioPlaybackTest"] {
+        let suites = [
+            "VideoPlaybackTest",
+            "AudioPlaybackTest",
+            "PlaybackLevelTest",
+        ];
+        for suite in &suites[..if controls { 3 } else { 2 }] {
             let run = jdk
                 .command("java")
                 .arg("-cp")

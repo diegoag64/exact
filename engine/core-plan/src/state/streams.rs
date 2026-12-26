@@ -1,4 +1,4 @@
-//! Turns of a subscription in an authored test.
+//! Turns of a declared stream's request (LLP 1016.000 D2, D7, D8).
 use super::actions::Call;
 use super::data::Sample;
 use super::*;
@@ -23,10 +23,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Ok(writes)
     }
 
-    /// A new subscription shows no event of the arguments before it. `None` when there is none.
+    /// Start a subscription, which shows no event of the arguments before it. `None` when there
+    /// is none to clear.
     pub fn clear_stream(&mut self, cap: Capability) -> Result<Option<Vec<SlotsId>>, ActionError> {
         let index = self.stream_index(cap)?;
-        let data = self.data().ok_or(ActionError::MissingRouter)?;
+        let data = self.data_mut().ok_or(ActionError::MissingRouter)?;
+        data.subscribed(index);
         if data.is_current(index) || !data.has_answer(index) {
             return Ok(None);
         }

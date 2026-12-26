@@ -139,12 +139,10 @@ fn android_field_host_source_contracts_and_line_caps_hold() {
         "hideSoftInputFromWindow(edit.windowToken, 0)",
         "override fun finishComposingText()",
         "BaseInputConnection.getComposingSpanStart",
-        "val value = edit.text ?: \"\"",
-        "!android.text.TextUtils.equals(value, binding.lastDispatchedText)",
-        "dispatchLiveTextEdit(id, binding, target, value.toString())",
+        "android.text.TextUtils.equals(live, binding.lastDispatchedText)",
         "binding.suppressWatch = true",
         "binding.suppressWatch = false",
-        "val secureAtCapture = binding.isSecure",
+        "onDispatchText(binding.id, scene.revision, target.generation, value, binding.isSecure, binding)",
         "edit.isEnabled = !disabled",
         "node.isReadonlyField",
         "EditorInfo.IME_NULL",
@@ -166,11 +164,10 @@ fn android_field_host_source_contracts_and_line_caps_hold() {
         .split_once("edit.setOnEditorActionListener")
         .unwrap()
         .0;
-    assert!(!watcher.contains("s?.toString()"));
-    assert!(watcher.contains("android.text.TextUtils.equals(value, binding.changeDraftOriginal)"));
-    assert!(watcher.contains("if (composing) return"));
-    assert!(watcher.contains("android.text.TextUtils.equals(value, binding.lastDispatchedText)"));
-    assert!(watcher.contains("dispatchLiveTextEdit(id, binding, target, value.toString())"));
+    assert!(!watcher.contains("toString()"));
+    assert!(watcher.contains("binding.changeDraftOriginal)"));
+    assert!(watcher.contains("if (edit.inImeBatchEdit) return"));
+    assert!(watcher.contains("dispatchLiveTextEdit(binding)"));
 
     let retire = host.split_once("private fun retireExcept(").unwrap().1;
     let clear = retire
@@ -505,6 +502,53 @@ fn a_field_with_both_handlers_hears_the_text_that_was_left_in_it() {
     assert!(session.native_event(shown, name, generation, hidden, "Eve".into(), 3));
     mirror.apply(&session.take_and_acknowledge_delta().unwrap());
     assert_eq!(mirror.nodes[&saved].text, "Saved Eve");
+}
+
+/// The keyboard still marks the text of an edit that the host sends as `marked-input`.
+#[cfg(all(exact_native, any(not(exact_core_product), exact_composition)))]
+#[test]
+fn an_input_during_a_composition_says_so() {
+    use exact_core_link::plan_uses_composition;
+    use exact_scene::NativeEvent::MarkedInput;
+    let composition = include_str!("../app/src/main/java/exact/android/fields/Composition.kt");
+    let constant = format!("const val MARKED_INPUT = {}\n", MarkedInput as u32);
+    assert!(composition.contains(&constant));
+    let app = |parameters: &str, value: &str| {
+        let source = format!(
+            r#"component App:
+  state draft = ""
+  action edit({parameters}):
+    draft = {value}
+  view:
+    input value=draft input=edit aria-label="Word" testId="word"
+"#
+        );
+        contract::compile(&source).unwrap()
+    };
+    // Only an app that asks links the code that tells it.
+    assert!(!plan_uses_composition(&app("value: string", "value")));
+    let kind = app("value: string, e: InputEvent", "e.inputType + value");
+    assert!(!plan_uses_composition(&kind));
+    let plan = app(
+        "value: string, e: InputEvent",
+        "e.isComposing ? `${value}?` : value",
+    );
+    assert!(plan_uses_composition(&plan));
+
+    let insets = SafeAreaInsets::default();
+    let mut session = Session::boot(&plan.encode(), 1, viewport(), insets, FixedMeasure).unwrap();
+    let mut mirror = Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let word = mirror.by_test_id("word").unwrap();
+    let generation = mirror.nodes[&word].generation;
+    let shown = mirror.revision;
+    let marked = MarkedInput as u32;
+    assert!(session.native_event(shown, word, generation, marked, "か".into(), 1));
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(mirror.nodes[&word].text, "か?");
+    assert!(session.text_with_capture(shown, word, generation, "仮".into(), false, 2));
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(mirror.nodes[&word].text, "仮");
 }
 
 #[cfg(exact_native)]

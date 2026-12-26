@@ -20,6 +20,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
 mod desktop {
     use super::*;
+    use exact_plan::EventKind;
     use exact_scene::Snapshot;
 
     /// The options for the next file dialog. As in a browser, a change leaves an open one alone.
@@ -219,7 +220,7 @@ mod desktop {
             {
                 return Ok(false);
             }
-            if self.change_control(target, value, true)? {
+            if self.change_control(target, value, &COMMITTED)? {
                 return Ok(true);
             }
             // A file button can display its selection without an app handler.
@@ -236,20 +237,17 @@ mod desktop {
             let Some(target) = self.choice_target(node, choice)? else {
                 return Ok(false);
             };
-            self.change_control(target, &choice.value, true)
+            self.change_control(target, &choice.value, &COMMITTED)
         }
 
         pub(super) fn change_control(
             &mut self,
             target: Target,
             value: &str,
-            commit: bool,
+            events: &[EventKind],
         ) -> Result<bool, String> {
             let mut delivered = false;
-            for kind in [exact_plan::EventKind::Input, exact_plan::EventKind::Change] {
-                if !commit && kind == exact_plan::EventKind::Change {
-                    break;
-                }
+            for &kind in events {
                 let Some(id) = self.live_native_slot(target, true) else {
                     break;
                 };
@@ -304,6 +302,11 @@ pub enum FormState {
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
 pub use exact_engine_api::ControlEdit;
 
+/// What an edit that ends at once sends.
+#[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
+pub(crate) const COMMITTED: [exact_plan::EventKind; 2] =
+    [exact_plan::EventKind::Input, exact_plan::EventKind::Change];
+
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
@@ -325,32 +328,49 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let reader = session.reader();
         FormState::read(kind, &reader.get(slot)?.properties)
     }
-    pub(super) fn control_edit(&self, node: u32, edit: ControlEdit) -> Option<(String, bool)> {
-        match (self.form_state(node)?, edit) {
+    /// The value of an edit and the events that it sends.
+    pub(super) fn control_edit(
+        &self,
+        node: u32,
+        edit: ControlEdit,
+    ) -> Option<(String, &'static [exact_plan::EventKind])> {
+        use exact_plan::EventKind::Change;
+        let (value, events): (f64, &[_]) = match (self.form_state(node)?, edit) {
             (FormState::Toggle { checked, .. }, ControlEdit::Toggle) => {
-                Some(((!checked).to_string(), true))
+                return Some(((!checked).to_string(), &COMMITTED));
             }
-            (FormState::Range { .. }, ControlEdit::Adjust { value, commit })
-                if value.is_finite() =>
-            {
-                Some((value.to_string(), commit))
+            (FormState::Range { .. }, ControlEdit::Adjust { value, commit }) => {
+                (value, &COMMITTED[..1 + usize::from(commit)])
             }
-            _ => None,
-        }
+            (FormState::Range { .. }, ControlEdit::Commit(value)) => (value, &[Change]),
+            _ => return None,
+        };
+        value.is_finite().then(|| (value.to_string(), events))
     }
 
     pub fn edit_control(&mut self, node: u32, edit: ControlEdit) -> Result<bool, String> {
         let Some(target) = self.form_target(node) else {
             return Ok(false);
         };
-        let Some((value, commit)) = self.control_edit(node, edit) else {
+        let Some((value, events)) = self.control_edit(node, edit) else {
             return Ok(false);
         };
-        self.change_control(target, &value, commit)
+        self.change_control(target, &value, events)
     }
 }
 
 impl FormState {
+    /// The nearest value that a range can hold.
+    #[cfg(feature = "form-controls")]
+    pub fn stop(&self, value: f64) -> f64 {
+        match *self {
+            Self::Range { min, max, step, .. } => {
+                crate::carried::sanitize_range_value(min, max, step, value)
+            }
+            Self::Toggle { .. } => value,
+        }
+    }
+
     pub(super) fn read(
         kind: Kind,
         properties: &exact_core::scene_delta::Properties,

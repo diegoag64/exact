@@ -738,11 +738,13 @@ class SceneState : ShortcutOwner() {
             }
 
             if ((mask and MASK_CLIP) != 0) {
-                node.clipEnabled = buf.get().toInt() != 0
+                val clip = buf.get().toInt()
+                node.clipEnabled = clip and 1 != 0
                 node.clipX = buf.float
                 node.clipY = buf.float
                 node.clipW = buf.float
                 node.clipH = buf.float
+                if (SCROLL_CLIP) node.readScrollClip(clip, buf)
             }
 
             if ((mask and MASK_SCROLL) != 0) {

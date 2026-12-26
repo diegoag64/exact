@@ -19,11 +19,13 @@ name = "exact_motion"
 crate-type = ["rlib"]
 
 [features]
-default = ["percent-knee", "cancel-press"]
+default = ["percent-knee", "cancel-press", "swipe-haptic"]
 # `knee=25%`. The web leaves it out, because the page writes the distance before it registers.
 percent-knee = []
 # `cancel-press=knee`. The web leaves it out, because the page itself takes the click.
 cancel-press = []
+# `haptic=both`. The web leaves it out, because the page itself plays the cue.
+swipe-haptic = []
 
 [dependencies]
 exact-color = { path = "../color" }

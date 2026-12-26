@@ -1,4 +1,8 @@
 use super::*;
+#[cfg(any(exact_engine_development, exact_event_streams))]
+mod event_decoder;
+#[cfg(any(exact_engine_development, exact_event_streams))]
+pub(crate) mod events;
 #[cfg(not(exact_core_no_std))]
 pub mod stream;
 #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
@@ -34,6 +38,11 @@ pub(crate) fn clipboard_text<'a>(
     name: &str,
     args: &'a [exact_plan::Value],
 ) -> Option<&'a str> {
+    #[cfg(feature = "clipboard-order")]
+    let args = match args {
+        [text, exact_plan::Value::List(_)] => core::slice::from_ref(text),
+        args => args,
+    };
     match (plan.module_named(name), args) {
         (None, [value]) => value.as_str(),
         (Some(_), [exact_plan::Value::Record(fields)]) if fields.len() == 1 => fields[0].as_str(),
@@ -171,6 +180,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 forced: issued.work.forced,
                 cacheable: issued.work.cacheable,
             });
+            #[cfg(any(exact_engine_development, exact_event_streams))]
+            self.divert_stream(&mut out);
         }
         out
     }
@@ -196,6 +207,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .map_or_else(Vec::new, |s| s.take_cancelled());
         #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
         let cancelled = self.cancelled_streams(cancelled);
+        #[cfg(any(exact_engine_development, exact_event_streams))]
+        self.cancel_streams(&cancelled);
         if let Some(store) = self.kept.as_deref_mut() {
             for ticket in &cancelled {
                 store.conditional.remove(ticket);
@@ -423,6 +436,40 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
             }
         }
+    }
+
+    /// Takes each committed clipboard text, with those of the released `calls` that its action
+    /// made before it. A call that waits for an earlier one is not among `calls` yet.
+    #[cfg(feature = "clipboard-order")]
+    pub fn take_ordered_clipboard_writes(
+        &mut self,
+        calls: &mut Vec<Call<Capability>>,
+    ) -> Vec<(Vec<Call<Capability>>, String)> {
+        let Some(session) = self.session.as_mut() else {
+            return Vec::new();
+        };
+        let plan = &self.plan;
+        let copy = |name: &str| exact_core_plan::clipboard_command(plan, name);
+        let writes = session.drain_matching_commands(copy).into_iter();
+        let ordered = writes.filter_map(|(name, args)| {
+            let text = clipboard_text(plan, &name, &args)?.to_owned();
+            let Some(exact_plan::Value::List(made)) = args.last() else {
+                return Some((Vec::new(), text));
+            };
+            let earlier = made.iter().filter_map(|call| {
+                let exact_plan::Value::Record(call) = call else {
+                    return None;
+                };
+                let at = calls.iter().position(|released| {
+                    let args = &mut exact_plan::bytes::Reader::new(&released.args);
+                    call[0].as_str() == Some(&released.source)
+                        && exact_plan::Value::decode(args).as_ref() == Ok(&call[1])
+                })?;
+                Some(calls.remove(at))
+            });
+            Some((earlier.collect(), text))
+        });
+        ordered.collect()
     }
 
     /// Whether an action has called `preventDefault()` since the last call.
@@ -1252,7 +1299,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         .image
                         .update_validators(&self.plan, i, key, &resp_headers);
                 }
-            } else if let Some(answer) = committed {
+            } else if let Some(answer) = committed.filter(|_| session.keeps(cap.record)) {
                 let account = self
                     .kept
                     .as_ref()

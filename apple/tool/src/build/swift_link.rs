@@ -424,6 +424,8 @@ pub(super) fn select_opt_in_hosts(
         hatches: own.packages.has_hatches(),
         select_control: selection::select_control(plan, canvas, reloadable),
         live_options: reloadable || exact_core_plan::select_mounts(plan).next().is_some(),
+        option_groups: reloadable || exact_core_plan::option_groups(plan).next().is_some(),
+        option_lines: reloadable || exact_core_plan::option_lines(plan).next().is_some(),
         slider: selection::slider(plan, canvas, reloadable),
         stepper: selection::stepper(plan, canvas, reloadable),
         color_well: selection::color_well(plan, canvas, reloadable),
@@ -610,7 +612,7 @@ pub(super) fn host_defines(
     ]
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct SwiftFlags {
     pub scene_admission: bool,
     pub field_change: bool,
@@ -852,6 +854,7 @@ pub(super) fn compile_and_link(
             ctx.own.packages.background_calls,
             "background/BackgroundModules",
         );
+        sources.swift(ctx.own.module_tasks, "background/ModuleTasks");
         attach(clipboard::Adapter::Background {
             has_exact_modules: clipboard,
         })?;

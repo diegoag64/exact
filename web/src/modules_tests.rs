@@ -70,7 +70,7 @@ component App
         "exact-pkg/keyboard/*/keyboard.mjs",
         "exact-pkg/clipboard/*/clipboard.mjs",
     ];
-    // Pay-for-use: unused packages and auth callback are not emitted.
+    // Pay-for-use: unused calls, packages and auth callback are not emitted.
     assert!(!out.join("exact-pkg/oauth").exists());
     assert!(!out.join(".exact/auth/callback").exists());
     for script in scripts {
@@ -78,6 +78,18 @@ component App
         let url = file.strip_prefix(&out).unwrap().to_str().unwrap();
         let load = format!("import(\"./{url}\")");
         assert!(html.contains(&load), "{load}: {html}");
+    }
+    let clipboard = std::fs::read_to_string(addressed(&out, scripts[2]).unwrap()).unwrap();
+    assert!(clipboard.contains("writeText"));
+    for unused in [
+        "sanitizeHtml",
+        "writeHtml",
+        "writeUrl",
+        "text/html",
+        "blockquote",
+        "mailto:",
+    ] {
+        assert!(!clipboard.contains(unused), "{unused}: {clipboard}");
     }
 }
 

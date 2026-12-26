@@ -6,6 +6,8 @@
 mod android;
 #[path = "table/authored.rs"]
 mod authored;
+#[path = "table/clipboard.rs"]
+mod clipboard;
 #[path = "../../contract/cli/tests/it/docs/examples.rs"]
 mod examples;
 #[path = "table/ios.rs"]
@@ -32,6 +34,8 @@ mod recipes;
 mod reference;
 #[path = "table/replies.rs"]
 mod replies;
+#[path = "table/run_time_dial.rs"]
+mod run_time_dial;
 #[path = "table/signing.rs"]
 mod signing;
 #[path = "table/states.rs"]
@@ -1009,17 +1013,17 @@ fn ios_style_findings_locate_only_refused_declarations() {
 #[test]
 fn module_refusals_locate_only_the_calls_that_contribute_to_each_key() {
     let entry = r#"// A clipboard action for café notes.
-use writeHtml as style, writeHtml as copy, writeText from "@exact/clipboard"
-use status, Availability from "instrument"
+use writeText from "@exact/clipboard"
+use stamp as style, stamp as copy, status, Availability from "instrument"
 use CopyButton from "./copy.contract"
 component App:
   resource availability = status() as shape Availability
   mutation styled as shape string
   mutation copied as shape string
   action first:
-    send styled = style(html="first")
+    send styled = style()
   action save:
-    send copied = copy(html="entry")
+    send copied = copy()
     writeText(text="allowed")
   view:
     column:
@@ -1028,11 +1032,11 @@ component App:
       CopyButton()
       CopyButton()
 "#;
-    let child = r#"use writeHtml from "@exact/clipboard"
+    let child = r#"use stamp from "instrument"
 component CopyButton:
   mutation copied as shape string
   action save:
-    send copied = writeHtml(html="child")
+    send copied = stamp()
   view:
     button "Copy child" press=save
 "#;
@@ -1041,7 +1045,7 @@ component CopyButton:
         ("copy.contract", child.as_bytes()),
         ("package.json", br#"{"dependencies":{"instrument":"1.0.0"}}"#),
         ("node_modules/instrument/package.json", br#"{"name":"instrument","version":"1.0.0","exports":"./exact.json"}"#),
-        ("node_modules/instrument/exact.json", br#"{"kind":"interface","name":"instrument","version":"1.0.0","shapes":{"Availability":{"label":"string"}},"names":[{"source":"status","answers":"Availability"}]}"#),
+        ("node_modules/instrument/exact.json", br#"{"kind":"interface","name":"instrument","version":"1.0.0","shapes":{"Availability":{"label":"string"}},"names":[{"source":"status","answers":"Availability"},{"send":"stamp","answers":"string"}]}"#),
         ("app.json", br#"{"app":{"id":"org.example.notes","name":"Notes"},"packages":["@exact/clipboard","instrument"],"grants":["clipboard.write"]}"#.as_slice()),
     ];
     let call = |file, source: &str, name: &str| {
@@ -1050,7 +1054,7 @@ component CopyButton:
     };
     let first = call("app.contract", entry, "style");
     let write = call("app.contract", entry, "copy");
-    let child_write = call("copy.contract", child, "writeHtml");
+    let child_write = call("copy.contract", child, "stamp");
     let at = entry.find("resource availability").unwrap();
     let resource = ("app.contract", at, at + "resource".len());
     let sends = [first, write, child_write];

@@ -20,6 +20,7 @@ final class AppRouteSheets {
   func changedChrome() { chromeChanged = true }
 
   var transitioning: Bool { applying || ending != nil || pending != nil }
+  func hearsKeys(_ window: NSWindow) -> Bool { window === front && !transitioning }
 
   // AppKit can finish presentation before the page receives its first local allocation.
   @MainActor var probePending: Bool {
@@ -310,7 +311,8 @@ final class MacRouteSheet: NSWindow {
 
   // The document's SessionView is outside the sheet's responder chain.
   override func keyDown(with event: NSEvent) {
-    guard let host = inputHost, event.window == nil || event.window === self else { return }
+    guard let host, macHearsKeys(host, self), event.window == nil || event.window === self
+    else { return }
     if event.keyCode == 53 && appOpenDialogsCount(host) == 0 {
       if !host.interest.dismiss(host) { cancelOperation(nil) }
       return

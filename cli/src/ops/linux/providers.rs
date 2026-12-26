@@ -4,12 +4,17 @@ use exact_linux_api as api;
 use exact_module_schema::{codegen, local, Target};
 use exact_plan::Plan;
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Default)]
 struct Sources {
     camera: bool,
     clipboard: bool,
+    /// The app copies HTML or an address, which takes the sanitizer.
+    rich: bool,
     stage: Stage,
 }
 
@@ -26,6 +31,9 @@ impl Sources {
             _ => None,
         })?;
         for schema in standard {
+            let rich = [local::clipboard::WRITE_HTML, local::clipboard::WRITE_URL];
+            let mut calls = schema.operations.iter().map(|op| op.name.as_str());
+            out.rich |= calls.any(|name| rich.contains(&name));
             let file = match schema.package_id.as_str() {
                 local::NOTIFICATIONS => REMINDERS,
                 _ => READER,
@@ -85,14 +93,20 @@ impl Sources {
             ),
         ] {
             if self.stage.files.contains_key(file) {
-                self.bind(id, &host.join(source))?;
+                let rich = (self.rich && file == READER).then_some(RICH);
+                let sources = [Some(source), rich].into_iter().flatten();
+                self.bind(id, sources.map(|source| host.join(source)))?;
             }
         }
         Ok(())
     }
 
-    fn bind(&mut self, id: &str, path: &Path) -> Result<(), String> {
-        let bytes = fs::read(path).map_err(|e| format!("Linux SDK {}: {e}", path.display()))?;
+    fn bind(&mut self, id: &str, paths: impl Iterator<Item = PathBuf>) -> Result<(), String> {
+        let mut bytes = Vec::new();
+        for path in paths {
+            let source = fs::read(&path);
+            bytes.extend(source.map_err(|e| format!("Linux SDK {}: {e}", path.display()))?);
+        }
         let file = self
             .stage
             .files
@@ -161,6 +175,7 @@ impl Sources {
 
 const REMINDERS: &str = "src/reminders.json";
 const READER: &str = "src/clipboard.json";
+const RICH: &str = "src/desktop/clipboard_read/rich.rs";
 
 const PACKAGE: &str = r#"
 pub mod api;
@@ -291,13 +306,10 @@ fn binds_installed_source(sources: &mut Sources, root: &Path, id: &str, source: 
 }
 
 #[test]
-fn only_an_app_that_reads_the_clipboard_links_its_reader() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../modules/packages/clipboard/tests/paste");
-    fs::copy(fixture.join("app.json"), root.join("app.json")).unwrap();
-    let source = fs::read_to_string(fixture.join("app.contract")).unwrap();
+fn an_app_links_only_the_clipboard_calls_that_it_uses() {
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../modules/packages/clipboard/tests");
+    let source = |app| fs::read_to_string(fixtures.join(app).join("app.contract")).unwrap();
     let writer = r#"use writeText from "@exact/clipboard"
 component App:
   action copy:
@@ -305,11 +317,19 @@ component App:
   view:
     button "Copy" press=copy
 "#;
-    for (source, reads) in [(source.as_str(), true), (writer, false)] {
+    for (source, reads, rich) in [
+        (source("paste"), true, false),
+        (source("copy"), true, true),
+        (writer.to_owned(), false, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::copy(fixtures.join("paste/app.json"), root.join("app.json")).unwrap();
         fs::write(root.join("app.contract"), source).unwrap();
         let (app, plan, _) = super::compile(root, false, None).unwrap();
         let (mut sources, _) = Sources::verified(root, &plan, &app).unwrap();
         assert!(sources.clipboard);
+        assert_eq!(sources.rich, rich);
         assert_eq!(sources.stage.files.contains_key(READER), reads);
         sources.main(b"");
         let main = String::from_utf8_lossy(&sources.stage.files["src/main.rs"]);
@@ -320,7 +340,16 @@ component App:
                 .join("../host/linux")
                 .join(source)
                 .exists());
+            let host = root.join("linux-sdk/host/linux");
+            if rich {
+                fs::create_dir_all(host.join(RICH).parent().unwrap()).unwrap();
+                fs::write(host.join(RICH), "").unwrap();
+            }
             binds_installed_source(&mut sources, root, local::clipboard::PACKAGE_ID, source);
+            if rich {
+                fs::remove_file(host.join(RICH)).unwrap();
+                assert!(sources.bind_standard(&host).unwrap_err().contains(RICH));
+            }
         }
     }
 }
@@ -373,6 +402,9 @@ pub(super) fn link(
     if sources.stage.files.contains_key(READER) {
         features.push_str(r#"", "clipboard-read"#);
     }
+    if sources.rich {
+        features.push_str(r#"", "clipboard-rich"#);
+    }
     let menus = data.collection.is_some() && api::menus(plan);
     if api::context_menus(plan) || menus {
         features.push_str(r#"", "context-menus"#);
@@ -380,9 +412,19 @@ pub(super) fn link(
     if api::status_item(plan) {
         features.push_str(r#"", "tray"#);
     }
-    for (name, needed) in [("camera", sources.camera), ("clipboard", sources.clipboard)] {
-        if needed {
+    // The sanitizer is in the package that the writer of `copyText` links, so one lockfile fits both.
+    for (name, feature, package) in [
+        ("camera", sources.camera, sources.camera),
+        (
+            "clipboard",
+            sources.clipboard,
+            sources.clipboard || sources.rich,
+        ),
+    ] {
+        if feature {
             features.push_str(&format!(r#"", "{name}"#));
+        }
+        if package {
             lock = format!("{name}-{lock}");
         }
     }

@@ -18,6 +18,6 @@ component App:
     picked = id
   view:
     column gap=12 padding=16:
-      reading-text runs=sentence revealed=shown scale=0.45 activated=openPart width="100%" min-height=1
+      reading-text runs=sentence revealed=shown highlighted=[picked] scale=0.45 activated=openPart width="100%" min-height=1
       button (shown.length > 0 ? "Hide readings" : "Show readings") press=toggle
       text picked

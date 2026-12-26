@@ -47,6 +47,8 @@ fn host(viewport: Viewport) -> exact_core_engine::HostInputs {
 #[path = "contract/button_metrics.rs"]
 mod button_metrics;
 
+#[path = "contract/direction.rs"]
+mod direction;
 mod modes;
 mod sizing_titles;
 mod text;
@@ -54,6 +56,10 @@ mod text;
 #[cfg(exact_native)]
 #[path = "contract/content_sizing.rs"]
 mod content_sizing;
+
+#[cfg(exact_host_appkit)]
+#[path = "contract/field_heights.rs"]
+mod field_heights;
 
 #[cfg(exact_native)]
 #[path = "contract/textarea_selection.rs"]

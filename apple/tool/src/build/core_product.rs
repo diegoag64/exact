@@ -5,6 +5,7 @@ use super::*;
 #[path = "watch_state.rs"]
 mod watch_state;
 
+#[derive(Debug)]
 /// A product with a session archive of its own: Hello on the incremental core, the same
 /// build with the current engine in the core's place, or the stampable `dev-device` host
 /// linked against `exact_core_link::dynamic(StyleColumn::Web)` (LLP 1242 D2.2).
@@ -32,6 +33,7 @@ impl Own {
     }
 }
 
+#[derive(Debug)]
 /// What a build holds of a product with a session archive of its own: which of the pair
 /// it is, if either, whether it reports the host's launch mark on a device, and the core
 /// links generated for its plan.
@@ -50,6 +52,8 @@ pub(super) struct Selected {
     /// The manifest declares `background_tasks`: the app links `ExactBackgroundAdapter` and
     /// `apple/background/BackgroundHost.swift` (`LLP 1266.003`).
     pub(super) background_tasks: bool,
+    /// One of them has kind `module`.
+    pub(super) module_tasks: bool,
     /// The watch app that this build embeds.
     pub(super) watch: Option<contract::WatchEntry>,
     /// The app's id and the states that it sends to its watch app.
@@ -253,10 +257,10 @@ impl Selected {
         reject_if!(local && !standalone =>
             "Local Swift providers require a standalone UIKit app".into());
         self.config.clipboard_writer = super::clipboard::select(plan, manifest, standalone)?;
-        self.background_tasks = manifest
-            .get("background_tasks")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|entries| !entries.is_empty());
+        let tasks = manifest["background_tasks"].as_array();
+        self.background_tasks = tasks.is_some_and(|entries| !entries.is_empty());
+        self.module_tasks =
+            tasks.is_some_and(|entries| entries.iter().any(|task| task["kind"] == "module"));
         reject_if!(self.background_tasks && !per_app =>
             "background_tasks require a per-app standalone UIKit product with ExactBackgroundAdapter linked".into());
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_wakelock(plan) {
@@ -295,6 +299,7 @@ impl Selected {
         if !self.config.uikit.remote_tab_icons
             && !self.config.playback.needs_own_app()
             && self.config.data_actor.is_empty()
+            && self.config.event_streams.is_empty()
             && !local
             && !self.config.uikit.field_decorations
             && !self.config.inline_atoms
