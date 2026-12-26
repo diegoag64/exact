@@ -133,6 +133,44 @@ fn status_icons_follow_the_source_image() {
 }
 
 #[test]
+#[ignore = "presses the buttons of made game controllers in an offscreen AppKit window"]
+fn a_controller_button_presses_the_button_that_names_it() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        r#"component App:
+  state log = "-"
+  action add(text: string):
+    log = log + text
+  view:
+    column width=400 height=300:
+      button "Good" aria-keyshortcuts="3 GamepadA" press=add("G")
+      button "Again" aria-keyshortcuts="GamepadX GamepadDPadLeft" press=add("A")
+      button "Undo grade" -exact-menu="edit" aria-keyshortcuts="GamepadLeftShoulder Meta+U" press=add("U")
+      button "Later" aria-keyshortcuts="GamepadRightTrigger" disabled=true press=add("L")
+      input aria-label="Note" testId="note"
+      button "Options" testId="options" command="show-modal" commandfor="dialog"
+      dialog id="dialog" aria-label="Options":
+        button "Next deck" aria-keyshortcuts="GamepadB" press=add("D")
+      text(log, testId="log")
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Pads","id":"org.example.pads"}}"#,
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-pads-window"),
+        "Pads",
+        include_str!("PadWindow.swift"),
+        false,
+    );
+}
+
+#[test]
 fn menu_names_and_sections_keep_the_existing_placement_rules() {
     let source = include_str!("app.contract");
     contract::compile(source).expect("named menu with sections and a Dock command");

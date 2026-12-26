@@ -132,10 +132,47 @@ pub(crate) fn check_menu_remove(attrs: &[Attr], root: bool) -> Result<(), LowerE
     Ok(())
 }
 
-pub(crate) fn shortcut(value: &mut Expr, command: Option<&'static str>) -> Result<(), LowerError> {
+/// Why `host` cannot press a button for this chord of a game controller.
+fn gamepad(chord: &str, host: Option<&str>) -> Option<String> {
+    use exact_stdlib::shortcut::GAMEPAD;
+    let key = chord.rsplit('+').next()?;
+    let named = key.get(..7)?.eq_ignore_ascii_case("gamepad");
+    if !named {
+        return None;
+    }
+    if !GAMEPAD.contains(&key) {
+        return Some(format!(
+            "does not know the controller button `{key}`. Use one of {}",
+            GAMEPAD.join(", ")
+        ));
+    }
+    if key != chord {
+        return Some(format!(
+            "takes `{key}` without a modifier. A controller has no Shift or Control"
+        ));
+    }
+    let name = match host? {
+        "web" | "ios" | "macos" => return None,
+        "android" => "Android",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        "tvos" => "tvOS",
+        _ => "A terminal",
+    };
+    Some(format!(
+        "cannot use `{key}` here. {name} does not press a button from a game controller. The web, iOS and macOS do. Keep `{key}` out of this build with a file for the platform (`use … by platform`)"
+    ))
+}
+
+pub(crate) fn shortcut(
+    value: &mut Expr,
+    command: Option<&'static str>,
+    host: Option<&str>,
+) -> Result<(), LowerError> {
     if let Expr::Str(text, span) = value {
         for chord in text.split_whitespace() {
-            if let Err(why) = contract_analyze::split_chord(chord, "Mod") {
+            let why = contract_analyze::split_chord(chord, "Mod").err();
+            if let Some(why) = why.or_else(|| gamepad(chord, host)) {
                 return err(
                     "lower-attr-value",
                     format!("`aria-keyshortcuts` {why}"),

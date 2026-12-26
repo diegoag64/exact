@@ -123,7 +123,7 @@ struct MacKeyChord: Hashable {
     default:
       guard name.first == "f", let n = Int(name.dropFirst()), (1...35).contains(n),
         name == "f\(n)"
-      else { return nil }
+      else { return macPadKey(name) }
       code = NSF1FunctionKey + n - 1
     }
     return UnicodeScalar(code).map(String.init)
@@ -596,7 +596,7 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     if typing && pageHasFocus(responder) { return false }
     return nodes.contains { id in
       guard let node = snapshot.node(id), !snapshot.inert(id) || macBarShortcut(snapshot, node),
-        (node.flags & SceneFlag.disabled) == 0
+        (node.flags & SceneFlag.disabled) == 0, macPadReaches(host, id, chord, snapshot)
       else { return false }
       // A closed popover retains its layout, so a frame alone cannot make its letters active.
       if typing && macosHasDialogs {

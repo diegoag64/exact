@@ -330,6 +330,9 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
     while responder != nil && !(responder is UIViewController) { responder = responder?.next }
     return responder as? UIViewController
   }
+  func presents(_ controller: UIViewController) -> Bool {
+    controllerIDs[ObjectIdentifier(controller)] != nil
+  }
   func coversAccessibility(of presenter: UIViewController?) -> Bool {
     guard let presented = presenter?.presentedViewController, !presented.isBeingDismissed,
       controllerIDs[ObjectIdentifier(presented)] != nil

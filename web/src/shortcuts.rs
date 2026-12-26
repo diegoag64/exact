@@ -158,5 +158,7 @@ pub(crate) fn publish(plan: &Plan, page: &mut Page) {
         .view_nodes()
         .any(|(_, node)| crate::press_keys::widget(plan, &node));
     let source = crate::routes::select_template(&source, "press-keys", widgets);
+    let pads = exact_core_plan::names_shortcut(plan, exact_stdlib::shortcut::names_gamepad);
+    let source = crate::routes::select_template(&source, "pads", pads);
     page.run_once(&format!("{{const policy={flags};{source}}}"));
 }

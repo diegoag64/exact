@@ -58,6 +58,32 @@ pub fn same_chord(a: &str, b: &str) -> bool {
         && key(a_key).eq_ignore_ascii_case(key(b_key))
 }
 
+/// The buttons of a game controller that a shortcut can name, in the order of the
+/// [standard gamepad](https://w3c.github.io/gamepad/#remapping).
+pub const GAMEPAD: [&str; 16] = [
+    "GamepadA",
+    "GamepadB",
+    "GamepadX",
+    "GamepadY",
+    "GamepadLeftShoulder",
+    "GamepadRightShoulder",
+    "GamepadLeftTrigger",
+    "GamepadRightTrigger",
+    "GamepadView",
+    "GamepadMenu",
+    "GamepadLeftThumbstick",
+    "GamepadRightThumbstick",
+    "GamepadDPadUp",
+    "GamepadDPadDown",
+    "GamepadDPadLeft",
+    "GamepadDPadRight",
+];
+
+/// Whether one of the space-separated chords is a button of a game controller.
+pub fn names_gamepad(chords: &str) -> bool {
+    chords.split_whitespace().any(|c| GAMEPAD.contains(&c))
+}
+
 /// Key labels in Apple, Windows and other menus, shared with the web publisher.
 pub const KEYS: &[(&str, [&str; 3])] = &[
     ("ArrowUp", ["↑", "Up arrow", "Up"]),

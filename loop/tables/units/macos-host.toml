@@ -125,6 +125,7 @@ paths = [
     "apple/swift/LinkOffer.swift",
     "apple/motion/LocalTransfer.swift",
     "apple/motion/LocalDrop.swift",
+    "apple/keyboard/PadKeys.swift",
     "apple/scene/ActionButtons.swift",
     "apple/scene/SpinnerWords.swift",
     "apple/scene/ColorChoice.swift",

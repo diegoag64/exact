@@ -423,6 +423,7 @@ selection_flags! {
         toggle_events: true => "macosHasToggleEvents" from handles(plan, &[Toggle]),
         shortcuts: true from selection::native_property(plan, &[PropId::AccessibilityKeyShortcuts]),
         menu_shortcuts: true,
+        pad_buttons: true from selection::pad_buttons(plan),
         opening_keys: false,
         keyboard_navigation: false => "macKeyboardNavigation" from config.keyboard_navigation,
         ordered_keys: false => "macOrderedKeys",

@@ -79,6 +79,37 @@ fn only_a_button_with_the_undo_chord_links_an_undo_manager() {
 }
 
 #[test]
+fn only_a_button_that_names_a_controller_links_its_reader() {
+    let links = |init: &str, keys: &str, reloadable| {
+        let plan = contract::compile(&format!(
+            "component App:\n  state keys = \"{init}\"\n  action press:\n    keys = \"\"\n  view:\n    button \"Gamepad settings\" {keys} press=press\n"
+        ))
+        .unwrap();
+        let mut hooks = super::super::SwiftHooks::default();
+        hooks.configure_window_hosts(&plan, false, false, false, false, reloadable);
+        hooks.window_host = true;
+        let mut source = String::new();
+        hooks.emit(&mut source);
+        let linked = source.contains("class PadKeys");
+        // A fullscreen route covers the first page.
+        let above = source.contains("soleSession?.modals.presentedWindow");
+        assert!(above || !linked, "{keys}");
+        linked
+    };
+    for (init, keys, linked) in [
+        ("GamepadA", "", false),
+        ("GamepadA", r#"aria-keyshortcuts="3""#, false),
+        ("", r#"aria-keyshortcuts="3""#, false),
+        ("", "aria-keyshortcuts=keys", false),
+        ("", r#"aria-keyshortcuts="3 GamepadA""#, true),
+        ("GamepadA", "aria-keyshortcuts=keys", true),
+    ] {
+        assert_eq!(links(init, keys, false), linked, "{init} {keys}");
+    }
+    assert!(links("", "", true));
+}
+
+#[test]
 fn select_chrome_extras_links_readouts_only_for_status_or_reloadable_chrome_plans() {
     use super::super::SwiftHooks;
 

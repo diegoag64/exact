@@ -95,3 +95,18 @@ fn a_button_with_the_undo_chord_answers_the_shake_and_the_menu() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_controller_button_presses_the_button_that_names_it() -> Result<()> {
+    let source = root().join("apple/tool/tests/navigation/pads/app.contract");
+    let product = build::build_simulator_app("pads", &source)?;
+    let test = include_str!("pads/Observe.swift").replace("BUNDLE_ID", &product.identifier);
+    let device = Device(simctl(&["create", "exact3-pads", "iPhone 17"])?);
+    simctl(&["bootstatus", &device.0, "-b"])?;
+    observer::install(&device.0, &product.bundle)?;
+    let out = build::product_directory("ui-tests").join("pads");
+    let log = observer::observe(&device.0, &out, &test, "Test Case")?;
+    let passed = |line: &str| line.contains("testControllerButtons]") && line.contains("passed");
+    assert!(log.lines().any(passed));
+    Ok(())
+}

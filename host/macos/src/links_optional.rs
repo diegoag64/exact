@@ -505,6 +505,7 @@ extension SessionView { @inline(__always) func localLinkDrop(_ sender: NSDraggin
     );
     swift_sources! { swift;
         selected.has_menu_host() => ["  let mh = MacMenuHost(); mh.host = host; host.menuHostStorage = mh\n"];
+        selected.has_menu_host() && selected.pad_buttons => ["  hearPads(mh)\n"];
         selected.dialogs => ["  let dh = MacDialogHost(); dh.host = host; host.dialogHostStorage = dh\n"];
         selected.field => ["  let dd = MacDragDropHost(); dd.host = host; dd.register(on: host); host.dragDropHostStorage = dd\n"];
         selected.local_drops => ["  host.registerForDraggedTypes([.string, .html, .fileURL])\n"];
