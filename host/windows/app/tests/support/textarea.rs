@@ -39,7 +39,7 @@ fn seeded_a_textarea_reveals_the_caret_after_an_app_rewrite() -> Result<()> {
       textarea value=note input=write aria-label="Note" width=200 height=600 flex-shrink=0
 "#;
     unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
-        let window = Window::open(desktop, program)?;
+        let window = Window::open_dev(desktop, program)?;
         until("Note", || window.find("Note")).SetFocus()?;
         let editor = until("the editor", || {
             let child = FindWindowExW(Some(window.hwnd), None, None, None).ok()?;
@@ -81,7 +81,7 @@ fn seeded_a_client_writes_lines_through_the_textarea_value_pattern() -> Result<(
       input aria-label="Other"
 "#;
     unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
-        let window = Window::open(desktop, program)?;
+        let window = Window::open_dev(desktop, program)?;
         let note: IUIAutomationValuePattern = window.pattern("Note", UIA_ValuePatternId);
         let lines = BSTR::from("one\r\ntwo");
         note.SetValue(&lines)?;
@@ -109,7 +109,7 @@ fn seeded_typing_goes_on_when_the_app_rewrites_a_textarea_and_its_label() -> Res
       box width=20 height=2000
 "#;
     unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
-        let window = Window::open(desktop, program)?;
+        let window = Window::open_dev(desktop, program)?;
         until("the field", || window.find("Note 0")).SetFocus()?;
         let mut old = HWND::default();
         for (key, held) in ["", "A", "AB", "ABC"].into_iter().enumerate() {
@@ -163,7 +163,7 @@ fn seeded_a_textarea_returns_to_the_line_it_was_left_at() -> Result<()> {
       text `Size ${size}`
 "#;
     unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
-        let window = Window::open(desktop, program)?;
+        let window = Window::open_dev(desktop, program)?;
         let focus = |name: &str, old: HWND| {
             until(name, || window.find(name)).SetFocus().unwrap();
             until("the editor", || {
@@ -212,64 +212,44 @@ fn seeded_a_textarea_returns_to_the_line_it_was_left_at() -> Result<()> {
 fn seeded_the_page_follows_the_caret_and_not_a_write_of_the_apps_own() -> Result<()> {
     const PAGE: &str = r#"component App:
   state note = "NOTE"
-  state asked = 0
+  state n = 0
   action write(v: string):
     note = v
-  action rewrite:
-    note = `new\n${note}`
-  action ask:
-    asked = asked + 1
+  action load:
+    note = `load ${n}\nNOTE`
+    n = n + 1
+  task loads mount:
+    every(300ms, load)
   view:
     scroll width=300 height=200:
-      text `Asked ${asked}`
       textarea value=note input=write aria-label="Note" width=200 height=800 flex-shrink=0
-      button press=rewrite:
-        text "Write"
-      button press=ask:
-        text "Ask"
 "#;
     unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
-        const PAGE_DOWN: (usize, isize) = (0x22, 0x51);
-        let window = Window::open(desktop, program)?;
+        const UP: (usize, isize) = (0x26, 0x48);
+        let window = Window::open_dev(desktop, program)?;
         until("Note", || window.find("Note")).SetFocus()?;
         let editor = until("the editor", || {
             let child = FindWindowExW(Some(window.hwnd), None, None, None).ok()?;
             IsWindowVisible(child).as_bool().then_some(child)
         });
+        let load = || {
+            until("the app's text", || {
+                let line = first_line(&window.client, editor)?;
+                line.strip_prefix("load ")?.parse::<u32>().ok()
+            })
+        };
         let page = corner(&window).y;
         let top = || {
             let mut area = RECT::default();
             GetWindowRect(editor, &mut area).unwrap();
             area.top - page
         };
-        let first = |line: &str| {
-            let mut seen = None;
-            let found = soon(|| {
-                seen = first_line(&window.client, editor);
-                (seen.as_deref() == Some(line)).then_some(())
-            });
-            assert!(
-                found.is_some(),
-                "{seen:?} is first, not {line:?}, at {}",
-                top()
-            );
-        };
-        first("row 0");
-        let shown = top();
-        assert!(shown >= 0, "the page shows the end of the field");
-        key(editor, PAGE_DOWN)?;
+        // Each load puts the caret at the end of the text, below the page's edge.
+        let first = load();
+        until("two more loads", || (load() > first + 1).then_some(()));
+        assert!(top() >= 0, "the page moved by itself");
+        key(editor, UP)?;
         until("the page to follow the caret", || (top() < 0).then_some(()));
-        until("the start of the page", || {
-            turn(&window, editor, true);
-            (top() > shown).then_some(())
-        });
-        let start = area(&window, "Asked 0");
-        // This puts the caret at the end of the text, below the page's edge.
-        window.press("Write")?;
-        first("new");
-        window.press("Ask")?;
-        window.shows("Asked 1");
-        assert_eq!(area(&window, "Asked 1"), start, "the page moved");
         window.close()
     }
     let rows: String = (0..30).map(|n| format!("row {n}\\n")).collect();

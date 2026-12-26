@@ -55,11 +55,23 @@ struct Window {
     hwnd: HWND,
     client: IUIAutomation,
     root: IUIAutomationElement,
+    /// Keeps an app from `open_dev` running.
+    _input: Option<std::io::PipeWriter>,
 }
 
 impl Window {
     unsafe fn open(desktop: &HSTRING, program: &Path) -> Result<Self> {
         Self::open_with(desktop, program, None)
+    }
+
+    /// An app that ends with an error names it on the test's output and shows no box.
+    #[cfg(feature = "standard")]
+    unsafe fn open_dev(desktop: &HSTRING, program: &Path) -> Result<Self> {
+        assert!(isolated::private(desktop)?, "not on the private desktop");
+        let (process, pid, input) = process::start_dev(desktop, program.to_str().unwrap())?;
+        let mut window = Self::found(process, pid)?;
+        window._input = Some(input);
+        Ok(window)
     }
 
     unsafe fn open_with(
@@ -70,6 +82,10 @@ impl Window {
         assert!(isolated::private(desktop)?, "not on the private desktop");
         let program = program.to_str().unwrap();
         let (process, pid) = process::start_with(desktop, program, "", variables)?;
+        Self::found(process, pid)
+    }
+
+    unsafe fn found(process: process::Process, pid: u32) -> Result<Self> {
         let hwnd = until("the app's window", || {
             let mut hwnd = None;
             loop {
@@ -89,6 +105,7 @@ impl Window {
             hwnd,
             client,
             root,
+            _input: None,
         })
     }
 
