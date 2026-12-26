@@ -179,9 +179,18 @@ pub fn plan_uses_glass_button(p: &Plan) -> bool {
             "glass" | "prominent-glass" | "clear-glass" | "prominent-clear-glass"
         )
     };
+    plan_uses_button_style(p, is_glass_style)
+}
+
+/// Whether a button of `p` can take `prominent-glass`, on which UIKit recolours a title.
+pub fn plan_uses_prominent_glass(p: &Plan) -> bool {
+    plan_uses_button_style(p, |name| name == "prominent-glass")
+}
+
+fn plan_uses_button_style(p: &Plan, matches: fn(&str) -> bool) -> bool {
     p.bindings
         .iter()
-        .any(|b| b.is_prop(PropId::ButtonStyle) && word_binding_active(p, &b, is_glass_style))
+        .any(|b| b.is_prop(PropId::ButtonStyle) && word_binding_active(p, &b, matches))
 }
 
 /// Whether `p` declares any native `<button>` carrying non-default `Table::ButtonFace`

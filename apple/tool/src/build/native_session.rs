@@ -360,6 +360,8 @@ impl Host {
         let swift = &mut bindings.swift;
         let files = &mut bindings.required_sources;
         files.swift(hooks.button, "glass/ButtonConfiguration");
+        let prominent_glass = hooks.button && exact_core_link::plan_uses_prominent_glass(plan);
+        files.swift(prominent_glass, "glass/ButtonInk");
         files.swift(hooks.button, "swift/BoxlessControl");
         files.swift(hooks.alerts, "swift/AlertUpdate");
         files.swift(hooks.line_room, "fonts/LineRoom");

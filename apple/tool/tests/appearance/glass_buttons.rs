@@ -7,6 +7,7 @@ const GLASS: &str = "apple/glass/GlassHost.swift";
 const CONFIGURATION: &str = "apple/glass/ButtonConfiguration.swift";
 const BUTTON: &str = "apple/swift/Button.swift";
 const SUBTITLE: &str = "apple/glass/ButtonSubtitle.swift";
+const INK: &str = "apple/glass/ButtonInk.swift";
 const SPINNER: &str = "apple/glass/ButtonSpinner.swift";
 
 struct Seed {
@@ -45,6 +46,48 @@ const SEEDS: &[Seed] = &[
         find: "if disabledStyled, let ink",
         replace: "if false, let ink",
         expected: "a styled disabled button lost the colour of its subtitle",
+    },
+    Seed {
+        name: "filtered_title",
+        file: INK,
+        find: "out.uiKit.backgroundColor = .clear",
+        replace: "",
+        expected: "prominent glass recoloured a written title",
+    },
+    Seed {
+        name: "filtered_symbol",
+        file: BUTTON,
+        find: "keepInk != nil && !button.symbolPainted ? inkColour : nil",
+        replace: "nil",
+        expected: "prominent glass recoloured the symbol beside a written title",
+    },
+    Seed {
+        name: "flattened_symbol",
+        file: BUTTON,
+        find: "keepInk != nil && !button.symbolPainted",
+        replace: "keepInk != nil",
+        expected: "the title's colour replaced a symbol's own colours",
+    },
+    Seed {
+        name: "undimmed_symbol",
+        file: INK,
+        find: "disabledStyled || (node?.flags ?? 0) & SceneFlag.disabled == 0,",
+        replace: "",
+        expected: "a disabled prominent-glass button kept its full colours",
+    },
+    Seed {
+        name: "undimmed_ink",
+        file: INK,
+        find: "button.tintAdjustmentMode != .dimmed,",
+        replace: "",
+        expected: "a prominent-glass button under a presentation kept its full colours",
+    },
+    Seed {
+        name: "unheard_dimming",
+        file: BUTTON,
+        find: "      refreshButtonInk(self)\n",
+        replace: "",
+        expected: "a prominent-glass button under a presentation kept its full colours",
     },
     Seed {
         name: "no_spinner",
@@ -380,6 +423,7 @@ fn configured_buttons_preserve_live_updates_disabled_contrast_and_legacy_title_g
         CONFIGURATION,
         BUTTON,
         SUBTITLE,
+        INK,
         SPINNER,
         "apple/scene/SpinnerWords.swift",
         "apple/swift/NativeAppearance.swift",

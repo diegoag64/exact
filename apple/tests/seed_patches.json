@@ -956,8 +956,8 @@
         "button-ignores-colour"
       ],
       "infrastructure": false,
-      "find": "    if let ink {\n      config.baseForegroundColor = packedControlColour(ink.light, ink.dark)\n    }\n",
-      "replace": "    if let ink, !seeded(\"button-ignores-colour\") {\n      config.baseForegroundColor = packedControlColour(ink.light, ink.dark)\n    }\n"
+      "find": "    if let inkColour { config.baseForegroundColor = inkColour }\n",
+      "replace": "    if let inkColour, !seeded(\"button-ignores-colour\") {\n      config.baseForegroundColor = inkColour\n    }\n"
     },
     {
       "file": "Chrome.swift",

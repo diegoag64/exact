@@ -442,6 +442,10 @@ fn build_at(
         let enabled = |test: fn(&exact_plan::Plan) -> bool| reloadable || test(&plan);
         own.config.button_subtitles = enabled(exact_core_plan::button_subtitles);
         sources.swift(own.config.button_subtitles, "glass/ButtonSubtitle");
+        sources.swift(
+            enabled(exact_core_link::plan_uses_prominent_glass),
+            "glass/ButtonInk",
+        );
         let spinner = enabled(exact_core_plan::button_spinner);
         sources.swift(spinner, "glass/ButtonSpinner");
         sources.swift(spinner, "scene/SpinnerWords");

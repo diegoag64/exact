@@ -356,6 +356,17 @@ fn seeded_button_hosts_link_the_configuration_and_read_overrides_with_native_hin
 }
 
 #[test]
+fn seeded_button_hosts_link_the_ink_of_prominent_glass_only_for_that_style() {
+    let ink = crate::root().join("apple/glass/ButtonInk.swift");
+    for (style, linked) in [("glass", false), ("prominent-glass", true)] {
+        let plan = plan(&format!("button \"Save\" buttonStyle=\"{style}\""));
+        let host = Host::default().button().heading().native_hints();
+        let sources = host.emit(&plan).unwrap().required_sources;
+        assert_eq!(sources.contains(&ink), linked, "{style}");
+    }
+}
+
+#[test]
 fn seeded_password_capture_uses_the_same_entry_in_c_and_swift() {
     let entry = "exact_clock_shown_text_with_capture(";
     let host = || Host::default().field().native_hints().command_drain();

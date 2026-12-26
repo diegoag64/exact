@@ -1,8 +1,10 @@
 import UIKit
 
 /// The spinner stands in the place of an image, so the button's face keeps the image's rules.
-func buttonSpinnerImage(_ source: String) -> (image: UIImage, tint: UIColor?)? {
-  spinnerWords(source).map { _ in (UIImage(), nil) }
+func buttonSpinnerImage(_ source: String) -> (
+  image: UIImage, tint: UIColor?, painted: Bool
+)? {
+  spinnerWords(source).map { _ in (UIImage(), nil, true) }
 }
 
 /// https://developer.apple.com/documentation/uikit/uibutton/configuration-swift.struct/showsactivityindicator
