@@ -306,7 +306,7 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
                         format!("failed {:?} {:?}", f.kind, f.message)
                     }
                     Some(Entry::Stream(_, event)) => {
-                        use exact_core_engine::TestStream::*;
+                        use exact_core_engine::StreamTurn::*;
                         match event {
                             Subscribe => "stream subscribe",
                             Open(_) => "stream open",

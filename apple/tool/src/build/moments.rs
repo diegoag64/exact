@@ -22,6 +22,7 @@ const MOMENTS: [(&str, &str, &[&str]); 7] = [
             "closeContextClick(host)",
             "closeClipboardWriter(host)",
             "closeSounds(host)",
+            "closeEventStreams(host)",
             "closeScreenRequests(host)",
             "closeFoldHost(host)",
             "disposeVideoViews(host)",
@@ -47,6 +48,7 @@ const MOMENTS: [(&str, &str, &[&str]); 7] = [
             "drainDeliveryChecks(host)",
             "drainClipboardWrites(host)",
             "drainSounds(host)",
+            "drainEventStreams(host)",
         ],
     ),
     (

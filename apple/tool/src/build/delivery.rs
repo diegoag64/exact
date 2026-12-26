@@ -461,8 +461,11 @@ pub(super) fn stage_bundle_assets(
     origin: Option<&origin::Origin>,
     plan: &[u8],
     ibc: Option<&[u8]>,
+    launches: bool,
 ) -> Result<()> {
-    let exls = exact_loader::exls::encode_for_plan(plan);
+    // Without this file the app reads its launch requests from the plan, where the loader
+    // leaves out a declared stream.
+    let exls = (launches.then(|| exact_loader::exls::encode_for_plan(plan))).flatten();
     write_bundle(bundle, canonical, origin, plan, ibc, exls.as_deref())?;
     fs::write(bundle.join("hello.plan"), plan)?;
     for (name, bytes) in [("launch.exls", exls.as_deref()), ("app.ibc", ibc)] {

@@ -1,4 +1,8 @@
 use super::*;
+#[cfg(any(exact_engine_development, exact_event_streams))]
+mod event_decoder;
+#[cfg(any(exact_engine_development, exact_event_streams))]
+pub(crate) mod events;
 #[cfg(not(exact_core_no_std))]
 pub mod stream;
 #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
@@ -171,6 +175,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 forced: issued.work.forced,
                 cacheable: issued.work.cacheable,
             });
+            #[cfg(any(exact_engine_development, exact_event_streams))]
+            self.divert_stream(&mut out);
         }
         out
     }
@@ -196,6 +202,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .map_or_else(Vec::new, |s| s.take_cancelled());
         #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
         let cancelled = self.cancelled_streams(cancelled);
+        #[cfg(any(exact_engine_development, exact_event_streams))]
+        self.cancel_streams(&cancelled);
         if let Some(store) = self.kept.as_deref_mut() {
             for ticket in &cancelled {
                 store.conditional.remove(ticket);

@@ -474,11 +474,18 @@ fn compile_loaded_once(
         return Err(vec![sources.resolve(error.into())]);
     }
     let tests = host.is_none() && (cx.authored_test || capture == CaptureSites::Verification);
-    if !tests && !sources.allow_web_options && manifest.json.get("event_streams").is_some() {
+    let streams = manifest.json.get("event_streams").is_some();
+    let apple = matches!(host, Some("ios" | "macos"));
+    if streams && apple {
+        manifest
+            .event_streams(file.components.first())
+            .map_err(|message| invalid_manifest(message, &app_root.join("app.json")))?;
+    }
+    if streams && !tests && !sources.allow_web_options && !apple {
         return Err(vec![CompileError {
             pass: "app",
             id: "event-stream-target".into(),
-            message: "Declared event_streams require the web publisher. Use a web entry or a separate one-answer source on this target.".into(),
+            message: "Only web, iOS and macOS builds read event_streams. For Android, Linux, Windows or a terminal, remove the declaration and read a separate source that answers once.".into(),
             file: Some(app_root.join("app.json").into()),
             span: Span::default(),
             related: Box::new([]),

@@ -432,18 +432,18 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             for (resource, sample) in samples {
                 match sample {
                     data::Sample::Value(value) => staging.reply(turn, resource, Ok(value))?,
-                    #[cfg(not(exact_core_product))]
+                    #[cfg(any(not(exact_core_product), exact_event_streams))]
                     data::Sample::Clear => {
                         if let Some(book) = &state.data {
                             staging.value(turn, resource, book.stand_in(resource).clone())?;
                         }
                     }
-                    #[cfg(not(exact_core_product))]
+                    #[cfg(any(not(exact_core_product), exact_event_streams))]
                     data::Sample::Lost => {
                         let current = state.data.as_ref().is_some_and(|d| d.is_current(resource));
                         staging.flags(turn, resource, true, false, current)?
                     }
-                    #[cfg(not(exact_core_product))]
+                    #[cfg(any(not(exact_core_product), exact_event_streams))]
                     data::Sample::End { failure, current } => {
                         staging.end(turn, resource, failure, current)?
                     }

@@ -313,6 +313,10 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
         ),
         (s.vector_dashes, "apple/vectors/swift/VectorDashes.swift"),
         (s.transport, "apple/transport/Carrier.swift"),
+        (
+            !s.archive_plan.event_streams.is_empty(),
+            exact_apple_tool::build::streams::SOURCE,
+        ),
     ] {
         if enabled {
             sources.push(ws.join(path));
@@ -787,6 +791,8 @@ fn build_compiled(
     selected.archive_plan.app_upload = exact_apple_tool::build::app_upload(ibc.as_deref());
     selected.archive_plan.app_download = exact_apple_tool::build::app_download(ibc.as_deref());
     selected.archive_plan.data_actor = manifest.data_actor();
+    selected.archive_plan.event_streams =
+        manifest.native_streams(plan, !use_pack && origin.is_none())?;
     if config.store {
         selected.archive_plan.mac_store = Some(app_dir.join("store.rs"));
         selected.archive_plan.mac_store_package =
@@ -851,13 +857,20 @@ fn build_compiled(
     }
 
     let ordinary_core = !selected.origin && !selected.worlds && delivery_json.is_none();
-    if !ordinary_core || use_pack || generation.is_some() {
+    if !ordinary_core
+        || use_pack
+        || generation.is_some()
+        || !selected.archive_plan.event_streams.is_empty()
+    {
         selected.worker_engine = false;
         selected.archive_plan.mac_split_resize = false;
         selected.archive_plan.worker_haptics = false;
     }
     // Origin, stores, worlds and signed updates can supply app-specific host inputs.
-    let local_dev = !options.release && ordinary_core && manifest.data_actor().is_empty();
+    let local_dev = !options.release
+        && ordinary_core
+        && manifest.data_actor().is_empty()
+        && selected.archive_plan.event_streams.is_empty();
     let reuse_host =
         local_dev && !config.store && launch_sources.is_empty() && packages.can_reuse_host();
     // An edit to the plan leaves the archive and Swift of such a host as they are.

@@ -215,6 +215,7 @@ pub(super) fn link_and_finalize(
         hooks.stepper, "a stepper", "Stepper.swift" => ["SceneStepper"];
         hooks.color_well, "color inputs", "ColorWell.swift" => ["SceneColorWell", "UIColorPickerViewController"];
         hooks.field_decorations, "field decorations", "DecoratedTextArea.swift" => ["DecoratedTextArea", "ExactSceneFieldSpan", "ExactSceneFieldDecorations"];
+        !ctx.own.config.event_streams.is_empty(), "event_streams", "EventStreams.swift" => ["EventStreams"];
         ctx.own.config.inline_atoms, "atom faces", "AtomText.swift and AtomCopy.swift" => ["AtomPill"];
         hooks.switch_control, "a switch", "Switch.swift and SwitchSurround.swift" => ["SceneSwitch", "SwitchSurround", "SwitchHolder"];
         hooks.file_picker, "file inputs", "FilePicker.swift" => ["SceneFilePicker"];

@@ -45,10 +45,22 @@ pub fn requests_with<const ROUTED: bool>(plan_bytes: &[u8], url: &str) -> Vec<(R
     set.rows
         .iter()
         .filter_map(|row| {
+            #[cfg(exact_event_streams)]
+            if streams(&row.resource) {
+                return None;
+            }
             let request = resolve_with::<ROUTED>(&plan, row, entry.as_ref(), &params, route_idx)?;
             Some((request, plan.timeout_named(&row.source).unwrap_or(0)))
         })
         .collect()
+}
+
+/// Whether `event_streams` declares this resource. The host opens it after the session does.
+#[cfg(exact_event_streams)]
+fn streams(resource: &str) -> bool {
+    env!("EXACT_EVENT_STREAMS")
+        .lines()
+        .any(|row| row.split(' ').next() == Some(resource))
 }
 
 #[inline]

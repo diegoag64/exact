@@ -718,6 +718,8 @@ pub(super) struct CallMetrics {
     pub(super) issuers: BTreeMap<Ticket, exact_plan::StrId>,
     #[cfg(feature = "app-modules")]
     pub(super) streams: data::subscriptions::Streams,
+    #[cfg(any(exact_engine_development, exact_event_streams))]
+    pub(super) live: data::events::Live,
     pub(super) refusals: BTreeMap<Ticket, String>,
     pub(super) keep_finished: core::cell::Cell<bool>,
     pub(super) settled: core::cell::Cell<usize>,
@@ -732,6 +734,8 @@ impl CallMetrics {
             self.activated.clear();
             self.streams = Default::default();
         }
+        #[cfg(any(exact_engine_development, exact_event_streams))]
+        self.live.reset();
         #[cfg(exact_names_issuers)]
         self.issuers.clear();
         self.refusals.clear();

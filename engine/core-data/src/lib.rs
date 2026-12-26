@@ -1129,9 +1129,9 @@ fn stand_in_fits_cached(
 }
 
 /// Whether a source of `source` answers a resource of `ty`. The compiler lets only a declared
-/// stream read `T` as `T?` (LLP 1016.000 D7), and only a test engine runs one.
+/// stream read `T` as `T?` (LLP 1016.000 D7).
 pub fn answers(plan: &Plan, source: TypesId, ty: TypesId) -> bool {
-    #[cfg(not(exact_core_product))]
+    #[cfg(any(not(exact_core_product), exact_event_streams))]
     if let (TypeKind::Option, Some(event)) = (plan.type_(ty).kind, plan.type_(ty).elem) {
         if same_type(plan, source, event) {
             return true;

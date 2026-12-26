@@ -494,7 +494,7 @@
     },
     "event_streams": {
       "type": "object",
-      "description": "Declared event streams require a capable publication target (LLP 1016.000).",
+      "description": "Declared event streams, which web, iOS and macOS read (LLP 1016.000).",
       "minProperties": 1,
       "additionalProperties": {
         "type": "object",
@@ -508,7 +508,7 @@
           "reconnect": {"type":"boolean"}
         }
       },
-      "x-ios-impact": "metadata-only"
+      "x-ios-impact": "native-binary"
     },
     "web_styled_markdown": {
       "type": "boolean",

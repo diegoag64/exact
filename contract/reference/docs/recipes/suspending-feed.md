@@ -17,6 +17,7 @@ stream's `cancel()` method. Check that closing the gate releases the
 connection and reopening it creates a new one. If the service uses
 [single-use tickets](socket-ticket.md), request another ticket.
 
-**iOS, Android, macOS, Linux and Windows** refuse `event_streams`. The
+**iOS and macOS** read a server-sent stream the same way and refuse a
+WebSocket source. **Android, Linux and Windows** refuse `event_streams`. The
 Exact 2 `fetch` option `exactStream` cannot open a socket in an Exact 3
 named TypeScript source.

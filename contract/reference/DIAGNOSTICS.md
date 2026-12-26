@@ -10662,7 +10662,7 @@ Android cannot load `…` as an image. Use an inline `svg` or a PNG asset.
 ### `event-stream-target`
 
 ```text
-Declared event_streams require the web publisher. Use a web entry or a separate one-answer source on this target.
+Only web, iOS and macOS builds read event_streams. For Android, Linux, Windows or a terminal, remove the declaration and read a separate source that answers once.
 ```
 
 ### `focus-within-target`

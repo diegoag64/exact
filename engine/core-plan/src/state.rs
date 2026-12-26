@@ -280,7 +280,10 @@ pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
 mod splits;
-#[cfg(all(feature = "app-modules", not(exact_core_product)))]
+#[cfg(all(
+    feature = "app-modules",
+    any(not(exact_core_product), exact_event_streams)
+))]
 mod streams;
 pub use geometry::{
     geometry_auxiliary, geometry_bar, geometry_chrome, geometry_hierarchy, geometry_insets,

@@ -143,6 +143,73 @@ fn an_account_collection_needs_a_standalone_ios_link() {
 }
 
 #[test]
+fn an_event_stream_needs_a_standalone_app_without_a_sign_in_or_a_world() {
+    let app = TempDir::new().unwrap();
+    let dir = app.path();
+    let source = r#"source updates() -> string:
+  url "https://example.test/updates"
+component App:
+  resource value = updates() as shape string else empty()
+  state count = 0
+  action record:
+    count = count + 1
+  view:
+    text `${count} ${value}`
+"#;
+    fs::write(dir.join("app.contract"), source).unwrap();
+    let write = |key: &str, value: serde_json::Value| {
+        let mut manifest = serde_json::json!({
+            "app": {"id": "dev.exact.live", "name": "Live"},
+            "event_streams": {"value": {"on_event": "record"}}
+        });
+        if !key.is_empty() {
+            manifest[key] = value;
+        }
+        fs::write(dir.join("app.json"), manifest.to_string()).unwrap();
+    };
+    write("", serde_json::Value::Null);
+    for command in [
+        "check ios",
+        "check macos",
+        "build ios --plan --sdk simulator",
+    ] {
+        let run = mobile(dir, command, false);
+        assert_eq!(run["exit_code"], 0, "{command}: {run}");
+    }
+    let refused = |command: &str, why: &str| {
+        let run = mobile(dir, command, false);
+        assert_eq!(run["exit_code"], 1, "{command}: {run}");
+        assert!(
+            run["findings"].to_string().contains(why),
+            "{command}: {run}"
+        );
+    };
+    make_host_pack(&dir.join("pack"), SdkTarget::Simulator);
+    for verb in ["check", "build"] {
+        let command = format!("{verb} ios --host-pack pack --sdk simulator");
+        refused(&command, "event_streams needs a standalone iOS");
+    }
+    let notes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes/release/app.json");
+    let notes: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(notes).unwrap()).unwrap();
+    for (key, value) in [
+        ("auth", notes["auth"].clone()),
+        (
+            "worlds",
+            serde_json::json!({"world": "exact-game-plant-life"}),
+        ),
+    ] {
+        write(key, value);
+        for host in ["ios", "macos"] {
+            refused(
+                &format!("check {host}"),
+                "event_streams needs a standalone app",
+            );
+        }
+    }
+}
+
+#[test]
 fn a_module_that_runs_at_launch_needs_a_standalone_ios_link() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apple/tool/tests/fixtures");
     let probe = fixtures.join("track-probe");

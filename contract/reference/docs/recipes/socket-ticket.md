@@ -7,7 +7,11 @@ Open a declared WebSocket on a web page, subscribe to a feed, and show the lates
 **Targets** Web
 
 Use a declared WebSocket when a feed waits for a subscription before it sends
-the first price. In `app.contract`, point the subscription at the **source** `book`.
+the first price. Only the web opens one. iOS and macOS read
+[server-sent events](../../../../web/DATA.md#follow-a-declared-stream) and
+refuse a `wss:` source. Android, Linux and Windows refuse `event_streams`.
+
+In `app.contract`, point the subscription at the **source** `book`.
 The resource `last` starts empty. Each text message must contain one
 JSON value of type `Book`, for example `{"price":42}`.
 
@@ -96,6 +100,44 @@ text (!pending(last) ? "Live" : match last { case some(book) => "Reconnecting", 
 `closed` runs only if the stream ends for good, after a message that the app
 cannot read or an update that it refuses. A send while no connection is open
 still fails with `InvalidStateError`.
+
+To choose the delays yourself, leave `reconnect` out. Set a state in `closed`,
+and refresh the resource from a task that waits longer each time. This also
+works for server-sent events on iOS and macOS.
+
+```contract
+type Book = { price: number }
+source book() -> Book:
+  url "wss://stream.example.com/ws"
+
+component App:
+  state down = false
+  state wait = 1000
+  resource last = book() as shape Book?
+  action record:
+    wait = 1000
+  action closed:
+    down = true
+  action again:
+    down = false
+    wait = min(30000, wait * 2)
+    refresh last
+  task retry when down:
+    after(wait, again)
+  view:
+    text (down ? "Reconnecting" : match last { case some(book) => book.price.toString(), case none => "No price" })
+```
+
+```json app.json
+{
+  "app": {"id": "dev.example.feed", "name": "Feed"},
+  "grants": ["net.websocket wss://stream.example.com"],
+  "event_streams": {"last": {"on_event": "record", "on_end": "closed"}}
+}
+```
+
+A price sets the delay back to one second. A button can run `again` to connect
+at once.
 
 ## Follow one market at a time
 

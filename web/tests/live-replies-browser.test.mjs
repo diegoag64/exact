@@ -17,7 +17,7 @@ test('stream admission follows the selected target',()=>{
     expect(JSON.parse(checked.stdout).result.ok).toBe(true);
     expect(checked.exitCode).toBe(0);
   }
-  for(const target of ['--strict','ios','android','macos']){
+  for(const target of ['--strict','android','linux','windows']){
     const checked=Bun.spawnSync([cli,'check',target,'--json'],{cwd:fixture});
     expect(checked.exitCode).toBe(1);
     expect(checked.stdout.toString()).toContain('event-stream-target');

@@ -299,6 +299,7 @@ impl Selected {
         if !self.config.uikit.remote_tab_icons
             && !self.config.playback.needs_own_app()
             && self.config.data_actor.is_empty()
+            && self.config.event_streams.is_empty()
             && !local
             && !self.config.uikit.field_decorations
             && !self.config.inline_atoms

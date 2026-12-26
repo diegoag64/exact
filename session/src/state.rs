@@ -43,7 +43,7 @@ enum Entry {
     Clock(Box<exact_engine_api::ClockFiring>),
     /// `None`: the turn was a delivery the session did not make, so it cannot replay it.
     Deliver(Ticket, Option<Reply>),
-    Stream(Ticket, exact_core_engine::TestStream),
+    Stream(Ticket, exact_core_engine::StreamTurn),
     /// An edit the engine recorded as a turn; the session replays its own between turns.
     Edit,
 }

@@ -384,7 +384,7 @@ book! {
     }
 
     /// Keep a stream's last event `current` through a refresh or a failure of the same arguments.
-    #[cfg(not(exact_core_product))]
+    #[cfg(any(not(exact_core_product), exact_event_streams))]
     fn confirm_event(&mut self, index: usize, cap: Capability) {
         let held = &mut self.resources[index].held;
         if held.active == Some(cap) {
@@ -392,8 +392,20 @@ book! {
         }
     }
 
+    /// A stream has no last byte, so any change to its arguments asks again, even when the
+    /// request reads the same.
+    #[cfg(any(not(exact_core_product), exact_event_streams))]
+    fn subscribed(&mut self, index: usize) {
+        let held = &mut self.resources[index].held;
+        held.in_flight_http = None;
+        #[cfg(exact_rereads)]
+        {
+            held.reread = false;
+        }
+    }
+
     /// Whether the value on screen is an answer, perhaps to earlier arguments.
-    #[cfg(not(exact_core_product))]
+    #[cfg(any(not(exact_core_product), exact_event_streams))]
     fn has_answer(&self, index: usize) -> bool {
         self.resources[index].held.answered.is_some()
     }

@@ -29,7 +29,7 @@ pub(crate) struct Shared {
     /// Each resource and its ticket. One that has left stays until the next take, which tells a
     /// refresh from a new reader.
     pub(crate) readers: Vec<(usize, Capability)>,
-    /// Readers that wait for `TestStream::Join` to give them the latest value.
+    /// Readers that wait for `StreamTurn::Join` to give them the latest value.
     #[cfg(exact_engine_development)]
     pub(crate) joined: Vec<Capability>,
 }
@@ -113,7 +113,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 
     /// The calls that a test answers. A resource that joins a stream with a value takes it from
-    /// `TestStream::Join`, because the session replays each turn from a recorded event.
+    /// `StreamTurn::Join`, because the session replays each turn from a recorded event.
     #[cfg(exact_engine_development)]
     pub fn take_test_calls(&mut self) -> Vec<Call<Capability>> {
         let mut calls = self.issued_calls(false);

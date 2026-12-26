@@ -343,6 +343,11 @@ pub(super) fn plan_refusals(
             out.push(keyed("command.copyText", message));
         }
     }
+    let streams =
+        contract::Manifest::read(app_dir).and_then(|m| m.native_streams(plan, !is_origin));
+    if let Err(message) = streams {
+        out.push(keyed("event_streams", message));
+    }
     if is_origin {
         out.extend(check_list_placement(plan, false).err());
     }

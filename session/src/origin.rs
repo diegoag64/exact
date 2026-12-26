@@ -878,7 +878,7 @@ impl<D: Door> Carries for Collected<D> {
     fn test_stream(
         &mut self,
         _cap: &Self::Capability,
-        _event: &exact_core_engine::TestStream,
+        _event: &exact_core_engine::StreamTurn,
     ) -> Verdict {
         Verdict::AppRefused
     }
