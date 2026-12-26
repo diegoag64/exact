@@ -982,9 +982,14 @@ component App:
     for host in ["ios", "macos", "android"] {
         contract::preflight(&app.0, Some(host)).unwrap();
     }
-    for host in ["web", "linux", "windows", "tvos"] {
+    for (host, words) in [
+        ("web", "A page cannot search the local network"),
+        ("linux", "the device's address"),
+        ("windows", "the device's address"),
+        ("tvos", "the device's address"),
+    ] {
         let remedy = refusal(host, "contract-module-target-unsupported");
-        assert!(remedy.contains("the device's address"), "{remedy}");
+        assert!(remedy.contains(words), "{remedy}");
     }
 
     let mut silent = manifest.clone();
