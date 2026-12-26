@@ -53,7 +53,11 @@ class CompositionTest {
         }
         scene.editableIds.add(2)
         fields.onCompletion = FieldDispatch { _, _, gen, completion, _, settled ->
-            sent += "${if (completion.start) "start" else "end"} ${completion.end.value}|${completion.data}"
+            sent += if (completion.marked) {
+                "marked ${completion.end.value}"
+            } else {
+                "${if (completion.start) "start" else "end"} ${completion.end.value}|${completion.data}"
+            }
             if (completion.start) began?.invoke()
             settled(gen, true, false)
         }
@@ -83,9 +87,9 @@ class CompositionTest {
         mount()
         val keyboard = keyboard()
         keyboard.setComposingText("か", 1)
-        heard("start |")
+        heard("start |", "marked か")
         keyboard.setComposingText("かな", 1)
-        heard()
+        heard("marked かな")
         keyboard.commitText("仮名", 1)
         heard("input 仮名", "end 仮名|仮名")
         keyboard.beginBatchEdit()
@@ -102,7 +106,7 @@ class CompositionTest {
         heard("input one two")
         keyboard.setSelection(4, 7)
         keyboard.setComposingText("t", 1)
-        heard("start one two|two")
+        heard("start one two|two", "marked one t")
         // The keyboard takes the whole composition back.
         keyboard.setComposingText("", 1)
         heard("input one ", "end one |")
@@ -133,7 +137,7 @@ class CompositionTest {
             field.text!!.clear()
             sent.clear()
             keyboard().setComposingText("か", 1)
-            heard("start |")
+            heard("start |", "marked か")
             node.flags = lock
             fields.sync(darkMode = false)
             heard("end か|か")
@@ -144,10 +148,10 @@ class CompositionTest {
         mount(readers = 2)
         keyboard().setComposingText("か", 1)
         keyboard().finishComposingText()
-        heard("start |", "input か")
+        heard("start |", "marked か")
         fields.bindings.getValue(2).fieldHints = 1 shl 22
         keyboard().setComposingText("な", 1)
         keyboard().finishComposingText()
-        heard("input かな", "end かな|な")
+        heard("marked かな", "end かな|な")
     }
 }

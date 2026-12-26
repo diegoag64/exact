@@ -791,9 +791,10 @@ pub fn plan_uses_composition_end(p: &Plan) -> bool {
         .any(|h| h.event == exact_plan::EventKind::Compositionend)
 }
 
-/// Whether `p` hears either end of a composition. One Android observer serves both.
+/// Whether `p` hears an end of a composition, or that an `input` is in the middle of one.
+/// One Android observer serves all three.
 pub fn plan_uses_composition(p: &Plan) -> bool {
-    plan_uses_composition_start(p) || plan_uses_composition_end(p)
+    plan_uses_composition_start(p) || plan_uses_composition_end(p) || p.reads_composing()
 }
 
 /// Whether `p` declares any `textarea` with literal `field-sizing="content"` (`LLP 1245.001`, `P9`).

@@ -250,6 +250,15 @@ impl Plan {
             })
     }
 
+    /// Whether an `input` handler uses `isComposing` or forwards the whole record.
+    pub fn reads_composing(&self) -> bool {
+        let inputs = self
+            .handlers
+            .iter()
+            .filter(|h| h.event == super::EventKind::Input);
+        self.takes_record(inputs, 1, |id| self.reads_field(id, |field| field == 8))
+    }
+
     /// Whether the host needs to project recognized taps into local coordinates.
     pub fn uses_tap_positions(&self) -> bool {
         self.takes_event_record(super::EventKind::Dblclick, 0)

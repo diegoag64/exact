@@ -3,6 +3,7 @@ package exact.android
 // A press, a scroll report and a gesture reach the session on its owner thread.
 
 internal fun ExactActivity.dispatchPressOnOwner(rev: Long, node: Int, gen: Int) {
+    endComposition()
     checkInputFrame()
     if (DATE_PICKERS || SELECT_MENUS) {
         val commit = { value: String ->
@@ -59,6 +60,7 @@ internal fun ExactActivity.dispatchGestureCommitOnOwner(
     payload: String,
 ) {
     if (KEY_SURFACES && wireKind == KEY) return dispatchKeyOnOwner(targetCanvas, rev, node, gen, payload)
+    if (wireKind == ACTIVATE) endComposition()
     val settled = targetCanvas.releaseSettlement(node, wireKind)
     checkInputFrame()
     owner.execute {

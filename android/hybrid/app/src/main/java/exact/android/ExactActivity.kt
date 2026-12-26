@@ -1367,6 +1367,11 @@ open class ExactActivity : ShortcutActivity() {
         if (WEB_FRAMES) scene.frames?.sync()
     }
 
+    internal fun endComposition() {
+        if (::dialogHost.isInitialized) dialogHost.topFields()?.endComposition()
+        if (::fieldHost.isInitialized) fieldHost.endComposition()
+    }
+
     /** Synchronize only live editable nodes, in `O(#editable * depth)` (`LLP 1246.000` D4). */
     private fun syncNativeFields() {
         if (::fieldHost.isInitialized) {

@@ -16,7 +16,11 @@ internal object CompositionNative {
     ): Boolean
 }
 
-internal class FieldCompletion(val data: String, val end: FieldEnd, val start: Boolean = false)
+private const val MARKED_INPUT = 50
+
+internal class FieldCompletion(
+    val data: String, val end: FieldEnd, val start: Boolean = false, val marked: Boolean = false,
+)
 
 internal open class CompositionHost : FieldSchemeHost() {
     var onCompletion: FieldDispatch<FieldCompletion>? = null
@@ -30,6 +34,11 @@ internal fun ExactFieldHost.bindCompletions(
         post(Runnable {
             val h = session()
             val end = completion.end
+            if (completion.marked) {
+                val kind = if (secure) MARKED_INPUT or (1 shl 8) else MARKED_INPUT
+                val accepted = h != 0L && Native.nativeEvent(h, rev, id, gen, kind, end.value, now())
+                return@Runnable settle(h, rev, id, gen, accepted, onSettled)
+            }
             val ready = h != 0L &&
                 (!end.edit || Native.text(h, rev, id, gen, end.value, secure, now()))
             val completed = ready &&
@@ -116,6 +125,17 @@ internal fun ExactFieldHost.startComposition(binding: ExactFieldHost.FieldBindin
     binding.started = true
     binding.pendingTextPosts++
     deliver(binding.id, scene.revision, binding.generation, start, binding.isSecure, binding)
+}
+
+/** Send an edit that the keyboard still marks, so that its `InputEvent` has `isComposing`. */
+internal fun ExactFieldHost.dispatchMarked(
+    binding: ExactFieldHost.FieldBinding, generation: Int, value: String,
+): Boolean {
+    val deliver = onCompletion ?: return false
+    if (BaseInputConnection.getComposingSpanStart(binding.view.text ?: return false) < 0) return false
+    val edit = FieldCompletion("", FieldEnd(value, edit = true), marked = true)
+    deliver(binding.id, scene.revision, generation, edit, binding.isSecure, binding)
+    return true
 }
 
 internal fun ExactFieldHost.finishComposition(
