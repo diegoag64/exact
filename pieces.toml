@@ -5297,6 +5297,7 @@ grow = [
   [3, "Report the horizontal position of the painted caret as well as its row."],
   [1, "The editor over a field follows the text size chosen in the system's settings."],
   [20, "Return in the Windows editor reads the paragraph around the line, so a number within a sentence starts no list."],
+  [3, "A draft says whether the app has yet to take an edit, so that the window can tell an answer from a write of the app's own."],
 ]
 
 [[piece]]
@@ -5518,6 +5519,7 @@ grow = [
   [92, "An app can move the web page of an iframe on Windows: to an address, through its history, and to a stop."],
   [448, "An app shows a hint beside a button or link on Windows, on hover and on keyboard focus, and aria-describedby reaches a screen reader there."],
   [339, "An app on Windows hears what the web page of an iframe does: its address, title, history, errors and the links that a person follows."],
+  [13, "A textarea reports its caret after a new frame and after a key that moves it, and the page stays where it is when the app writes on its own."],
 ]
 
 [[piece]]
