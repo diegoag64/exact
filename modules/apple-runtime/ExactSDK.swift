@@ -88,7 +88,7 @@ public final class ExactSDKHost {
   }
 
   private static let presenterKey = NSObject()
-  private weak var anchor: ExactNativeView?
+  private(set) weak var anchor: ExactNativeView?
 
   // Multiple sessions can share a window. Reserve the presenting surface
   // even before the SDK has installed its sheet or child controller.

@@ -27,6 +27,33 @@ fn foreground_audio_loops_pauses_and_releases_on_retirement() {
 }
 
 #[test]
+fn the_level_of_a_sound_follows_its_file() {
+    let level = include_str!("../../../video/AudioLevel.swift")
+        .replace("@_spi(Playback) import ExactAppModules\n", "")
+        .replace("import enum ExactModules.ModuleCallError\n", "");
+    let policy = exact_apple_tool::admit::Playback {
+        audio_level: true,
+        ..Default::default()
+    }
+    .swift();
+    check_simulator_probe(
+        &format!(
+            "{level}\n{policy}{}\n{}\n{}",
+            player(),
+            include_str!("../../../image-pipeline/ExactAppFiles.swift"),
+            include_str!("../AudioLevel.swift").replace(
+                "clip.mp4",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../host/macos/tests/mail/clip.mp4"
+                )
+            )
+        ),
+        "audio level passed",
+    );
+}
+
+#[test]
 #[ignore = "links three release products with the iOS Simulator SDK"]
 fn foreground_audio_symbols_are_absent_from_hello() {
     use exact_apple_tool::build::{build_app_core_from, Options};
@@ -74,6 +101,7 @@ fn only_audible_players_continue_and_a_system_pause_survives_foregrounding() {
         audio: true,
         audio_reports: true,
         audio_ticks: false,
+        audio_level: false,
         video_seek: false,
         video_reports: false,
         video_ticks: false,

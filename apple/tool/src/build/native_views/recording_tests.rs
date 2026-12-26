@@ -1,5 +1,5 @@
 use super::*;
-use local::media::{LEVEL, PACKAGE_ID, START, START_VIDEO};
+use local::media::{LEVEL, PACKAGE_ID, PLAYBACK_LEVEL, START, START_VIDEO};
 
 #[test]
 fn recording_alone_selects_only_foreground_calls() {
@@ -59,9 +59,15 @@ fn recording_providers(check: impl Fn(&Packages)) {
         &[START_VIDEO],
         &[START, START_VIDEO],
         &[START, START_VIDEO, LEVEL],
+        &[PLAYBACK_LEVEL],
+        &[PLAYBACK_LEVEL, START],
+        &[PLAYBACK_LEVEL, START, LEVEL],
+        &[PLAYBACK_LEVEL, START_VIDEO],
     ] {
         let video = calls.contains(&START_VIDEO);
         let level = calls.contains(&LEVEL);
+        let playback = calls.contains(&PLAYBACK_LEVEL);
+        let records = calls != [PLAYBACK_LEVEL];
         let mut source = format!(
             "use {} from \"{PACKAGE_ID}\"\ncomponent App:\n",
             calls.join(", ")
@@ -69,7 +75,16 @@ fn recording_providers(check: impl Fn(&Packages)) {
         if level {
             writeln!(source, "  resource level = {LEVEL}() as shape number").unwrap();
         }
-        let actions = calls.iter().filter(|name| **name != LEVEL);
+        if playback {
+            writeln!(
+                source,
+                "  resource heard = {PLAYBACK_LEVEL}(id=\"note\") as shape number"
+            )
+            .unwrap();
+        }
+        let actions = calls
+            .iter()
+            .filter(|name| ![LEVEL, PLAYBACK_LEVEL].contains(name));
         for name in actions.clone() {
             writeln!(source, "  action do{name}:\n    {name}()").unwrap();
         }
@@ -77,11 +92,18 @@ fn recording_providers(check: impl Fn(&Packages)) {
         if level {
             source.push_str("      text `${level}`\n");
         }
+        if playback {
+            source.push_str("      audio \"assets/note.wav\" id=\"note\"\n      text `${heard}`\n");
+        }
         for name in actions {
             writeln!(source, "      button \"{name}\" press=do{name}").unwrap();
         }
         fs::write(&entry, source).unwrap();
-        doc["grants"] = serde_json::json!(["media.microphone", "media.camera"]);
+        doc["grants"] = if records {
+            serde_json::json!(["media.microphone", "media.camera"])
+        } else {
+            serde_json::json!([])
+        };
         fs::write(&manifest, doc.to_string()).unwrap();
         let contract::PortCompiled::Ordinary(plan, map) =
             contract::compile_path_ported_for_target(&entry, "ios").unwrap()
@@ -99,6 +121,21 @@ fn recording_providers(check: impl Fn(&Packages)) {
         }
         let pkg = ios(&plan, app.path()).unwrap();
         let provider = &pkg.providers[0];
+        let links = |name| provider.sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(
+            [links("PlaybackLevel.swift"), pkg.playback_level],
+            [playback; 2]
+        );
+        assert_eq!(links("PlaybackProvider.swift"), !records);
+        assert_eq!(
+            [links("ExactMedia.swift"), pkg.temporary_files],
+            [records; 2]
+        );
+        assert_eq!(pkg.can_reuse_host(), !playback && !pkg.temporary_files);
+        if !records {
+            assert_eq!(provider.sources.len(), 2, "{:?}", provider.sources);
+            assert!(pkg.purposes.is_empty() && !pkg.needs_capture_permission());
+        }
         assert_eq!(pkg.purposes.contains_key("NSCameraUsageDescription"), video);
         assert_eq!(
             provider.sources.iter().any(|p| p.ends_with("Movie.swift")),
@@ -113,7 +150,7 @@ fn recording_providers(check: impl Fn(&Packages)) {
         );
         assert_eq!(
             provider.bindings.matches("struct RecordingOutput:").count(),
-            1
+            usize::from(records)
         );
         assert_eq!(provider.bindings.contains(START), calls.contains(&START));
         assert_eq!(provider.bindings.contains(START_VIDEO), video);
@@ -176,6 +213,9 @@ fn compile_video_provider() {
         for name in ["AVCaptureSession", "MovieWriter"] {
             assert_eq!(symbols.contains(name), video, "{name}");
         }
+        let records = pkg.temporary_files;
+        assert_eq!(symbols.contains("AVAudioRecorder"), records);
+        assert_eq!(symbols.contains("playbackLevel"), pkg.playback_level);
     });
 }
 

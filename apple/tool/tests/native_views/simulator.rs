@@ -164,6 +164,17 @@ fn face_id_answers_reach_the_app() -> exact_apple_tool::Result<()> {
 }
 
 #[test]
+#[ignore = "plays a sound on an owned iOS simulator"]
+fn the_level_of_a_playing_sound_reaches_the_app() -> exact_apple_tool::Result<()> {
+    check_native_fixture(
+        "playback-level",
+        "../../../modules/packages/media/tests/playback/app.contract",
+        "testLevel",
+        include_str!("../../../../modules/packages/media/tests/playback/Observe.swift"),
+    )
+}
+
+#[test]
 fn seeded_map_registration_requires_a_placed_view_and_its_schema() {
     use exact_apple_tool::build::native_views::local;
     let dir = repo_root().join("modules/packages/maps/tests/places");

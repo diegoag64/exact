@@ -485,6 +485,28 @@ pub unsafe extern "C" fn exact_app_modules_publish(
     accepted
 }
 
+/// Gives every mounted element with this id.
+///
+/// # Safety
+/// The pointer is an exclusively borrowed Core session, and `each` does not reenter it. The id
+/// remains readable until return.
+#[cfg(exact_audio_level)]
+#[no_mangle]
+pub unsafe extern "C" fn exact_app_modules_elements(
+    raw: *mut c_void,
+    id: *const u8,
+    length: usize,
+    context: *mut c_void,
+    each: extern "C" fn(*mut c_void, u32),
+) {
+    let_or_return!(Some(session) = raw.cast::<Session>().as_ref() => ());
+    let_or_return!(Some(loaded) = session.engine.as_ref() => ());
+    return_if!(id.is_null() => ());
+    if let Ok(id) = std::str::from_utf8(std::slice::from_raw_parts(id, length)) {
+        loaded.engine.named_elements(id, |node| each(context, node));
+    }
+}
+
 /// # Safety
 /// The caller exclusively owns this live Core session. The byte range remains
 /// readable until return. Each ticket may be redeemed at most once.

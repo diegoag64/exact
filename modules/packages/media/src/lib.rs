@@ -159,7 +159,7 @@ impl CaptureSession {
 pub fn schema() -> ModuleSchema {
     let video_hint =
         format!("Use {START_VIDEO}, {MUTE_VIDEO} and {STOP_VIDEO} only in an iOS app.");
-    let playback_hint = format!("Use {PLAYBACK_LEVEL} only in a web app.");
+    let playback_hint = format!("Use {PLAYBACK_LEVEL} only in a web or iOS app.");
     let no_capture = format!(
         "No camera or microphone capture on this host. Record on iOS or take photos on the web. {playback_hint}"
     );
@@ -534,23 +534,22 @@ pub fn schema() -> ModuleSchema {
         if !target.supported {
             continue;
         }
-        let mut served = vec![AUDIO.into(), "camera".into()];
-        let mut hints = vec![];
+        // iOS serves every slice.
         if target.target == Target::Ios {
-            served.push(VIDEO.into());
-        } else {
-            hints.push(video_hint.as_str());
+            continue;
         }
+        let mut served = vec![AUDIO.into(), "camera".into()];
+        let mut hint = video_hint.clone();
         if target.target == Target::Web {
             served.push(PLAYBACK.into());
         } else {
-            hints.push(&playback_hint);
+            hint = format!("{hint} {playback_hint}");
         }
         target.predicates.push(SupportPredicate {
             field: SLICE_PREDICATE.into(),
             allowed_values: served,
         });
-        target.refusal_reason = Some(hints.join(" "));
+        target.refusal_reason = Some(hint);
     }
     schema.slices.push(video);
     schema

@@ -25,8 +25,8 @@ import AVFoundation
   private var started = false
   /// The app has seen the player run since its last stop.
   private var running = false
-  private enum Phase { case suspended, foreground, background }
-  private var phase = Phase.suspended
+  enum Phase { case suspended, foreground, background }
+  private(set) var phase = Phase.suspended
   private var rate: Float = 1
   private var position: Float = -1
   /// The second to go to. It waits for the item to load and stays until the player is there.
@@ -52,7 +52,7 @@ import AVFoundation
   }
 
   private func play() {
-    guard let player, !ended, !held, !isWaitingToSeek else { return }
+    guard let player, !ended, !held, !isWaitingToSeek, !isWaitingToMeasure else { return }
     if Self.isAudible(player) { activate?() }
     player.rate = rate
     started = true
@@ -129,6 +129,7 @@ import AVFoundation
     // The end is handled here, so that a rate of zero always is a stop.
     player.actionAtItemEnd = .none
     self.player = player
+    measure(item)
     observe(AVPlayerItem.didPlayToEndTimeNotification, item) { $0.reachedEnd() }
     guard MediaPlayback.audioReports else { return }
     observe(AVPlayerItem.failedToPlayToEndTimeNotification, item) { $0.send(.mediaerror) }
@@ -158,17 +159,30 @@ import AVFoundation
     }
   }
 
+  /// AudioLevel.swift replaces this in an app that reads how loud its audio plays.
+  @inline(__always) private func measure<T>(_: T) {}
+
   private func loaded() {
     if let seconds = player?.currentItem?.duration.seconds, seconds.isFinite, seconds > 0 {
       send(.durationchange, seconds)
     }
     guard let goal else { return }
     seek(to: goal)
+    start()
+  }
+
+  /// Play what had to wait.
+  func start() {
     if phase != .suspended && !paused { play() }
   }
 
   /// Starting before the item has loaded would let its beginning be heard.
   private var isWaitingToSeek: Bool { goal != nil && player?.currentItem?.status != .readyToPlay }
+
+  /// A tap that reaches a running player silences it for half a second.
+  private var isWaitingToMeasure: Bool {
+    MediaPlayback.audioLevel && player?.currentItem?.audioMix == nil
+  }
 
   /// Go to a second, or to the end, without starting the player. A later call replaces this one.
   func seek(to seconds: Double) {

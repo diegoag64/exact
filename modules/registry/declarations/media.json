@@ -189,9 +189,8 @@
       "grants": [],
       "linkUnit": "exact_pkg_media_playback",
       "targetRefusals": {
-        "android": "Use startVideoRecording, setVideoRecordingMuted and stopVideoRecording only in an iOS app. Use playbackLevel only in a web app.",
-        "ios": "Use playbackLevel only in a web app.",
-        "macos": "Use startVideoRecording, setVideoRecordingMuted and stopVideoRecording only in an iOS app. Use playbackLevel only in a web app."
+        "android": "Use startVideoRecording, setVideoRecordingMuted and stopVideoRecording only in an iOS app. Use playbackLevel only in a web or iOS app.",
+        "macos": "Use startVideoRecording, setVideoRecordingMuted and stopVideoRecording only in an iOS app. Use playbackLevel only in a web or iOS app."
       }
     },
     "video": {
@@ -211,8 +210,8 @@
       ],
       "linkUnit": "exact_pkg_media_video",
       "targetRefusals": {
-        "android": "Use startVideoRecording, setVideoRecordingMuted and stopVideoRecording only in an iOS app. Use playbackLevel only in a web app.",
-        "macos": "Use startVideoRecording, setVideoRecordingMuted and stopVideoRecording only in an iOS app. Use playbackLevel only in a web app.",
+        "android": "Use startVideoRecording, setVideoRecordingMuted and stopVideoRecording only in an iOS app. Use playbackLevel only in a web or iOS app.",
+        "macos": "Use startVideoRecording, setVideoRecordingMuted and stopVideoRecording only in an iOS app. Use playbackLevel only in a web or iOS app.",
         "web": "Use startVideoRecording, setVideoRecordingMuted and stopVideoRecording only in an iOS app."
       },
       "usageDescriptions": [
@@ -299,9 +298,9 @@
     }
   },
   "targetRefusals": {
-    "linux": "No camera or microphone capture on this host. Record on iOS or take photos on the web. Use playbackLevel only in a web app.",
-    "tvos": "No camera or microphone capture on this host. Record on iOS or take photos on the web. Use playbackLevel only in a web app.",
-    "windows": "No camera or microphone capture on this host. Record on iOS or take photos on the web. Use playbackLevel only in a web app."
+    "linux": "No camera or microphone capture on this host. Record on iOS or take photos on the web. Use playbackLevel only in a web or iOS app.",
+    "tvos": "No camera or microphone capture on this host. Record on iOS or take photos on the web. Use playbackLevel only in a web or iOS app.",
+    "windows": "No camera or microphone capture on this host. Record on iOS or take photos on the web. Use playbackLevel only in a web or iOS app."
   },
   "version": "0.1.0",
   "views": {

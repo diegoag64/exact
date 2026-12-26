@@ -866,7 +866,7 @@ component App:
 }
 
 #[test]
-fn the_level_of_a_playing_sound_needs_no_grant_and_names_the_web() {
+fn the_level_of_a_playing_sound_needs_no_grant_and_names_its_hosts() {
     let app = App::new();
     app.manifest(&json!({
         "app": {"id": "example.voice", "name": "Voice"},
@@ -882,14 +882,16 @@ component App:
       text `Level ${level}`
 "#,
     );
-    contract::preflight(&app.0, Some("web")).unwrap();
-    for host in ["ios", "macos", "android", "linux", "windows", "tvos"] {
+    for host in ["web", "ios"] {
+        contract::preflight(&app.0, Some(host)).unwrap();
+    }
+    for host in ["macos", "android", "linux", "windows", "tvos"] {
         let errors = contract::preflight(&app.0, Some(host)).unwrap_err();
         assert_eq!(errors.len(), 1, "{host}: {errors:?}");
         let remedy = &errors[0].remedy;
         assert!(remedy.contains(host), "{remedy}");
         assert!(
-            remedy.ends_with("Use playbackLevel only in a web app."),
+            remedy.ends_with("Use playbackLevel only in a web or iOS app."),
             "{remedy}"
         );
     }
