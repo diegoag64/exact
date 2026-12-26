@@ -7,6 +7,7 @@ mod disclosure;
 mod double_click;
 mod file_drop;
 mod interrupted;
+mod kept;
 mod leaves;
 mod live;
 mod load;

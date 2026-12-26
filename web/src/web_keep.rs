@@ -5,6 +5,7 @@
 //! payloads with a synchronous 128-bit `Math.imul` digest (never truncating GraphQL bodies), scrubs
 //! `Cache-Control: no-store` and `Vary: *` entries, and bounds storage at `256 KiB` per entry and
 //! `512 KiB` total across `exact:kept:v1:*` with stale-plan and oldest-entry eviction.
+use crate::control_emission::pick;
 use crate::events::Template;
 use crate::{census::Census, plan::Plan};
 use sha2::{Digest, Sha256};
@@ -40,12 +41,6 @@ fn stored(plan: &Plan, index: usize) -> bool {
             || k.eq_ignore_ascii_case("authorization")
             || k.eq_ignore_ascii_case("cookie")
     })
-}
-
-/// The stored resources that a route guard reads from a server.
-pub(crate) fn guarded(plan: &Plan) -> Vec<u32> {
-    let sources = crate::resource::sources::guard_sources(plan).into_iter();
-    sources.filter(|&id| stored(plan, id as usize)).collect()
 }
 
 /// Stable 12-hex prefix identifying this plan's resource/shape layout for `exact:kept:v1:<digest>:`.
@@ -84,18 +79,21 @@ pub(crate) fn template(plan: &Plan, mut turn: String) -> Result<String, String> 
 ///   value again, which `keptHydrate` noted in `_kh`.
 /// - `keptPersist(index, req, reply)` — scrubs on `no-store`/`Vary: *`, else writes raw JSON under
 ///   256 KiB entry / 512 KiB total cap with stale-plan and oldest-entry eviction.
-/// - `keptDrop()` removes the answers that a guard reads. The next window would start with them after
-///   a sign-out.
+/// - `keptDrop()` removes every stored answer after a `reset`, which ends a person's use of the app.
+///   `keptAsked` holds the last `reset` before each request, in any window. An answer from before a
+///   later one is not stored.
 pub(crate) fn runtime(plan: &Plan, indices: &[usize], cold_patch: bool) -> String {
     const KEPT_ONE: usize = 256 * 1024;
     const KEPT_MAX: usize = 512 * 1024;
     let digest = plan_digest12(plan);
-    let scan = crate::control_emission::pick(cold_patch, "function keptHasAny(){try{const s=globalThis.localStorage;if(!s)return false;for(let i=0;i<s.length;i++)if(s.key(i)?.startsWith(KEPT_PRE))return true;}catch{}return false;}");
-    let guarded = crate::resource::comma(guarded(plan).iter());
-    let drop = match guarded.as_str() {
-        "" => String::new(),
-        ids => format!("function keptDrop(){{try{{const s=globalThis.localStorage;for(let j=s.length;j--;){{const k=s.key(j);if([{ids}].some(i=>k?.startsWith(KEPT_PRE+i+':')))s.removeItem(k);}}}}catch{{}}}}"),
-    };
+    let scan = pick(cold_patch, "function keptHasAny(){try{const s=globalThis.localStorage;if(!s)return false;for(let i=0;i<s.length;i++)if(s.key(i)?.startsWith(KEPT_PRE))return true;}catch{}return false;}");
+    let resets = plan.facts.route_options.fresh.is_some();
+    let drop = pick(resets, "const keptAsked=new WeakMap();function keptDrop(){try{const s=globalThis.localStorage;for(let j=s.length;j--;){const k=s.key(j);if(k?.startsWith('exact:kept:v1:'))s.removeItem(k);}}catch{}}");
+    let note = pick(
+        resets,
+        "keptAsked.set(req,routeFenceNext||routeAfRead()?.g||0);",
+    );
+    let late = pick(resets, "if(keptAsked.get(req)<routeAfRead()?.g)return;");
     // A Set initializer would keep the storage prefix in every route module.
     let (ids, skip) = if indices.len() == plan.resources.len() {
         (String::new(), "")
@@ -109,9 +107,9 @@ function keptHash(s){{let a=0x243f6a88,b=0x85a308d3,c=0x13198a2e,d=0x03707344;fo
 function keptKey(i,req){{const h=(req.headers||[]).map(([k,v])=>[String(k).toLowerCase(),String(v)]).sort((x,y)=>x[0]<y[0]?-1:x[0]>y[0]?1:x[1]<y[1]?-1:x[1]>y[1]?1:0);return KEPT_PRE+i+':'+keptHash(JSON.stringify([req.method,req.url,h,req.body||'']));}}
 {scan}{drop}
 function keptForbids(reply){{return /(^|,)\s*no-store\s*(,|$)/i.test(reply.cc)||/(^|,)\s*\*\s*(,|$)/.test(reply.vary);}}
-function keptHydrate(i,row,req){{if({skip}row._kh)return;row._kh=[row.value];try{{const raw=globalThis.localStorage?.getItem(keptKey(i,req));const env=raw&&JSON.parse(raw);if(typeof env?.b==='string')row.value=row.decode(JSON.parse(env.b));}}catch{{}}}}
+function keptHydrate(i,row,req){{{note}if({skip}row._kh)return;row._kh=[row.value];try{{const raw=globalThis.localStorage?.getItem(keptKey(i,req));const env=raw&&JSON.parse(raw);if(typeof env?.b==='string')row.value=row.decode(JSON.parse(env.b));}}catch{{}}}}
 function keptRefuse(i,req,row){{if(!row._kh)return;row.value=row._kh[0];row.answered=null;try{{globalThis.localStorage?.removeItem(keptKey(i,req));}}catch{{}}}}
-function keptPersist(i,req,reply){{if({skip}typeof reply?.body!=='string')return;try{{const s=globalThis.localStorage;if(!s)return;const k=keptKey(i,req);if(keptForbids(reply)||reply.body.length>{KEPT_ONE}){{s.removeItem(k);return;}}const val=JSON.stringify({{t:Date.now(),b:reply.body}});const items=[];let total=val.length;for(let j=s.length-1;j>=0;j--){{const x=s.key(j);if(!x?.startsWith('exact:kept:v1:')||x===k)continue;if(!x.startsWith(KEPT_PRE)){{s.removeItem(x);continue;}}const v=s.getItem(x)||'';let t=0;try{{t=JSON.parse(v)?.t||0;}}catch{{}}items.push([x,t,v.length]);total+=v.length;}}if(total>{KEPT_MAX}){{items.sort((a,b)=>a[1]-b[1]);for(const [x,,len]of items){{if(total<={KEPT_MAX})break;s.removeItem(x);total-=len;}}}}if(total<={KEPT_MAX})s.setItem(k,val);}}catch{{}}}}"#,
+function keptPersist(i,req,reply){{{late}if({skip}typeof reply?.body!=='string')return;try{{const s=globalThis.localStorage;if(!s)return;const k=keptKey(i,req);if(keptForbids(reply)||reply.body.length>{KEPT_ONE}){{s.removeItem(k);return;}}const val=JSON.stringify({{t:Date.now(),b:reply.body}});const items=[];let total=val.length;for(let j=s.length-1;j>=0;j--){{const x=s.key(j);if(!x?.startsWith('exact:kept:v1:')||x===k)continue;if(!x.startsWith(KEPT_PRE)){{s.removeItem(x);continue;}}const v=s.getItem(x)||'';let t=0;try{{t=JSON.parse(v)?.t||0;}}catch{{}}items.push([x,t,v.length]);total+=v.length;}}if(total>{KEPT_MAX}){{items.sort((a,b)=>a[1]-b[1]);for(const [x,,len]of items){{if(total<={KEPT_MAX})break;s.removeItem(x);total-=len;}}}}if(total<={KEPT_MAX})s.setItem(k,val);}}catch{{}}}}"#,
     )
 }
 

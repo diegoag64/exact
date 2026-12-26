@@ -56,6 +56,8 @@ pub(super) struct WindowState {
     pub(super) app: Option<alloc::sync::Arc<app::ExactApp>>,
     #[cfg(not(exact_core_no_std))]
     pub(super) seen_auth_epoch: u64,
+    #[cfg(not(exact_core_no_std))]
+    pub(super) seen_resets: u64,
     #[cfg(exact_android_open_url)]
     pub(super) android_launches: Vec<String>,
     #[cfg(all(not(exact_core_no_std), any(exact_data_actor, not(exact_core_product))))]
@@ -135,6 +137,7 @@ impl WindowState {
             webpage_origin: self.webpage_origin.clone(),
             app: self.app.clone(),
             seen_auth_epoch: self.seen_auth_epoch,
+            seen_resets: self.seen_resets,
             is_primary: self.is_primary,
             local_app_scheme: self.local_app_scheme,
             insets: self.insets,
@@ -775,6 +778,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return None;
         }
         store.dirty = false;
+        if store.image.entries.is_empty() {
+            return Some(Vec::new());
+        }
         Some(store.image.encode())
     }
 }

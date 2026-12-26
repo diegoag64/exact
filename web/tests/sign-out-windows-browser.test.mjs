@@ -1045,3 +1045,77 @@ component App:
   await heading(page, 'login');
   expect(await kept()).toBe(0);
 });
+
+// `reset` ends a person's use of the app. Nothing that the server said to them before it is stored,
+// also when the answer comes later or to another window.
+for (const engine of ['chromium', 'webkit', 'firefox']) for (const guarded of [false, true]) {
+  published(`a reset deletes every kept answer ${guarded ? 'with' : 'without'} a guard in ${engine}`, `windows-kept-reset-${guarded}-${engine}`, `${session}type News = {
+  title: string,
+}
+source getNews() -> News:
+  url "https://session.invalid/news"
+routes nav:
+  home "/" render=client
+  account "/account" render=client${guarded ? '\n    when session.signedIn else redirect login' : ''}
+  login "/login" render=client
+component App:
+  resource session = getSession() as shape Session else empty() keep
+  resource news = getNews() as shape News else empty(title="none") keep
+  action again:
+    refresh news
+  action enter:
+    nav = reset(nav, "/")
+    refresh news
+  action out:
+    nav = reset(nav, "/login")
+  view:
+    column:
+      h1 top(nav).name
+      text \`News \${news.title}\`
+      button "Again" press=again
+      button "Enter" press=enter
+      button "Sign out" press=out
+`, '/', async (page, mode) => {
+    // Only a release keeps answers.
+    if (mode === 'development') return;
+    const context = page.context(), url = new URL('/account', page.url()).href;
+    let title = 'first', held, asked = 0;
+    await context.route('https://session.invalid/**', async route => {
+      const json = {signedIn: true, title};
+      asked++;
+      await held?.promise;
+      await route.fulfill({status: 200, json, headers: cors});
+    });
+    const says = (window, text) => window.getByText(text, {exact: true}).waitFor();
+    const stored = () => page.evaluate(() => Object.keys(localStorage)
+      .filter(key => key.startsWith('exact:kept:')).map(key => JSON.parse(JSON.parse(localStorage[key]).b).title));
+    await page.goto(url);
+    await says(page, 'News first');
+    const other = await context.newPage();
+    other.setDefaultTimeout(5000);
+    await other.goto(url);
+    await says(other, 'News first');
+    expect(await stored()).toEqual(['first', 'first']);
+
+    title = 'late';
+    held = Promise.withResolvers();
+    const {resolve} = held;
+    asked = 0;
+    await press(page, 'Again');
+    await press(other, 'Again');
+    while (asked < 2) await page.evaluate(() => new Promise(requestAnimationFrame));
+    held = undefined;
+    title = 'next';
+    await press(page, 'Sign out');
+    await heading(page, 'login');
+    expect(await stored()).not.toContain('first');
+    resolve();
+    for (const window of [page, other]) await says(window, 'News late');
+    expect(await stored()).not.toContain('late');
+
+    // A sign-in asks for the next person's answer in the action that resets.
+    await press(page, 'Enter');
+    await says(page, 'News next');
+    expect(await stored()).toContain('next');
+  }, [], {}, engine);
+}

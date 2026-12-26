@@ -3536,6 +3536,8 @@ grow = [
   [27, "A guard that refuses a person's tab from the start leaves the open screen and the other tabs alone (LLP 1212.001 D1)."],
   [16, "End a kept answer when the server refuses it."],
   [3004, "Read the language around an element, report row swipes and scroll metrics, select list rows one at a time, keep rows beside changing content, share a module stream, and add text functions to Contract."],
+  [28, "A `reset` deletes every kept answer on native platforms, and an answer to a request from before it is not kept (LLP 1240.004 D2)."],
+  [26, "a `reset` in any window ends the kept answers of the app, and its host stores that at once"],
 ]
 
 [[piece]]

@@ -456,6 +456,11 @@ book! {
         }
     }
 
+    /// The ticket of the next request.
+    fn next_ticket(&self) -> u64 {
+        self.next
+    }
+
     /// The login can have changed. No other resource takes an answer to an earlier request.
     #[cfg(exact_shared_answers)]
     fn keep_answers_apart(&mut self) {

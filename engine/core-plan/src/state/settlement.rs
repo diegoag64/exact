@@ -1205,6 +1205,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 font.size = size;
             }
         }
+        // The turn's own requests take their tickets later, so their answers are kept.
+        if turn_did_reset {
+            state.end_kept();
+        }
         #[cfg(exact_shared_answers)]
         if let (true, Some(data)) = (turn_did_reset || other_login, state.data.as_mut()) {
             data.keep_answers_apart();

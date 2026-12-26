@@ -1080,15 +1080,14 @@ open class ExactActivity : ShortcutActivity() {
         } catch (_: UnsatisfiedLinkError) {
             null
         }
-        if (isPrimaryWindow && !isRootedWindow) {
-            val kept = try {
-                Native.takeKept(h)
-            } catch (_: UnsatisfiedLinkError) {
-                null
-            }
-            if (kept != null && kept.isNotEmpty()) {
-                keptStore.writeAsync(windowSessionId, kept)
-            }
+        val kept = try {
+            Native.takeKept(h)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+        // No bytes mean that a `reset` ended every kept answer, so any window writes them.
+        if (kept != null && (kept.isEmpty() || isPrimaryWindow && !isRootedWindow)) {
+            keptStore.writeAsync(windowSessionId, kept)
         }
         if (intents != null) {
             dispatchWindowIntents(this, intents, appHandle, isPrimaryWindow)

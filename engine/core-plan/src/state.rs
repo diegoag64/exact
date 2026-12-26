@@ -166,6 +166,8 @@ struct State {
     /// (e.g. `when account.state == "signed-in"`) hydrate immediately when their gate first opens
     /// (`LLP 1172.009` step 3). `None` when no kept image was supplied at boot (`P9`).
     kept_seed: Option<Box<exact_core_data::kept::KeptImage>>,
+    /// The first ticket whose answer may be kept. Earlier requests were sent before a `reset`.
+    kept_from: u64,
     #[cfg(not(exact_core_no_std))]
     action_hook: Option<alloc::rc::Rc<core::cell::RefCell<dyn hooks::ActionHook>>>,
     #[cfg(not(exact_core_no_std))]
@@ -192,6 +194,11 @@ struct State {
 type MountedRoutes = Box<dyn core::borrow::BorrowMut<exact_core_eval::routes::Routes>>;
 
 impl State {
+    /// After a `reset` no screen starts with a kept answer, and none that is on its way is kept.
+    fn end_kept(&mut self) {
+        self.kept_seed = None;
+        self.kept_from = self.data.as_ref().map_or(0, |data| data.next_ticket());
+    }
     fn routes_mut(&mut self) -> Option<&mut exact_core_eval::routes::Routes> {
         Some(self.routes.as_mut()?.0.as_mut().borrow_mut())
     }

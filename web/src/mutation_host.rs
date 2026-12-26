@@ -829,7 +829,7 @@ return routeSettled.has(i);}}));routeAsk=null;"
 }
 
 /// What a turn does for the guards: ask them after its writes, and undo their notes if it is refused.
-/// What cannot be undone waits for the commit. A `keep` source of a guard `forgets` its stored answer.
+/// What cannot be undone waits for the commit. A `reset` `forgets` the stored answers.
 pub(super) fn guarded_turn(plan: &Plan, forgets: bool) -> Checked<[(&'static str, String); 6]> {
     let guards = !plan.route_guards.is_empty();
     let settled = crate::resource::sources::guards_wait(plan);

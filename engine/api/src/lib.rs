@@ -1237,7 +1237,8 @@ pub trait KeptAnswers: Engine {
     /// `Refusal` (fix: call `open`).
     fn open_kept(&mut self, url: &str, kept: &[u8]) -> Result<String, Refusal>;
     /// The whole image to store in place of the last, once a committed turn since the last
-    /// take changed a kept answer; `None` otherwise. Never per frame.
+    /// take changed a kept answer; `None` otherwise. Never per frame. No bytes mean that nothing
+    /// is kept any more: the host stores them for every window, and an image only for the primary one.
     fn take_kept(&mut self) -> Option<Vec<u8>>;
 }
 

@@ -425,9 +425,11 @@ object AndroidHybridRegressionTest {
             val unsynced = store.writeAtomically(1, next, syncFile = { throw IOException("sync failed") })
             requireHybridEquals(false, unsynced, "failed sync")
             checkFirst("failed sync")
-            requireHybridEquals(false, store.writeAtomically(1, byteArrayOf()), "empty snapshot")
             requireHybridEquals(false, store.writeAtomically(1, ByteArray(512 * 1024 + 1)), "oversized snapshot")
             checkFirst("invalid input")
+            requireHybridTrue(store.writeAtomically(1, byteArrayOf())) { "a reset could not clear the snapshot" }
+            requireHybridEquals(null, store.read(), "a cleared snapshot")
+            requireHybridTrue(store.writeAtomically(1, first)) { "no snapshot after a cleared one" }
 
             // Hold the writer until shutdown returns, then observe the queue through its last accepted task.
             var released = false

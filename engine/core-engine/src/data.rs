@@ -1252,7 +1252,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         .image
                         .update_validators(&self.plan, i, key, &resp_headers);
                 }
-            } else if let Some(answer) = committed {
+            } else if let Some(answer) = committed.filter(|_| session.keeps(cap.record)) {
                 let account = self
                     .kept
                     .as_ref()

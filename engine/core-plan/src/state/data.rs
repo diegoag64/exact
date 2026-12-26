@@ -582,6 +582,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
         }
     }
+    /// Another window called `reset`.
+    pub fn end_kept(&mut self) {
+        if let Some(state) = self.state.as_mut() {
+            state.end_kept();
+        }
+    }
+    /// Whether the answer to `cap` may be kept: no `reset` came after its request.
+    pub fn keeps(&self, cap: Capability) -> bool {
+        (self.state.as_ref()).is_some_and(|state| cap.ticket() >= state.kept_from)
+    }
     pub fn work_state(&self, cap: Capability) -> TicketState {
         self.data().map_or(TicketState::Unknown, |d| d.state(cap))
     }
