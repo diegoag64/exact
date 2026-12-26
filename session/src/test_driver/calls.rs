@@ -119,8 +119,10 @@ pub(super) fn resize(
 }
 
 pub(super) fn configure(client: &Client, step: &Step) -> Result<(), String> {
-    let Step::Prefer { name, value, span } = step else {
-        unreachable!()
+    let (word, name, value, span) = match step {
+        Step::Prefer { name, value, span } => ("prefer", name, value, span),
+        Step::AnswerCall { source, body, span } => ("answer source", source, body, span),
+        _ => unreachable!(),
     };
     let op = Op::TestPreference {
         name: name.clone(),
@@ -130,10 +132,10 @@ pub(super) fn configure(client: &Client, step: &Step) -> Result<(), String> {
     match call(client, op)? {
         Answer::Verdict(Verdict::Accepted | Verdict::Idle) => Ok(()),
         Answer::Verdict(Verdict::AppRefused) => Err(format!(
-            "line {line}: unsupported test preference `prefer {name} {value}`"
+            "line {line}: unsupported test preference `{word} {name} {value}`"
         )),
         other => Err(format!(
-            "line {line}: `prefer {name} {value}` returned {other:?}"
+            "line {line}: `{word} {name} {value}` returned {other:?}"
         )),
     }
 }

@@ -724,7 +724,13 @@ pub fn fact(kind: &str, id: &str, state: &str) -> serde_json::Value {
 }
 
 pub fn facts(items: Vec<serde_json::Value>) -> String {
-    json!({"activities": items, "frequentPushesEnabled": false}).to_string()
+    json!({
+        "activities": items,
+        "frequentPushesEnabled": false,
+        "pushToStartActivities": [],
+        "pushToStartToken": null
+    })
+    .to_string()
 }
 
 fn fields(plan: &Plan, ty: TypesId) -> Result<Vec<(&str, TypeKind)>, String> {

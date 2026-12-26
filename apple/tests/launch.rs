@@ -41,6 +41,7 @@ final class Recorder: ExactModule { var launches = 0 }
 func installAppTransport(_: UIViewController, _: SessionView) {}
 func installIbexCarrier(_: UIViewController, _: SessionView) {}
 func followPage(_: UIViewController, _: SessionView) {}
+func followActivities(_: SessionView) {}
 
 @main struct Check {
   @MainActor static func main() {

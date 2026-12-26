@@ -26,6 +26,12 @@ pub struct Activity {
 }
 
 impl Manifest {
+    /// Whether the app's server can update a Live Activity.
+    pub fn takes_activity_pushes(&self) -> bool {
+        let activities = self.live_activities();
+        activities.is_ok_and(|all| all.iter().any(|activity| activity.push))
+    }
+
     /// Read activities with the same identifier and literal-label rules as widgets.
     pub fn live_activities(&self) -> Result<Vec<Activity>, String> {
         let Some(value) = self.json.get("live_activities") else {

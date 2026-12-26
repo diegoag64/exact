@@ -42,6 +42,8 @@ pub struct Packages {
     /// Entitlements that a signed Mac app needs for its device grants.
     pub entitlements: BTreeSet<&'static str>,
     live_activities: bool,
+    /// A server starts a Live Activity of the app by push.
+    push_start: bool,
     pub(super) routes: BTreeMap<String, String>,
     pub callbacks: BTreeSet<String>,
     pub(super) installed_abi: bool,
@@ -689,10 +691,17 @@ impl Packages {
         if let Some(domain) = &self.passkey_domain {
             entitlements.enable_passkeys(domain);
         }
-        if self.push_notifications() {
+        if self.push_notifications() || self.push_start {
             entitlements.enable_push(development);
         }
         entitlements
+    }
+
+    pub(in crate::build) fn start_activities_by_push(&mut self, frequent: bool) {
+        (self.push_start, self.live_activities) = (true, true);
+        if frequent {
+            self.flags.insert("NSSupportsLiveActivitiesFrequentUpdates");
+        }
     }
 
     pub(in crate::build) fn push_notifications(&self) -> bool {

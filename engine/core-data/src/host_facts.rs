@@ -295,11 +295,31 @@ fn project_delivery(plan: &Plan, ty: TypesId, d: &DeliveryFacts) -> Option<Value
     })
 }
 
+/// The answer of a host that keeps no activity. The host tells `linked` apart from it.
+const NO_ACTIVITIES: &str = r#"{"activities":[],"frequentPushesEnabled":false,"pushToStartActivities":[],"pushToStartToken":null}"#;
+
+/// Whether the plan reads what a server needs to start an activity by push.
+pub fn reads_push_start(plan: &Plan) -> bool {
+    plan.resources.iter().any(|row| {
+        plan.str(row.source) == "exactActivities"
+            && (plan.type_(row.ty).fields.iter())
+                .any(|id| plan.str(plan.field(id).name).starts_with("pushToStart"))
+    })
+}
+
+/// Whether the JSON gives every field of `exactActivities()` that the plan declares.
+pub fn admits_activities(plan: &Plan, json: &str) -> bool {
+    let facts = HostFacts {
+        activities_json: Some(json.into()),
+        ..HostFacts::default()
+    };
+    (plan.resources.iter())
+        .filter(|row| plan.str(row.source) == "exactActivities")
+        .all(|row| project_activities(plan, row.ty, &facts).is_some())
+}
+
 fn project_activities(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Value> {
-    let text = facts
-        .activities_json
-        .as_deref()
-        .unwrap_or(r#"{"activities":[],"frequentPushesEnabled":false}"#);
+    let text = facts.activities_json.as_deref().unwrap_or(NO_ACTIVITIES);
     JsonReader::run(plan, Some(ty), text, Some(facts.activities_linked), true)
 }
 

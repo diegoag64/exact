@@ -315,6 +315,7 @@ class ScreenController: WindowScreen {
       installAppTransport(self, session)
       installIbexCarrier(self, session)
       followPage(self, session)
+      followActivities(session)
       adoptLaunchedModules(self, session)
       #if !RESIDENT
         session.open(location, launching: true)
@@ -703,6 +704,7 @@ private func keepsViewportHeight(_: some UIView) -> Bool { false }
 private func scheduleModalBoundsSyncHook(_: some UIView) {}
 private func installIbexCarrier<S: UIViewController, V: UIView>(_: S, _: V) {}
 @MainActor private func followPage(_: some UIViewController, _: some UIView) {}
+@MainActor private func followActivities(_: some UIView) {}
 @MainActor private func adoptLaunchedModules(_: some UIViewController, _: some UIView) {}
 private func usesOwnerViewport(_: some UIView) -> Bool { false }
 private func prepareKeyboardHost<S: UIViewController>(_: S) {}

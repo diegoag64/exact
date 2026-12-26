@@ -208,6 +208,7 @@ impl Recipe {
             (!canvas, "exact_context_events"),
             (!canvas || app.localized, "exact_wall_clock"),
             (shared || app.page, "exact_page"),
+            (app.activities, "exact_activities"),
             (!canvas || app.localized, "exact_localized"),
             (self.kind.calls(), "exact_app_calls"),
             (shared || app.markdown, "exact_apple_markdown"),

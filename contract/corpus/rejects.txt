@@ -1091,6 +1091,16 @@ component A
   view
     text (page.focused ? "yes" : "no")
 ---
+== bake-activities-field
+# LLP 1126.001 WP9: a push-to-start token can be absent.
+type Activities = {
+  pushToStartToken: string,
+}
+component A
+  resource activities = exactActivities() as shape Activities
+  view
+    text activities.pushToStartToken
+---
 == lower-scheme-color
 # LLP 1069.000 D1: a colour branches on the system's scheme; `light-dark()` does it.
 type M = {

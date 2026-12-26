@@ -121,6 +121,7 @@ pub use http_links::{
     app_download, app_http, app_upload, APP_DOWNLOAD_HEADER, APP_DOWNLOAD_STUB, APP_HTTP_HEADER,
     APP_HTTP_STUB, APP_UPLOAD_HEADER, APP_UPLOAD_STUB,
 };
+mod activities;
 mod page;
 mod products;
 pub mod range_frames;
@@ -884,6 +885,15 @@ fn build_at(
             || session_archive.is_some_and(|archive| archive.page)
             || canvas_config.is_some_and(|canvas| canvas.page);
         own.emit_page(page, worker_engine, &mut header, &mut registry);
+        let activities = session_archive.is_some_and(|archive| archive.activities)
+            || canvas_config.is_some_and(|canvas| canvas.activities);
+        own.emit_activities(
+            activities,
+            worker_engine,
+            app_dir,
+            &manifest,
+            (&mut header, &mut registry),
+        )?;
         if hooks.field && own.config.range_frames {
             let prefix = origin.as_ref().map(origin::Origin::view_prefix);
             let prefix = prefix

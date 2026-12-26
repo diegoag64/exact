@@ -171,8 +171,9 @@ pub(super) fn host_fact_answer(
             for f in ty.fields.iter() {
                 let name = plan.str(plan.field(f).name);
                 let v = match name {
-                    "activities" => Value::list(Vec::new()),
+                    "activities" | "pushToStartActivities" => Value::list(Vec::new()),
                     "frequentPushesEnabled" | "linked" => Value::Bool(false),
+                    "pushToStartToken" => Value::NONE,
                     _ => return Err(missing(name)),
                 };
                 fields.push(v);

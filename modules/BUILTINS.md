@@ -29,7 +29,7 @@ nothing.
 | `orientationlock` attribute | No | Yes | No | No | No | No |
 | `video` element | Yes | Yes | Yes | Yes | No | No |
 | `audio` element | Yes | Standalone only | Yes | No | No | No |
-| Live activities | No | Accepted | Accepted | Accepted | Yes | Accepted, but `exactActivities` is refused |
+| Live activities | No | [Push-to-start token](#start-an-activity-by-push-on-ios) | Accepted | Accepted | Yes | Accepted, but `exactActivities` is refused |
 | Account sign-in | Yes | Yes | Yes | One window (unverified) | Yes | No |
 
 ## Read the time, the screen and the page
@@ -849,6 +849,102 @@ an activity with `startActivity`, `updateActivity` and `endActivity`, and
 read the running activities with `exactActivities()`. Linux shows each
 local (non-push) activity in a desktop window. The [Caltrain
 example](../apps/caltrain/app.contract) uses all four.
+
+### Start an activity by push on iOS
+
+A server can ask iOS to start a Live Activity while the app is closed. It
+needs the app's push-to-start token and the names of what it starts. Add
+`"push": true` to the entry in `live_activities`, and read both with
+`exactActivities()`.
+
+An iOS build does not contain what draws an activity yet, so an activity
+that a push starts shows nothing, and `linked` is `false`. Use the token to
+prepare your server.
+
+```contract
+type PushStart = {
+  kind: string,
+  generation: string,
+  shape: string,
+}
+
+type Activities = {
+  linked: bool,
+  frequentPushesEnabled: bool,
+  pushToStartToken: string?,
+  pushToStartActivities: PushStart[],
+}
+
+source savePushStart(token: string, activities: PushStart[]) -> bool:
+  url "https://api.example.com/push-starts"
+  method "POST"
+  body json
+
+component App:
+  resource activities = exactActivities() as shape Activities
+  mutation saved as shape bool
+  derive token = activities.pushToStartToken ?? ""
+  action save:
+    send saved = savePushStart(token, activities.pushToStartActivities)
+  task register when token != "" key=token:
+    after(1, save)
+  view:
+    text (token == "" ? "No token yet" : "The server has the token")
+```
+
+- `pushToStartToken` is a hex string. iOS 17.2 or later gives it, up to a
+  minute or more after the first launch, and the app reads each new one while
+  it runs. It is absent before that and while Live Activities are off for the
+  app. The task of the example runs again for each new token, so the server
+  always has the last one.
+- `pushToStartActivities` has one item for each entry with `"push": true`.
+  `shape` changes when a field of the entry's `state` type changes, and
+  `generation` when anything that the activity draws changes.
+- `frequentPushesEnabled` tells whether the person allows frequent updates.
+  iOS asks for them only with `"frequent": true` in the entry.
+- The build signs the `aps-environment` entitlement. A development build
+  takes pushes from the sandbox server of APNs.
+
+The server sends [a push of type
+`liveactivity`](https://developer.apple.com/documentation/activitykit/starting-and-updating-live-activities-with-activitykit-push-notifications)
+to the token, with the topic `<bundle id>.push-type.liveactivity`. Copy an
+item of `pushToStartActivities` into `attributes`. `state` holds every field
+of the state type, with `null` for an absent one:
+
+```json
+{
+  "aps": {
+    "timestamp": 1767052800,
+    "event": "start",
+    "attributes-type": "ExactActivityAttributes",
+    "attributes": {
+      "kind": "fast",
+      "generation": "<generation>",
+      "shape": "<shape>"
+    },
+    "content-state": {
+      "shape": "<shape>",
+      "state": { "endsAt": 1767110400000, "note": null }
+    },
+    "alert": { "title": "Fast started", "body": "16 hours to go" }
+  }
+}
+```
+
+On macOS, Android and Linux, and in an iOS app that declares an origin
+collection, the token is absent and the list is empty. Linux refuses an app
+that also calls a URL source, and Windows refuses `exactActivities()`.
+`exact dev` does not read the token, and a prebuilt host pack refuses an app
+with `live_activities`: run `exact build ios`. In `exact test`, give each field that
+the app declares except `linked`:
+
+```contract-test
+answer fetch "https://api.example.com/push-starts" with 200 true
+test "The server gets the token"
+  answer source "exactActivities" with {"frequentPushesEnabled": true, "pushToStartToken": "a1", "pushToStartActivities": [{"kind": "fast", "generation": "g", "shape": "s"}]}
+  clock +10
+  expect fetch "https://api.example.com/push-starts" method POST times == 1
+```
 
 ## Read a game world
 

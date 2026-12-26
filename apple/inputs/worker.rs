@@ -157,6 +157,8 @@ enum WorkerSignal {
         focused: bool,
         hidden: bool,
     },
+    #[cfg(any(exact_activities, test))]
+    Activities(String),
     #[cfg(all(exact_host_appkit, exact_native))]
     Shortcut(Target, ShownIdentity, u64),
     #[cfg(exact_canvas_images)]
@@ -345,6 +347,18 @@ impl WorkerCore {
                 Some(WorkerSignal::Page { focused, hidden }) => {
                     let engine = &mut self.loaded.engine;
                     match engine.set_window_visibility(focused, hidden) {
+                        Ok(true) => self.run(),
+                        Ok(false) => Verdict::Accepted,
+                        Err(_) => Verdict::CommitRefused,
+                    }
+                }
+                #[cfg(any(exact_activities, test))]
+                Some(WorkerSignal::Activities(json)) => {
+                    let changed = self.loaded.engine.try_update_host_facts(|facts| {
+                        facts.activities_json = Some(json);
+                        Ok(())
+                    });
+                    match changed {
                         Ok(true) => self.run(),
                         Ok(false) => Verdict::Accepted,
                         Err(_) => Verdict::CommitRefused,

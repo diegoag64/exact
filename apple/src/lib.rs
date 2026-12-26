@@ -1075,6 +1075,8 @@ pub fn bundled_plan(bytes: &[u8]) -> Option<&'static [u8]> {
 #[doc(hidden)]
 pub type CoreEngine = core_product::Interim;
 pub const ROUTES_LINKED: bool = cfg!(exact_apple_canvas) || core_product::ROUTES_LINKED;
+#[cfg(any(exact_activities, all(test, not(exact_core_product))))]
+mod activities;
 #[cfg(any(exact_page, all(test, not(exact_core_product))))]
 mod page;
 #[cfg(exact_host_appkit)]

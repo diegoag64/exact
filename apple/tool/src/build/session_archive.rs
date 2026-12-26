@@ -39,6 +39,7 @@ pub(super) struct SessionArchive {
     pub localized: bool,
     pub wall_clock: bool,
     pub page: bool,
+    pub activities: bool,
     pub markdown_runs: bool,
     pub bundle_version: bool,
     pub development: bool,
@@ -105,6 +106,7 @@ impl SessionArchive {
             localized: exact_origin_state::time::reads_region(plan),
             wall_clock: exact_origin_state::time::reads_wall_clock(plan),
             page: exact_core_plan::host_facts::reads_window_visibility(plan),
+            activities: exact_core_plan::host_facts::reads_push_start(plan),
         };
         (archive != Self::default()).then_some(archive)
     }
@@ -222,6 +224,7 @@ impl SessionArchive {
             (self.localized, "-localized", "exact_localized"),
             (self.wall_clock, "-wall-clock", "exact_wall_clock"),
             (self.page, "-page", "exact_page"),
+            (self.activities, "-activities", "exact_activities"),
         ] {
             if needed {
                 dir.push_str(suffix);

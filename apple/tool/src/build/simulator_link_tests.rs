@@ -35,6 +35,29 @@ fn simulator_embeds_one_keychain_group_for_modules_and_account_origins() {
     }
 }
 
+/// A simulator gives no push token to an app without the entitlement.
+#[test]
+fn simulator_embeds_the_push_environment_of_an_app_without_modules() {
+    if !Path::new("/usr/bin/derq").exists() {
+        eprintln!("skipped: /usr/bin/derq not present on this host");
+        return;
+    }
+    let mut packages = local::Packages::default();
+    packages.start_activities_by_push(false);
+    let required = requirements(&packages, false);
+    let out = tempfile::tempdir().unwrap();
+    let mut args = Vec::new();
+    let files =
+        entitle_simulator(&mut args, &out.path().join("Fast.app"), true, &required).unwrap();
+    let xml = fs::read_to_string(out.path().join("Keychain.entitlements")).unwrap();
+    assert!(
+        xml.contains("<key>aps-environment</key><string>development</string>"),
+        "{xml}"
+    );
+    assert!(args.iter().any(|a| a == "__ents_der"), "{args:?}");
+    files.remove().unwrap();
+}
+
 #[test]
 fn call_only_swift_module_embeds_and_cleans_simulator_keychain_entitlements() {
     let app = tempfile::tempdir().unwrap();

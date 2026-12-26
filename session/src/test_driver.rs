@@ -309,6 +309,14 @@ pub fn check_calls(
         }
         if named_call(step).is_some() {
             let plan = plan()?;
+            if let Some((span, json)) = activities_answer(step) {
+                if (plan.resources.iter()).any(|row| plan.str(row.source) == ACTIVITIES) {
+                    if exact_core_plan::host_facts::admits_activities(plan, json) {
+                        continue;
+                    }
+                    return Err(format!("{span}: answer source {ACTIVITIES:?} needs every field that the app declares except `linked`, with its type"));
+                }
+            }
             let modules = crate::test_faults::module_calls(plan);
             if let Some((span, why)) = undeclared_call(std::slice::from_ref(step), plan, modules) {
                 return Err(format!("{span}: {why}"));
@@ -316,6 +324,16 @@ pub fn check_calls(
         }
     }
     Ok(())
+}
+
+const ACTIVITIES: &str = "exactActivities";
+
+/// The JSON of a step that gives what the host knows of the app's Live Activities.
+pub(crate) fn activities_answer(step: &Step) -> Option<(Span, &str)> {
+    match step {
+        Step::AnswerCall { source, body, span } if source == ACTIVITIES => Some((*span, body)),
+        _ => None,
+    }
 }
 
 /// The statement and the source of a step that names a call.
@@ -692,7 +710,7 @@ fn run_lines(
             Step::Prefer { name, value, .. } if name == "safe-area" => edges = Some(insets(value)?),
             Step::Prefer { name, value, .. } if name == "hinge" => fold.hinge = Some(hinge(value)?),
             _ if table.arm(step) => {}
-            Step::Prefer { name, .. } => {
+            Step::Prefer { name, .. } | Step::AnswerCall { source: name, .. } => {
                 environment.insert(name, step);
             }
             _ => {
@@ -832,7 +850,7 @@ fn run_lines(
                 viewport = size(*width, *height);
                 resize(client, viewport, edges, fold)?;
             }
-            Step::Prefer { name, .. } => {
+            Step::Prefer { name, .. } | Step::AnswerCall { source: name, .. } => {
                 run_step(client, step)?;
                 environment.insert(name, step);
             }
@@ -1139,7 +1157,7 @@ fn drive(
         Step::Resize { width, height, .. } => {
             return resize(client, size(*width, *height), None, Fold::default())
         }
-        Step::Prefer { .. } => {
+        Step::Prefer { .. } | Step::AnswerCall { .. } => {
             configure(client, step)?;
             return settle(client);
         }

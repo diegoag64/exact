@@ -67,3 +67,25 @@ fn a_return_to_the_app_wakes_main_for_the_next_ask_of_a_live_read() {
         exact_worker_free(session);
     }
 }
+
+/// LLP 1126.001 WP9: the token of ActivityKit takes the same way.
+#[test]
+fn worker_reads_a_push_start_token_on_its_own_queue() {
+    let bytes = contract::compile(
+        "type Facts = { pushToStartToken: string? }\ncomponent App:\n  resource facts = exactActivities() as shape Facts\n  view:\n    text facts.pushToStartToken ?? \"none\"\n",
+    )
+    .unwrap()
+    .encode();
+    let json = r#"{"pushToStartToken":"a1"}"#;
+    unsafe {
+        let session = grid_worker(&bytes, 107, 17.);
+        let wake = attach_wake(session);
+        assert_eq!(revision_texts(&wait_revision(session, &wake)), ["none"]);
+        assert_eq!(
+            exact_worker_activities(session, json.as_ptr(), json.len()),
+            0
+        );
+        assert_eq!(revision_texts(&wait_revision(session, &wake)), ["a1"]);
+        exact_worker_free(session);
+    }
+}

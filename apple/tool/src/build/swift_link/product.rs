@@ -357,6 +357,7 @@ pub(in crate::build) fn entitle_simulator(
     if simulator
         && (!entitlements.keychain_access_groups.is_empty()
             || !entitlements.associated_domains.is_empty()
+            || entitlements.aps_environment.is_some()
             || !entitlements.application_groups.is_empty())
     {
         account_origin::entitle(args, bundle, entitlements)?;
