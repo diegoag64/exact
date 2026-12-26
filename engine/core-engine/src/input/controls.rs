@@ -892,7 +892,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             (0..order.len()).filter_map(move |i| order.get(i))
         };
         // An option has no child, so what a child holds is a group's options.
-        let options = children(id).flat_map(|child| std::iter::once(child).chain(children(child)));
+        let options = children(id).flat_map(|child| core::iter::once(child).chain(children(child)));
         let chosen = options.filter_map(|child| {
             let row = reader.get(child)?;
             if !(row.properties.string(StringProperty::SemanticTag)).is_some_and(|t| t == "option")
