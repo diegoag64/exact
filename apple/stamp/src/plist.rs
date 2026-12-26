@@ -231,6 +231,7 @@ const RESERVED_SWIFT_MODULES: &[&str] = &[
     "LinkPresentation",
     "MapKit",
     "MediaPlayer",
+    "MediaToolbox",
     "Metal",
     "MetalKit",
     "ObjectiveC",
