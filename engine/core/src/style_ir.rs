@@ -966,6 +966,8 @@ impl ComputedStyle {
             && self.insets == other.insets
             && self.wrap == other.wrap
             && self.align == other.align
+            // The look of a field on AppKit decides whether its height holds the system's border.
+            && (!cfg!(exact_host_appkit) || self.appearance == other.appearance)
             && (self.tokens.0.as_ref().map(Arc::as_ptr) == other.tokens.0.as_ref().map(Arc::as_ptr)
                 || (self.extension(StylePropId::SAFE_AREA)
                     == other.extension(StylePropId::SAFE_AREA)

@@ -1063,6 +1063,8 @@ pub(super) fn measure_points<const SELECT: u32>(
         };
         let m = if r.single_line_field {
             platform.measure_single_line_field(&request)
+        } else if r.bare_field {
+            platform.measure_bare_field(&request)
         } else if r.field {
             platform.measure_field(&request)
         } else {

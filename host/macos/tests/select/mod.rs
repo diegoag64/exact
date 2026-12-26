@@ -279,6 +279,36 @@ fn exercise_beside(out: &str, worker: bool, rows: &str) {
     );
 }
 
+#[test]
+#[ignore = "measures native fields and text areas in an offscreen window"]
+fn a_field_has_the_height_that_appkit_asks_for() {
+    exercise_fields("target/macos-fields-window", false, "");
+}
+
+#[test]
+#[ignore = "measures native fields and text areas, with Core on a worker"]
+fn a_field_has_the_height_that_appkit_asks_for_on_a_worker() {
+    exercise_fields("target/macos-worker-fields", true, ROWS);
+}
+
+fn exercise_fields(out: &str, worker: bool, rows: &str) {
+    let app = tempfile::tempdir().unwrap();
+    let manifest = serde_json::json!({
+        "app": {"name": "Fields", "id": "org.example.fields"},
+        "host": {"macos": {"workerEngine": worker}},
+    });
+    std::fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    let source = [include_str!("fields.contract"), rows].concat();
+    std::fs::write(app.path().join("app.contract"), source).unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join(out),
+        "Fields",
+        include_str!("FieldsWindow.swift"),
+        false,
+    );
+}
+
 fn exercise_activation(out: &str, worker: bool) {
     let ws = workspace_root();
     let app = tempfile::tempdir().unwrap();

@@ -510,10 +510,15 @@ func measureWorkerCoreText(
 ) {
   guard let ctx, let runs, let paragraph, let bytes, let output else { return }
   let measurer = Unmanaged<WorkerCoreTextMeasurer>.fromOpaque(ctx).takeUnretainedValue()
-  output.pointee = measurer.measure(
+  let metrics = measurer.measure(
     UnsafeBufferPointer(start: runs, count: count), paragraph.pointee,
     UnsafeBufferPointer(start: bytes, count: byteCount), width)
+  output.pointee = workerFieldBorder(measurer, metrics, paragraph.pointee)
 }
+// AppKit's field and text area have a border. Its answer stays outside the label cache.
+@inline(__always) private func workerFieldBorder<T: AnyObject>(
+  _: T, _ metrics: ExactSceneMetrics, _: ExactSceneMeasureParagraph
+) -> ExactSceneMetrics { metrics }
 @inline(__always) private func workerLabelText<T: AnyObject>(_: T, _: String, _: UInt32) -> String?
 { nil }
 @inline(__always) private func workerSingleLabel<T: AnyObject>(

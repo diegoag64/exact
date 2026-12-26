@@ -127,7 +127,7 @@ func measureStyledTextMac(
         text, label, font: font, spacing: run.style.spacing,
         width: CGFloat(width), clamp: clamp, lineHeight: lineHeight,
         alphabetic: MacTextBox.endsAtBaseline(p))
-      return answer(measured.metrics, width)
+      return answer(withFieldBorder(measured.metrics, p, font), width)
     }
     let composed = NSMutableAttributedString()
     var leadFont = NSFont.systemFont(ofSize: CGFloat(max(1, p.strut.size)))
@@ -155,6 +155,11 @@ func measureStyledTextMac(
 @inline(__always) private func holdsAtom<T>(_: T, _: UnsafeBufferPointer<UInt8>) -> Bool { false }
 @inline(__always) private func atomRun<T>(_ run: T) -> T { run }
 @inline(__always) private func adviseAtoms<T>(_: T) {}
+
+// An app with a field links the concrete overload.
+@inline(__always) func withFieldBorder<T>(
+  _ metrics: T, _: ExactSceneMeasureParagraph, _: @autoclosure () -> NSFont
+) -> T { metrics }
 
 // A paragraph with padding inside it links the concrete overloads.
 @inline(__always) private func holdsRoom<T>(_: T, _: UnsafeBufferPointer<UInt8>) -> Bool { false }

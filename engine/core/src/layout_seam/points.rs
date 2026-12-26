@@ -17,12 +17,17 @@ pub fn font_size(kind: LayoutKind, style: &ComputedStyle) -> FontSize {
     let field = matches!(kind, LayoutKind::Field | LayoutKind::TextArea);
     let ws = style.white_space().min(4);
     let to = style.text_overflow().min(1);
+    let bare = field && without_system_border(style);
     FontSize {
         units: style.font_size,
         point_bits: points.to_bits(),
         direction: style.direction,
         alignment: style.text.alignment,
-        flags: u8::from(field) | (ws << 1) | (to << 4) | (u8::from(kind == LayoutKind::Field) << 5),
+        flags: u8::from(field)
+            | (ws << 1)
+            | (to << 4)
+            | (u8::from(kind == LayoutKind::Field && !bare) << 5)
+            | (u8::from(bare) << 7),
         weight: match (style.text.weight, start.weight) {
             (0, 0) => 400,
             (0, start) => start,
@@ -31,6 +36,13 @@ pub fn font_size(kind: LayoutKind, style: &ComputedStyle) -> FontSize {
         leading_bits: start.line_height(points).map_or(u32::MAX, f32::to_bits),
         face: style.text.face,
     }
+}
+
+/// AppKit draws its border around a field and a text area. An author's own look replaces it, and
+/// an editor that grows with its text has none.
+fn without_system_border(style: &ComputedStyle) -> bool {
+    const PLAIN: u8 = 2;
+    cfg!(exact_host_appkit) && (style.appearance == PLAIN || style.content_sized_field())
 }
 
 /// One styled run inside a multi-run Tier-1 `TextRequest` (LLP 1186.005 D1).
@@ -107,6 +119,8 @@ pub struct TextRequest<'a> {
     pub alignment: u8,
     pub field: bool,
     pub single_line_field: bool,
+    /// A field or text area on AppKit that does not have the system's border.
+    pub bare_field: bool,
     pub markdown: bool,
     pub white_space: u8,
     pub text_overflow: u8,
@@ -217,6 +231,7 @@ impl PlatformText {
             alignment: size.alignment,
             field: size.field(),
             single_line_field: size.flags & 32 != 0,
+            bare_field: size.is_bare_field(),
             markdown: size.is_markdown(),
             white_space: size.white_space(),
             text_overflow: size.text_overflow(),

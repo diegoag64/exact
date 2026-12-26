@@ -16,6 +16,8 @@ use exact_layout::*;
 
 #[cfg(exact_button_metrics)]
 pub(super) mod button;
+#[cfg(exact_host_appkit)]
+mod field;
 #[cfg(exact_text_fit)]
 pub(crate) mod fit;
 #[cfg(exact_text_fit)]
@@ -23,9 +25,9 @@ pub use fit::with_text_fit;
 #[cfg(not(exact_text_fit))]
 pub use with_typography as with_text_fit;
 mod reservation;
-pub(crate) use reservation::auto_ratio;
 #[cfg(exact_button_metrics)]
 pub(crate) use reservation::uncaptured;
+pub(crate) use reservation::{auto_ratio, field_padding};
 #[cfg(exact_select_control)]
 mod select;
 mod subtitle;
@@ -366,26 +368,29 @@ impl CoreLeaf {
                 let nat = if let Some(m) = kept {
                     m
                 } else {
-                    self.asked.host.set(self.asked.host.get() + 1);
                     let measurer = self.measurer.borrow();
-                    let (m, ..) = measurer
-                        .field_receipt(multiline, font, w)
-                        .map_err(|_| LeafFailure::InvalidReply)?;
-                    let m = checked(m)?;
+                    let ask = |multiline, font| {
+                        self.asked.host.set(self.asked.host.get() + 1);
+                        let (m, ..) = measurer
+                            .field_receipt(multiline, font, w)
+                            .map_err(|_| LeafFailure::InvalidReply)?;
+                        checked(m)
+                    };
+                    let m = ask(multiline, font)?;
+                    #[cfg(exact_host_appkit)]
+                    let m = self.field_in_border(m, font, ask)?;
                     match known[0] {
                         None => self.intrinsic.set(Some((m, None))),
                         Some(_) => self.at_width.set(Some((w, m))),
                     }
                     m
                 };
-                let nat_h = self
-                    .natural()
-                    .filter(|&(r, _)| {
-                        multiline && r.is_finite() && r >= 1.0 && (r - 2.0).abs() > f32::EPSILON
-                    })
-                    .map_or(nat.height, |(r, _)| {
-                        ((f64::from(nat.height) * f64::from(r) / 2.0) + 0.5) as i32
-                    });
+                #[cfg(exact_host_appkit)]
+                let nat_h = nat.height;
+                #[cfg(not(exact_host_appkit))]
+                let nat_h = self.rows().map_or(nat.height, |rows| {
+                    ((f64::from(nat.height) * f64::from(rows) / 2.0) + 0.5) as i32
+                });
                 self.first_line.set(nat.baseline);
                 let mut m = with_baseline(u(nat.width), u(nat_h), u(nat.baseline));
                 m.compresses = true;
@@ -640,6 +645,8 @@ impl super::CoreLayoutDriver {
             self.asked.clone(),
         );
         leaf.set_authored_ratio(style);
+        #[cfg(exact_host_appkit)]
+        leaf.set_field_padding(style);
         if cfg!(any(not(exact_core_product), exact_native)) && kind == LayoutKind::NativeView {
             if let Some(extras) = &mut leaf.extras {
                 let meta = self.nodes.find(&super::slot_key(id));

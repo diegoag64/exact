@@ -177,6 +177,7 @@ pub(crate) fn emit_window_links(selected: &SelectedPlan, header: &mut String, sw
 ) -> UnsafeMutableRawPointer? {
 "#];
             selected.archive_plan.switch_control => ["  _ = macSwitchSize\n"];
+            selected.field => ["  _ = macFieldBorder\n"];
             selected.window_name => [r#"  guard let delegate = NSApp.delegate as? ExactMacAppDelegate,
     let registry = delegate.windowRegistryStorage as? MacWindowRegistry else { return nil }
   let launch = primary ? nil : Array(registry.windowName(id).utf8).withUnsafeBufferPointer {

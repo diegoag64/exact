@@ -57,6 +57,10 @@ mod text;
 #[path = "contract/content_sizing.rs"]
 mod content_sizing;
 
+#[cfg(exact_host_appkit)]
+#[path = "contract/field_heights.rs"]
+mod field_heights;
+
 #[cfg(exact_native)]
 #[path = "contract/textarea_selection.rs"]
 mod textarea_selection;

@@ -362,6 +362,38 @@ fn smoothed_text_typechecks_without_a_field() {
     typecheck_host(&config, selected);
 }
 
+#[test]
+fn only_an_app_with_a_field_asks_appkit_for_its_border() {
+    let mut config = super::MacosAppConfig::defaults_for("Notes");
+    for (element, field) in [
+        ("text \"Log\"", false),
+        ("input value=\"\" aria-label=\"Title\"", true),
+        ("textarea value=\"\" aria-label=\"Notes\"", true),
+    ] {
+        // Core runs on a worker only in an app with a virtual list.
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      {element}
+      list virtualized=true height=100:
+        for i in range(8) key=`r${{i}}`:
+          text `Row ${{i}}`
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        for worker in [false, true] {
+            config.worker_engine = worker;
+            let selected = super::select_for_plan(&plan, &config, true);
+            assert_eq!((selected.field, selected.worker_engine), (field, worker));
+            let (_, links) = crate::links::emit_with_updates(&selected, true, false, true);
+            let sampled = links.contains("  _ = macFieldBorder\n  return exact_");
+            assert_eq!(sampled, field, "{element}");
+            assert_eq!(links.contains("withFieldBorder"), field && worker);
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn buttons_in_the_designs_accent_typecheck_without_an_accent_color() {

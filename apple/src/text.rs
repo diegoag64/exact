@@ -94,6 +94,9 @@ impl StyledPlatform for PlatformStyledMeasure {
     fn measure_field(&self, r: &Measurement<'_>) -> Metrics {
         self.request(r, 2)
     }
+    fn measure_bare_field(&self, r: &Measurement<'_>) -> Metrics {
+        self.request(r, 3)
+    }
 }
 
 fn default_arena_size(r: &Measurement<'_>) -> usize {
