@@ -1,5 +1,5 @@
 #[path = "world_audit.rs"]
-mod world_audit;
+pub(super) mod world_audit;
 use super::*;
 use exact_diag::{ids, Diagnostic, Range};
 use std::collections::{BTreeMap, BTreeSet};
@@ -464,12 +464,24 @@ pub(super) fn table_crate(
     table_crate_with_dirs(root, app_dir, worlds, out).map(|(manifest, _)| manifest)
 }
 
-fn table_crate_with_dirs(
+/// The crates that an app's rows name, for the manifest of a generated crate that links them.
+pub(super) struct Linked {
+    pub dirs: BTreeMap<String, PathBuf>,
+    pub dependencies: toml::Table,
+    /// The checkout, by the path that the app's own crates give it.
+    pub engine: PathBuf,
+    /// The app's `[patch]` tables.
+    pub patches: toml::Table,
+    /// Starts resolution from the versions that the app or the games chose, so that the crates
+    /// resolve offline (LLP 1221.000 D1.2, D3.3).
+    pub lock: Option<PathBuf>,
+}
+
+pub(super) fn linked(
     root: &Path,
     app_dir: &Path,
     worlds: &BTreeMap<String, String>,
-    out: &Path,
-) -> Result<(PathBuf, BTreeMap<String, PathBuf>)> {
+) -> Result<Linked> {
     // Cargo reads a path in the crates written here from their own folders.
     let app_dir = &std::path::absolute(app_dir)?;
     let app_manifest = app_dir.join("Cargo.toml");
@@ -544,18 +556,7 @@ fn table_crate_with_dirs(
         }
         dependencies.insert(package.clone(), toml::Value::Table(dep));
     }
-    let host = engine.unwrap_or_else(|| root.into()).join("apple/world");
-    let mut dep = toml::map::Map::new();
-    dep.insert("path".into(), host.display().to_string().into());
-    let drawn = worlds.values().filter(|row| surface::drawer(row).is_some());
-    let drawn = drawn.count();
-    if drawn > 0 {
-        dep.insert("features".into(), vec!["surface"].into());
-        if drawn == worlds.len() {
-            dep.insert("default-features".into(), toml::Value::Boolean(false));
-        }
-    }
-    dependencies.insert("exact-apple-world".into(), toml::Value::Table(dep));
+    let engine = engine.unwrap_or_else(|| root.into());
     let mut patches = toml::map::Map::new();
     for (registry, table) in app
         .get("patch")
@@ -573,6 +574,43 @@ fn table_crate_with_dirs(
         }
         patches.insert(registry.clone(), toml::Value::Table(rebased));
     }
+    let lock = [app_dir.join("Cargo.lock"), root.join("game/Cargo.lock")]
+        .into_iter()
+        .find(|p| p.is_file());
+    Ok(Linked {
+        dirs: world_dirs,
+        dependencies,
+        engine,
+        patches,
+        lock,
+    })
+}
+
+fn table_crate_with_dirs(
+    root: &Path,
+    app_dir: &Path,
+    worlds: &BTreeMap<String, String>,
+    out: &Path,
+) -> Result<(PathBuf, BTreeMap<String, PathBuf>)> {
+    let Linked {
+        dirs: world_dirs,
+        mut dependencies,
+        engine,
+        patches,
+        lock,
+    } = linked(root, app_dir, worlds)?;
+    let host = engine.join("apple/world");
+    let mut dep = toml::map::Map::new();
+    dep.insert("path".into(), host.display().to_string().into());
+    let drawn = worlds.values().filter(|row| surface::drawer(row).is_some());
+    let drawn = drawn.count();
+    if drawn > 0 {
+        dep.insert("features".into(), vec!["surface"].into());
+        if drawn == worlds.len() {
+            dep.insert("default-features".into(), toml::Value::Boolean(false));
+        }
+    }
+    dependencies.insert("exact-apple-world".into(), toml::Value::Table(dep));
     let manifest = toml::toml! {
         [workspace]
 
@@ -609,11 +647,6 @@ fn table_crate_with_dirs(
     let written = toml::to_string(&manifest).map_err(|e| e.to_string())?;
     fs::write(dir.join("Cargo.toml"), written)?;
     fs::write(dir.join("lib.rs"), table_source(worlds)?)?;
-    // Start resolution from the app's own lockfile when present so its world
-    // packages resolve offline; fall back to the game workspace's lockfile (LLP 1221.000 D1.2, D3.3).
-    let lock = [app_dir.join("Cargo.lock"), root.join("game/Cargo.lock")]
-        .into_iter()
-        .find(|p| p.is_file());
     if let Some(lock) = lock {
         if !dir.join("Cargo.lock").exists() {
             fs::copy(&lock, dir.join("Cargo.lock"))?;

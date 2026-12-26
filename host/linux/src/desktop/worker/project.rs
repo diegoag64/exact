@@ -64,6 +64,9 @@ pub(super) struct Pictures<'a> {
     pub images: &'a [exact_core_engine::ImageNodeRow],
 }
 
+/// Whether a canvas has a widget of its own.
+const CANVASES: bool = cfg!(any(feature = "canvas-trial", feature = "surfaces"));
+
 pub(super) fn reserve_list(controls: &mut Vec<Control>, mounted: usize) {
     let slots = (1 + 2 * mounted.min(63)).next_power_of_two();
     controls.reserve(slots.saturating_sub(controls.len()));
@@ -297,7 +300,7 @@ pub(super) fn project<const MOTION: bool>(
             if let Some(a) = scene.item(id) {
                 let parent_kind = Kind::of(a.node.kind);
                 moving |= parent_kind == Some(Kind::Pressable)
-                    || (cfg!(feature = "canvas-trial") && parent_kind == Some(Kind::Canvas));
+                    || (CANVASES && parent_kind == Some(Kind::Canvas));
                 top += a.node.y;
             }
             ancestor = scene.parent(id);
@@ -317,7 +320,7 @@ pub(super) fn project<const MOTION: bool>(
         let background = palette.box_paint(scene, node).filter(|p| {
             whole
                 || in_port
-                || (cfg!(feature = "canvas-trial") && kind == Kind::Canvas)
+                || (CANVASES && kind == Kind::Canvas)
                 || material(palette, &meta).is_some()
                 || moving
                 || (over_world
@@ -373,6 +376,8 @@ pub(super) fn project<const MOTION: bool>(
         };
         #[cfg(feature = "commands")]
         let mut picker = None;
+        #[cfg(feature = "surfaces")]
+        let mut drawn = None;
         let title = match kind {
             #[cfg(feature="commands")]
             Kind::Date | Kind::Time | Kind::File => {
@@ -448,6 +453,16 @@ pub(super) fn project<const MOTION: bool>(
                     unsupported = Some(kind);
                     return false;
                 }
+            }
+            #[cfg(feature = "surfaces")]
+            Kind::Canvas if photo.is_none() => {
+                drawn = surface::Packet::read(host.engine, item.node, !item.children.is_empty());
+                if drawn.is_none() {
+                    unsupported = Some(kind);
+                    return false;
+                }
+                group = true;
+                String::new()
             }
             #[cfg(feature = "canvas-trial")]
             Kind::Canvas if photo.is_some() => {
@@ -638,6 +653,8 @@ pub(super) fn project<const MOTION: bool>(
             document: documents
                 .filter(|_| kind == Kind::WebView)
                 .and_then(|d| d.packet(host, active, node, rect.w)),
+            #[cfg(feature = "surfaces")]
+            drawn,
             #[cfg(feature = "showcase")]
             region,
             port,

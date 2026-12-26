@@ -490,6 +490,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         Some(out)
     }
 
+    /// The name that a mounted canvas gives its surface.
+    #[cfg(not(exact_core_no_std))]
+    pub fn surface_name(&self, node: u32, generation: u32) -> Option<&str> {
+        let session = self.session.as_ref()?;
+        let slot = session.shown_target(&self.view.numbers, node, generation)?;
+        let surface = self.plan.node(session.node_site(slot)?).surface?;
+        Some(self.plan.str(self.plan.surface(surface).name))
+    }
+
     /// The directions of a scroll that `touch-action` leaves to the page when it starts on a
     /// mounted canvas: 1 for left and right, plus 2 for up and down.
     #[cfg(not(exact_core_no_std))]

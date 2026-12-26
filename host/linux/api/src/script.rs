@@ -54,7 +54,10 @@ pub(super) fn validate(
         || !exact_core_plan::has_app_sources(p)
         || p.sources.iter().any(|s| {
             let name = p.str(s.name);
-            exact_plan::host_owned_source(name) && name != "exactPage" && !p.split_source(s.name)
+            exact_plan::host_owned_source(name)
+                && name != "exactPage"
+                && !(name == "exactSurface" && app.surfaces.is_some())
+                && !p.split_source(s.name)
         })
     {
         return Err("Linux app.ts requires a window with supported application calls".into());

@@ -132,6 +132,8 @@ pub(in crate::desktop) enum Action {
     Measured(Box<reader::Measurement>),
     #[cfg(feature = "reader")]
     Message(Box<reader::Message>),
+    #[cfg(feature = "surfaces")]
+    Drawn(Box<surface::Event>),
     #[cfg(feature = "commands")]
     Active(bool),
     #[cfg(feature = "commands")]

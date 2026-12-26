@@ -217,6 +217,9 @@ glass-trial = ["desktop"]
 transfers = ["rustix/process", "dep:tempfile", "dep:scraper", "commands", "exact-linux-api/transfers", "drag-source"]
 # Pages in an `iframe`. WebKitGTK opens with the first one (LLP 1231.000 D20).
 reader = ["desktop", "exact-linux-api/reader", "exact-core-engine/document-reader", "dep:tempfile", "dep:libloading"]
+# Canvases that the app's own Rust types draw, from the library that the build puts beside the
+# app (LLP 1009).
+surfaces = ["desktop", "exact-linux-api/surfaces", "dep:libloading"]
 guest-trial = ["reader", "dep:getrandom", "exact-linux-api/bundled-page"]
 page-activities = ["vulkan-canvas", "guest-trial", "exact-linux-api/page-activities"]
 world-trial = ["desktop"]

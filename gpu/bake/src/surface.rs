@@ -1,7 +1,7 @@
 //! The shaders of an app's surfaces, for the program that the build generates (LLP 1009).
 use crate::{GameTarget, ShaderRequest, bake_game, reflect_wgsl, rewrite::check_entry};
 use exact_gpu_device::Stages;
-use exact_gpu_manifest::{MetalMathMode, MetalTarget, binding_kind_compatible, sha256};
+use exact_gpu_manifest::{binding_kind_compatible, sha256};
 use exact_gpu_surface::{Bundle, Pipeline, Surface};
 use std::process::ExitCode;
 
@@ -17,7 +17,7 @@ pub type Call<'a> = &'a [(&'a str, &'a str)];
 pub fn bake_surface<S: Surface>(
     name: &str,
     krate: &str,
-    target: MetalTarget,
+    target: impl TryInto<GameTarget, Error: std::fmt::Display>,
     calls: &[Call<'_>],
 ) -> Result<Vec<u8>, String> {
     for call in calls {
@@ -73,7 +73,7 @@ pub fn bake_surface<S: Surface>(
             vertices,
         });
     }
-    let target = GameTarget::Metal(target, MetalMathMode::DefaultFast);
+    let target = target.try_into().map_err(|why| why.to_string())?;
     let manifest = bake_game(&[(name, requests)].into(), name, &target)?;
     let manifest = &manifest;
     Ok(Bundle { keys, manifest }.encode())

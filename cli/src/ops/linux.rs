@@ -2,6 +2,7 @@
 mod drawing;
 mod live;
 mod providers;
+mod surface;
 #[cfg(test)]
 mod tests;
 mod updates;
@@ -46,10 +47,12 @@ pub(super) fn probe(provider: api::Provider, needs: &[Part]) -> Result<PathBuf, 
 /// The end of a protocol that names an optional part, and how to get it.
 type Part = (&'static str, &'static str);
 
-fn parts(plan: &exact_plan::Plan) -> Vec<Part> {
+fn parts(app: &api::App, plan: &exact_plan::Plan) -> Vec<Part> {
     let tray = api::status_item(plan).then_some((api::TRAY, api::TRAY_REPAIR));
     let reader = api::iframe(plan).then_some((api::READER, api::READER_REPAIR));
-    tray.into_iter().chain(reader).collect()
+    let surface = app.surfaces.is_some();
+    let surface = surface.then_some((api::surfaces::PART, api::surfaces::REPAIR));
+    tray.into_iter().chain(reader).chain(surface).collect()
 }
 
 fn probe_runner(runner: &str, protocol: &str) -> Result<PathBuf, String> {
@@ -168,7 +171,9 @@ pub(super) fn check(
     if let Some(setting) = updates::setting(map.compiled_app_root(), plan)? {
         return setting.prepare(map, plan, None).map(|(app, _)| app);
     }
-    ordinary(map, plan, false, None).map(|(app, _)| app)
+    let (app, _) = ordinary(map, plan, false, None)?;
+    surface::library(map, plan, &app)?;
+    Ok(app)
 }
 
 fn ordinary(
@@ -284,11 +289,18 @@ pub(super) fn compile_script(
     )
 }
 
+/// What a build adds to the presenter and the package.
+#[derive(Default)]
+struct Extras {
+    updates: Option<updates::Package>,
+    surfaces: Option<surface::Library>,
+}
+
 fn compile(
     root: &Path,
     dev: bool,
     release: Option<api::delivery::Release<'_>>,
-) -> Result<(api::App, exact_plan::Plan, Option<updates::Package>), String> {
+) -> Result<(api::App, exact_plan::Plan, Extras), String> {
     let compiled = contract::CompileSession::new()
         .compile_path_ported_for_target(&root.join("app.contract"), "linux")
         .map_err(|errors| contract::format_compile_errors(&errors))?;
@@ -300,14 +312,22 @@ fn compile(
                     return Err("Use exact build linux --release for an update-enabled app. Use a test channel for rehearsal.".into());
                 }
                 let (app, package) = setting.prepare(&map, &plan, release)?;
-                return Ok((app, plan, Some(package)));
+                let extras = Extras {
+                    updates: Some(package),
+                    ..Default::default()
+                };
+                return Ok((app, plan, extras));
             }
             let (app, folded) = ordinary(&map, &plan, dev, release)?;
-            Ok((app, folded.unwrap_or(plan), None))
+            let extras = Extras {
+                surfaces: surface::library(&map, &plan, &app)?,
+                ..Default::default()
+            };
+            Ok((app, folded.unwrap_or(plan), extras))
         }
         contract::PortCompiled::Collection(c) => {
             collection(&c.map, c.envelope, &c.plan, dev, release.is_some())
-                .map(|(app, plan)| (app, plan, None))
+                .map(|(app, plan)| (app, plan, Extras::default()))
         }
     }
 }
@@ -335,8 +355,9 @@ fn stamp(
     app: &api::App,
     plan: &exact_plan::Plan,
     release: Option<(&str, &str)>,
-    updates: Option<&mut updates::Package>,
+    Extras { updates, surfaces }: &mut Extras,
 ) -> Result<Product, String> {
+    let updates = updates.as_mut();
     let provider = app.provider(plan);
     let drawing = provider == api::Provider::DrawingActivities;
     let linked = drawing || provider == api::Provider::Providers;
@@ -348,7 +369,7 @@ fn stamp(
         )?)
     } else {
         (!linked)
-            .then(|| probe(provider, &parts(plan)))
+            .then(|| probe(provider, &parts(app, plan)))
             .transpose()?
     };
     let worker = if drawing {
@@ -399,6 +420,12 @@ fn stamp(
             bound = app.clone();
             api::live::seal(&mut bound, plan, &sibling).map_err(std::io::Error::other)?;
             &bound
+        } else if let Some(surfaces) = surfaces {
+            bound = app.clone();
+            read = surfaces
+                .build(root, dir.path(), &mut bound)
+                .map_err(std::io::Error::other)?;
+            &bound
         } else {
             app
         };
@@ -413,6 +440,7 @@ fn stamp(
     if signed
         || keeps
         || app.images.photos()
+        || app.surfaces.is_some()
         || needs_verification(provider, extended_origin)
         || api::field_groups(plan)
     {
@@ -469,7 +497,7 @@ fn debian_dependencies(app: &api::App, plan: &exact_plan::Plan, camera: bool) ->
     if api::iframe(plan) {
         packages.extend(["libwebkitgtk-6.0-4", "bubblewrap", "xdg-dbus-proxy"]);
     }
-    if world.is_some() {
+    if world.is_some() || app.surfaces.is_some() {
         packages.push("libvulkan1");
     }
     if world == Some(api::World::PlantLife) {
@@ -535,6 +563,11 @@ fn debian(
     }
     if api::live::receipt(app).is_some() {
         fs::copy(dir.join(api::live::FILE), lib.join(api::live::FILE))?;
+    }
+    if app.surfaces.is_some() {
+        let file = lib.join(api::surfaces::FILE);
+        fs::copy(dir.join(api::surfaces::FILE), &file)?;
+        modules.push((file, 0o644));
     }
     let (details, comment) = if let Some(profile) = app.regions {
         fs::copy(dir.join("regions.json"), lib.join("regions.json"))?;
@@ -726,7 +759,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
     }
     let build_number = r.string("build-number");
     platform()?;
-    let (mut app, plan, mut updates) = compile(
+    let (mut app, plan, mut extras) = compile(
         &r.cwd,
         false,
         release.then_some(api::delivery::Release {
@@ -734,6 +767,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
             build_number,
         }),
     )?;
+    let updates = &extras.updates;
     let installed = api::delivery::installed(&app);
     if build_number.is_some() && (!release || installed.and_then(|id| id.build_number()).is_none())
     {
@@ -754,7 +788,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         "target": "linux",
         "release": release,
         "profile": "direct",
-        "build_mode": if matches!(provider, api::Provider::Providers|api::Provider::DrawingActivities) {"local-cargo"} else {"local-stamp"},
+        "build_mode": if matches!(provider, api::Provider::Providers|api::Provider::DrawingActivities) || app.surfaces.is_some() {"local-cargo"} else {"local-stamp"},
         "signed": false,
         "permits_native_code_ota": false,
         "privacy_manifest": null,
@@ -770,7 +804,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
             "registration": if r.flag("plan") { "declared" } else { "verified" },
         });
     }
-    if let Some(package) = &updates {
+    if let Some(package) = updates {
         if provider != api::Provider::DrawingActivities {
             result["host"]["runner"] = json!(api::Provider::Live.runner());
             result["host"]["protocol"] = json!(api::delivery::package::protocol());
@@ -847,9 +881,9 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         &app,
         &plan,
         release.then_some((version, depends.as_str())),
-        updates.as_mut(),
+        &mut extras,
     )?;
-    if let Some(package) = &updates {
+    if let Some(package) = &extras.updates {
         result["host"]["updates"] = package.report();
     }
     let executable = product.executable();
@@ -891,14 +925,14 @@ fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
     platform()?;
     let root = &r.cwd;
     let build = || {
-        let (app, plan, mut updates) = compile(root, true, None)?;
+        let (app, plan, mut extras) = compile(root, true, None)?;
         stamp(
             root,
             &root.join("target/exact-linux/dev"),
             &app,
             &plan,
             None,
-            updates.as_mut(),
+            &mut extras,
         )
     };
     let inputs = watch(root);

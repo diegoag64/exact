@@ -23,6 +23,7 @@ pub mod photos;
 mod remote;
 #[cfg(feature = "wall-clock")]
 pub mod services;
+pub mod surfaces;
 pub use metadata::{check_dataset, check_dataset_for};
 #[cfg(feature = "queries")]
 pub mod live;
@@ -63,6 +64,8 @@ pub struct App {
     pub dev: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world: Option<World>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surfaces: Option<surfaces::Surfaces>,
     /// Restored only by the linked registry after matching the package schema.
     #[serde(skip)]
     pub regions: Option<regions::Profile>,
@@ -300,6 +303,7 @@ fn describe_inner(
     }
     let mut app = App {
         world: world::binding(&json)?,
+        surfaces: surfaces::Surfaces::declared(&json, plan),
         regions: regions::request(&json)?,
         images: Images::collect(root, plan)?,
         vectors,
@@ -568,7 +572,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     if !DATA
         && presenter.base() != Provider::Commands
         && app.payload.is_none()
-        && (app.binding.is_some() || !viewport_only(p) || app.images.remote())
+        && (app.binding.is_some()
+            || !viewport_only(p, app.surfaces.is_some())
+            || app.images.remote())
     {
         return Err("Linux application requires a data provider".into());
     }
@@ -637,6 +643,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     if app.images.remote() && app.binding.is_some() {
         return Err("a Linux local binding cannot open a network image".into());
     }
+    surfaces::admit(app, p)?;
     let links = match &app.payload {
         #[cfg(feature = "signed-live")]
         Some(Payload::Live(_)) => delivery::live_links(),
@@ -656,7 +663,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
         return Err("Linux needs native implementations of the app-owned modules. Use an entry without those packages on this host.".into());
     }
     if !p.tools.is_empty()
-        || (app.world.is_none() && !drawing && !p.surfaces.is_empty())
+        || (app.world.is_none() && app.surfaces.is_none() && !drawing && !p.surfaces.is_empty())
         || !p.sounds.is_empty()
     {
         return Err(
@@ -864,6 +871,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                 .then_some(id.0)
             }));
         }
+        let ignored = |id: &exact_plan::BindingsId| surfaces::ignores(app, kind, &p.binding(*id));
+        checked_bindings.extend(n.bindings.iter().filter(ignored).map(|id| id.0));
         if kind == NodeType::Control
             && !control
                 .is_some_and(|name| matches!(name, "button" | "progress") || command_control(name))
@@ -909,7 +918,8 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                 | NodeType::Image
                 | NodeType::Head
         ) && !(linked && kind == NodeType::NativeView)
-            && !((app.world.is_some() || drawing) && kind == NodeType::Canvas)
+            && !((app.world.is_some() || app.surfaces.is_some() || drawing)
+                && kind == NodeType::Canvas)
         {
             if kind == NodeType::Video && !exact_core_plan::native_tables::is_audio(p, &n) {
                 return Err(VIDEO_REFUSAL.into());
@@ -1321,11 +1331,11 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
             || app.regions.is_some()
             || app.world.is_some()
             || app.payload.is_some()
-            || viewport_only(p) =>
+            || viewport_only(p, app.surfaces.is_some()) =>
         {
             Ok(())
         }
         None => network(app, p),
-        Some(local) => local.covers(p, window_sources(p, presenter)?),
+        Some(local) => local.covers(p, window_sources(app, p, presenter)?),
     }
 }

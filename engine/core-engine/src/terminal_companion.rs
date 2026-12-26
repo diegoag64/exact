@@ -643,6 +643,25 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.companion_event(node, EventKind::Hover, Some(Value::Bool(entered)))
     }
 
+    /// Runs the action of a canvas for a text that its surface sent, or for why it ended.
+    pub fn surface_event(
+        &mut self,
+        node: u32,
+        generation: u32,
+        ended: bool,
+        text: &str,
+    ) -> Result<(), String> {
+        if self.surface_name(node, generation).is_none() {
+            return Ok(());
+        }
+        let event = if ended {
+            EventKind::Error
+        } else {
+            EventKind::Message
+        };
+        self.companion_event(node, event, Some(Value::str(text)))
+    }
+
     pub(super) fn companion_event(
         &mut self,
         node: u32,

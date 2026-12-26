@@ -73,6 +73,7 @@ fn seeded_an_optional_part_needs_a_presenter_that_links_it() {
     let desktop = exact_linux_api::Provider::Plain;
     let file = r#"button "Away" -exact-menu="file""#;
     let status = r#"button "Away" -exact-menu="status""#;
+    let canvas = r#"canvas surface=meter width=100 height=40"#;
     let page = r#"iframe "https://example.invalid/" sandbox="" height=200"#;
     for (provider, view, answer) in [
         (commands, file, ""),
@@ -91,9 +92,46 @@ fn seeded_an_optional_part_needs_a_presenter_that_links_it() {
         (commands, status, "+reader", "`tray`"),
         (desktop, page, "", "`reader`"),
         (desktop, page, "+tray", "`reader`"),
+        (desktop, canvas, "+tray+reader", "`surfaces`"),
     ] {
+        let rows = if view == canvas {
+            r#","surfaces":{"meter":"meter::Meter"}"#
+        } else {
+            ""
+        };
+        let app = format!("{}{rows}}}", &app[..app.len() - 1]);
+        fs::write(root.join("app.json"), app).unwrap();
         let refused = build(provider, view, answer);
         let repair = format!("Install it again with the {feature} Cargo feature");
         assert!(refused.contains(&repair), "{refused}");
     }
+}
+
+#[test]
+fn seeded_a_game_needs_no_part_for_app_surfaces() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = dir.path();
+    let cli = root.join("exact");
+    fs::hard_link(env!("CARGO_BIN_EXE_exact"), &cli).unwrap();
+    let game = concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/chronobounce");
+    for file in ["app.contract", "app.json"] {
+        fs::copy(format!("{game}/{file}"), root.join(file)).unwrap();
+    }
+    let world = exact_linux_api::World::ChronoBounce;
+    let protocol = exact_linux_api::Provider::World(world).protocol();
+    let presenter = root.join(world.runner());
+    fs::write(&presenter, format!("#!/bin/sh\necho '{protocol}'\n")).unwrap();
+    fs::set_permissions(&presenter, fs::Permissions::from_mode(0o700)).unwrap();
+    let files = presenter.with_extension("files");
+    fs::create_dir(&files).unwrap();
+    for name in world.files() {
+        fs::write(files.join(name), "").unwrap();
+    }
+    let output = Command::new(&cli)
+        .current_dir(root)
+        .args(["build", "linux", "--json"])
+        .output()
+        .unwrap();
+    let reply = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{reply}");
 }

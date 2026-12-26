@@ -1087,7 +1087,7 @@ component App:
 }
 
 #[test]
-fn app_surfaces_are_drawn_on_ios_and_macos_alone() {
+fn app_surfaces_are_drawn_on_ios_macos_and_linux_alone() {
     let app = App::new();
     app.write(
         "app.contract",
@@ -1097,17 +1097,16 @@ fn app_surfaces_are_drawn_on_ios_and_macos_alone() {
         "app": {"id": "example.meter", "name": "Meter"},
         "surfaces": {"meter": "meter_view::Meter"}
     }));
-    for host in ["ios", "macos"] {
+    for host in ["ios", "macos", "linux"] {
         contract::preflight(&app.0, Some(host)).unwrap();
     }
     for (host, name) in [
         ("android", "Android"),
         ("web", "The web"),
-        ("linux", "Linux"),
         ("windows", "Windows"),
     ] {
         let errors = contract::preflight(&app.0, Some(host)).unwrap_err();
-        let expected = format!("{name} does not draw app surfaces yet. Build this app for iOS or macOS, or leave the canvas out.");
+        let expected = format!("{name} does not draw app surfaces yet. Build this app for iOS, macOS or Linux, or leave the canvas out.");
         assert!(
             errors
                 .iter()

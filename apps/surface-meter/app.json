@@ -5,6 +5,7 @@
   },
   "host": {
     "ios": {},
+    "linux": {},
     "macos": {}
   },
   "surfaces": {

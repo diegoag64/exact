@@ -29,6 +29,8 @@ mod tests;
 #[cfg(feature = "vulkan")]
 mod vulkan;
 #[cfg(feature = "vulkan")]
+pub use game::Spirv;
+#[cfg(feature = "vulkan")]
 pub use vulkan::{SpirvValidator, bake_vulkan};
 
 // The translator's HLSL back end is built for Windows targets only, where the compiler and
