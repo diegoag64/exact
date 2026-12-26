@@ -82,6 +82,13 @@ class MacFormView: NSView, MacFormControl {
     self.host = host
     syncing = true
     defer { syncing = false }
+    let rtl = (snapshot.node(id)?.flags ?? 0) & SceneFlag.layoutRtl != 0
+    let direction: NSUserInterfaceLayoutDirection = rtl ? .rightToLeft : .leftToRight
+    if control.userInterfaceLayoutDirection != direction {
+      control.userInterfaceLayoutDirection = direction
+      // A switch on screen keeps its thumb at the old side until its next layout.
+      control.needsLayout = true
+    }
     applyValue(snapshot, id)
     if control.isEnabled == disabled { control.isEnabled = !disabled }
     let alpha: CGFloat = disabled ? 0.45 : 1.0

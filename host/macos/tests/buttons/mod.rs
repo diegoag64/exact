@@ -770,6 +770,29 @@ fn a_changed_direction_keeps_the_focus_the_words_and_the_scroll_place() {
 }
 
 #[test]
+#[ignore = "moves AppKit sliders and reads the pixels of controls in both directions"]
+fn controls_begin_at_the_side_at_which_lines_begin() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Mirrored","id":"org.example.mirrored"},"host":{"macos":{"workerEngine":false}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        include_str!("../../../../apple/tool/tests/accessibility/mirrored.contract"),
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-mirrored"),
+        "Mirrored",
+        include_str!("Mirrored.swift"),
+        false,
+    );
+}
+
+#[test]
 #[ignore = "reads list rows whose source label is drawn above the title in an AppKit window"]
 fn a_row_reads_its_title_before_the_label_drawn_above_it() {
     let app = tempfile::tempdir().unwrap();

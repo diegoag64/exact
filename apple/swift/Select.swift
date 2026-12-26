@@ -128,7 +128,7 @@ extension SessionView {
       }
     }
     select.semanticContentAttribute =
-      node.flags & SceneFlag.layoutRtl != 0 ? .forceRightToLeft : .unspecified
+      node.flags & SceneFlag.layoutRtl != 0 ? .forceRightToLeft : .forceLeftToRight
     let direction = select.effectiveUserInterfaceLayoutDirection
     let style: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
     let alignment = style?.alignment ?? 0

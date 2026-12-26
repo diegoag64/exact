@@ -66,7 +66,18 @@ final class SceneSlider: UISlider {
     guard part != trackConfiguration?.neutralValue ?? 0 else { return }
     trackConfiguration = TrackConfiguration(
       allowsTickValuesOnly: false, neutralValue: part, ticks: [])
-    // A slider on screen keeps its old fill until its style or its size changes.
+    redrawTrack()
+  }
+
+  override var semanticContentAttribute: UISemanticContentAttribute {
+    didSet {
+      if window != nil, semanticContentAttribute != oldValue { redrawTrack() }
+    }
+  }
+
+  /// A slider on screen keeps its old fill until its style or its size changes.
+  private func redrawTrack() {
+    guard #available(iOS 26, *) else { return }
     sliderStyle = .thumbless
     sliderStyle = .default
   }

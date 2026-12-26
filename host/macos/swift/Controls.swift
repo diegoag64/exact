@@ -767,6 +767,7 @@ final class SceneProgressView: SceneBoxView {
   private let trackLayer = CALayer()
   private let fillLayerBar = CALayer()
   private var progressFraction: Double?
+  private var fillsFromRight = false
 
   override init(nodeId: UInt32, frame: NSRect = .zero) {
     super.init(nodeId: nodeId, frame: frame)
@@ -782,7 +783,8 @@ final class SceneProgressView: SceneBoxView {
   override func accessibilityMinValue() -> Any? { progressFraction == nil ? nil : 0.0 }
   override func accessibilityMaxValue() -> Any? { progressFraction == nil ? nil : 1.0 }
 
-  func configureProgress(_ fraction: Double?) {
+  func configureProgress(_ fraction: Double?, rtl: Bool) {
+    fillsFromRight = rtl
     let next = fraction.map { max(0, min(1, $0)) }
     if progressFraction != next {
       progressFraction = next
@@ -803,8 +805,9 @@ final class SceneProgressView: SceneBoxView {
       trackLayer.frame = NSRect(
         x: 0, y: max(0, floor((bounds.height - h) * 0.5)), width: bounds.width, height: h)
       trackLayer.cornerRadius = r
+      let filled = max(0, bounds.width * CGFloat(progressFraction))
       fillLayerBar.frame = NSRect(
-        x: 0, y: 0, width: max(0, bounds.width * CGFloat(progressFraction)), height: h)
+        x: fillsFromRight ? bounds.width - filled : 0, y: 0, width: filled, height: h)
       fillLayerBar.cornerRadius = r
       CATransaction.commit()
     } else {

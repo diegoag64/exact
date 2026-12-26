@@ -91,6 +91,7 @@ paths = [
     "apple/tool/src/build/images_tests.rs",
     "apple/tool/tests/accessibility/hit-shape.contract",
     "apple/tool/tests/accessibility/button-states.contract",
+    "apple/tool/tests/accessibility/mirrored.contract",
     "apple/tool/tests/accessibility/sizing-titles.contract",
     "apple/tool/tests/accessibility/title-first.contract",
     "apple/tool/tests/accessibility/turned.contract",

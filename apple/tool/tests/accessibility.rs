@@ -308,6 +308,18 @@ fn a_changed_direction_keeps_the_focus_the_words_and_the_scroll_place() -> Resul
 }
 
 #[test]
+#[ignore = "drags UIKit sliders and reads the pixels of controls in both directions"]
+fn controls_begin_at_the_side_at_which_lines_begin() -> Result<()> {
+    observe_controls(
+        "mirrored",
+        "apple/tool/tests/accessibility/mirrored.contract",
+        false,
+        include_str!("accessibility/Mirrored.swift"),
+        "Mirrored",
+    )
+}
+
+#[test]
 #[ignore = "opens the menu of a UIKit select through XCTest"]
 fn the_options_of_a_select_say_their_accessible_names() -> Result<()> {
     observe_controls(

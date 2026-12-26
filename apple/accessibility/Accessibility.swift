@@ -146,8 +146,13 @@ import UIKit
       let passive = passiveGroup(id, in: snapshot)
       if passive { traits.insert(.staticText) }
       lazy var name = snapshot.name(id)
+      let rtl = n.flags & SceneFlag.layoutRtl != 0
       if let bar = view as? UIProgressView {
         bar.setProgress(accessValue(id), animated: false)
+        // UIKit fills a bar along the app's language and ignores its semanticContentAttribute.
+        let app = UIApplication.shared.userInterfaceLayoutDirection == .rightToLeft
+        bar.layer.sublayerTransform =
+          rtl == app ? CATransform3DIdentity : CATransform3DMakeScale(-1, 1, 1)
       } else if let spinner = view as? UIActivityIndicatorView {
         // UIKit's own name, "In progress", where the author gave none; no trait.
         traits = []
@@ -165,8 +170,11 @@ import UIKit
       }
       setSceneTraits(self, view, traits)
       syncExpanded(view, state)
+      // Under a language read from the right, UIKit mirrors a control and a symbol that have no
+      // direction.
+      let mirrors = view is UIImageView || view is UIControl && !(view is UITextField)
       view.semanticContentAttribute =
-        n.flags & SceneFlag.layoutRtl != 0 ? .forceRightToLeft : .unspecified
+        rtl ? .forceRightToLeft : mirrors ? .forceLeftToRight : .unspecified
       #if STATUS_ANNOUNCEMENTS
         if role == .status || role == .alert, view.accessibilityLabel?.isEmpty ?? true {
           view.accessibilityLabel = snapshot.text(id)
