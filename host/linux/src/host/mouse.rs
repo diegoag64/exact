@@ -43,7 +43,9 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         self.end_hold(None)?;
         let bar = self.bar_at(x, y).is_some();
         self.pointer_down(x, y)?;
-        if bar || self.slider_position().is_some() {
+        // Windows gives the mouse to the field that has the focus, and this press moves it there.
+        let field = self.pressed.is_some_and(|node| self.editable(node));
+        if bar || field || self.slider_position().is_some() {
             return Ok(());
         }
         let Some((node, rect)) = self.pointer_target(x, y, |_| true) else {

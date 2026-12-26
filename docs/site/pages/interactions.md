@@ -1538,7 +1538,7 @@ Use `pointerup` to clear the hold and `press` to activate the button. A tap send
 
 To tell an interruption from a release, add `pointercancel` on the web, or on [a range on Linux](controls.md#sliders-and-progress). The element then hears one of the two at the end of each press: `pointerup` for a release and `pointercancel` for an interruption. Without a `pointercancel` handler it hears `pointerup` for both.
 
-On macOS and Windows, the same pattern works with the mouse. If the window loses focus during a hold, the button gets one `pointerup` and no `press`. On Windows, the element that hears the press receives every move and the release, also outside its bounds. If it has `pointermove`, moving more than four layout pixels ends the hold without a `press`.
+On macOS and Windows, the same pattern works with the mouse. If the window loses focus during a hold, the button gets one `pointerup` and no `press`. On Windows, the element that hears the press also hears the release, wherever it happens. If it has `pointermove`, it receives every move until then, also outside its bounds, and moving more than four layout pixels ends the hold without a `press`. A press on a slider, a scroll bar or a text field stays with that control, so the elements around it do not hear it.
 
 ```contract
 component Talk:

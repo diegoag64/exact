@@ -323,6 +323,45 @@ component App:
 
 The overlay has one scale for all displays, so the page divides by the snapshot's width over its own to go from pixels to its own units, and `pick` multiplies by it to go back. If the overlay's display has a scale of 100% in Windows, the named pixel is exact. A press reaches the page in whole units, so with a scale up to 250% the pixel can be up to two off. `pointerX` and `pointerY` are exact at any scale.
 
+### Mark a region
+
+With [`pointerdown`, `pointermove` and `pointerup`](../interactions.md#track-one-hold), a selection can follow the mouse. Here `Region` is a layer that can lie over the stills above. It also gets the moves outside its box, until the person lets go:
+
+```contract
+component App:
+  view:
+    Region(size=1)
+
+component Region(size: number):
+  state held = false
+  state left = 0
+  state top = 0
+  state x = 0
+  state y = 0
+  action start(e: PointerEvent):
+    held = true
+    left = e.offsetX
+    top = e.offsetY
+    x = e.offsetX
+    y = e.offsetY
+  action pull(e: PointerEvent):
+    if held:
+      x = e.offsetX
+      y = e.offsetY
+  action finish(e: PointerEvent):
+    held = false
+    x = e.offsetX
+    y = e.offsetY
+  view:
+    let wide = max(left, x) - min(left, x)
+    let tall = max(top, y) - min(top, y)
+    box position="absolute" inset=0 pointerdown=start pointermove=pull pointerup=finish:
+      box position="absolute" left=min(left, x) top=min(top, y) width=wide height=tall background-color="#3366ff55"
+      text `${floor(wide * size)} by ${floor(tall * size)} pixels`
+```
+
+In the page above, add `Region` below `App`, and put `Region(size=size)` after the loop over the displays. The layer takes the press in place of the stills, so make each `button` a `box` without `press`. A region starts at `all.left + floor(min(left, x) * size)` and `all.top + floor(min(top, y) * size)` in the pixels of all displays.
+
 ### What is in the picture
 
 The picture shows what the displays show, without the pointer. Hide your own window first, as the page does. A window that [protects its content](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity), as some video players and password managers do, is black or missing. On an HDR display the colors are those Windows gives to programs without HDR. An `image` shows a still of 3840 by 2160. It can show a larger one of up to 16 megapixels if the PNG is at most 32 MiB, and none of 7680 by 4320.

@@ -167,6 +167,16 @@ fn seeded_without_pointermove_a_long_way_still_presses() {
         ],
     );
     assert_eq!(heard(&mut display), "down 10,10 up 70,10 press");
+    // It hears the end outside the window too, but none of the moves.
+    send(
+        &mut display,
+        [
+            MouseDown(30, 20, NONE),
+            drag(-20, 400, NONE),
+            MouseUp(-20, 400, NONE),
+        ],
+    );
+    assert_eq!(heard(&mut display), "down 10,10 up -40,390");
 }
 
 #[test]
@@ -424,6 +434,62 @@ fn seeded_a_removed_element_hears_no_end() {
         ],
     );
     assert_eq!(heard(&mut display), "down 10,10 slide");
+}
+
+#[test]
+fn seeded_a_text_field_keeps_its_press() {
+    let mut display = open(&page(
+        r#"      box pointerdown=down pointermove=move pointerup=up padding=10 width=200 height=100:
+        input value=log aria-label="Name" testId="name" width=100 height=30"#,
+    ));
+    send(&mut display, [MouseDown(30, 20, NONE)]);
+    assert_eq!(display.host.focus(), display.host.find("name"));
+    send(&mut display, [drag(150, 80, NONE), MouseUp(150, 80, NONE)]);
+    assert_eq!(heard(&mut display), "");
+}
+
+/// Kept rows would lose which controls lie under the element that listens.
+#[test]
+fn seeded_rows_that_listen_are_painted_again() {
+    for (event, kept) in [("", true), (" pointerdown=down", false)] {
+        let display = open(&format!(
+            r#"component App:
+  state x = 0
+  action down(e: PointerEvent):
+    x = e.offsetX
+  view:
+    scroll width=200 height=200:
+      box{event} width=100 height=400:
+        text `${{x}}`"#
+        ));
+        let painted = display.host.stage_static_layers::<true>(Vec::new(), None);
+        assert_eq!(painted.has_only_readonly_rows(), kept, "{event}");
+    }
+}
+
+/// The region that the Windows guide draws over a picture of the displays.
+#[test]
+fn seeded_the_region_of_the_guide_follows_the_mouse() {
+    let guide = include_str!("fixtures/region.contract");
+    let mut display = open(&guide.replace("size=1", "size=2"));
+    let marked = |display: &Display, places: [(i32, i32); 4]| {
+        places.map(|(x, y)| support::pixel(display, x, y) != 0xffffff)
+    };
+    let corners = [(99, 99), (100, 100), (149, 119), (150, 120)];
+    assert_eq!(marked(&display, corners), [false; 4]);
+    send(
+        &mut display,
+        [MouseDown(100, 100, NONE), drag(150, 120, NONE)],
+    );
+    assert_eq!(marked(&display, corners), [false, true, true, false]);
+    // Up and to the left of the press.
+    send(&mut display, [drag(40, 50, NONE)]);
+    let corners = [(39, 49), (40, 50), (99, 99), (100, 100)];
+    assert_eq!(marked(&display, corners), [false, true, true, false]);
+    // Out of the window.
+    send(&mut display, [drag(-20, 50, NONE), MouseUp(-20, 50, NONE)]);
+    let texts = display.host.snapshot().rows::<exact_scene::Text>();
+    assert!(texts.iter().any(|(_, t)| t.1 == "240 by 100 pixels"));
 }
 
 #[test]

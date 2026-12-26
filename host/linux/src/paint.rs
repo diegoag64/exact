@@ -241,6 +241,9 @@ pub(crate) fn paint_static<const HARDWARE: bool>(
     // A frame that paints only the exposed rows would miss the pages in the others.
     #[cfg(feature = "pages")]
     let eligible = eligible && painted.pages.is_empty();
+    // The kept rows carry their controls, but not how many lie under each of these.
+    #[cfg(feature = "pointer-events")]
+    let eligible = eligible && painted.pointers.is_empty();
     #[cfg(feature = "desktop-video")]
     let eligible = eligible && painted.video.is_none();
     if eligible && painted.rows.is_none() && painted.scrollers.len() == 1 {

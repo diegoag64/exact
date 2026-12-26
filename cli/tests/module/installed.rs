@@ -428,6 +428,28 @@ fn seeded_the_capture_module_checks_for_windows_and_names_its_grant() {
     fs::write(app.join("app.json"), manifest.replace(shortcuts, &both)).unwrap();
     let (passed, said) = run("check windows");
     assert!(passed, "{said}");
+
+    // The guide says how its region goes over the stills.
+    let layer = include_str!("../../../host/windows/app/tests/fixtures/region.contract");
+    assert!(guide.contains(layer), "the guide has another region");
+    let region = layer.split_once("component Region").unwrap().1;
+    let still = " press=pick(d.left, d.top, size):";
+    let after = "            text `Pointer ";
+    assert_eq!(
+        (page.matches(still).count(), page.matches(after).count()),
+        (1, 1)
+    );
+    let page = page
+        .replace(
+            "              button position",
+            "              box position",
+        )
+        .replace(still, ":")
+        .replace(after, &format!("            Region(size=size)\n{after}"));
+    let page = format!("{page}\ncomponent Region{region}");
+    fs::write(app.join("app.contract"), page).unwrap();
+    let (passed, said) = run("check windows");
+    assert!(passed, "{said}");
 }
 
 #[test]

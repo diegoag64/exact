@@ -246,6 +246,34 @@ fn seeded_pointer_events_need_the_standard_program() {
     assert_eq!(runner(""), Runner::Plain);
     for event in ["pointerdown", "pointermove", "pointerup"] {
         assert_eq!(runner(&format!(" {event}=at")), Runner::Standard, "{event}");
+        for (element, why) in [
+            (r#"text "Outer" {event}=at"#, None),
+            (
+                "text:\n      text \"Outer \"\n      text \"inner\" {event}=at",
+                Some("inside another `text`"),
+            ),
+            (
+                "text:\n      if x == 0:\n        text \"inner\" {event}=at",
+                Some("inside another `text`"),
+            ),
+            (
+                r#"input type="range" value=x aria-label="Level" {event}=at"#,
+                Some("`type=\"range\"`"),
+            ),
+            (
+                r#"input value="" aria-label="Name" {event}=at"#,
+                Some("text field"),
+            ),
+        ] {
+            let page = plan(&format!(
+                "component App:\n  state x = 0\n  action at(e: PointerEvent):\n    x = e.offsetX\n  view:\n    {}\n",
+                element.replace("{event}", event)
+            ));
+            match why {
+                None => assert_eq!(admit(&page, &App::default()).unwrap(), Runner::Standard),
+                Some(why) => assert!(refused(&page).contains(why), "{element}"),
+            }
+        }
     }
 }
 
