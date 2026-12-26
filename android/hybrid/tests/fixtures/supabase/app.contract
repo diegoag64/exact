@@ -116,7 +116,7 @@ component App:
     photo = ""
     status = (ended ?? false) ? "Signed out" : "Signed out locally"
   view:
-    column height="100%" padding=24 gap=12:
+    column height="100%" box-sizing="border-box" padding=24 gap=12:
       text status role="status" testId="status"
       if !pending(opened) && !pending(ended):
         if login == some(""):
@@ -131,7 +131,7 @@ component App:
             if photo != "":
               button "Upload the photo" press=upload disabled=busy testId="upload"
             button "Sign out" press=leave disabled=busy testId="leave"
-          scroll flex=1 min-height=0:
+          scroll flex=1 min-height=0 testId="list":
             column gap=12:
               if failed(notes):
                 text "Could not load the notes" testId="notes-failed"

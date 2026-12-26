@@ -483,7 +483,15 @@ pub(crate) fn run_on_by<G: Game>(
     };
     if command.gpu_timings {
         world.session.take_pass_names();
-        world.display.pass_times();
+        let supported = world
+            .display
+            .pass_times()
+            .is_some_and(|batch| batch.supported);
+        if !command.gpu_producers.is_empty() {
+            world
+                .session
+                .profile_producers(&command.gpu_producers, supported)?;
+        }
     }
     let mut draw = |world: &mut World, phase: f32, read: bool, history: &mut History| {
         let mut render_workload = None;
@@ -507,6 +515,7 @@ pub(crate) fn run_on_by<G: Game>(
                             FrameTimes::shown(
                                 times,
                                 world.session.take_pass_names(),
+                                world.session.take_producer_ranges(),
                                 world.display.pass_times(),
                             );
                         }
@@ -616,6 +625,9 @@ pub(crate) fn run_on_by<G: Game>(
         }
     }
     let mut drawn = capture(end, &mut history)?;
+    if !command.gpu_producers.is_empty() {
+        world.session.profile_producers(&[], false)?;
+    }
     drawn.sound = world.finish();
     Ok((world, drawn))
 }

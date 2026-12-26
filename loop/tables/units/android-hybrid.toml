@@ -11,6 +11,7 @@ paths = [
     "android/hybrid",
     "apple/glass/ButtonConfiguration.swift",
     "apple/glass/GlassHost.swift",
+    "apple/tool/tests/navigation/visit_picker.contract",
     "apps/hello",
     "apps/notes",
     "apps/shop",

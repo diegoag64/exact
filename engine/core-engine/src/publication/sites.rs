@@ -126,6 +126,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(all(exact_native, exact_host_appkit))]
             pointer: crate::carried::uses_pointer(_uses),
             concentric: Default::default(),
+            #[cfg(exact_accent_roles)]
+            accents: accents::Accents::new(plan, links),
             #[cfg(exact_native)]
             snap,
             #[cfg(exact_native)]

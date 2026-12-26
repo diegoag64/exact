@@ -22,6 +22,6 @@ internal object SharedElementsStub {
     fun land(scene: SceneState) {}
     fun hides(node: SceneNode) = false
     fun picture(node: SceneNode, ready: Bitmap?) = ready
-    fun draw(scene: SceneState, canvas: Canvas, density: Float, body: (SceneNode, Float, Float) -> Unit) {}
+    fun paint(scene: SceneState, canvas: Canvas, view: ExactCanvasView) {}
     fun clear() {}
 }

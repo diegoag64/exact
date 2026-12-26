@@ -128,8 +128,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             self.between.push((n, Between::ResetPresentation));
         }
         self.source_shifts.retain(|(at, _)| *at <= cursor);
-        if self.authored.is_some() {
-            self.authored = crate::authored::Sources::preview(self.app.as_deref());
+        if self.authored.get().is_some() {
+            self.authored = crate::authored::Sources::preview(self.app.as_deref()).into();
         }
         self.digests.truncate(n + 1);
         self.revisions.truncate(n);

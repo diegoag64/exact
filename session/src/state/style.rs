@@ -107,7 +107,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         };
         let place = edit.place();
         let range = [place.start as u32, place.end as u32];
-        let graph = self.authored.as_ref().and_then(|sources| {
+        let sources = self.authored.get().and_then(Option::as_ref);
+        let graph = sources.and_then(|sources| {
             let before = sources.as_ref().ok()?;
             if before.text("app.contract")? != edit.before {
                 return None;

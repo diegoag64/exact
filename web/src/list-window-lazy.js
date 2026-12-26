@@ -1,6 +1,6 @@
 const windowKeyCache=new WeakMap();
-function windowEach(src,keyFn,emitFn,site,nodeKey,regionId,itemOnly){
-  /*pages{*/if(src.chain)return windowPageRows(src,keyFn,emitFn,site,nodeKey,regionId);/*}else{*//*}pages*/const parentKey=site[0]||'';
+function windowEach(src,keyFn,emitFn,site,nodeKey,regionId,itemOnly/*section-gaps{*/,footed/*}else{*//*}section-gaps*/){
+  /*pages{*/if(src.chain)return /*section-gaps{*/Object.assign(/*}else{*//*}section-gaps*/windowPageRows(src,keyFn,emitFn,site,nodeKey,regionId)/*section-gaps{*/,{footed})/*}else{*//*}section-gaps*/;/*}else{*//*}pages*/const parentKey=site[0]||'';
   let entry=itemOnly&&windowKeyCache.get(src);
   let raw,full;
   if(entry&&entry.parentKey===parentKey&&entry.keyFn===keyFn&&entry.regionId===regionId&&entry.nodeKey===nodeKey){
@@ -23,7 +23,7 @@ function windowEach(src,keyFn,emitFn,site,nodeKey,regionId,itemOnly){
   const n=src.length,out=new Array(n);
   for(let i=0;i<n;i++)out[i]={key:full[i],_i:i,_w:owner};
   /*section-roles{*/out.projectSection=project=>{owner.emit=(...args)=>emitFn(...args).map(project);};/*}else{*//*}section-roles*/
-  if(itemOnly)out._same=entry;
+  /*section-gaps{*/out.footed=footed;/*}else{*//*}section-gaps*/if(itemOnly)out._same=entry;
   return out;
 }
 function windowResolve(slot,row){

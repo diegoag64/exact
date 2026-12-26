@@ -91,6 +91,8 @@ component Search:
 
 The screens of a stack share the `outlet`. Here the outermost element of each one has `position="absolute"` and `inset=0`, so it fills the box around the `outlet`. A screen without them starts where the screen below it started, and is as tall as its content.
 
+The `column` around the `outlet` leaves room for the tab bar. In an app without tabs, put the `outlet` directly in `main` with `position="relative"` on `main`, as the example under [Grow a screen out of what was pressed](#grow-a-screen-out-of-what-was-pressed) does. `exact check` refuses a box between them (`lower-route-place`).
+
 This app passes `exact check` on the web, iOS, macOS, Android and Linux. For Windows, remove `empty=NoMessage`.
 
 `follow` replaces an open message at the top of the stack, so `back(nav)` returns to the list. The browser keeps its own history. After you follow links to two messages, the browser's Back button returns to the first message.
@@ -534,7 +536,7 @@ main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="1
 
 ### Return a choice from a sheet
 
-On iOS, macOS, Android, Linux and Windows, a screen can open a picker and get the person's choice back. Name the action that receives it in `push`, and pass the value to `back`:
+A screen can open a picker and get the person's choice back. Name the action that receives it in `push`, and pass the value to `back`:
 
 ```contract
 routes nav:
@@ -576,9 +578,9 @@ The compiler checks these rules:
 - A `push` or `back` with `result` is the only statement in its action.
 - A screen can call `back` with a `result` only if some `push` to it has one. The value has the type of the receiving action's parameter, and every such `push` uses the same type (`route-result`).
 
-`exact check web` refuses `result`. For an app that also runs on the web, put the choices in a [`dialog`](interactions.md#dialogs-menus-and-sheets) on the same screen. Each button there calls the action directly, as in `button "Travel" press=choose("Travel") commandfor="decks" command="close"`.
+Only the screen on top can open a picker or return a choice. In a split, the list's screen can open one while nothing is open beside it. Otherwise the press does nothing.
 
-If that leaves the app with a single route, add `render=build` to it, as in `card "/" Card render=build`. Without it, `exact check web` refuses the route (`web.static-required`).
+Leaving the picker in any other way cancels: swiping its sheet down, the system's Back, or the browser's Back button. On the web the picker has its own address. After the browser's Back, Forward shows the picker again, but a choice there only goes back. The same holds after a reload, which ends the wait for a choice, and in a second tab that opens the address.
 
 ### Close, Cancel and Done with the system's words
 

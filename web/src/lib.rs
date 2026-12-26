@@ -89,6 +89,7 @@ pub(crate) mod mutation;
 pub(crate) mod native_route;
 pub(crate) mod number_rows;
 mod option_color;
+mod option_lines;
 mod outbound;
 pub(crate) mod output;
 mod output_measure;
@@ -115,6 +116,7 @@ mod resource_heading;
 pub(crate) mod route_documents;
 pub mod route_embed;
 pub(crate) mod route_loading;
+pub(crate) mod route_results;
 mod route_scroll;
 pub(crate) mod route_window;
 pub(crate) mod routes;
@@ -146,6 +148,7 @@ pub(crate) mod web_persist;
 mod webmcp;
 mod window_mode;
 pub mod witness;
+pub use world::{Compile as CompileSurfaces, Module as SurfaceModule};
 mod woff2;
 pub(crate) mod world;
 
@@ -583,6 +586,16 @@ fn prepare_inner(
         &mut assets,
         options.fragment.is_some() || snapshot.is_some(),
     )?;
+    world::Worlds::init_surfaces(
+        manifest,
+        &mut plan,
+        map,
+        census,
+        app,
+        (&mut external_inputs, &mut assets),
+        options.fragment.is_some() || snapshot.is_some(),
+        resolve,
+    )?;
     modules::Modules::init(manifest, &mut plan, map, app, census, &mut assets, resolve)?;
     for (file, bytes) in &assets {
         if let Some(path) = file.strip_prefix("exact-app-modules/") {
@@ -593,6 +606,8 @@ fn prepare_inner(
     }
     census.modules.address(&mut assets);
     plan.facts.modules = census.modules.clone();
+    // The pages' policy then lets the surfaces' worker start.
+    plan.facts.modules.local_workers |= plan.facts.worlds.has_surfaces();
     app_module.attach(&mut plan, &mut assets);
     let motion_warning = motion::check(&plan, map, app, census);
     motion::Motion::init(app, &mut plan, census, &mut assets, &mut external_inputs)

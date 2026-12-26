@@ -998,6 +998,20 @@
       "word": "literal-punctuation",
       "uikit": "",
       "source": "speak-as=\"literal-punctuation\": a text whose punctuation is read aloud (LLP 1172.015 E3)."
+    },
+    {
+      "name": "regionDrag",
+      "prop": "appRegion",
+      "word": "drag",
+      "uikit": "",
+      "source": "app-region=\"drag\": a box whose empty space moves the AppKit window (LLP 1252)."
+    },
+    {
+      "name": "regionNoDrag",
+      "prop": "appRegion",
+      "word": "no-drag",
+      "uikit": "",
+      "source": "app-region=\"no-drag\": a box inside such a region that leaves the window still (LLP 1252)."
     }
   ],
   "relations": [

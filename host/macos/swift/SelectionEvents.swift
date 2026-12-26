@@ -23,9 +23,8 @@ import AppKit
 
 @MainActor final class MacSelectionWatch: NSObject {
   private weak var host: SessionView?
-  private weak var owner: NSView?
-  private weak var editor: NSTextView?
-  var draft: MacTextDraft? { (editor as? MacTextDraft) ?? (owner as? MacTextDraft) }
+  private(set) weak var owner: NSView?
+  private(set) weak var editor: NSTextView?
   private var id: UInt32 = 0
   private var generation: UInt32 = 0
   private var paragraph: Bool { macSelectsDocuments && owner is SceneTextView }
@@ -91,7 +90,7 @@ import AppKit
   }
 
   @objc func selectionChanged() {
-    macTextChanged(draft)
+    macTextChanged(self)
     guard current, let editor else { return }
     guard !editor.hasMarkedText() else {
       changed = false
@@ -102,7 +101,7 @@ import AppKit
   }
 
   func selected(_ range: NSRange, direction: String) {
-    macTextChanged(draft)
+    macTextChanged(self)
     changed = changed || range != last || direction != self.direction
     self.direction = direction
     saved = range

@@ -87,7 +87,7 @@ Linux and Windows refuse `target` and `window` on a link, so use `openWindow` in
 
 Each window has its own `nav`, state and tasks. A [saved collection](data.md#read-records) works in one window only, except in a [Mac or iPad app with accounts](#share-an-account-between-windows).
 
-Changing a root `persist` setting updates the app's other windows. In an iOS or macOS app with a saved collection, a window reads the setting only when it opens. Web tabs do the same unless you scope the setting to a window.
+Changing a root `persist` setting updates the app's other windows. Web tabs do the same unless you scope the setting to a window.
 
 On the Mac, `exactPage().name` is the window's name: `main` for the first window, the link's `target` for a named one, and empty for the rest. It is empty on iOS. On the web it is the tab's [`window.name`](https://developer.mozilla.org/en-US/docs/Web/API/Window/name), which is empty in a tab that the reader opened.
 
@@ -98,6 +98,7 @@ The windows of a Mac or iPad app with an [account collection](sign-in.md#keep-re
 - Two windows can show the same record. Change it with [`set`](data.md#change-records), which changes only the fields that you name. `put` replaces the whole record, so it can undo what another window saved.
 - When a person signs out in one window, every window drops the account's records and returns to `/`. The same happens when another account signs in, or when the server ends the login. Text that a window has not saved is lost, and so is a write that has not finished.
 - Text that a person is dragging to another app at that moment stays with the drag.
+- A root `persist` setting that one window changes reaches the others, which keep their place and their unsaved text. It [starts from its declared value](data.md#save-a-small-value) at each launch and each sign-in.
 - When its last window closes, the app waits for its writes to finish, for up to three seconds.
 - On an iPad, `openWindow(location, reuse=true)` brings back the window that shows that location.
 - On an iPad, a window that iPadOS closed in the background, or restores after a restart, opens at `/`.
@@ -193,6 +194,31 @@ component App:
 - **Windows:** the window covers its display without its frame and its menu bar. The app does not hear the Escape that leaves full screen. A window that closes in full screen opens at its earlier size and place. A hidden or minimized window stays as it is, and so does one that [covers every display](platforms/windows.md#cover-every-display).
 - **Linux:** the window covers its display without its title bar and its menu bar, whose shortcuts still work. The app does not hear the Escape that leaves full screen. `fullscreen` is also `true` when the person or the desktop made the window full screen, and Escape then goes to the app. An app with a collection or an account can use both commands but cannot read `exactViewport()`. A game, an app with live activities and an app with live signed updates have neither command.
 - **iOS and Android:** `exact check` refuses both commands. The app already fills the screen.
+
+## Move a small window by its empty space
+
+A Mac window moves by its title bar. In a small one, such as a player whose [title is hidden](../../@main/contract/reference/APP-JSON.md#macos-window-size), `app-region="drag"` on a box lets a person move it by the empty space in that box too:
+
+```contract
+component Player:
+  state playing = false
+  state volume = 40
+  action toggle:
+    playing = !playing
+  view:
+    column app-region="drag" width="100%" height="100%" padding=16 gap=8:
+      text "Episode 12"
+      button (playing ? "Pause" : "Play") press=toggle
+      input type="range" min=0 max=100 bind=volume aria-label="Volume"
+      text "The first train leaves at dawn." user-select="text"
+```
+
+- Give it to the root of one route, and only the windows of that route move this way.
+- A control, a field, selectable text and a scroll bar inside keep their own drag. So does a box that can take the focus or that listens for a pointer, a swipe or a double-click. Other text moves the window.
+- `app-region="no-drag"` on a box inside takes that box out, such as the space between small buttons.
+- A box with `press` and a `label` take every press on them, so they cannot have the attribute. Write it on the box around them.
+- The value can change with state, such as `app-region=(locked ? "no-drag" : "drag")`.
+- `app-region` is a CSS property. On the web it works in an installed app that [covers its title bar](../../@main/contract/reference/APP-JSON.md) and does nothing in a tab. There the browser also takes a drag over selectable text, so put `app-region="no-drag"` on a box around it. iOS ignores it. `exact check` refuses it for Android, Linux and Windows.
 
 ## Window size and relaunch
 

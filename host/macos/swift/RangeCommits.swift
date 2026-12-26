@@ -11,6 +11,14 @@ import AppKit
   if let draft { EditorText.changed(draft, draft.draftText) }
 }
 
+extension MacSelectionWatch {
+  fileprivate var draft: MacTextDraft? {
+    (editor as? MacTextDraft) ?? (owner as? MacTextDraft)
+  }
+}
+
+@MainActor func macTextChanged(_ watch: MacSelectionWatch) { macTextChanged(watch.draft) }
+
 /// The word that a selection event adds for a `TextRange`.
 @MainActor func macTextName(_ watch: MacSelectionWatch) -> String {
   textName(watch.draft).map { " " + RangeCommit.word($0) } ?? ""

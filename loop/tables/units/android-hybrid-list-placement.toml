@@ -5,6 +5,7 @@ gate = false
 package = "exact-android"
 paths = [
     "android/hybrid",
+    "apple/tool/tests/navigation/visit_picker.contract",
     "engine/core-engine/src/input_scroll.rs",
     "engine/core-plan/src/lists.rs",
     "engine/core-plan/src/state/list",

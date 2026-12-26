@@ -780,12 +780,20 @@ struct ScrollPositionWrites {
 "#);
     swift_sources!(swift; selected.swipe_actions && selected.scroll => [
         include_str!("../../../apple/list-placement/SwipeRow.swift"),
-        include_str!("../swift/Swipe.swift")
+        include_str!("../swift/Swipe.swift"),
+        if selected.archive_plan.swipe_toggles { include_str!("../swift/SwipeRest.swift") } else {
+            r#"extension MacSwipe {
+  @inline(__always) var moving: Bool { false }
+  @inline(__always) func rest(_ scroll: NSView, placed: UInt32? = nil) {}
+}
+"#
+        }
     ] else r#"struct MacSwipe {
   struct Presentation {}
   @inline(__always) static func needsPlacement(_ view: NSView) -> Bool { false }
   @inline(__always) func close(_ scroll: NSView) {}
   @inline(__always) static func applyAccessibility(_ host: SessionView, _ scene: Snapshot, _ ids: [UInt32]) {}
+  @inline(__always) var moving: Bool { false }
   @inline(__always) func reset(_ scroll: NSView) {}
   @inline(__always) func place(_ scroll: NSView) {}
   @inline(__always) func wheel(_ scroll: NSView, _ event: NSEvent) -> Bool { false }
@@ -1160,6 +1168,7 @@ func matchesMacFieldView(_ view: NSView, multiline: Bool, hints: MacFieldHints?)
   glyphView.axHidden = snapshot.isAccessibilityHidden(id)
   nameMacText(glyphView, snapshot, id)
   glyphView.pointerEventsNone = pointerNone
+  glyphView.keepsPress = macKeepsTextPress(snapshot, id)
   glyphView.apply(
     wire: snapshot.sideText(id, .glyphlines),
     lightInk: ink?.0 ?? 0, darkInk: ink?.1 ?? 0, hasInk: ink != nil, host: host,

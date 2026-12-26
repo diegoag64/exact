@@ -620,3 +620,81 @@ fn held_gpu_timings_follow_submissions_across_draws_and_captures() {
         assert_eq!(times[128].passes[0].1, Missing);
     }
 }
+
+#[test]
+fn held_producer_timings_follow_the_two_draw_ranges_in_drifts_color_pass() {
+    use exact_game_native::{held, Command};
+    use exact_gpu_device::{Reply, ReplyBody, SubmissionId};
+
+    let script = scratch("ranges.script");
+    std::fs::write(&script, "0 draw 0.5\n").unwrap();
+    let run = |selection: &str, replies| {
+        let (gpu, board, _notes, _surfaces) = panel((), None);
+        board.lock().unwrap().pass_times = replies;
+        let args =
+            format!("--held --ticks 1 --size 1x1 --report shot.json --gpu-timings {selection}");
+        let mut command = Command::parse(args.split_whitespace().map(String::from)).unwrap();
+        command.input = Some(script.clone());
+        let (_send, events) = mpsc::channel();
+        let (_, drawn) = held::run_on(
+            &drift(DriftArgs::default()),
+            &command,
+            Some((Box::new(gpu), &events)),
+            &mut std::time::Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(board.lock().unwrap().readbacks, 1);
+        drawn
+    };
+    let both = "--gpu-producer meshes --gpu-producer sprites";
+    let plain = run("", Some(vec![]));
+    assert_eq!(plain.render_workload.unwrap().render_passes, 1);
+    let sample = |submission, pass, nanos| Reply {
+        generation: 1,
+        submission: SubmissionId(submission),
+        body: ReplyBody::PassTime { pass, nanos },
+    };
+    let split = run(
+        both,
+        Some(vec![
+            sample(2, 2, None),
+            sample(1, 2, Some(17)),
+            sample(2, 1, Some(0)),
+        ]),
+    );
+    assert_eq!(split.hash, plain.hash);
+    assert_eq!(split.render_workload.as_ref().unwrap().render_passes, 2);
+    let json = held::json(&split);
+    assert_eq!(json.matches(r#""reason":"split_pass""#).count(), 2);
+    assert!(
+        json.contains(r#""producer":"sprites","producer_id":0,"nanos":null,"status":"missing""#)
+    );
+    assert!(json.contains(r#""producer":"meshes","producer_id":1,"nanos":17"#));
+    assert!(json.contains(r#""producer":"sprites","producer_id":0,"nanos":0"#));
+    assert!(
+        json.contains(r#""producer":"meshes","producer_id":1,"nanos":null,"status":"unavailable""#)
+    );
+    let meshes = run(
+        "--gpu-producer meshes",
+        Some(vec![
+            sample(1, 0, Some(999)),
+            sample(1, 1, Some(999)),
+            sample(1, 2, Some(37)),
+        ]),
+    );
+    let json = held::json(&meshes);
+    assert!(!json.contains(r#""nanos":999"#));
+    assert!(json.contains(
+        r#""range":1,"method":"split_pass","producer":"meshes","producer_id":1,"nanos":37"#
+    ));
+    assert!(!json.contains(r#""producer":"sprites","producer_id""#));
+    let unsupported = run("--gpu-producer meshes", None);
+    assert_eq!(unsupported.frames, plain.frames);
+    let json = held::json(&unsupported);
+    assert!(
+        json.contains(r#""producer":"meshes","producer_id":1,"nanos":null,"status":"unsupported""#)
+    );
+    assert!(!json.contains(r#""producer":"sprites","producer_id""#));
+    std::fs::remove_file(&script).unwrap();
+    std::fs::remove_dir(script.parent().unwrap()).unwrap();
+}

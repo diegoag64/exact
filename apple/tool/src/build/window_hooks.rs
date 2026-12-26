@@ -582,7 +582,8 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         scroll_indicators: selection::scroll_indicators(plan),
         scroll_drag_start: selection::scroll_drag_start(plan),
         scroll_changes: listens(exact_plan::EventKind::Scroll),
-        scroll_completion: listens(exact_plan::EventKind::Scrollend),
+        scroll_completion: listens(exact_plan::EventKind::Scrollend)
+            || exact_core_plan::presentation::has_swipe_toggles(plan),
         reorder_credit: insets.scroll_credit && has(PropId::ReorderFor),
         section_reorder: exact_core_plan::lists::uses_section_reorder(plan),
         element_scroll: exact_core_link::plan_uses_element_scroll(plan),
@@ -1119,6 +1120,8 @@ impl super::SwiftHooks {
             self.snap && (dynamic || exact_core_plan::presentation::has_swipe_groups(plan));
         sources.swift(self.swipe_actions, "list-placement/SwipeRow");
         sources.swift(self.swipe_actions, "swift/SwipeActions");
+        let rests = dynamic || exact_core_plan::presentation::has_swipe_toggles(plan);
+        sources.swift(self.snap && self.row_recycle && rests, "swift/SwipeRest");
         if self.grouped_rows {
             sources.push(crate::root().join("apple/swift/GroupedLines.swift"));
             self.delete_rows =

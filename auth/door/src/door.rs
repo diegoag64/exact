@@ -208,7 +208,7 @@ where
     /// This door's own identity, which every sign-in ticket it issues carries.
     pub(crate) id: u128,
     pub(crate) config: DoorConfig,
-    windows: W,
+    pub(crate) windows: W,
     directories: Directories<D>,
     wake: Arc<dyn Fn() + Send + Sync>,
     /// The inner plan: the shapes of the account sources' rows.
@@ -327,7 +327,7 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
     pub fn open_window(&mut self, id: u64, url: &str) {
         let first = self.windows.vacant();
         let wake = self.wake.clone();
-        self.windows.app.register_window(id, None, move || wake());
+        self.windows.app().register_window(id, None, move || wake());
         self.windows.open.insert(id, url.into());
         if self.leaving() {
             return;
@@ -365,7 +365,7 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
         if self.windows.open.remove(&id).is_none() {
             return;
         }
-        self.windows.app.unregister_window(id);
+        self.windows.app().unregister_window(id);
         self.forget(id);
         match &mut self.stage {
             Stage::Inside(started, _) => started.engine.close(id),
@@ -687,6 +687,12 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Windows>
             }
         }
         self.advance();
+        let shares = true;
+        #[cfg(test)]
+        let shares = shares && self.seed != Seed::SharesNothing;
+        if shares {
+            W::share(&mut self.stage);
+        }
         // Answering a call can deliver to the engine and release more work and calls.
         loop {
             self.collect_work();
@@ -1148,6 +1154,12 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Windows>
     fn enter_stage(&mut self) -> Stage<W> {
         let _ = self.verify();
         let snapshot = self.controller.snapshot().clone();
+        let renews = snapshot.generation != self.login;
+        #[cfg(test)]
+        let renews = renews && self.seed != Seed::KeepsSettings;
+        if renews {
+            self.windows.renew();
+        }
         (self.login, self.opened) = (snapshot.generation, self.verified);
         if snapshot.state == AccountState::SignedIn && !self.windows.vacant() {
             if W::LEAVES_FIRST && self.contended {

@@ -106,6 +106,7 @@ paths = [
     "apple/tool/tests/fields/measured.contract",
     "apple/tool/tests/fields/text-ranges.contract",
     "apple/tool/tests/gestures/card-delete/app.contract",
+    "apple/tool/tests/gestures/swipe-state/app.contract",
     "apple/tool/tests/native_views/fixture.rs",
     "apple/tool/tests/sheet_request/app.contract",
     "apple/tool/src/selection.rs",

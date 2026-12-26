@@ -567,7 +567,12 @@ fn drive(tree: Tree, slice: u32, widths: [i32; 2], cancel_at: Option<u64>, captu
                     if capture {
                         let bytes =
                             canonicalize_fragment_tree(job.arena(), accepted.root).to_bytes();
-                        drive.accepted.push((bytes, accepted.receipt.to_bytes()));
+                        // Like those bytes, without the numbers of the roots: which freed
+                        // ones a layout takes again depends on where another was cancelled.
+                        let mut receipt = accepted.receipt;
+                        receipt.new_root = FragmentId(0);
+                        receipt.base_root = receipt.base_root.map(|_| FragmentId(0));
+                        drive.accepted.push((bytes, receipt.to_bytes()));
                     }
                     break;
                 }

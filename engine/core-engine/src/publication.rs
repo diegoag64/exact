@@ -4,6 +4,8 @@ use exact_core::style_ir::Display;
 use exact_core_plan::Site;
 use exact_scene::{Font, Item, Kind, Node, Tables, Text, TextColour, TextStyle};
 
+#[cfg(exact_accent_roles)]
+pub(crate) mod accents;
 mod sites;
 mod structure;
 mod update;
@@ -107,6 +109,8 @@ pub(super) struct Sites<const SELECT: u32> {
     pointer: bool,
     /// The boxes with a corner that follows the box around, and the code for them.
     pub(super) concentric: core::cell::Cell<Option<Box<Concentric>>>,
+    #[cfg(exact_accent_roles)]
+    accents: Option<accents::Accents>,
     #[cfg(exact_native)]
     pub snap: bool,
     #[cfg(exact_native)]
@@ -412,6 +416,10 @@ impl<const SELECT: u32> Sites<SELECT> {
         if let Some(paint) = &mut paint {
             self.round(core, row, paint);
         }
+        #[cfg(exact_accent_roles)]
+        let accented = self.accent(core, row, paint.as_mut());
+        #[cfg(exact_accent_roles)]
+        let row = accented.as_ref().map_or(row, accents::Accented::row);
         #[cfg(exact_native)]
         {
             let linked = self.native.copied();
@@ -480,6 +488,12 @@ impl<const SELECT: u32> Sites<SELECT> {
         let computed_style = (SELECT & exact_core_plan::STYLE_MASK != 0)
             .then(|| core.computed_style(row.id))
             .flatten();
+        #[cfg(exact_accent_roles)]
+        let paired = accented.as_ref().zip(computed_style.as_ref());
+        #[cfg(exact_accent_roles)]
+        let paired = paired.and_then(|(accented, style)| accented.style(style));
+        #[cfg(exact_accent_roles)]
+        let computed_style = paired.as_ref().or(computed_style.as_deref());
         #[cfg(feature = "development")]
         if !self.unsupported_colours.is_empty() {
             if let Some((_, prop, raw)) = self
@@ -506,6 +520,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             let text_like = matches!(kind, Kind::Text | Kind::Field)
                 || (cfg!(exact_native) && kind == Kind::Button);
             let border = extended.map_or_else(Default::default, |e| e.border);
+            #[cfg(exact_accent_roles)]
+            let border = accented.as_ref().map_or(border, |row| row.border(border));
             if let Some(p) = project(
                 sides,
                 node,
@@ -1000,6 +1016,11 @@ impl<const SELECT: u32> Sites<SELECT> {
                 paint.as_ref(),
                 core,
                 |id| self.site(core, id).map(|(_, s)| s),
+                |colour| {
+                    #[cfg(exact_accent_roles)]
+                    let colour = self.drawn_accent(core, row.id, colour);
+                    colour
+                },
             )?;
         }
         #[cfg(exact_native)]

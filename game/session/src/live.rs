@@ -211,6 +211,23 @@ impl<V: ViewStorage> Session<V> {
         })
     }
 
+    /// Select the producers to time in held frames.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn profile_producers(&mut self, names: &[String], supported: bool) -> Result<(), String> {
+        self.renderer
+            .as_mut()
+            .ok_or("no renderer; fix: make the session first")?
+            .profile_producers(names, supported)
+    }
+
+    /// Selected draw ranges in the last frame, in submission order.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn take_producer_ranges(&mut self) -> Vec<exact_game_render_core::ProducerRange> {
+        self.renderer
+            .as_mut()
+            .map_or_else(Vec::new, Renderer::take_producer_ranges)
+    }
+
     /// Start recording render pass names, or read the last frame's names by pass id.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn take_pass_names(&mut self) -> Vec<std::borrow::Cow<'static, str>> {

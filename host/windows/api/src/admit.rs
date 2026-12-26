@@ -910,7 +910,7 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
                 });
             report.refuse(
                 if swipe {
-                    "Windows does not support `toggle` on a row with swipe actions. Only Android reports it. Use explicit action buttons.".into()
+                    "Windows does not support `toggle` on a row with swipe actions. Only iOS, Android and macOS report it. Use explicit action buttons.".into()
                 } else if handler.event == EventKind::Pointercancel {
                     exact_core_plan::lists::repair_for("handlers.event.pointercancel")
                         .expect("a repair")
@@ -1139,8 +1139,11 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
         Ok(()) if calls => Ok(Runner::Script),
         Ok(()) => Ok(Runner::Standard),
         Err(message) => {
-            report.refuse(message, None);
-            Err(report.refusals)
+            let mut found = Vec::new();
+            let gaps = links.admit_with_sites(plan, |at, key| found.push((key.to_owned(), at)));
+            found.retain(|(key, _)| gaps.as_ref().is_ok_and(|g| g.missing.contains_key(key)));
+            let sites = found.into_iter().map(|(_, at)| at).collect();
+            Err(vec![Refusal { message, sites }])
         }
     }
 }

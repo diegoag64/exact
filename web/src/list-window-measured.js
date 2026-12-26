@@ -14,7 +14,7 @@ function measuredWindowExtent(state,observer,/*direct-width{*//*}else{*/widthTar
   useVisit();state.reuse=heights.size;
   /*}else{*/const heights=new Map();/*}window-kept*/
   const tree=new Map(),pending=new Map(),dirty=new Set();/*fresh{*/const fresh=new Set();/*}else{*//*}fresh*/
-  state.markKeys=positions=>{/*measured-end{*/if(positions.length){state.a=null;state.y=port.scrollTop;}/*}else{*//*}measured-end*/for(const i of positions)dirty.add(i);};
+  state.markKeys=positions=>{/*section-gaps{*/rerendered=true;/*}else{*//*}section-gaps*//*measured-end{*/if(positions.length){state.a=null;state.y=port.scrollTop;}/*}else{*//*}measured-end*/for(const i of positions)dirty.add(i);};
   const reset=()=>{invalid=true;pending.clear();/*measured-end{*/state.a=null;/*}else{*//*}measured-end*/queue();};
   state.resize=entries=>{
     for(const {target:slot,contentRect:{width:next,height}} of entries){
@@ -35,7 +35,7 @@ function measuredWindowExtent(state,observer,/*direct-width{*//*}else{*/widthTar
             continue;
           }
         }/*}else{*//*}window-image*/
-        pending.set(key,height/*sections{*/-(state.sectionInset&&slot.dataset.sectionPos==='1'?state.sectionInset:0)/*}else{*//*}sections*/);
+        pending.set(key,height/*sections{*/-(state.sectionInset&&slot.dataset.sectionPos==='1'?state.sectionInset:0)/*}else{*//*}sections*//*section-gaps{*/+closing(key,slot,height)/*}else{*//*}section-gaps*/);
       }
     }
     return !invalid&&pending.size>0;
@@ -60,7 +60,32 @@ function measuredWindowExtent(state,observer,/*direct-width{*//*}else{*/widthTar
   }
   fonts.addEventListener('loading',settle,{signal});
   if(fonts.status==='loading')settle();
-  /*sections{*/
+  /*section-gaps{*/
+  // Cache the height a section has before another, so that any key can become the last one. The
+  // last section has only the bottom margin that its footer chose. `lacks` holds the difference,
+  // and what a section with a footer loses together with it.
+  const space=bottom=>Math.max(state.sectionGap,bottom);
+  function closing(key,slot,height){
+    if(!(state.sectionGap>=0))return 0;
+    const lack=[0];
+    if(height){
+      const section=slot.firstElementChild,footer=section.lastElementChild;
+      const bottom=parseFloat(getComputedStyle(section).marginBottom);
+      lack[0]=space(bottom)-bottom;
+      if(footer.localName==='footer'){
+        const end=node=>node.getBoundingClientRect().bottom;
+        // The ratio takes out a transform around the list.
+        const ratio=height/slot.getBoundingClientRect().height;
+        lack[1]=(end(footer)-end(footer.previousElementSibling))*ratio+space(bottom)-space(state.sectionBare);
+      }
+    }
+    (heights.lacks??=new Map()).set(key,lack);
+    return slot.hasAttribute('data-section-end')?lack[0]:0;
+  }
+  const lacking=key=>heights.has(key)&&heights.lacks?.get(key)?.[0]||0;
+  const footed=({_w:w,_i:i,children},rows)=>w?rows.footed(w.src[i],w.site):children.some(child=>child.tag==='footer');
+  let rerendered=false;
+  /*}else{*//*}section-gaps*//*sections{*/
   // Cache the height without the inset so a key can move through the first position.
   const size=(i,h)=>h===undefined?pitch:i===0?h+state.sectionInset:h;
   /*}else{*//*}sections*/function adjust(i,from,to){
@@ -80,7 +105,7 @@ function measuredWindowExtent(state,observer,/*direct-width{*//*}else{*/widthTar
     }
     return y;
   }
-  state.offsetAt=i=>i*pitch+deviationAt(Math.min(i,rows.length));
+  state.offsetAt=i=>i*pitch+deviationAt(Math.min(i,rows.length))/*section-gaps{*/-(i===rows.length?lacking(rows.at(-1)?.key):0)/*}else{*//*}section-gaps*/;
   state.rowAt=y=>{
     let i=0;
     for(let step=2**Math.floor(Math.log2(rows.length||1));step>=1;step/=2){
@@ -125,7 +150,7 @@ function measuredWindowExtent(state,observer,/*direct-width{*//*}else{*/widthTar
       if(reuse)for(const [k,h] of heights){
         const i=state.keys.get(k);
         if(i!==undefined)adjust(i,undefined,h);
-      }else /*}else{*//*}window-kept*/heights.clear();/*measured-end{*/const n=next.length*pitch;if(node._edgeQueue&&actual+state.height<=n)state.publish(n,true);/*}else{*//*}measured-end*/
+      }else /*}else{*//*}window-kept*//*section-gaps{*/{heights.lacks?.clear();/*}else{*//*}section-gaps*/heights.clear();/*section-gaps{*/}/*}else{*//*}section-gaps*//*measured-end{*/const n=next.length*pitch;if(node._edgeQueue&&actual+state.height<=n)state.publish(n,true);/*}else{*//*}measured-end*/
       state.slots.forEach(measure);
     }
     const before=rows.length,after=next.length;
@@ -143,10 +168,18 @@ function measuredWindowExtent(state,observer,/*direct-width{*//*}else{*/widthTar
       const oldKey=rows[i]?.key,newKey=next[i]?.key;
       if(oldKey===newKey)continue;
       adjust(i,heights.get(oldKey),heights.get(newKey));
-      if(!state.keys.has(oldKey))/*fresh{*/{/*}else{*//*}fresh*/heights.delete(oldKey);/*fresh{*/fresh.delete(oldKey);}/*}else{*//*}fresh*/
+      if(!state.keys.has(oldKey))/*fresh{*/{/*}else{*//*}fresh*/heights.delete(oldKey)/*section-gaps{*/,heights.lacks?.delete(oldKey)/*}else{*//*}section-gaps*/;/*fresh{*/fresh.delete(oldKey);}/*}else{*//*}fresh*/
     }
     /*window-kept{*/state.indexed=/*}else{*//*}window-kept*/rows=next;
-    dirty.clear();
+    dirty.clear();/*section-gaps{*/
+    // A section out of view is not measured again when a render takes its footer away.
+    if(rerendered)for(const [key,[,shed]] of heights.lacks??[]){
+      const i=state.keys.get(key),height=pending.get(key)??heights.get(key);
+      if(!shed||i===undefined||height===undefined||footed(next[i],next))continue;
+      pending.set(key,height-shed);
+      heights.lacks.set(key,[space(state.sectionBare)-state.sectionBare]);
+    }
+    rerendered=false;/*}else{*//*}section-gaps*/
     for(const [key,height] of pending){
       const i=state.keys.get(key);
       if(i===undefined)continue;

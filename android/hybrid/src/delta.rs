@@ -743,6 +743,8 @@ impl Session {
         buf.extend_from_slice(&revision.to_le_bytes());
         push_u32(&mut buf, generation);
         buf.push(u8::from(whole));
+        #[cfg(all(exact_native, any(exact_exit_motion, not(target_os = "android"))))]
+        self.encode_leaving(whole, &mut buf);
 
         push_ids(&mut buf, &self.roots);
         push_ids(&mut buf, removed);

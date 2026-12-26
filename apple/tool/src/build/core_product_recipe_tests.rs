@@ -630,12 +630,13 @@ fn a_store_build_of_a_fixed_text_compiles_the_text_session() {
     let literal = "component App:\n  view:\n    text \"Other text\"\n";
     let boxes = "component App:\n  view:\n    box:\n      text \"Other text\"\n";
     // Every feature beside the text needs links that the text session does not hold.
-    let selections: [(&str, &str, fn(&mut Selected)); 7] = [
+    let selections: [(&str, &str, fn(&mut Selected)); 8] = [
         ("text", literal, |_| {}),
         ("box", boxes, |_| {}),
         ("updates", literal, |s| s.config.uikit.delivery_check = true),
         ("world", literal, |s| s.set_worlds(true)),
         ("watch", literal, |s| s.config.uikit.watch_state = true),
+        ("widget", literal, |s| s.config.uikit.widget_values = true),
         ("background", literal, |s| s.background_tasks = true),
         ("observed", literal, |s| s.observed = true),
     ];

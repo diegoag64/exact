@@ -480,14 +480,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &self,
         slot: SlotId,
     ) -> Option<(exact_plan::NodesId, Option<&Context<Value>>)> {
-        if let Some((id, ctx)) = self.occurrence(slot) {
-            return Some((exact_plan::NodesId(*id), Some(ctx)));
-        }
-        let id = self
-            .mounted
-            .node(slot)
-            .or_else(|| self.core.declaration(slot).map(exact_plan::NodesId))?;
-        Some((id, None))
+        let (id, ctx) = if let Some((id, ctx)) = self.occurrence(slot) {
+            (exact_plan::NodesId(*id), Some(ctx))
+        } else {
+            let id = self
+                .mounted
+                .node(slot)
+                .or_else(|| self.core.declaration(slot).map(exact_plan::NodesId))?;
+            (id, None)
+        };
+        (id.0 != crate::lists::VIEW).then_some((id, ctx))
     }
 
     fn evaluate_mounted(
@@ -621,7 +623,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let mut dynamic = Vec::new();
         let mut prepared = BTreeMap::new();
         let mut rows = Vec::new();
-        let theme = crate::theme::SessionTheme::of(links.theme, p);
+        let theme = crate::theme::SessionTheme::of(&links, p);
         let datasets = core::cell::OnceCell::new();
         let mut labels = Vec::new();
         #[cfg(exact_positions)]
@@ -635,10 +637,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }) {
                 continue;
             }
-            let resolved = self
-                .mounted_context(slot)
-                .filter(|(id, _)| id.0 != crate::lists::VIEW);
-            let (node_id, ctx) = match resolved {
+            let (node_id, ctx) = match self.mounted_context(slot) {
                 Some(site) => site,
                 None if !stateful && slot.generation == 0 => {
                     let Some(&id) = order.get(slot.slot as usize) else {

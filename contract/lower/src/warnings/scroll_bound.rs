@@ -28,6 +28,11 @@
 //! definite; a `navigationKey` alone bounds nothing. With no such box the page grows as
 //! a whole, and `min-height=0` would change nothing. Whatever the walk cannot prove (a
 //! computed value, an `auto`, a `class` it cannot see through) is silence.
+//!
+//! `lower-view-no-height`: a module's view with `flex=1` in a column which is certainly as
+//! tall as its content. There is no free space to grow into, and a native view has no content
+//! that layout can measure, so it is 0 high until its module reports a size. A `height` beside
+//! `flex=1` changes nothing: its basis is a percentage, which is `content` here.
 
 use super::width::{last, rows};
 use super::BOXES;
@@ -60,6 +65,9 @@ struct Parent<'a> {
     wrappers: Vec<Wrapper<'a>>,
     /// Whether the box above that run bounds its height.
     run_bounded: bool,
+    /// Its children in flow have no height to fill: it is the window, which is a block, or a
+    /// flex column that is certainly as tall as its content.
+    unfilled: bool,
 }
 
 impl Parent<'_> {
@@ -73,11 +81,12 @@ impl Parent<'_> {
             nav: None,
             wrappers: Vec::new(),
             run_bounded: false,
+            unfilled: false,
         }
     }
 }
 
-/// `lower-scroll-grows` over the whole view.
+/// `lower-scroll-grows` and `lower-view-no-height` over the whole view.
 pub(super) fn scroll_grows(view: &[Node], styles: &[StyleDecl], out: &mut Vec<LowerError>) {
     let mut seen = BTreeSet::new();
     // The view's roots sit in the window, whose height is definite and
@@ -86,6 +95,7 @@ pub(super) fn scroll_grows(view: &[Node], styles: &[StyleDecl], out: &mut Vec<Lo
         definite: true,
         bounded: true,
         positioned: true,
+        unfilled: true,
         ..Parent::unknown()
     };
     walk(view, &window, styles, &mut seen, out);
@@ -122,6 +132,18 @@ fn walk<'a>(
                 let flex = flex_of(&all);
                 let min = min_height(&all);
                 let content_min = min == Some(true);
+                let least = last(&all, "min-height").map(|a| &a.value);
+                let content_tall = |rows: &[&Attr]| {
+                    parent.unfilled
+                        && passes_content(rows)
+                        && (content_min || matches!(least, Some(Expr::Number(n, _)) if *n == 0.0))
+                };
+                if crate::native::is_module_tag(tag) && fills(&all) {
+                    let rest: Vec<_> = all.iter().copied().filter(|a| a.name != "height").collect();
+                    if content_tall(&rest) {
+                        no_height(*span, seen, out);
+                    }
+                }
                 let column = scrolls == Some(false) && flex_column(tag, &all);
                 let zero_min = min == Some(false) || scrolls == Some(true);
                 // A route of a navigation root: iOS lays it out in its
@@ -167,6 +189,7 @@ fn walk<'a>(
                     nav,
                     wrappers,
                     run_bounded,
+                    unfilled: column && content_tall(&all),
                 };
                 walk(children, &next, styles, seen, out);
             }
@@ -458,11 +481,28 @@ fn flex_of(rows: &[&Attr]) -> Flex {
     f
 }
 
+/// Whether its last `flex` grows from a percentage, as `flex=1` does.
+fn fills(rows: &[&Attr]) -> bool {
+    last(rows, "flex")
+        .and_then(|a| crate::values::flex_longhands(&a.value))
+        .is_some_and(|(grow, _, basis)| grow > 0.0 && basis.trim().ends_with('%'))
+}
+
 /// A flex basis that resolves to the item's content in a parent of no
 /// definite height (CSS Flexbox §9.2 3: a percentage there is `content`).
 fn content_basis(basis: &str) -> bool {
     let basis = basis.trim();
     matches!(basis, "auto" | "content") || basis.ends_with('%')
+}
+
+fn no_height(span: Span, seen: &mut BTreeSet<(u32, u32, u32, u32)>, out: &mut Vec<LowerError>) {
+    if seen.insert((span.source_id, span.line, span.col, span.end_col)) {
+        out.push(LowerError {
+            id: "lower-view-no-height",
+            message: "this module's view grows in a parent that is as tall as its content, so there is no space to fill and nothing shows unless the module reports a size. Write a `height` in place of `flex`, or give each box around it a height, such as `height=\"100%\"`".into(),
+            span,
+        });
+    }
 }
 
 fn flag(

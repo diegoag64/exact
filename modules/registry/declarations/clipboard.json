@@ -4,6 +4,21 @@
   "name": "@exact/clipboard",
   "operations": [
     {
+      "answers": "bool",
+      "grants": [
+        {
+          "kind": "capability",
+          "name": "clipboard.read"
+        }
+      ],
+      "name": "hasProbableWebURL",
+      "options": {},
+      "result": {
+        "kind": "bool"
+      },
+      "slice": "detect"
+    },
+    {
       "activation": true,
       "answers": "ClipboardText",
       "grants": [
@@ -183,28 +198,58 @@
   },
   "slices": {
     "core": {
+      "adapterSources": {
+        "ios": [
+          "swift/Module.swift",
+          "swift/ReadText.swift"
+        ],
+        "macos": [
+          "swift/Module.swift",
+          "swift/ReadText.swift"
+        ]
+      },
       "grants": [],
       "linkUnit": "exact_clipboard_core"
+    },
+    "detect": {
+      "adapterSources": {
+        "ios": [
+          "swift/Module.swift",
+          "swift/WebURL.swift"
+        ],
+        "macos": [
+          "swift/Module.swift",
+          "swift/WebURL.swift"
+        ]
+      },
+      "grants": [],
+      "linkUnit": "exact_clipboard_detect",
+      "targetRefusals": {
+        "android": "writeUrl works on Linux and the web, clipboardKinds on Linux, and hasProbableWebURL on iOS and macOS.",
+        "linux": "hasProbableWebURL works on iOS and macOS. On Linux, clipboardKinds tells what the clipboard holds.",
+        "web": "A page cannot see what the clipboard holds without asking to read it.",
+        "windows": "writeUrl works on Linux and the web, clipboardKinds on Linux, and hasProbableWebURL on iOS and macOS."
+      }
     },
     "kinds": {
       "grants": [],
       "linkUnit": "exact_clipboard_kinds",
       "targetRefusals": {
-        "android": "writeUrl works on Linux and the web, and clipboardKinds on Linux.",
+        "android": "writeUrl works on Linux and the web, clipboardKinds on Linux, and hasProbableWebURL on iOS and macOS.",
         "ios": "writeUrl works on Linux and the web, and clipboardKinds on Linux.",
         "macos": "writeUrl works on Linux and the web, and clipboardKinds on Linux.",
         "web": "A page cannot see what the clipboard holds without asking to read it.",
-        "windows": "writeUrl works on Linux and the web, and clipboardKinds on Linux."
+        "windows": "writeUrl works on Linux and the web, clipboardKinds on Linux, and hasProbableWebURL on iOS and macOS."
       }
     },
     "link": {
       "grants": [],
       "linkUnit": "exact_clipboard_link",
       "targetRefusals": {
-        "android": "writeUrl works on Linux and the web, and clipboardKinds on Linux.",
+        "android": "writeUrl works on Linux and the web, clipboardKinds on Linux, and hasProbableWebURL on iOS and macOS.",
         "ios": "writeUrl works on Linux and the web, and clipboardKinds on Linux.",
         "macos": "writeUrl works on Linux and the web, and clipboardKinds on Linux.",
-        "windows": "writeUrl works on Linux and the web, and clipboardKinds on Linux."
+        "windows": "writeUrl works on Linux and the web, clipboardKinds on Linux, and hasProbableWebURL on iOS and macOS."
       }
     }
   },

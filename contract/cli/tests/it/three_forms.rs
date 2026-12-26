@@ -88,22 +88,74 @@ fn a_footer_that_chooses_its_text_is_one_text() {
     assert!(e.message.contains("have no `state`"), "{e}");
 }
 
-/// A windowed list gives its sections one spacing, so there only a list without section margins
-/// takes a footer that comes and goes.
+/// A windowed section takes the margin below it by its footer's own conditions, which it has to
+/// be able to read.
 #[test]
-fn a_windowed_list_refuses_a_footer_that_changes_its_spacing() {
-    let windowed = |style: &str, margin: &str| {
-        contract::compile(&view(&format!(
-            "list listStyle=\"{style}\" virtualized=true height=400\n  for s in [1, 2] key=s\n    section{margin}\n      row\n        text \"x\"\n      footer\n        if on\n          text \"On\""
-        )))
+fn a_windowed_section_chooses_its_margin_by_the_conditions_of_its_footer() {
+    let windowed = |section: &str, footer: &str| {
+        view(&format!(
+            "list {section} virtualized=true height=400\n  for s in [1, 2] key=s\n    section\n      row\n        text \"x\"\n      footer\n{footer}"
+        ))
     };
-    for style in ["inset-grouped", "grouped"] {
-        let e = windowed(style, "").unwrap_err();
+    let hint = "\ncomponent Hint\n  state word = \"\"\n  view\n";
+    for style in ["inset-grouped", "inset-grouped compact", "grouped", "plain"] {
+        let compile = |footer: &str, component: &str| {
+            let list = format!("listStyle=\"{style}\"");
+            contract::compile(&(windowed(&list, footer) + component))
+        };
+        for footer in [
+            "        if on\n          text \"On\"",
+            "        if on\n          text \"On\"\n        elif busy\n          text \"Busy\"",
+            "        if on\n          if busy\n            text \"Both\"",
+        ] {
+            compile(footer, "").unwrap();
+        }
+        let footer = "        if on\n          Hint()";
+        compile(footer, &format!("{hint}    text word\n")).unwrap();
+        let inner = format!("{hint}    if word == \"\"\n      text \"Empty\"\n");
+        let hidden = compile(footer, &inner);
+        if style == "plain" {
+            hidden.unwrap();
+            continue;
+        }
+        let e = hidden.unwrap_err();
         assert_eq!(e.id, "lower-grouped-list", "{e}");
-        assert!(e.message.contains("remove `virtualized`"), "{e}");
-        windowed(style, " margin-bottom=4").unwrap();
+        assert!(e.message.contains("move that condition out"), "{e}");
+        // A margin of the footer's own would add to the section's.
+        let spaced = "        if on\n          text \"On\"";
+        for (footer, margin) in [
+            ("footer margin-bottom=20", ""),
+            ("footer class=Spaced", ""),
+            ("footer", " margin-bottom=20"),
+        ] {
+            let source = windowed(
+                &format!("listStyle=\"{style}\""),
+                &format!("{spaced}{margin}"),
+            );
+            let source = source.replace("footer\n", &format!("{footer}\n"))
+                + "\nstyle Spaced\n  margin-bottom = 20\n";
+            let e = contract::compile(&source).unwrap_err();
+            assert_eq!(e.id, "lower-grouped-list", "{e}");
+            assert!(e.message.contains("use `padding-bottom`"), "{e}");
+            contract::compile(&source.replace("margin-bottom", "padding-bottom")).unwrap();
+            contract::compile(
+                &source
+                    .replace(" virtualized=true", "")
+                    .replace("height=400", ""),
+            )
+            .unwrap();
+        }
     }
-    windowed("plain", "").unwrap();
+    // An author's margin is one length for every section.
+    let source = windowed(
+        "listStyle=\"grouped\"",
+        "        if on\n          text \"On\"",
+    )
+    .replace("    section\n", "    section margin-bottom=(on ? 4 : 8)\n");
+    assert_eq!(
+        contract::compile(&source).unwrap_err().id,
+        "lower-collection-flow"
+    );
 }
 
 /// The refusal names the attribute that keeps the texts apart and points at it.

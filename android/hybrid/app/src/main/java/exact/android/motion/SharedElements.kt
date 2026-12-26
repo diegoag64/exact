@@ -2,11 +2,14 @@ package exact.android
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.PixelFormat
+import android.graphics.RenderNode
+import android.graphics.drawable.Drawable
+import android.view.ViewGroup
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.min
 
 internal const val SHARED_ELEMENTS = true
 
@@ -43,6 +46,12 @@ internal class SharedElements {
 
     /** The canvas, whose preview of Back also moves the pages. */
     var view: ExactCanvasView? = null
+        set(value) {
+            layer?.let { (field?.parent as? ViewGroup)?.overlay?.remove(it) }
+            layer = null
+            field = value
+        }
+    private var layer: FlightLayer? = null
 
     /** The page that a Back gesture let go: its scale, and the offset that places it, in dp. */
     var held: FloatArray? = null
@@ -115,6 +124,7 @@ internal class SharedElements {
         val start = if (node.kind == KIND_TEXT && scene.layoutMotion.hasTransition(node.id)) node.leadingAt(from) else from
         val flight = Flight(node.shownX + start.x - to.x, node.shownY + start.y - to.y, start)
         flights[node.id] = flight
+        if (layer == null) layer = view?.let { raise(scene, it) }
         scene.layoutMotion.fly(node, flight.x, flight.y, start.width, start.height, EASE)
     }
 
@@ -137,6 +147,12 @@ internal class SharedElements {
         if (ready == null || last != null && last.width > ready.width && hides(node)) return last
         if (last !== ready) pictures[name] = WeakReference(ready)
         return ready
+    }
+
+    /** Draw the flying elements with the canvas, or above its page once they have a layer there. */
+    fun paint(scene: SceneState, canvas: Canvas, view: ExactCanvasView) {
+        val layer = layer
+        if (layer == null) view.drawFlights(scene, canvas) else if (canvas.isHardwareAccelerated) layer.record()
     }
 
     /**
@@ -189,6 +205,47 @@ internal class SharedElements {
     }
 }
 
+private fun ExactCanvasView.drawFlights(scene: SceneState, canvas: Canvas) =
+    scene.shared.draw(scene, canvas, primitives.density) { node, width, height ->
+        drawNodeBody(canvas, node, width, height, childrenCanCache = false, childCacheDepth = 1)
+    }
+
+/** Draws the flying elements over the fields of the page, which are views above the canvas. */
+private class FlightLayer(private val scene: SceneState, private val canvasView: ExactCanvasView) : Drawable() {
+    /** What the canvas drew last. A new recording shows without another drawing of the page. */
+    private val picture = RenderNode("flights")
+
+    fun record() {
+        picture.setPosition(0, 0, canvasView.width, canvasView.height)
+        val canvas = picture.beginRecording()
+        try {
+            canvasView.drawFlights(scene, canvas)
+        } finally {
+            picture.endRecording()
+        }
+    }
+
+    override fun draw(canvas: Canvas) {
+        canvas.save()
+        canvas.translate(canvasView.x, canvasView.y)
+        if (canvas.isHardwareAccelerated) canvas.drawRenderNode(picture) else canvasView.drawFlights(scene, canvas)
+        canvas.restore()
+    }
+
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(filter: ColorFilter?) {}
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
+
+private fun raise(scene: SceneState, canvasView: ExactCanvasView): FlightLayer? {
+    val page = canvasView.parent as? ViewGroup ?: return null
+    return FlightLayer(scene, canvasView).also {
+        page.overlay.add(it)
+        page.invalidate()
+    }
+}
+
 private fun SceneNode.radii() = floatArrayOf(radiusTL, radiusTR, radiusBR, radiusBL)
 
 /** The element as it is laid out, with the middle of its leading edge where the other one had it. */
@@ -229,15 +286,6 @@ private fun mix(from: Int, to: Int, part: Float): Int {
     return (Math.round(a + b) shl 24) or channel(16) or channel(8) or channel(0)
 }
 
-private inline fun SceneState.anyAbove(node: SceneNode, test: (SceneNode) -> Boolean): Boolean {
-    var at: SceneNode? = node
-    while (at != null) {
-        if (test(at)) return true
-        at = nodeById(at.parentId)
-    }
-    return false
-}
-
 /** Whether the element belongs to a page in view. A dialog has a window of its own. */
 private fun SceneState.isPresented(node: SceneNode) = !anyAbove(node) { it.isCovered || it.isDialogRoot }
 
@@ -245,39 +293,4 @@ private fun SceneState.isPresented(node: SceneNode) = !anyAbove(node) { it.isCov
 private fun SceneState.isCanvasOnly(node: SceneNode): Boolean = when (node.kind) {
     KIND_FIELD, KIND_VIDEO, KIND_FRAME, KIND_NATIVE_VIEW -> false
     else -> !(NATIVE_CONTROLS && node.nativeControl) && node.children.all { id -> nodeById(id)?.let(::isCanvasOnly) != false }
-}
-
-/** The top left corner of the element in the window, in dp. */
-private fun SceneState.origin(node: SceneNode): FloatArray {
-    var x = 0f
-    var y = 0f
-    anyAbove(node) {
-        if (it !== node && it.isScrollable) {
-            x -= it.scrollX
-            y -= shownScrollY(it)
-        }
-        x += it.shownX + transforms.dx(it) + (columnOf(it.id)?.colX ?: 0f)
-        y += it.shownY + transforms.dy(it)
-        false
-    }
-    return floatArrayOf(x, y)
-}
-
-/** Whether the boxes that clip the element leave any of it in view. */
-private fun SceneState.isInView(node: SceneNode, x: Float, y: Float): Boolean {
-    var left = x
-    var top = y
-    var right = x + node.shownWidth
-    var bottom = y + node.shownHeight
-    anyAbove(node) {
-        if (it !== node && (it.isScrollable || it.clipEnabled || it.parentId == 0)) {
-            val (boxX, boxY) = origin(it)
-            left = max(left, boxX)
-            top = max(top, boxY)
-            right = min(right, boxX + it.shownWidth)
-            bottom = min(bottom, boxY + it.shownHeight)
-        }
-        false
-    }
-    return right - left >= 1f && bottom - top >= 1f
 }

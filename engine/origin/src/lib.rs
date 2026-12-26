@@ -239,6 +239,14 @@ impl Collecting {
         pub fn set_row_pairs(&mut self, config: Option<RowPairConfig>);
         /// Install the store of the root component's persisted state, before the first open.
         pub fn set_root_settings(&mut self, store: std::sync::Arc<dyn RootSettings>);
+        /// Share the root component's persisted state in `store` with the other windows of
+        /// `app`, before the first open.
+        #[cfg(not(exact_core_product))]
+        pub fn share_settings(
+            &mut self,
+            app: std::sync::Arc<exact_core_engine::ExactApp>,
+            store: std::sync::Arc<dyn RootSettings>,
+        );
         /// The display's pixels to a point, before the first open.
         #[cfg(all(target_os = "ios", not(exact_no_system_spacing)))]
         pub fn set_display_scale(&mut self, scale: f32);
@@ -254,6 +262,12 @@ impl Collecting {
         pub fn account_seal(&self) -> Option<&str>;
         /// Take the updated `EXKP` kept-answers image when any declared `keep` resource changed.
         pub fn take_kept(&mut self) -> Option<Vec<u8>>;
+    }
+
+    /// Take the persisted values that other windows of the app saved.
+    #[cfg(not(exact_core_product))]
+    pub fn take_shared_settings(&mut self) {
+        self.turn(CoreEngine::sync_auth_fence);
     }
 
     /// Open an ascending primary-key origin or a flat served collection with

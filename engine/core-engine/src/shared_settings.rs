@@ -56,18 +56,23 @@ impl RootSettings for Shared {
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     crate::CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
-    /// Route this window's saves through the app it attached to. The store is
-    /// installed first, and the session opens afterwards.
-    pub(crate) fn share_root_settings(&mut self) {
+    /// Share the root settings in `store` with the other windows of `app`, before the first
+    /// open. This is for a host that registers its windows with `app` and ends their login by
+    /// itself: unlike [`Self::attach_app`], it does not join the app's navigation fence.
+    pub fn share_settings(&mut self, app: Arc<ExactApp>, store: Arc<dyn RootSettings>) {
+        self.admitted.set_root_settings(store);
+        self.share_root_settings(app);
+    }
+
+    /// Route this window's saves through `app`. The store is installed first, and the
+    /// session opens afterwards.
+    pub(crate) fn share_root_settings(&mut self, app: Arc<ExactApp>) {
         let store = match self.shared_settings.take() {
             Some(previous) => previous.store.clone(),
             None => match self.admitted.root_settings() {
                 Some(store) => store.clone(),
                 None => return,
             },
-        };
-        let Some(app) = self.window.app.clone() else {
-            return;
         };
         let shared = Arc::new(Shared {
             store,

@@ -119,6 +119,61 @@ fn grouped_button_uses_both_colours_of_a_computed_disabled_or_destructive() {
     assert_eq!(development, release);
 }
 
+/// The generated links read both margins that a windowed section's footer chooses between.
+#[test]
+fn products_space_a_windowed_section_with_an_optional_footer() {
+    macro_rules! check {
+        ($links:literal, $column:expr) => {{
+            const LINKS: Links = include!(concat!(env!("OUT_DIR"), $links));
+            let plan = Plan::decode(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/optional-footer.plan"
+            )))
+            .unwrap();
+            let mut host = measured();
+            host.column = $column;
+            let mut engine = CoreEngine::<
+                { LINKS.data.is_some() },
+                { edits(&LINKS) },
+                { routes(&LINKS) },
+                { LINKS.selection() },
+            >::product(&plan, 7, host, LINKS.in_column(StyleColumn::Web))
+            .unwrap();
+            engine.open("/").unwrap();
+            let mut scene = Snapshot::default();
+            drain_scene(&mut engine, &mut scene);
+            // The second day has the footer, and then the last one has it. The space below the last
+            // day is the margin that its footer chose.
+            for (step, below) in [17.328125, 0.].into_iter().enumerate() {
+                if step > 0 {
+                    let node = find(&mut engine, "choose-2");
+                    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+                    assert_eq!(engine.run(), Verdict::Accepted);
+                    drain_scene(&mut engine, &mut scene);
+                }
+                let frames = [0, 1, 2].map(|day| {
+                    let node = find(&mut engine, &format!("day-{day}"));
+                    let (_, y, _, height) = scene.window_frame(node).unwrap();
+                    [y, y + height]
+                });
+                let list = find(&mut engine, "days");
+                let (_, top, ..) = scene.window_frame(list).unwrap();
+                let (extent, _) = scene.row::<exact_scene::ScrollExtent>(list).unwrap();
+                let read = [
+                    frames[1][0] - frames[0][1],
+                    frames[2][0] - frames[1][1],
+                    top + extent.height - frames[2][1],
+                ];
+                assert_eq!(read, [35., 35., below], "{} {step}", $links);
+            }
+        }};
+    }
+    check!("/optional-footer.links.rs", StyleColumn::Ios);
+    // Mac and Android sessions open in the web column.
+    check!("/optional-footer.mac.rs", StyleColumn::Web);
+    check!("/optional-footer.android.rs", StyleColumn::Web);
+}
+
 #[test]
 fn identical_filter_arms_need_no_guard_calls() {
     const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/blur-identical.with.rs"));

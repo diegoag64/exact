@@ -17,7 +17,7 @@ pub(crate) struct AppleOnly {
     message: &'static str,
 }
 
-pub(crate) const APPLE_ONLY: [AppleOnly; 10] = [
+pub(crate) const APPLE_ONLY: [AppleOnly; 11] = [
     AppleOnly {
         hosts: APPLE,
         used: exact_core_plan::button_role,
@@ -71,6 +71,12 @@ pub(crate) const APPLE_ONLY: [AppleOnly; 10] = [
         used: exact_core_plan::speak_as,
         site: |sites| sites.speak_as,
         message: "cannot say how a screen reader reads a text. Remove `speak-as`",
+    },
+    AppleOnly {
+        hosts: APPLE_AND_WEB,
+        used: exact_core_plan::app_region,
+        site: |sites| sites.app_region,
+        message: "moves a window by its title bar alone. Remove `app-region`",
     },
     AppleOnly {
         hosts: APPLE_AND_WEB,
@@ -131,14 +137,16 @@ pub(crate) fn reminder_refusal(plan: &Plan, target: &str) -> Option<CompileError
 
 /// The remedy for a clipboard call on a host that does not answer it yet.
 pub(crate) fn clipboard_refusal(package: &str, operation: &str, target: &str) -> Option<String> {
-    use local::clipboard::{CHANGES, READ_TEXT, WRITE_HTML, WRITE_URL};
+    use local::clipboard::{CHANGES, HAS_WEB_URL, READ_TEXT, WRITE_HTML, WRITE_URL};
     if package != CLIPBOARD {
         return None;
     }
     let paste = match target {
-        "ios" | "macos" => "handle `paste` on a text `input` or `textarea`, whose event has the text that a person pastes",
         "windows" => "let a person paste into a text field",
-        "android" | "web" => "always show the button that pastes, and call `readText` from it",
+        "ios" | "macos" | "android" | "web" => {
+            "always show the button that pastes, and call `readText` from it"
+        }
+        "linux" => "follow `clipboardKinds`, which tells whether there is text to paste",
         _ => return None,
     };
     let copy = match target {
@@ -146,14 +154,17 @@ pub(crate) fn clipboard_refusal(package: &str, operation: &str, target: &str) ->
         _ => "copy the text with `writeText`",
     };
     let (hosts, instead) = match (operation, target) {
-        (READ_TEXT | WRITE_HTML | WRITE_URL, "web") | (READ_TEXT, "android") => return None,
-        (READ_TEXT, _) => ("Android, Linux and the web", paste),
+        (WRITE_HTML | WRITE_URL, "web" | "linux") | (CHANGES, "linux") => return None,
+        (HAS_WEB_URL, "ios" | "macos") => return None,
+        (HAS_WEB_URL, _) => ("iOS and macOS", paste),
+        (READ_TEXT, "windows") => ("iOS, macOS, Android, Linux and the web", paste),
         (WRITE_HTML | WRITE_URL, _) => ("Linux and the web", copy),
         (CHANGES, _) => ("Linux", paste),
         _ => return None,
     };
     let yet = match target {
         "web" => ", because a page can learn what the clipboard holds only by asking to read it",
+        _ if operation == HAS_WEB_URL => "",
         _ => " yet",
     };
     Some(format!(

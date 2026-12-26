@@ -135,8 +135,12 @@ impl List {
         )
     }
 
-    pub(super) fn changed_opening(&self, a: usize, b: usize) -> bool {
-        self.following_top.is_some() && (a == 0) != (b == 0)
+    /// Whether a section that moved between two places, each an index and the length of its
+    /// list, takes other margins. The first and the last section have their own.
+    pub(super) fn changed_edge(&self, (a, old): (usize, usize), (b, new): (usize, usize)) -> bool {
+        self.section_space.is_some_and(|space| {
+            (a == 0) != (b == 0) || space.follows_end() && (a + 1 == old) != (b + 1 == new)
+        })
     }
 
     /// Read the rows of a section's loop without building one.
@@ -225,14 +229,10 @@ impl List {
                     scope.reads().unwrap().extend(&style.reads);
                 }
                 let mut r = result?;
-                if let Some(top) = self.following_top.filter(|_| i != 0) {
-                    use exact_core::style_ir::StylePropId as P;
+                if let Some(space) = self.section_space.filter(|space| space.places(i)) {
                     let section = r.nodes.first_mut().ok_or(Trap::Malformed { pc: 0 })?;
-                    for (field, value) in &mut section.fields {
-                        if matches!(field, Field::Style(P::MARGIN_TOP, _)) {
-                            *value = Some(Value::Number(top));
-                        }
-                    }
+                    let ends = (i == 0, i + 1 == self.len());
+                    space.place(p, section.declaration, ends, section.fields.iter_mut());
                 }
                 #[cfg(exact_list_selection)]
                 self.project_selection(p, scope, i, initial, &mut r.nodes, &mut r.reads)?;

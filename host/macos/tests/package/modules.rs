@@ -167,6 +167,16 @@ component App:
 
 /// Build an app that owns one `dial` module, and report its probe after each script.
 fn probe_dial(module: &str, swift: &str, source: &str, scripts: &[&str]) -> Vec<serde_json::Value> {
+    probe_built_dial(false, module, swift, source, scripts)
+}
+
+fn probe_built_dial(
+    release: bool,
+    module: &str,
+    swift: &str,
+    source: &str,
+    scripts: &[&str],
+) -> Vec<serde_json::Value> {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join("app");
     let dial = app.join("modules/dial");
@@ -182,6 +192,8 @@ fn probe_dial(module: &str, swift: &str, source: &str, scripts: &[&str]) -> Vec<
     let host = build_app(
         &app,
         &MacosBuildOptions {
+            release,
+            unsigned: release,
             out_dir: Some(dir.path().join("out")),
             ..Default::default()
         },
@@ -250,6 +262,63 @@ component App:
     let texts = probe_texts(&probe[0]);
     assert!(texts.contains(&"Turned 90"), "{probe:?}");
     assert!(texts.contains(&"Version 2.4 (17)"), "{texts:?}");
+}
+
+#[test]
+#[ignore = "builds and launches a release and tabs onto a group around a native view"]
+fn tab_runs_the_focus_action_of_a_group_around_a_native_view() {
+    let probes = probe_built_dial(
+        true,
+        "module:\n  view dial-box:\n    event turned(degrees: number)\n",
+        r#"import AppKit
+import ExactAppModules
+
+final class DialModule: ExactModule {
+  override class var views: [String: ExactNativeFactory] {
+    [Dial.tag: Dial.factory { _, events in Dial(events: events) }]
+  }
+}
+
+final class Knob: NSView {
+  override var acceptsFirstResponder: Bool { true }
+  override var canBecomeKeyView: Bool { true }
+}
+
+final class Dial: LocalDial_DialBox {
+  private let knob = Knob()
+  override var view: ExactNativeView { knob }
+  override var keyView: NSView? { knob }
+}
+"#,
+        r#"use dial-box from "local/dial"
+component App:
+  state seen = ""
+  action enter:
+    seen = seen + "in "
+  action leave:
+    seen = seen + "out "
+  view:
+    column:
+      button "Last" testId="last"
+      column tabindex=0 focus=enter blur=leave aria-label="Results" testId="results":
+        dial-box testId="dial" width=40 height=40
+      if seen == "in ":
+        text "Entered" testId="entered"
+      if seen == "in out ":
+        text "Left" testId="left"
+      if seen == "in out in ":
+        text "Back" testId="back"
+"#,
+        &[
+            "focus:last;tab;wait-for:entered:3000",
+            "focus:last;tab;tab;wait-for:left:3000",
+            "focus:last;tab;focus:dial;focus:results;wait-for:back:3000",
+        ],
+    );
+    check_focus(&probes[0], "results", 3, &[]);
+    // The view inside is an element of its own, as on the web.
+    check_focus(&probes[1], "dial", 4, &[]);
+    check_focus(&probes[2], "results", 5, &[]);
 }
 
 #[test]
@@ -371,6 +440,44 @@ fn a_definition_opens_at_the_baseline_of_its_word() {
             true,
         );
     }
+}
+
+#[test]
+#[ignore = "reads a named pasteboard from a menu command of an AppKit window"]
+fn a_menu_command_reads_what_another_app_copied() {
+    let ws = workspace_root();
+    let page = ws.join("modules/packages/clipboard/tests/paste");
+    let app = tempfile::tempdir().unwrap();
+    fs::copy(page.join("app.json"), app.path().join("app.json")).unwrap();
+    let source = fs::read_to_string(page.join("app.contract")).unwrap();
+    let button = "button \"Paste\" press=paste";
+    assert_eq!(source.matches(button).count(), 1);
+    let command = format!("{button} -exact-menu=\"file\" aria-keyshortcuts=\"Meta+Shift+V\"");
+    fs::write(
+        app.path().join("app.contract"),
+        source.replace(button, &command),
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &ws.join("target/macos-pasteboard"),
+        "Pasteboard",
+        include_str!("PasteWindow.swift"),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "asks the system about a named pasteboard from an AppKit window"]
+fn a_menu_offers_to_paste_only_an_address() {
+    let ws = workspace_root();
+    exercise_window(
+        &ws.join("modules/packages/clipboard/tests/article"),
+        &ws.join("target/macos-article"),
+        "Article",
+        include_str!("ArticleWindow.swift"),
+        false,
+    );
 }
 
 pub(super) fn check_app_modules(cache: &Path) {

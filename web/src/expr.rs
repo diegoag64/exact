@@ -1311,10 +1311,8 @@ fn lower_ops(
                         if scope.results.contains(&action.0) {
                             return Err("The action that `then=` names cannot make the same call again. Call `setSelectionRange` from an event of the field, such as `compositionend`.".into());
                         }
-                        let mut own = scope.clone();
+                        let mut own = scope.for_another_action();
                         own.results.push(action.0);
-                        (own.command_site, own.command_args) = (None, None);
-                        own.callback_event = false;
                         let run = lower(plan, plan.action(action).body, &own)?;
                         statements
                             .push_str(&crate::commands::selection_then(plan, action, &args, &run));

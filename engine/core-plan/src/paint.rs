@@ -51,6 +51,8 @@ pub enum PaintValue {
     Index(Option<i32>),
     Opacity(u32),
     Role(u8),
+    /// A role that the platform draws in the accent, where a presentation can dim it.
+    AccentRole(u8),
     Points(u32),
     Em(u32),
     Rem(u32),
@@ -156,6 +158,9 @@ pub type Palette = alloc::sync::Arc<[[u32; 3]]>;
 /// The lengths of a dash list as text, one space apart, which the scene carries as it is.
 pub type Dashes = alloc::sync::Arc<str>;
 
+#[path = "paint/accents.rs"]
+mod accents;
+pub use accents::{AccentPairs, AccentUse};
 #[path = "paint/concentric.rs"]
 mod concentric;
 pub use concentric::{Concentric, Corners, Declared, Following};
@@ -444,6 +449,16 @@ impl PaintOp {
             out.roles[s as usize] = d[0] as u8
         })
     }
+    /// [`Self::role`] with the mark of [`Self::accent_background`] and [`Self::accent_border`].
+    pub fn accent_role(field: PaintField, role: u8) -> Self {
+        Self::new(field, PaintValue::AccentRole(role), |out, d, [s, _], _| {
+            out.roles[s as usize] = d[0] as u8;
+            #[cfg(exact_native)]
+            {
+                out.accent |= 1 << s;
+            }
+        })
+    }
     corner!(points, Points, |out, [n, _], [i, _], _| {
         out.corners[i as usize] = [f32::from_bits(n); 2];
         out.corners_written = true;
@@ -653,7 +668,7 @@ impl Op {
                         detail[0] = percent.into();
                         pair
                     }
-                    V::Role(id) => {
+                    V::Role(id) | V::AccentRole(id) => {
                         detail[0] += u32::from(matches!(op.field, F::Border(_)));
                         [id.into(), 0]
                     }
@@ -800,6 +815,9 @@ pub struct PaintRows {
     has_corner: bool,
     mounted: bool,
     dynamic: bool,
+    /// The name of the design's accent, where the engine resolves that role.
+    #[cfg(exact_accent_roles)]
+    pub(crate) accent: Option<exact_plan::StrId>,
     ops: OpSlab,
     dynamic_ops: OpSlab,
     #[cfg(not(exact_core_product))]
@@ -820,6 +838,8 @@ pub struct PaintUnit {
     pub(crate) scale_origin: Option<fn(&Plan, &exact_plan::NodesRow, &BindingsRow) -> bool>,
     pub(crate) filter: Option<&'static crate::sites::FilterChecks>,
     pub(crate) bind: Option<crate::computed::Bind>,
+    #[cfg(exact_accent_roles)]
+    pub(crate) accents: Option<AccentPairs>,
 }
 
 pub(crate) fn filter_calls(p: &Plan, b: &BindingsRow) -> bool {
@@ -860,6 +880,8 @@ pub const fn fixed_with<const ROWS: u32>() -> PaintUnit {
         scale_origin: None,
         filter: None,
         bind: None,
+        #[cfg(exact_accent_roles)]
+        accents: None,
     }
 }
 /// [`BOUND`] for a plan that declares the rows with no unit `ROWS` names.
@@ -927,6 +949,8 @@ fn parse_literal_op(rows: &PaintRows, p: &Plan, b: &BindingsRow, v: &Value) -> O
         .filter(|row| row.kind != 2);
     #[cfg(exact_theme_modes)]
     let token = token.filter(|row| !crate::modes::follows(row));
+    #[cfg(exact_accent_roles)]
+    let token = token.filter(|row| rows.accent != Some(row.name));
     let resolved = token.map(|row| Value::str(p.str(row.value)));
     let value = resolved.as_ref().unwrap_or(v);
     rows.metric
@@ -1231,6 +1255,8 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
         has_corner,
         mounted: BOUND && !p.regions.is_empty(),
         dynamic: DYNAMIC,
+        #[cfg(exact_accent_roles)]
+        accent: None,
         ops: OpSlab::default(),
         dynamic_ops: OpSlab::default(),
         #[cfg(not(exact_core_product))]

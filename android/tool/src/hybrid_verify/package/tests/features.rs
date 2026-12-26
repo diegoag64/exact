@@ -582,6 +582,7 @@ fn each_box_feature_ships_only_its_own_reader() {
         ("press/PressFeedback.kt", "PressFeedbackStub.kt"),
         ("paint/ImageBlur.kt", "ImageBlurStub.kt"),
         ("keyframes/Keyframes.kt", "KeyframesStub.kt"),
+        ("motion/ExitMotion.kt", "ExitMotionStub.kt"),
     ];
     for (style, selected) in [
         ("", None),
@@ -602,6 +603,10 @@ fn each_box_feature_ships_only_its_own_reader() {
         (
             " animation=\"show 200ms\"\n\nkeyframes show:\n  to opacity=1",
             Some(5),
+        ),
+        (
+            " -exact-exit-animation=\"hide 200ms\"\n\nkeyframes hide:\n  to opacity=0",
+            Some(6),
         ),
     ] {
         let body = format!("button \"Add\"{style}");

@@ -59,6 +59,15 @@ test "Retry an initial read without creating another guest":
   expect text "status" == "Signed out"
   expect tree has "start"
 
+test "End the list above the page's padding":
+  size 400x800
+  answer call "openSession" with "first"
+  answer call "listNotes" with [{"id":"a","body":"Milk"}]
+  answer call "listPhotos" with []
+  clock +1
+  clock settle
+  expect layout "list" bottom == 776
+
 test "Edit, delete and put back a note":
   answer call "openSession" with "first"
   answer call "listNotes" with [{"id":"a","body":"Milk"}]

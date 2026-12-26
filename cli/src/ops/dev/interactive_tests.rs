@@ -544,6 +544,7 @@ fn an_app_linked_whole_keeps_its_executable_until_an_input_changes() {
             [
                 linked("no earlier link to keep"),
                 kept.clone(),
+                kept.clone(),
                 kept,
                 linked("modules/meter/ios/Meter.swift changed"),
                 linked("modules/meter/ios/Meter.swift changed"),
@@ -600,6 +601,11 @@ fn an_app_linked_whole_keeps_its_executable_until_an_input_changes() {
     runner.reload().unwrap();
     assert!(holds("app.ibc", "second"));
     assert_eq!(uuid(), first);
+    // The app is not built from every file in its folder.
+    let shown = runner.launched_pid.unwrap();
+    fs::write(dir.join("bench.swift"), "// not part of the app").unwrap();
+    runner.reload().unwrap();
+    assert!(runner.launched_pid == Some(shown) && pid_alive(shown));
 
     let swift = "modules/meter/ios/Meter.swift";
     edit(swift, "\"ready\"", "nothing");
@@ -623,4 +629,32 @@ fn an_app_linked_whole_keeps_its_executable_until_an_input_changes() {
     edit("app.contract", "      button", image);
     runner.reload().unwrap();
     assert!(bundle.join("assets/icon.png").is_file());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "opens an app in the shared macOS development host"]
+fn a_mac_app_keeps_running_until_an_edit_changes_it() {
+    let app = tempfile::tempdir().unwrap();
+    let write = |file: &str, text: &str| fs::write(app.path().join(file), text).unwrap();
+    let view = |text: &str| format!("component App:\n  view:\n    text \"{text}\"\n");
+    write(
+        "app.json",
+        r#"{"app":{"id":"org.example.kept","name":"Kept"}}"#,
+    );
+    write("app.contract", &view("First"));
+    let mut inputs = InputWatch::new(app.path());
+    let mut runner = MacosRunner::new(app.path().to_owned());
+    runner.launch(&mut inputs).unwrap();
+    let pid = |runner: &MacosRunner| runner.child.as_ref().unwrap().id();
+    let first = pid(&runner);
+    write("bench.swift", "// not part of the app");
+    runner.reload(&mut inputs).unwrap();
+    assert_eq!(pid(&runner), first);
+    let bundles = || fs::read_dir(&runner.cache_dir).unwrap().flatten();
+    let kept = bundles().filter(|entry| entry.file_name().to_string_lossy().contains(".gen-"));
+    assert_eq!(kept.count(), 1);
+    write("app.contract", &view("Second"));
+    runner.reload(&mut inputs).unwrap();
+    assert_ne!(pid(&runner), first);
 }

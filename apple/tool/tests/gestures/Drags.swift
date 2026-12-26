@@ -114,6 +114,94 @@ final class Observe: XCTestCase {
     settle("a tap on Delete deletes") { app.staticTexts["4 left"].exists && !poem.exists }
   }
 
+  func testSwipeState() {
+    continueAfterFailure = false
+    let app = XCUIApplication(bundleIdentifier: "PRODUCT_IDENTIFIER")
+    app.launch()
+    defer { app.terminate() }
+    let log = app.staticTexts["log"]
+    XCTAssertTrue(log.waitForExistence(timeout: 8))
+    var expected: [String: [String]] = [:]
+    func heard() -> [String: [String]] {
+      let words = log.label.split(separator: " ").dropFirst()
+      return words.reduce(into: [:]) { all, word in
+        let parts = word.split(separator: ":").map(String.init)
+        all[parts[0], default: []].append(parts.count > 1 ? parts[1] : "")
+      }
+    }
+    // Two rows can change in one gesture. Each has an order of its own.
+    func settle(_ message: String, _ steps: [(String, String)], line: UInt = #line) {
+      for (row, state) in steps { expected[row, default: []].append(state) }
+      let ready = NSPredicate { _, _ in heard() == expected }
+      let wait = XCTNSPredicateExpectation(predicate: ready, object: nil)
+      XCTAssertEqual(
+        XCTWaiter.wait(for: [wait], timeout: 6), .completed, "\(message): \(log.label)", line: line)
+    }
+    func drag(_ row: String, _ x: CGFloat, _ y: CGFloat = 0) {
+      let frame = app.descendants(matching: .any)[row].firstMatch.frame
+      let middle = min(max(frame.midX, 130), app.frame.width - 130)
+      let from = app.coordinate(withNormalizedOffset: .zero)
+        .withOffset(CGVector(dx: middle - x / 2, dy: frame.midY))
+      from.press(
+        forDuration: 0, thenDragTo: from.withOffset(CGVector(dx: x, dy: y)), withVelocity: 400,
+        thenHoldForDuration: 0.1)
+    }
+
+    drag("Eggs", -20)
+    drag("Eggs", -110)
+    settle("only a swipe that opens the row is heard", [("Eggs", "open")])
+    drag("Oats", -110)
+    settle("another row closes the first", [("Eggs", "closed"), ("Oats", "open")])
+    app.staticTexts["Away"].tap()
+    settle("a tap elsewhere closes the row", [("Oats", "closed")])
+    drag("Oats", -110)
+    settle("the row opens again", [("Oats", "open")])
+    drag("Oats", 110)
+    settle("a drag back closes the row", [("Oats", "closed")])
+    drag("Eggs", -110)
+    settle("the first row opens again", [("Eggs", "open")])
+    app.buttons["Eggs-delete"].tap()
+    settle("a deleted row says that it closed", [("Eggs", "closed")])
+    drag("Plums", -300)
+    let gone = NSPredicate(format: "exists == false")
+    let plums = app.staticTexts["Plums"]
+    let left = XCTNSPredicateExpectation(predicate: gone, object: plums)
+    XCTAssertEqual(XCTWaiter.wait(for: [left], timeout: 6), .completed)
+
+    for row in ["ltr", "rtl"] {
+      for x: CGFloat in [150, -150] {
+        drag(row, x)
+        settle("\(row) opens at each edge", [(row, "open")])
+        app.staticTexts["Away"].tap()
+        settle("\(row) closes", [(row, "closed")])
+      }
+    }
+    drag("ltr", 150)
+    settle("the leading action shows", [("ltr", "open")])
+    app.buttons["pin-ltr"].tap()
+    settle("a choice closes the row", [("ltr!", ""), ("ltr", "closed")])
+
+    drag("Dal", 110)
+    settle("a right-to-left row shows Delete at its left", [("Dal", "open")])
+    app.staticTexts["Away"].tap()
+    settle("its start is at the right", [("Dal", "closed")])
+    drag("Moved", -110)
+    settle("the app closes a row by its offset", [("Moved", "open"), ("Moved", "closed")])
+    drag("Resized", -110)
+    settle("a row closes as its actions change", [("Resized", "open"), ("Resized", "closed")])
+    drag("Rye", -110)
+    settle("a row of a plain list opens", [("Rye", "open")])
+    app.buttons["Rye-delete"].tap()
+    settle("its finished action closes it", [("Rye!", ""), ("Rye", "closed")])
+
+    drag("Map", -110)
+    settle("a grouped row opens", [("Map", "open")])
+    drag("Trail", -110)
+    settle("the next drag closes it", [("Map", "closed")])
+    RunLoop.current.run(until: Date().addingTimeInterval(1))
+    XCTAssertEqual(heard(), expected, "a row said something twice")
+  }
+
   func testListKeepsItsDrag() throws { try drive([]) }
   func testSeededListLosesItsDrag() throws {
     try drive(["--applier-seed", "coasting-pager-keeps-touch"])

@@ -249,8 +249,19 @@ pub(super) fn emit(
             );
             if let Some(window) = lazy {
                 census.list_windows.include_lazy(window);
+                let footed = match window.section_gap {
+                    Some(gap) => {
+                        let shown = gap.footed(plan, &item_scope)?;
+                        let name = census.view_functions.declare(
+                            &format!("{pattern},[k{layout}]"),
+                            &format!("{frames}return {shown}"),
+                        );
+                        format!(",{name}")
+                    }
+                    None => String::new(),
+                };
                 return Ok(format!(
-                    "windowEach({subject},{key},{row},[k{parent}],'n{}',{id},{})",
+                    "windowEach({subject},{key},{row},[k{parent}],'n{}',{id},{}{footed})",
                     window.row_root,
                     usize::from(window.item_only_key)
                 ));

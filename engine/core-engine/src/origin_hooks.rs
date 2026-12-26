@@ -373,6 +373,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.session.as_ref()?.resource_by_name(name)
     }
 
+    /// Whether the resource `name` shows an answer for its present arguments.
+    pub fn resource_is_current(&self, name: &str) -> bool {
+        let shown = (self.session.as_ref()).and_then(|session| session.resource_snapshot(name));
+        shown.is_some_and(|(_, _, current, _, _)| current)
+    }
+
     /// Return `(resource_name, failure_message)` for every failed resource.
     pub fn failed_resources(&self) -> Vec<(String, String)> {
         self.session
@@ -711,6 +717,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     pub fn test_identifier(&self, node: u32) -> Option<&str> {
         let slot = self.view.numbers.id(node)?;
         self.session.as_ref()?.display_site(slot).1
+    }
+
+    /// The instant of a published `time` node, in Unix milliseconds, and its format.
+    pub fn live_time(&self, node: u32) -> Option<(f64, &'static str)> {
+        let slot = self.view.numbers.id(node)?;
+        self.session.as_ref()?.live_time(slot)
     }
 
     /// Pair a revision with the mounted nodes whose test identifiers the host needs

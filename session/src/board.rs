@@ -42,7 +42,7 @@ impl<E: crate::Carries + Resolved + Provenance> state::State<E> {
                 let written = std::fs::read(path)
                     .map_err(|e| Refused::new(Code::Malformed, e.to_string()))?;
                 self.kept = Some((self.kept.take().map_or(before, |k| k.0), written));
-                self.authored = crate::authored::Sources::preview(self.app.as_deref());
+                self.authored = crate::authored::Sources::preview(self.app.as_deref()).into();
             }
             self.journal_call(record);
         }

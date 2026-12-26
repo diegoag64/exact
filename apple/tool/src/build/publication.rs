@@ -4,14 +4,13 @@ use exact_apple_stamp::plist::Entitlements;
 use exact_session_host::{BuildInput, BuildRecord};
 
 pub(super) fn check_extensions(
-    manifest: &serde_json::Value,
+    app_dir: &Path,
+    manifest: &contract::Manifest,
     plan: &exact_plan::Plan,
     standalone: bool,
 ) -> Result<()> {
-    reject_if!(manifest.pointer("/widgets/0").is_some() => Failure::check(
-        "The WidgetKit extension cannot render entries from `widgets`. Remove `widgets` from app.json to build the app alone."
-    ));
-    share_target::check(manifest, plan, standalone).map_err(Failure::check)
+    widgets::declared::entries(app_dir, manifest)?;
+    share_target::check(&manifest.json, plan, standalone).map_err(Failure::check)
 }
 
 pub(super) fn development_sites(
@@ -28,6 +27,24 @@ pub(super) fn development_sites(
         bytes
     };
     Ok(map.development_table(plan, map.compiled_app_root())?)
+}
+
+/// Writes the tables with which a development session finds the source of an element.
+pub(super) fn stage_tables(
+    bundle: &Path,
+    app_dir: &Path,
+    map: &contract::SourceMap,
+    bytes: &[u8],
+    origin: Option<&origin::Origin>,
+    resident: bool,
+) -> Result<()> {
+    let sites = development_sites(map, bytes, origin)?;
+    fs::write(bundle.join("hello.sites"), sites)?;
+    if resident {
+        let selections = map.selection_table(bytes, app_dir)?;
+        fs::write(bundle.join("hello.selections"), selections)?;
+    }
+    Ok(())
 }
 
 /// Resolve the ID before linking because the Simulator reads its Keychain
@@ -348,7 +365,7 @@ pub(super) fn worlds(
     manifest: &serde_json::Value,
 ) -> Result<std::collections::BTreeMap<String, String>> {
     let mut rows = world_packages(manifest)?;
-    surface::declared(manifest, &mut rows)?;
+    contract::surfaces::declare(manifest, &mut rows)?;
     Ok(rows)
 }
 
@@ -513,6 +530,12 @@ pub(super) fn extension_info(
         "UIDeviceFamily": opts.device_family,
         "NSExtension": extension
     })
+}
+
+pub(super) fn write_pretty(path: impl AsRef<Path>, value: &impl Serialize) -> Result<()> {
+    let json = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    fs::write(path, json).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub(super) fn prepare_extension(bundle: &Path, info: &serde_json::Value) -> Result<()> {

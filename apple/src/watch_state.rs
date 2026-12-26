@@ -39,17 +39,25 @@ pub unsafe extern "C" fn exact_session_receive_state(
     len: usize,
 ) -> bool {
     let session = &mut *raw.cast::<Session>();
+    let message = crate::captured_session::read(bytes, len);
+    settle(session, |plan| Ok(decode(plan, message?)))
+}
+
+/// Write the root states that `read` finds in one turn.
+pub(crate) fn settle(
+    session: &mut Session,
+    read: impl FnOnce(&Plan) -> Result<Vec<(SlotsId, Value)>, String>,
+) -> bool {
     let settle = session.settler();
-    let result = crate::captured_session::read(bytes, len).and_then(|message| {
-        let loaded = session.engine()?;
-        let states = decode(loaded.engine.plan(), message);
+    let result = session.engine().and_then(|loaded| {
+        let states = read(loaded.engine.plan())?;
         match loaded.engine.settle_root_state(states) {
             Verdict::Accepted => {
                 settle(loaded);
                 Ok(())
             }
             Verdict::Idle => Ok(()),
-            verdict => Err(format!("the phone's state was refused: {verdict:?}")),
+            verdict => Err(format!("the saved state was refused: {verdict:?}")),
         }
     });
     session.record(result)

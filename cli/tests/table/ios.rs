@@ -73,7 +73,7 @@ fn a_host_typesets_a_text_in_its_language_or_names_lang() {
     ];
     for host in ["web", "android", "linux", "ios", "macos", "windows"] {
         let (out, _) = run(&format!("exact check {host}"), &files);
-        if matches!(host, "web" | "android" | "linux") {
+        if host != "windows" {
             assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
             continue;
         }

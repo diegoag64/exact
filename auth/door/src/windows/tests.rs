@@ -27,6 +27,12 @@ pub(crate) enum Seed {
     AsksOn,
     /// The last window that closes takes its waiting edits with it.
     FencesLast,
+    /// No window takes what another one saved of the persisted state.
+    SharesNothing,
+    /// The persisted state of one login is there for the next.
+    KeepsSettings,
+    /// The windows of a locked app have the persisted state of its login.
+    OneStore,
 }
 
 const A: u64 = 3;
@@ -612,4 +618,110 @@ fn the_last_window_saves_its_edits_and_the_login_stays() {
         },
         &[(Seed::FencesLast, "a closed window's edits")],
     );
+}
+
+/// The app remembers whether a card shows its readings, and `look` acts on that.
+fn readings(source: String) -> String {
+    let edits = [
+        (
+            "component Notebook:\n",
+            "component Notebook:\n  state readings = true persist\n  state seen = \"\"\n",
+        ),
+        (
+            "  action typeTitle",
+            "  action hide\n    readings = false\n  action look\n    seen = readings ? \"shown\" : \"hidden\"\n  action typeTitle",
+        ),
+        (
+            "      button \"Add\"",
+            "      button \"Hide\" press=hide testId=\"hide\"\n      button \"Look\" press=look testId=\"look\"\n      button \"Add\"",
+        ),
+    ];
+    edits.iter().fold(source, |source, (from, to)| {
+        assert_eq!(source.matches(from).count(), 1, "{from}");
+        source.replacen(from, to, 1)
+    })
+}
+
+#[test]
+fn a_persisted_state_reaches_every_window_of_the_login() {
+    seeded(
+        |seed| {
+            let world = World::with(readings);
+            let mut app = App::signed_in(&world, seed);
+            app.post(A, "draft", Some("half an answer"));
+            let place = app.engine(A).url();
+            app.press(B, "hide");
+            for id in [A, B] {
+                let shown = app.engine(id).slot("readings");
+                assert_eq!(
+                    shown,
+                    Some(&Value::Bool(false)),
+                    "window {id} shows readings"
+                );
+            }
+            let draft = app.engine(A).slot("draft");
+            assert_eq!(draft, Some(&Value::str("half an answer")));
+            assert_eq!((app.engine(A).url(), app.notes(A)), (place, app.notes(B)));
+
+            // A window that opens later starts with it.
+            app.open(5);
+            app.settle();
+            assert_eq!(app.engine(5).slot("readings"), Some(&Value::Bool(false)));
+
+            // It belongs to the login: the next one starts from the declared value.
+            app.press(B, "sign-out");
+            app.pick = "bob";
+            app.press(B, "sign-in");
+            assert_eq!(app.states(), ["signed-in"; 3]);
+            for id in [A, B, 5] {
+                let shown = app.engine(id).slot("readings");
+                let kept = "the next login finds it hidden";
+                assert_eq!(shown, Some(&Value::Bool(true)), "{kept}");
+            }
+        },
+        &[
+            (Seed::SharesNothing, "window 3 shows readings"),
+            (Seed::KeepsSettings, "the next login finds it hidden"),
+        ],
+    );
+}
+
+#[test]
+fn a_locked_app_shows_no_persisted_state_of_its_login() {
+    seeded(
+        |seed| {
+            let world = World::with(readings);
+            let mut app = App::signed_in(&world, seed);
+            let shared = &mut app.door.windows.shared;
+            if seed == Seed::OneStore {
+                shared.outside = shared.inside.clone();
+            }
+            app.press(B, "hide");
+            for (locked, state, readings) in [(true, "locked", true), (false, "signed-in", false)] {
+                world.lock(locked);
+                app.door.retry_unlock();
+                app.settle();
+                assert_eq!(app.states(), [state; 2]);
+                for id in [A, B] {
+                    let shown = app.engine(id).slot("readings");
+                    assert_eq!(
+                        shown,
+                        Some(&Value::Bool(readings)),
+                        "readings while {state}"
+                    );
+                }
+            }
+        },
+        &[(Seed::OneStore, "readings while locked")],
+    );
+}
+
+#[test]
+fn an_input_acts_on_a_persisted_state_before_the_wake() {
+    let world = World::with(readings);
+    let mut app = App::signed_in(&world, Seed::None);
+    // No turn of the host in between.
+    app.post(B, "hide", None);
+    app.post(A, "look", None);
+    assert_eq!(app.engine(A).slot("seen"), Some(&Value::str("hidden")));
 }

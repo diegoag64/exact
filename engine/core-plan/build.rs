@@ -303,6 +303,7 @@ fn main() {
     product::marked("exact_format_hours", product::code_links::FORMAT_HOURS);
     product::marked("exact_first_day", product::code_links::FIRST_DAY);
     update_kinds();
+    product::marked("exact_accent_roles", product::code_links::ACCENT_ROLES);
     println!("cargo:rustc-check-cfg=cfg(exact_localized)");
     println!("cargo:rustc-check-cfg=cfg(exact_locale_choice)");
     if localized() {

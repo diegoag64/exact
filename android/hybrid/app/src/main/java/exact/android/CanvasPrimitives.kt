@@ -387,11 +387,13 @@ internal class CanvasPrimitives(
         if (node.clipEnabled && (hasRadius || !node.isScrollable)) clipChildren(canvas, node, wPx, hPx, hasRadius)
     }
 
+    /** Cuts to the clip box of [node], or to the inner edge of its borders after its last child has left. */
     fun clipChildren(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, hasRadius: Boolean) {
-        val left = node.clipX * density
-        val top = node.clipY * density
-        val right = (node.clipX + node.shownClipW) * density
-        val bottom = (node.clipY + node.shownClipH) * density
+        val emptied = EXIT_MOTION && !node.clipEnabled
+        val left = (if (emptied) node.borderLeft else node.clipX) * density
+        val top = (if (emptied) node.borderTop else node.clipY) * density
+        val right = if (emptied) maxOf(left, wPx - node.borderRight * density) else (node.clipX + node.shownClipW) * density
+        val bottom = if (emptied) maxOf(top, hPx - node.borderBottom * density) else (node.clipY + node.shownClipH) * density
         if (!hasRadius || left >= right || top >= bottom) {
             canvas.clipRect(left, top, right, bottom)
             return

@@ -271,3 +271,47 @@ fn a_component_root_is_named_where_it_is_declared() {
         .collect();
     assert_eq!(lines, [9]);
 }
+
+/// Whether `body`, the root of the view, is warned of a module's view with no height, and how
+/// high that view comes out.
+fn native_view(body: &str) -> (bool, f32) {
+    let src = format!("component App:\n  view:\n    {body}\n");
+    let named = warned(&src).iter().any(|w| w.0 == "lower-view-no-height");
+    (named, scroller_height(&src))
+}
+
+#[test]
+fn a_module_view_that_grows_where_nothing_has_a_height_is_named() {
+    let rows = "result-rows id=\"s\" width=\"100%\"";
+    for body in [
+        format!("column flex=1:\n      text \"Results\"\n      {rows} flex=1"),
+        format!("column min-height=0:\n      column flex=1:\n        {rows} flex=1 height=520"),
+        format!("{rows} flex=1"),
+    ] {
+        assert_eq!(native_view(&body), (true, 0.0), "{body}");
+    }
+    for (body, height) in [
+        (
+            format!("column height=\"100%\":\n      {rows} flex=1"),
+            800.0,
+        ),
+        (
+            format!("column min-height=300:\n      {rows} flex=1"),
+            300.0,
+        ),
+        (format!("column flex=1:\n      {rows} height=520"), 520.0),
+        (
+            format!("column flex=1:\n      {rows} flex=1 min-height=90"),
+            90.0,
+        ),
+        (
+            format!("row height=70:\n      column:\n        {rows} flex=1"),
+            70.0,
+        ),
+    ] {
+        assert_eq!(native_view(&body), (false, height), "{body}");
+    }
+    // A view of its own size asks for none, and one in a row grows sideways.
+    assert!(!native_view(&format!("column flex=1:\n      {rows}")).0);
+    assert!(!native_view(&format!("row flex=1:\n      {rows} flex=1")).0);
+}

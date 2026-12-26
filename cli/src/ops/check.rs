@@ -37,6 +37,7 @@ fn check_standalone(
     let arg = |name| request.args.get(name).and_then(|_| request.string(name));
     // A check that names no host pack also serves the store build of such an app.
     let linked = request.verb == "build" || arg("host-pack").is_some();
+    let widgets = |m: &contract::Manifest| m.json["widgets"].get(0).is_some();
     let Some((manifest, _)) = map.admitted_manifest().filter(|(m, _)| {
         m.json.get("controls").is_some()
             || !m.data_actor().is_empty()
@@ -47,7 +48,8 @@ fn check_standalone(
                     || (linked
                         && (m.json.get("auth").is_some()
                             || m.json.get("event_streams").is_some()
-                            || m.runs_at_launch()))))
+                            || m.runs_at_launch()
+                            || widgets(m)))))
     }) else {
         return Ok(None);
     };
@@ -75,6 +77,7 @@ fn check_standalone(
                 manifest.json.get("event_streams").is_some(),
             ),
             ("share_target", manifest.json.get("share_target").is_some()),
+            ("widgets", widgets(manifest)),
             (LAUNCH, manifest.runs_at_launch()),
         ]
         .into_iter();
@@ -432,6 +435,44 @@ pub(super) fn check_source(
     check_report(request, target, path, session, &mut report)
 }
 
+/// The build that has the app's widgets, for a host that has none.
+fn widgets_elsewhere(host: &str, manifest: &serde_json::Value) -> Option<Diagnostic> {
+    manifest["widgets"]
+        .get(0)
+        .filter(|_| !matches!(host, "ios" | "preview"))?;
+    let message = format!("`widgets` in app.json has no effect on {host}. An iPhone app has them: run `exact build ios`.");
+    Some(Diagnostic::new(ids::CHECK_WARNING, message).actual("widgets"))
+}
+
+/// The refusals of the iPhone's widgets, or a warning for each that gets no values.
+fn widgets(
+    app_dir: &Path,
+    manifest: &contract::Manifest,
+    plan: &exact_plan::Plan,
+    collection: bool,
+) -> Result<Vec<Diagnostic>, Vec<contract::CompileError>> {
+    let entries = contract::snapshot::compile_drawn(app_dir, manifest)?;
+    let timelines = contract::snapshot::timelines(&entries, plan)?;
+    let product = if collection {
+        Some("a collection")
+    } else {
+        exact_apple_tool::selection::app_drawers_requested(plan, app_dir, false)
+            .then_some("canvas drawers")
+    };
+    let valued = |kind: &str| product.is_none() && timelines.iter().any(|t| t.kind == kind);
+    let missing = entries.keys().filter(|kind| !valued(kind));
+    Ok(missing
+        .map(|kind| {
+            let reason = match product {
+                Some(product) => format!("An app with {product} gives its widgets no values yet."),
+                None => "An iPhone calls no function for it: name a `derive`, `state` or `resource` of the root component in `refresh`.".into(),
+            };
+            let message = format!("widget {kind}: on the Home Screen it shows only the app's name. {reason}");
+            Diagnostic::new(ids::CHECK_WARNING, message).actual("widgets")
+        })
+        .collect())
+}
+
 fn check_report(
     request: &Request,
     target: &str,
@@ -479,6 +520,8 @@ fn check_report(
         session.set_contract_overlay(&path, report.files[&report.file].as_str());
         if host == "web" {
             target_findings = exact_static_web::check_session(&path, session);
+            let manifest = (path.parent()).and_then(|app| contract::Manifest::read(app).ok());
+            target_findings.extend(manifest.and_then(|m| widgets_elsewhere(host, &m.json)));
             // The web refuses what the compile for no host only warns about.
             (report.diagnostics).retain(|d| contract_lower::undescribed(&d.error.id).is_none());
             if !report.ok && target_findings.iter().any(is_error) {
@@ -719,6 +762,7 @@ fn check_report(
                 findings.push(Diagnostic::new(ids::CHECK_WARNING, message).actual(key));
             }
         }
+        findings.extend(settings.and_then(|m| widgets_elsewhere(host, m)));
         let instead = match host {
             "web" | "android" => None,
             "ios" => Some("A world on iOS receives two fingers: name it in `apple.twoFingerWorlds` instead."),
@@ -731,12 +775,22 @@ fn check_report(
                 format!("`multiTouchWorlds` in app.json is not supported on {host}. {instead}");
             findings.push(Diagnostic::new(ids::CHECK_FINDING, message).actual("multiTouchWorlds"));
         }
-        let watch = map
-            .admitted_manifest()
-            .filter(|_| host == "ios" && request.flags.get("release") != Some(&true))
+        // The other views of the app that the iPhone build carries.
+        let ios = map.admitted_manifest().filter(|_| host == "ios");
+        let widgets = ios.map(|(manifest, _)| widgets(app_dir, manifest, &plan, is_origin));
+        let mut refused = match widgets.unwrap_or_else(|| Ok(Vec::new())) {
+            Ok(warnings) => {
+                findings.extend(warnings);
+                Vec::new()
+            }
+            Err(refused) => refused,
+        };
+        let watch = ios
+            .filter(|_| request.flags.get("release") != Some(&true))
             .and_then(|(manifest, _)| manifest.watch().ok().flatten());
-        let refused = watch.map(|entry| contract::watch::compile_drawn(app_dir, &entry));
-        for err in refused.and_then(Result::err).unwrap_or_default() {
+        let watch = watch.map(|entry| contract::watch::compile_drawn(app_dir, &entry));
+        refused.extend(watch.and_then(Result::err).unwrap_or_default());
+        for err in refused {
             let mut finding = compiler_diagnostic(ids::CHECK_FINDING, &err);
             let source = err.file.as_deref();
             let source = source.and_then(|file| Some((file, std::fs::read_to_string(file).ok()?)));

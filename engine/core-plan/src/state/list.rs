@@ -55,7 +55,7 @@ struct RowFacts {
 pub(crate) struct List {
     site: Rc<SoleSite>,
     options: Options,
-    following_top: Option<f64>,
+    section_space: Option<crate::lists::cells::SectionSpace>,
     #[cfg(all(target_os = "ios", exact_list_selection))]
     editing: bool,
     #[cfg(not(exact_core_product))]
@@ -535,7 +535,7 @@ impl List {
         let index = SizeIndex::new(options.estimate).map_err(corrupt)?;
         let placement = placement::Placement::new(&options);
         let mut list = List {
-            following_top: crate::lists::cells::section_top(program.program, parent),
+            section_space: crate::lists::cells::section_spacing(program.program, parent),
             site,
             options,
             #[cfg(all(target_os = "ios", exact_list_selection))]
@@ -934,9 +934,14 @@ impl List {
                     || front && (program.positions || !self.measured_reads.rows.is_empty())
                 {
                     self.invalidate(&mut index).map_err(corrupt)?;
-                } else if count > 0 && self.changed_opening(old_start, new_start) {
-                    self.invalidate_row(&mut index, &self.row(new_start).identity)
-                        .map_err(corrupt)?;
+                } else if count > 0 {
+                    for at in [0, count - 1] {
+                        if self.changed_edge((old_start + at, old_len), (new_start + at, found.len))
+                        {
+                            self.invalidate_row(&mut index, &self.row(new_start + at).identity)
+                                .map_err(corrupt)?;
+                        }
+                    }
                 }
                 if let (Some(anchor), Some((port, ..))) = (anchor, self.port) {
                     let resolve = |i: usize| (count > 0).then(|| new_start + (i - old_start));
@@ -1021,7 +1026,7 @@ impl List {
         } else if !summary.survived_measured.is_empty() {
             for (old_idx, new_idx) in summary.survived_measured {
                 let old = self.row(old_idx);
-                if self.changed_opening(old_idx, new_idx)
+                if self.changed_edge((old_idx, old_len), (new_idx, items.len()))
                     || !exact_core_eval::equivalent(&old.item, &items[new_idx].item)
                 {
                     self.invalidate_row(&mut index, &old.identity)
@@ -1235,7 +1240,7 @@ impl List {
                         (self.compare_unchanged && !self.fresh.is_empty()).then(|| self.row(b))
                     });
                     a != b && program.positions
-                        || self.changed_opening(a, b)
+                        || self.changed_edge((a, old.len()), (b, self.len()))
                         || incoming.is_some_and(|row| {
                             #[cfg(debug_assertions)]
                             {

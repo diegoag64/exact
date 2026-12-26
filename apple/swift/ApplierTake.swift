@@ -111,6 +111,7 @@ extension SessionView {
     let sequence = publication.sequence
     drainImmediateCommands()
     syncScreenRequests(self)
+    saveWidgetValues(self)
     #if VIEWPORT
       let priorPlaced = placedViewport
       if error.isEmpty { placedViewport = viewport }
@@ -590,6 +591,7 @@ private func completeModuleCommands(_: some UIView, _: Bool) {}
 private func activateNativeModules(_: some UIView) {}
 
 @MainActor private func syncScreenRequests(_: some UIView) {}
+@MainActor private func saveWidgetValues(_: some UIView) {}
 private func sampleViewGeometry(_: some UIView) -> Bool { false }
 @MainActor @inline(__always) func settleFoldDisplay<T: UIView>(_: T) {}
 @inline(__always) private func beginHatchBorrow<T: UIView>(_: T) {}

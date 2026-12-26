@@ -348,6 +348,15 @@ impl LiveTimes {
         self.nodes.get(&id).is_some_and(|v| v.text.is_some())
     }
 
+    /// The instant and the format of a `time`.
+    pub(crate) fn shown(&self, id: SlotId) -> Option<(f64, &'static str)> {
+        let node = self.nodes.get(&id).filter(|node| node.is_time)?;
+        let format = node
+            .format
+            .map_or(Some(&"date-medium"), |i| TIME_FORMATS.get(i as usize));
+        Some((node.datetime?, format?))
+    }
+
     pub(crate) fn stage(
         &self,
         turn: &mut Turn<'_>,

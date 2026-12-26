@@ -343,14 +343,6 @@ pub(super) fn link_arguments(
         link_handler(ctx, code, &mut args)?;
     }
     source_paths(&mut args, ctx.swift_cache_root, ctx.sdk);
-    args.extend(strings(&[
-        "-application-extension",
-        "-emit-executable",
-        "-Xlinker",
-        "-e",
-        "-Xlinker",
-        "_NSExtensionMain",
-    ]));
     let mut files = vec!["Inbox", "Controller"];
     if !parts(target).is_empty() {
         fs::copy(root().join("apple/share/Page.js"), bundle.join("Page.js"))?;
@@ -371,6 +363,6 @@ pub(super) fn link_arguments(
     if ctx.share_code.is_some_and(ShareCode::reads_secrets) {
         extension.read_keychain_of(app);
     }
-    let sections = swift_link::entitle_simulator(&mut args, &bundle, simulator, &extension)?;
+    let sections = swift_link::link_extension(&mut args, &bundle, simulator, &extension)?;
     Ok((args, sections))
 }

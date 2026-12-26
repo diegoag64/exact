@@ -128,6 +128,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             None => None,
         }
     }
+    /// The instant of a `time`, in Unix milliseconds, and its format.
+    pub fn live_time(&self, id: SlotId) -> Option<(f64, &'static str)> {
+        let live = self.state.as_ref()?.live_times.as_deref()?;
+        live.shown(id)
+    }
     pub fn journal(&self) -> &[String] {
         &self.journal
     }

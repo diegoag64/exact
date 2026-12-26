@@ -233,3 +233,43 @@ component Link(value: string, follow: action(string)):
     assert_eq!(plan.component_defs.len(), 1);
     assert_eq!(addresses(&plan).unwrap().len(), 1);
 }
+
+#[test]
+fn a_returned_field_value_reaches_the_receiver() {
+    let source = r#"
+routes nav:
+  edit "/" Editor:
+    pick "/pick" Picker
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      outlet
+component Editor:
+  state key = ""
+  action choose(value: string):
+    key = value
+  action show:
+    nav = push(nav, path("pick"), result=choose)
+  action visit:
+    openURL("https://a.example/" + key)
+  view:
+    button "Pick" press=show
+    button "Visit" press=visit
+component Picker:
+  state draft = ""
+  action edit(value: string):
+    draft = value
+  action select:
+    nav = back(nav, result=draft)
+  view:
+    input type="password" input=edit aria-label="Password"
+    button "Use" press=select
+"#;
+    let leaks = |source: &str| {
+        addresses(&contract::compile(source).unwrap())
+            .unwrap()
+            .len()
+    };
+    assert_eq!(leaks(source), 1);
+    assert_eq!(leaks(&source.replace("result=draft", "result=\"a\"")), 0);
+}

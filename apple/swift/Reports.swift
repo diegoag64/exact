@@ -275,10 +275,14 @@ extension SessionView: UIScrollViewDelegate {
       let raw = previous?.raw ?? 0
       let adjusted = max(0, min(axis.maximum, raw + axis.inset))
       let rounding = 4 * max(1, abs(old), abs(raw), abs(axis.inset)).ulp
-      if !reports.applying && !ending && abs(offset - min(axis.maximum, old)) > rounding
+      if !ending && abs(offset - min(axis.maximum, old)) > rounding
         && abs(offset - adjusted) > rounding
       {
-        reports.moved[id] = node.generation
+        if reports.applying {
+          reportSwipeWrite(self, id, node.generation, scroll)
+        } else {
+          reports.moved[id] = node.generation
+        }
       }
       // A jump has no end delegate call. Its queued position is already final.
       if !active && !reports.applying {
@@ -450,6 +454,7 @@ private func revealListStartHook(_: some UIView, _: UIScrollView) -> Bool { true
 private func beginListGestureHook(_: some UIView, _: UIScrollView) {}
 private func resumeListPlacementsHook(_: some UIView, _: UIScrollView) {}
 private func resetAuthoredSwipe(_: some UIView, _: UIScrollView) {}
+private func reportSwipeWrite(_: some UIView, _: UInt32, _: UInt32, _: UIScrollView) {}
 private func beginSnapDrag(_: some UIView, _: UIScrollView) {}
 
 private func moveIntersections(_: some UIView, _: UInt32?) {}

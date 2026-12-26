@@ -246,6 +246,26 @@ fn tab_ranks_link_only_for_plans_with_a_tab_index() {
 }
 
 #[test]
+fn the_focus_of_any_element_but_a_field_links_the_window_report() {
+    let config = MacosAppConfig::defaults_for("Focus");
+    for (element, linked) in [
+        ("button \"Go\" press=note", false),
+        ("input focus=note blur=note aria-label=\"Name\"", false),
+        ("column tabindex=0 focus=note", true),
+        ("button \"Go\" blur=note", true),
+        ("column focusin=note", true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state count = 0\n  action note:\n    count = count + 1\n  view:\n    column:\n      {element}\n"
+        ))
+        .unwrap();
+        let (_, swift) = emit_links(&select_for_plan(&plan, &config, true));
+        let report = format!("let macFocusEvents: Bool = {linked}");
+        assert!(swift.contains(&report), "{element}");
+    }
+}
+
+#[test]
 fn return_presses_links_the_default_only_for_a_marked_header() {
     let config = MacosAppConfig::defaults_for("Editor");
     let editor = include_str!("../../../apps/apple-navigation/sheet-editor/app.contract");

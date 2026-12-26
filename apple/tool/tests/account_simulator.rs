@@ -711,7 +711,7 @@ fn product(port: u16, options: build::Options) -> build::Product {
     product_of(port, options, str::to_owned)
 }
 
-fn product_of(port: u16, options: build::Options, edit: fn(&str) -> String) -> build::Product {
+fn product_of(port: u16, options: build::Options, edit: impl Fn(&str) -> String) -> build::Product {
     let live = format!("127.0.0.1:{port}");
     let app = notebook_auth(|text| edit(text).replace(AUTHORED, &live));
     let manifest = std::fs::read_to_string(app.path().join("app.json")).unwrap();

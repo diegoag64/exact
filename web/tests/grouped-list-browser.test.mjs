@@ -828,6 +828,93 @@ test('a footer that a condition shows leaves the field its focus, composition an
   }
 }, 120000);
 
+test('a windowed section with an optional footer stands where the whole list puts it', async () => {
+  // Each mounted section and the height of the content, from the top of the content.
+  const read = (tab, last) => tab.evaluate(`(()=>{
+    const list=document.querySelector(${literal(testId('list'))}), top=list.getBoundingClientRect().top-list.scrollTop;
+    const days=[...list.querySelectorAll('section')].map(e=>{
+      const b=e.getBoundingClientRect();
+      return [e.dataset.testid,b.height&&Math.round((b.top-top)*8)/8,Math.round(b.height*8)/8,!!e.querySelector('footer')];
+    });
+    return {padding:parseFloat(getComputedStyle(list).paddingBottom)||0,top:Math.round(list.scrollTop),total:list.scrollHeight,days,mounted:days.length,last:days.some(d=>d[0]==='day-'+${last})};
+  })()`);
+  const click = (tab, id) => tab.evaluate(`document.querySelector(${literal(testId(id))}).click()`);
+  const settle = tab => tab.evaluate('new Promise(done=>{let n=3;const step=()=>n--?requestAnimationFrame(step):done();step();})');
+  const scroll = async (tab, y) => {
+    await tab.evaluate(`document.querySelector(${literal(testId('list'))}).scrollTop=${y}`);
+    await settle(tab);
+  };
+  const other = await tab();
+  for (const [headed, development] of [['', false], ['headed-', true]]) {
+    const at = `${headed || 'plain'} ${development}`;
+    for (const [on, kind] of [[page, 'window'], [other, 'whole']]) {
+      await on.send('Page.bringToFront');
+      await navigate(on, `optional-${headed}${kind}-${development}`);
+    }
+    const compare = async (step, count) => {
+      await page.send('Page.bringToFront');
+      const whole = await read(other, count - 1);
+      const places = new Map(whole.days.map(([id, ...place]) => [id, place]));
+      // Pass every section once, so that each is measured.
+      for (let y = 0; y <= whole.total; y += 400) await scroll(page, y);
+      for (const y of [whole.total, 900, 0]) {
+        await scroll(page, y);
+        const window = await read(page, count - 1);
+        expect(window.mounted, `${at} ${step} mounts a window at ${y}`).toBeLessThan(count);
+        for (const [id, ...place] of window.days) {
+          expect(place, `${at} ${step} at ${y}: ${id}`).toEqual(places.get(id));
+        }
+        expect(window.total, `${at} ${step} at ${y}: extent`).toBe(whole.total);
+        if (y === whole.total) expect(window.last, `${at} ${step}: last section`).toBe(true);
+      }
+    };
+    const both = async id => {
+      for (const on of [page, other]) {
+        await on.send('Page.bringToFront');
+        await click(on, id);
+        await settle(on);
+      }
+    };
+    await compare('opens', 60);
+    await both('choose-3');
+    await compare('chooses a day', 60);
+    // The last section shows its footer, and then others follow it or it leaves.
+    await scroll(page, 1e6);
+    await both('choose-59');
+    // The footer that left is out of view.
+    expect((await read(page, 59)).total, `${at}: another day takes the footer`).toBe((await read(other, 59)).total);
+    await compare('chooses the last day', 60);
+    // Another section becomes the last while neither is mounted. The new days have the estimate.
+    await both('more');
+    const more = await read(other, 69);
+    const added = more.days.find(day => day[0] === 'day-60')[1];
+    expect((await read(page, 69)).total, `${at}: days follow the last`).toBe(Math.round(added + more.padding + 10 * 120));
+    await compare('has more days', 70);
+    await both('fewer');
+    expect((await read(page, 19)).total, `${at}: the last days leave`).toBe((await read(other, 19)).total);
+    await compare('has fewer days', 20);
+    // Days that leave after a change of width take all that was measured with them.
+    await both('more');
+    await page.send('Page.bringToFront');
+    await page.evaluate(`{const {set}=Map.prototype;globalThis.kept=new Set();Map.prototype.set=function(...entry){if(this.lacks)kept.add(this);return set.apply(this,entry);};}`);
+    await scroll(page, 1e6);
+    await scroll(page, 0);
+    await page.evaluate(`document.querySelector(${literal(testId('list'))}).style.width='380px'`);
+    await settle(page);
+    await click(page, 'fewer');
+    await settle(page);
+    expect(await page.evaluate('kept.size&&[...kept].every(heights=>[...heights.lacks.keys()].every(key=>heights.has(key)))'), `${at}: measured keys`).toBe(true);
+    await click(page, 'more');
+    await settle(page);
+    await click(page, 'jump');
+    await settle(page);
+    await fixtureReady(page, 'the chosen day', `(()=>{
+      const day=document.querySelector(${literal(testId('day-45'))}), list=document.querySelector(${literal(testId('list'))});
+      return day&&Math.abs(day.getBoundingClientRect().top-list.getBoundingClientRect().top)<=36;
+    })()`);
+  }
+}, 60000);
+
 test('only the card of the rows takes a role in a section whose footer is hidden', async () => {
   const roles = `[...document.querySelector(${literal(list)}).querySelectorAll(':scope>section>*')].map(e=>[e.localName,e.getAttribute('role')])`;
   const press = name => page.evaluate(`document.querySelector(${literal(testId(name))}).click()`);

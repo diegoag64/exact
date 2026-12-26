@@ -677,9 +677,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.window.is_primary = is_primary;
         let target = self.target_content_identifier();
         app.register_window(self.view.scene.session(), target, wake);
-        self.window.app = Some(app);
         #[cfg(any(not(exact_core_product), exact_shared_settings))]
-        self.share_root_settings();
+        self.share_root_settings(app.clone());
+        self.window.app = Some(app);
     }
 
     /// Drain commit-scoped outbound [`exact_engine_api::WindowIntent`]s (`LLP 1212.000` D3).

@@ -781,6 +781,26 @@ fn compile_widget(
     )
 }
 
+/// The names of `root` and of every component that it uses.
+pub(super) fn reached(file: &File, root: &str) -> HashSet<String> {
+    let mut reached = HashSet::from([root.to_owned()]);
+    loop {
+        let before = reached.len();
+        for c in &file.components {
+            if reached.contains(&c.name) {
+                Node::walk(&c.view).for_each(|n| {
+                    if let Node::Use { name, .. } = n {
+                        reached.insert(name.clone());
+                    }
+                });
+            }
+        }
+        if reached.len() == before {
+            return reached;
+        }
+    }
+}
+
 pub(super) fn compile_file(
     mut file: File,
     widget: &RenderEntry<'_>,
@@ -833,22 +853,7 @@ pub(super) fn compile_file(
         0,
     )
     .map_err(|m| fail(format!("entry {} preview: {m}", widget.kind)))?;
-    let mut reached = HashSet::from([root.name.clone()]);
-    loop {
-        let before = reached.len();
-        for c in &file.components {
-            if reached.contains(&c.name) {
-                Node::walk(&c.view).for_each(|n| {
-                    if let Node::Use { name, .. } = n {
-                        reached.insert(name.clone());
-                    }
-                });
-            }
-        }
-        if reached.len() == before {
-            break;
-        }
-    }
+    let reached = reached(&file, &root.name);
     file.components.retain(|c| reached.contains(&c.name));
     let routes = file.routes.take();
     file.tests.clear();

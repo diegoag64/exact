@@ -592,6 +592,11 @@ impl Lowerer<'_> {
         if let Expr::Str(text, _) = value {
             return self.window_margin_text(text);
         }
+        if let Some(bottoms) = super::grouped::section_bottoms(value) {
+            return bottoms
+                .into_iter()
+                .try_for_each(|value| self.window_margin_value(value, written, row_names));
+        }
         let why = if value
             .walk()
             .any(|e| matches!(e, Expr::Ident(n, _) if row_names.contains(&Some(n.as_str()))))

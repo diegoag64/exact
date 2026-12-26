@@ -185,7 +185,7 @@ fn binding_repair(key: &str) -> Option<&'static str> {
         "command.requestFullscreen" | "handlers.event.fullscreenchange" => "Remove this use from the native entry. Only the web can show an individual element full screen.",
         "handlers.event.compositionstart" => exact_core_link::COMPOSITION_START_REPAIR,
         "command.requestFullscreen.window" | "command.exitFullscreen" => "Remove this call from this entry. Only the web, macOS, Linux and Windows can show a whole page or window full screen.",
-        "handlers.event.toggle" => "Remove `toggle` here. On a row with `delete`, only Android reports it. For a popover, change your state in the action that shows or hides it.",
+        "handlers.event.toggle" => "Remove `toggle` here. On a row with swipe actions, only iOS, Android and macOS report it. For a popover, change your state in the action that shows or hides it.",
         "handlers.event.compositionend" => "Use submit on a single-line input.",
         "handlers.event.scrolldragstart" => "Use `scroll` and `scrollend` here: they run while the content moves and once it has come to rest. Only Android and a standalone iOS app report the start of a drag.",
         "handlers.event.scrolldragend" => "Use `scrollend` here: it runs once the content has come to rest, momentum included. Only Android reports that a finger let go or lost the touch.",

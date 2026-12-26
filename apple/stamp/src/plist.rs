@@ -1,11 +1,15 @@
 //! Single `Info.plist`, grant-derived `entitlements.plist`, and `PrivacyInfo.xcprivacy`
 //! generator shared by prebuilt development stamping and Apple release builds (`P11`, `LLP 1242` D3).
 
+mod groups;
+
 use crate::host_manifest::{RequiredPrivacyApi, SdkMetadata};
 use crate::{SdkTarget, StampError};
 use exact_module_schema::local::ios_entitlements;
 pub use exact_module_schema::{local::info_keys, Target};
 use exact_plan::Plan;
+pub use groups::share_group;
+use groups::{app_groups, declared_app_groups, widgets_group};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -894,23 +898,6 @@ fn keychain_groups(
         .collect()
 }
 
-fn declared_app_groups(manifest: &contract::Manifest) -> impl Iterator<Item = &str> {
-    strings(&manifest.json["host"]["ios"]["appGroups"])
-}
-
-/// The group that `share_target` delivers through comes first.
-fn app_groups(manifest: &contract::Manifest, identifier: &str) -> Vec<String> {
-    let share = (manifest.json.get("share_target")).map(|_| share_group(identifier));
-    let declared = declared_app_groups(manifest)
-        .filter(|group| share.as_deref() != Some(*group))
-        .map(str::to_owned);
-    share.iter().cloned().chain(declared).collect()
-}
-
-pub fn share_group(identifier: &str) -> String {
-    format!("group.{identifier}.share")
-}
-
 impl Entitlements {
     pub fn new(
         manifest: &contract::Manifest,
@@ -945,11 +932,22 @@ impl Entitlements {
 
     /// The share extension uses the app group for text delivery.
     pub fn share_extension(&self, manifest: &contract::Manifest) -> Self {
-        self.extension(manifest, "share", self.application_groups.clone())
+        let widgets = self.widgets_group(manifest);
+        let groups = self.application_groups.iter();
+        let groups = groups.filter(|group| Some(*group) != widgets.as_ref());
+        self.extension(manifest, "share", groups.cloned().collect())
+    }
+
+    fn widgets_group(&self, manifest: &contract::Manifest) -> Option<String> {
+        let identifier = self.application_identifier.trim_start_matches(APP_PREFIX);
+        widgets_group(manifest, identifier)
     }
 
     pub fn widget_extension(&self, manifest: &contract::Manifest) -> Self {
-        let groups = declared_app_groups(manifest).map(str::to_owned);
+        let own = self.widgets_group(manifest);
+        let shared = |group: &&str| own.as_deref() == Some(*group);
+        let declared = declared_app_groups(manifest).filter(|group| !shared(group));
+        let groups = own.iter().cloned().chain(declared.map(str::to_owned));
         self.extension(manifest, "widgets", groups.collect())
     }
 

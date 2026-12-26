@@ -218,6 +218,9 @@ pub fn run(request: &Request) -> Outcome {
                 } else if ios.active_sim.is_some() {
                     observe_ios(inputs, &app);
                 }
+                if manual {
+                    (ios.running, macos.running) = (None, None);
+                }
                 if let Err(err) = ios.reload() {
                     report_ios_error(&app, err);
                 }
@@ -332,12 +335,14 @@ fn run_once(app: &Path, host: Option<&str>, sim_arg: Option<&str>) -> Outcome {
     }
 
     let out_dir = dev_cache(app, "dev-web").join(format!("once-{}", run_id()));
-    let envelope = exact_static_web::build_unmeasured(&exact_static_web::Build {
+    let request = exact_static_web::Build {
         app: app.to_path_buf(),
         out: out_dir.clone(),
         development: true,
         fragment: None,
-    });
+    };
+    let mut session = exact_static_web::DevSession::with_surfaces(crate::web_surfaces::compile);
+    let envelope = exact_static_web::build_dev(&request, &mut session);
     let _ = fs::remove_dir_all(&out_dir);
     if envelope.verdict != Verdict::Pass {
         if envelope.findings.is_empty() {
@@ -417,6 +422,8 @@ struct IosRunner {
     current: Option<Publication>,
     modules: ios::Modules,
     current_dir: Option<PathBuf>,
+    /// What the running app was built into.
+    running: Option<String>,
     active_sim: Option<HumanSimulator>,
     warned_split: bool,
     /// Why the last build linked the whole app.
@@ -436,6 +443,7 @@ impl IosRunner {
             current: None,
             modules: ios::Modules::default(),
             current_dir: None,
+            running: None,
             active_sim: None,
             warned_split: false,
             whole: None,
@@ -515,27 +523,34 @@ impl IosRunner {
             sim.name,
             sim.os_label()
         );
-        let (identifier, publication, pid) = match host {
+        let (bundle, identifier, publication) = match host {
             InteractiveHost::Resident => {
                 let publication = Resident::launch_live(DEV_SESSION, &gen_dir, &self.app)?;
-                interactive::boot_and_raise(&sim)?;
-                let url = interactive::first_url(&self.app, &publication.bundle)?;
-                let pid = interactive::launch_interactive(&sim, &publication, &url)?;
-                (publication.identifier.clone(), Some(publication), pid)
+                let (bundle, id) = (publication.bundle.clone(), publication.identifier.clone());
+                (bundle, id, Some(publication))
             }
             linked => {
-                let (bundle, identifier) = self.modules.build(&linked, &self.app, &gen_dir)?;
-                interactive::boot_and_raise(&sim)?;
-                let url = interactive::first_url(&self.app, &bundle)?;
-                let pid = interactive::launch_bundle(&sim, &bundle, &identifier, &url)?;
-                (identifier, None, pid)
+                let (bundle, id) = self.modules.build(&linked, &self.app, &gen_dir)?;
+                (bundle, id, None)
             }
         };
+        let built = bundle_digest(&bundle);
+        let open = self.launched_pid.is_some_and(pid_alive);
+        if open && built.is_some() && built == self.running {
+            drop(publication);
+            let _ = fs::remove_dir_all(gen_dir);
+            eprintln!("exact dev (iOS): nothing in the app changed, so it keeps running");
+            return Ok(());
+        }
+        interactive::boot_and_raise(&sim)?;
+        let url = interactive::first_url(&self.app, &bundle)?;
+        let pid = interactive::launch_bundle(&sim, &bundle, &identifier, &url)?;
 
         // Swap the live publication only after stamp, install, and launch succeed so the
         // previous generation stays locked until replaced and no directory deadlock occurs.
         let previous_dir = self.current_dir.replace(gen_dir);
         self.current = publication;
+        self.running = built;
         if let Some(old) = previous_dir {
             let _ = fs::remove_dir_all(old);
         }
@@ -583,6 +598,17 @@ impl IosRunner {
     }
 }
 
+/// A build that makes what is running came from an edit to a file the app does not use.
+fn bundle_digest(bundle: &Path) -> Option<String> {
+    let files = exact_engine_carrier::contents(bundle).into_iter();
+    let read = files.filter(|path| path.is_file()).map(|path| {
+        let name = path.strip_prefix(bundle).ok()?.to_owned();
+        Some((name, exact_toolchain::digest(&fs::read(path).ok()?)))
+    });
+    let read = read.collect::<Option<Vec<_>>>()?;
+    Some(exact_toolchain::digest(format!("{read:?}").as_bytes()))
+}
+
 /// The development host's bundle ID is not the one in `app.json`, and `simctl` needs it.
 fn running_ios(identifier: &str, sim: &HumanSimulator, pid: Option<u32>) -> String {
     let pid = pid.map_or_else(String::new, |p| format!(" [pid {p}]"));
@@ -601,6 +627,7 @@ struct MacosRunner {
     cache_dir: PathBuf,
     generation: u64,
     current_bundle: Option<PathBuf>,
+    running: Option<String>,
     child: Option<Child>,
     active: bool,
 }
@@ -613,6 +640,7 @@ impl MacosRunner {
             cache_dir,
             generation: 0,
             current_bundle: None,
+            running: None,
             child: None,
             active: false,
         }
@@ -640,6 +668,14 @@ impl MacosRunner {
         );
         inputs.observe(SourceTarget::Macos, paths, product.is_ok());
         let product = product?;
+        let built = bundle_digest(&product.bundle);
+        let child = self.child.as_mut();
+        let open = child.is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+        if open && built.is_some() && built == self.running {
+            Self::prune_generation_bundle(&self.cache_dir, &product.bundle);
+            eprintln!("exact dev (macOS): nothing in the app changed, so it keeps running");
+            return Ok(());
+        }
         let child = match Command::new(&product.executable)
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -656,6 +692,7 @@ impl MacosRunner {
         let prev_child = self.child.replace(child);
         let prev_bundle = self.current_bundle.replace(product.bundle.clone());
         self.generation = next_gen;
+        self.running = built;
         if let Some(mut old) = prev_child {
             let _ = old.kill();
             let _ = old.wait();

@@ -6,6 +6,7 @@ readings_ms = [692, 656, 701, 669, 655]
 gate = true
 package = "exact-linux"
 paths = [
+  "apple/tool/tests/navigation/visit_picker.contract",
   "host/linux",
   "contract/tests/fixtures/account/password-auth.json",
   "delivery/tests/common/mod.rs",

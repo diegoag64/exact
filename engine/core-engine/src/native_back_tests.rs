@@ -475,3 +475,41 @@ fn a_press_guard_is_complete_when_bars_are_built() {
         assert_ne!(sides.chrome.values().next().unwrap().0.back, 0);
     }
 }
+
+/// UIKit reports a sheet that was swiped down with `dismiss_modal`.
+#[test]
+fn a_swiped_picker_returns_nothing_and_opens_again_as_a_new_visit() {
+    use exact_engine_api::{Answered, Engine, Question};
+    let source = include_str!("../../../apple/tool/tests/navigation/visit_picker.contract");
+    let mut host = presented(source);
+    let draft = |host: &mut Host| {
+        let node = host.node("draft-0");
+        match host.engine.sync(Question::Text { node }) {
+            Ok(Answered::Texts(texts)) => texts.concat(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let typed = Op::Type("title-0", "Unsaved".into());
+    assert_eq!(host.apply(&typed), "(Queued, Accepted)");
+    assert_eq!(host.apply(&Op::Press("show-0")), "(Queued, Accepted)");
+    host.apply(&Op::Present);
+    let mut entries = host.scene.entries().into_iter();
+    let (sheet, _) = entries.find(|(e, _)| e.modal_group != 0).unwrap();
+    let visit = sheet.visit;
+    drop(entries);
+    let select = host.node("select-1");
+    host.engine.dismiss_modal(visit);
+    assert_eq!(host.engine.url(), "/");
+    // The press was on its way when the sheet left.
+    assert_ne!(host.apply(&Op::PressNode(select)), "(Queued, Accepted)");
+    assert_eq!(draft(&mut host), "Unsaved / Inbox");
+    host.apply(&Op::Present);
+
+    assert_eq!(host.apply(&Op::Press("show-0")), "(Queued, Accepted)");
+    host.apply(&Op::Present);
+    assert_ne!(host.apply(&Op::PressNode(select)), "(Queued, Accepted)");
+    assert_eq!(draft(&mut host), "Unsaved / Inbox");
+    assert_eq!(host.apply(&Op::Press("select-2")), "(Queued, Accepted)");
+    assert_eq!(host.engine.url(), "/");
+    assert_eq!(draft(&mut host), "Unsaved / Travel");
+}

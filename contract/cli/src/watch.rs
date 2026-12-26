@@ -420,7 +420,7 @@ fn check_sync(names: &[String], phone: &Plan, watch: &Plan) -> Result<(), Vec<St
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn ids(src: &str) -> Vec<String> {
@@ -480,9 +480,9 @@ mod tests {
     }
 
     /// An app directory holding `files`, removed on drop.
-    pub(super) struct App(pub(super) std::path::PathBuf);
+    pub(crate) struct App(pub(crate) std::path::PathBuf);
     impl App {
-        pub(super) fn new(files: &[(&str, &str)]) -> Self {
+        pub(crate) fn new(files: &[(&str, &str)]) -> Self {
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let dir = std::env::temp_dir().join(format!("exact-watch-{}-{n}", std::process::id()));

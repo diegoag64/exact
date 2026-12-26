@@ -144,7 +144,7 @@ fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
         include_str!("../../../apple/selection/GlyphLayout.swift"),
         include_str!("../swift/GlyphText.swift"),
         "struct MacGlyphMark { var range: Range<Int>? { nil } }",
-        "struct TextLanguage: Hashable {}",
+        "func macMovesWindow(_ hit: NSView?) -> Bool? { nil }",
         include_str!("RowDrawing.swift"),
         include_str!("RowCacheIdle.swift"),
     ]
@@ -157,7 +157,6 @@ fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
 #[test]
 fn macos_appkit_idle_layer_memory_and_pixel_parity() {
     run_appkit(&[
-        "struct TextLanguage: Hashable {}",
         include_str!("../swift/TextBox.swift"),
         include_str!("../swift/ActualSize.swift"),
         include_str!("../swift/IdentifiedView.swift"),

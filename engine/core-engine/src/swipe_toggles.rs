@@ -59,15 +59,25 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 
     /// The range of offsets at which the row shows its content and none of its actions. A drag
-    /// back ends at the content. A row without leading actions starts at 0, before any inset.
+    /// back ends at the content. A row without leading actions starts before any inset.
+    /// Offsets count from the left edge, and a right-to-left row starts at its right end.
     fn closed_offsets(&self, row: SlotId) -> Option<[f64; 2]> {
         let session = self.session.as_ref()?;
+        let core = session.core();
         let site = session.node_site(row)?;
         let before = exact_core_plan::swipes::swipe_content(&self.plan, site)?;
         // An authored test publishes no scene, so read the box that layout settled.
         let content = session.reader().child_order(row).get(before as u32)?;
-        let content = f64::from(session.core().layout_output(content)?.rect.x) / 64.;
-        let start = if before == 0 { 0. } else { content };
+        let rect = core.layout_output(content)?.rect;
+        let (mut content, mut start) = (f64::from(rect.x) / 64., 0.);
+        if core.computed_style(row)?.scrolls_left() {
+            let port = core.scroll_port(row)?;
+            content += f64::from(rect.width) / 64. - f64::from(port.width);
+            start = port.horizontal_maximum;
+        }
+        if before != 0 {
+            start = content;
+        }
         Some([start.min(content), start.max(content)])
     }
 

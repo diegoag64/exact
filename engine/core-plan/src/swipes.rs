@@ -58,3 +58,42 @@ pub fn has_swipe_groups(plan: &Plan) -> bool {
         .iter()
         .any(|b| swipe_group(plan, &b).is_some())
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{presentation, AdmissionHost};
+
+    /// UIKit announces no end when a revision closes a row, so the host must know which rows to report.
+    #[test]
+    fn uikit_marks_each_swipe_row_that_hears_it_close() {
+        let list = "list:\n        row delete=go HEARS:\n          text \"Row\"";
+        let grouped = "list listStyle=\"inset-grouped\":\n        section:\n          row delete=go HEARS:\n            text \"Row\"";
+        let card = "column delete=go HEARS:\n        text \"Card\"";
+        for (view, hears, marks) in [
+            (list, "toggle=changed", 512),
+            (list, "", 0),
+            (grouped, "toggle=changed", 512),
+            (grouped, "", 0),
+            (card, "toggle=changed", 256),
+            (card, "", 256),
+        ] {
+            let source = format!(
+                "component App:\n  state shown = false\n  action go:\n    shown = false\n  action changed(e: ToggleEvent):\n    shown = e.newState == \"open\"\n  view:\n    column width=390 height=600:\n      {}\n",
+                view.replace("HEARS", hears).replace(" :", ":")
+            );
+            let plan = contract::compile(&source).unwrap();
+            let rows = presentation::resolve_for(&plan, None, AdmissionHost::UIKit);
+            let found: Vec<_> = plan
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| super::has_swipe(&plan, n))
+                .map(|(i, _)| {
+                    let row = rows.iter().find(|(site, _)| *site == i as u32);
+                    row.map_or(0, |(_, p)| p.grouped_edges) & (256 | 512)
+                })
+                .collect();
+            assert_eq!(found, [marks], "{source}");
+        }
+    }
+}

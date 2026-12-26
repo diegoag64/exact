@@ -655,6 +655,9 @@ fn stylesheet(plan: &Plan, leaves_copies: bool) -> String {
         crate::list_window::pitch(plan, NodesId(i as u32))
             .is_some_and(|w| w.section_spacing.is_some())
     });
+    let gaps = included(plan).any(|(i, _)| {
+        crate::list_window::pitch(plan, NodesId(i as u32)).is_some_and(|w| w.section_gap.is_some())
+    });
     let cards_under = |list: &str| {
         if windowed {
             format!(":is({list},{list}>[data-k=window-rail]>[data-section-pos])>section>div")
@@ -673,6 +676,11 @@ fn stylesheet(plan: &Plan, leaves_copies: bool) -> String {
     );
     if windowed {
         css.push_str("[data-section-pos]:not([data-section-pos='1'])>section{margin-top:var(--exact-section-top)!important}");
+        // An empty box collapses the top margin of the next section with a bottom margin that
+        // this one chooses. A hidden section has no such box.
+        if gaps {
+            css.push_str("[data-section-pos]:not([data-section-end])>section::after{content:\"\";display:block;margin-bottom:var(--exact-section-gap)}");
+        }
     }
     let wrapped = included(plan).any(|(i, _)| part(plan, i).wrapper.is_some());
     let row_selector = if wrapped {

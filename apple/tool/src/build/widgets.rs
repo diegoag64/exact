@@ -1,8 +1,11 @@
-//! One WidgetKit bundle for the app's recording button and Live Activity (LLP 1172.016 E10).
+//! One WidgetKit bundle: the app's declared widgets, or its recording button and Live Activity
+//! (LLP 1172.016 E10).
 use super::*;
 use exact_module_schema::local::{self, media};
 use serde_json::{json, Value};
 use swift_link::SwiftLinkInputs;
+
+pub(crate) mod declared;
 
 pub(super) const EXTENSION: &str = "PlugIns/ExactWidgets.appex";
 const NAME: &str = "ExactWidgets";
@@ -164,7 +167,7 @@ pub(super) fn package(
     opts: &mut exact_apple_stamp::plist::PlistOptions,
     app: &exact_apple_stamp::plist::Entitlements,
 ) -> Result<()> {
-    return_if!(ctx.manifest.json.get("controls").is_none() => Ok(()));
+    return_if!(ctx.manifest.json.get("controls").is_none() => declared::package(ctx, opts, app));
     metadata(ctx, ctx.bundle, &opts.module_name, "app")?;
     opts.live_activities = true;
     let (args, sections) = link_arguments(ctx, opts, app)?;
@@ -196,8 +199,6 @@ pub(super) fn link_arguments(
     source_paths(&mut args, ctx.swift_cache_root, ctx.sdk);
     collect(ctx, &mut args, "widget");
     args.extend(strings(&[
-        "-application-extension",
-        "-emit-executable",
         &intent(ctx).display().to_string(),
         &root()
             .join("apple/widgets/Widgets.swift")
@@ -206,7 +207,7 @@ pub(super) fn link_arguments(
         "-o",
         &executable.display().to_string(),
     ]));
-    let sections = swift_link::entitle_simulator(
+    let sections = swift_link::link_extension(
         &mut args,
         &bundle,
         ctx.options.simulator,

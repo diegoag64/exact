@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 mod identity;
-use identity::{CHANGES, KINDS, LINK, READ_TEXT, WRITE_TEXT};
+use identity::{CHANGES, DETECT, HAS_WEB_URL, KINDS, LINK, READ_TEXT, WRITE_TEXT};
 pub use identity::{CORE, MAX_READ_BYTES, PACKAGE_ID, WRITE_HTML, WRITE_URL};
 
 /// The reader that the Android host calls. `ExactClipboard.kt` is the session adapter.
@@ -83,6 +83,16 @@ impl ClipboardTempTracker {
         }
         n
     }
+}
+
+/// `Module.swift` holds the class that each call extends.
+fn apple_sources(call: &str) -> Vec<BundleContribution> {
+    [Target::Ios, Target::Macos]
+        .map(|target| BundleContribution::AdapterSources {
+            target,
+            paths: vec!["swift/Module.swift".into(), call.into()],
+        })
+        .into()
 }
 
 pub fn schema() -> ModuleSchema {
@@ -138,12 +148,17 @@ pub fn schema() -> ModuleSchema {
             shared_rust_core: Some("exact_pkg_clipboard".into()),
             host_services: vec![],
             grants: vec![],
-            contributions: vec![],
+            // The reader. The Apple hosts link the writer themselves.
+            contributions: apple_sources("swift/ReadText.swift"),
             required_config_keys: vec![],
             doc: "Text, sanitized HTML, and sanitized PNG/APNG clipboard read/write.".into(),
         },
         slice(LINK, "exact_clipboard_link", "Write an address."),
-        slice(KINDS, "exact_clipboard_kinds", "Follow the kinds of content on the clipboard.")],
+        slice(KINDS, "exact_clipboard_kinds", "Follow the kinds of content on the clipboard."),
+        SliceDecl {
+            contributions: apple_sources("swift/WebURL.swift"),
+            ..slice(DETECT, "exact_clipboard_detect", "What the clipboard probably holds, without its contents.")
+        }],
         providers: vec![ProviderDecl {
             name: "default".into(),
             default_for_targets: vec![
@@ -160,14 +175,21 @@ pub fn schema() -> ModuleSchema {
                     let supported = t != Target::Tvos;
                     let (served, refusal) = match t {
                         Target::Tvos => (None, Some("tvOS has no system pasteboard")),
-                        Target::Linux => (None, None),
+                        Target::Linux => (
+                            Some(vec![CORE, LINK, KINDS]),
+                            Some("hasProbableWebURL works on iOS and macOS. On Linux, clipboardKinds tells what the clipboard holds."),
+                        ),
                         Target::Web => (
                             Some(vec![CORE, LINK]),
                             Some("A page cannot see what the clipboard holds without asking to read it."),
                         ),
+                        Target::Ios | Target::Macos => (
+                            Some(vec![CORE, DETECT]),
+                            Some("writeUrl works on Linux and the web, and clipboardKinds on Linux."),
+                        ),
                         _ => (
                             Some(vec![CORE]),
-                            Some("writeUrl works on Linux and the web, and clipboardKinds on Linux."),
+                            Some("writeUrl works on Linux and the web, clipboardKinds on Linux, and hasProbableWebURL on iOS and macOS."),
                         ),
                     };
                     TargetSupport {
@@ -200,7 +222,8 @@ pub fn schema() -> ModuleSchema {
                 result: TypeRef::Named {
                     name: "ClipboardText".into(),
                 },
-                errors: vec!["PERMISSION_DENIED".into()],
+                // The Apple hosts answer with the first, the web with the second.
+                errors: vec!["PermissionDenied".into(), "PERMISSION_DENIED".into()],
                 resources: vec![ResourceKey::new(PACKAGE_ID, "pasteboard")],
                 coordinators: vec![],
                 contention: ContentionPolicy::Queue,
@@ -214,6 +237,28 @@ pub fn schema() -> ModuleSchema {
                 requires_user_activation: true,
                 requires_foreground: true,
                 doc: "Read plain text from clipboard.".into(),
+            },
+            OperationDecl {
+                name: HAS_WEB_URL.into(),
+                slice: DETECT.into(),
+                affinity: ExecutionAffinity::Pool,
+                sync_from_owner: false,
+                args: vec![],
+                result: TypeRef::Bool,
+                errors: vec![],
+                resources: vec![],
+                coordinators: vec![],
+                contention: ContentionPolicy::Queue,
+                retain_lease_across_callbacks: false,
+                callbacks: vec![],
+                durable: None,
+                grants: vec![GrantSpec::Capability {
+                    name: "clipboard.read".into(),
+                }],
+                read_only: false,
+                requires_user_activation: false,
+                requires_foreground: true,
+                doc: "Whether the clipboard probably holds a web address.".into(),
             },
             OperationDecl {
                 name: WRITE_TEXT.into(),

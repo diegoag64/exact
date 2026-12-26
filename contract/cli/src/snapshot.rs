@@ -2,10 +2,12 @@
 //! column; absence refuses a row before an archive can silently omit it.
 
 mod activities;
+mod drawn;
 mod entry;
 mod inline;
 mod paragraphs;
 mod refresh;
+mod timeline;
 pub(crate) mod values;
 pub use refresh::{bake_app, bake_app_with_warnings, check_refreshes, entries, source_plan};
 
@@ -30,11 +32,13 @@ pub const VIEWPORT_SLOT: &str = "snapshot_viewport";
 /// holds the chosen values, initially the defaults, and the host replaces
 /// them with the person's choices at render.
 pub const CONFIGURATION_SLOT: &str = "snapshot_configuration";
+pub use drawn::compile_drawn;
 pub(crate) use entry::{admitted_source_plan, inspect_entries};
 pub use entry::{
     compile, compile_entries, compile_entries_for_build, entry_build_warnings, write_entries,
     Declaration, Entry,
 };
+pub use timeline::{timelines, Timeline};
 
 use crate::CompileError;
 use contract_lower::tags::{attr_valued, AttrTarget};

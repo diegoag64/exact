@@ -327,6 +327,17 @@ fn an_action_closes_its_window() {
 }
 
 #[test]
+#[ignore = "presses the empty space and the controls of an AppKit window, with direct and worker sessions"]
+fn empty_space_in_a_region_moves_the_window() {
+    let page = include_str!("region.contract");
+    let labels = page.replace(r#" text-wrap="balance""#, "");
+    // One balanced text makes every text of the page glyphs, which select words by themselves.
+    for (worker, page) in [(false, labels.as_str()), (true, page)] {
+        exercise_list_fixture(worker, "Region", page, include_str!("RegionWindow.swift"));
+    }
+}
+
+#[test]
 #[ignore = "builds a window that stands in for AppKit's full screen, with direct and worker sessions"]
 fn seeded_the_window_enters_and_leaves_full_screen() {
     for worker in [false, true] {
@@ -828,6 +839,19 @@ fn cards_swipe_to_delete_on_appkit() {
     );
 }
 
+#[test]
+#[ignore = "opens and closes swipe actions in every way in an offscreen AppKit window"]
+fn swipe_actions_say_when_they_open_and_close_on_appkit() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "SwipeState",
+            include_str!("../../../../apple/tool/tests/gestures/swipe-state/app.contract"),
+            include_str!("SwipeStateWindow.swift"),
+        );
+    }
+}
+
 fn exercise_headers(worker: bool) {
     exercise_list_fixture(
         worker,
@@ -948,7 +972,9 @@ pub(super) fn exercise_list_fixture(
     }
     if case.starts_with("Video") {
         fs::create_dir(dir.join("assets")).unwrap();
-        fs::write(dir.join("assets/clip.mp4"), include_bytes!("clip.mp4")).unwrap();
+        for name in ["clip.mp4", "clip.mov"] {
+            fs::write(dir.join("assets").join(name), include_bytes!("clip.mp4")).unwrap();
+        }
         fs::write(dir.join("assets/broken.mp4"), "no film").unwrap();
     }
     let mut manifest = serde_json::json!({

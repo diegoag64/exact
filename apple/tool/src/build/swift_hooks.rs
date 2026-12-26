@@ -73,6 +73,9 @@ pub use control_hooks::{
     length_override, standalone_search_hooks, text_input_hints, HEADER_SELECTION,
 };
 pub(super) use control_hooks::{link_markdown, markdown_source, NO_SELECTION};
+#[path = "field_hooks.rs"]
+mod field_hooks;
+pub(super) use field_hooks::FieldScope;
 #[path = "hook_selection.rs"]
 mod hook_selection;
 #[path = "host_hooks.rs"]

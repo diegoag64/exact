@@ -128,6 +128,29 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
     #[cfg(unix)]
     assert!(direct_build_warnings(scratch.path()).is_empty());
 
+    // Without app.ts, the build above needed no TypeScript tools.
+    let entry = scratch.path().join("app.ts");
+    std::fs::write(&entry, "export const greet = () => \"Hi\";\n").unwrap();
+    let cache = scratch.path().join(".cache/exact/ts-tools");
+    let install = format!(
+        "This build compiles app.ts with exact-ts-build, which is not installed. Run this from the clone: cargo install --locked --path js/ts-build --root \"{}\"",
+        cache.display()
+    );
+    assert_android_blocked(&run, &install);
+    android::executable(&cache.join("bin/exact-ts-build"));
+    let tools = cache.join("esbuild-0.28.2-tsc-7.0.2");
+    let missing = |tool: &str| {
+        let plan = run(&["build", "android", "--plan"]).1;
+        let blockers = plan["result"]["blockers"].to_string();
+        assert!(blockers.contains(&format!("missing {tool}")), "{plan}");
+    };
+    missing("bin/esbuild");
+    android::executable(&tools.join("bin/esbuild"));
+    missing("lib/tsc");
+    android::executable(&tools.join("lib/tsc"));
+    prepared();
+    std::fs::remove_file(entry).unwrap();
+
     android_updates::left_out(scratch.path(), &command, &prepared);
 }
 

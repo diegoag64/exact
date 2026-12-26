@@ -4,6 +4,7 @@ platform = "linux"
 package = "exact-core-engine"
 paths = [
     "apple/tool/tests/navigation/native_history.contract",
+    "apple/tool/tests/navigation/visit_picker.contract",
     "apps",
     "canvas",
     "color",

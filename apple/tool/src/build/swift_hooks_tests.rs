@@ -1055,6 +1055,47 @@ fn plain_scroll_selects_reports_only_with_a_listener() {
     }
 }
 
+/// LLP 1263.004 D14: a swipe that no `toggle` hears links nothing for it.
+#[test]
+fn only_a_heard_swipe_links_the_report_of_its_rest() {
+    let grouped = "list listStyle=\"inset-grouped\":\n      section:\n        row delete=go";
+    for (row, base) in [
+        ("scroll height=100:\n      row delete=go", "SwipeScroll"),
+        (grouped, "DeleteScroll"),
+    ] {
+        for toggle in ["", " toggle=changed"] {
+            let source = format!(
+                "component App:\n  state shown = false\n  action go:\n    shown = false\n  action changed(e: ToggleEvent):\n    shown = e.newState == \"open\"\n  view:\n    {row}{toggle}:\n          text \"Eggs\"\n"
+            );
+            let plan = contract::compile(&source).unwrap();
+            crate::admit::admit_ios_plan(&plan, &crate::root(), false).unwrap();
+            let heard = !toggle.is_empty();
+            let mut hooks = SwiftHooks {
+                appearance: true,
+                snap: crate::selection::snap(&plan),
+                row_recycle: crate::selection::reports(&plan),
+                owner: super::owner_policy(&plan),
+                ..Default::default()
+            };
+            let mut sources = vec![];
+            hooks.select_list_paint(&plan, false, &mut sources);
+            assert_eq!(
+                sources.iter().any(|s| s.ends_with("SwipeRest.swift")),
+                heard
+            );
+            let mut out = String::new();
+            hooks.emit(&mut out);
+            assert!(
+                out.contains(&format!("typealias SceneScrollBase = {base}")),
+                "{row}"
+            );
+            // An animated close sends its end only from this class.
+            let completes = out.contains(&format!("typealias {base}Base = CompletionScroll"));
+            assert_eq!(completes, heard, "{row}");
+        }
+    }
+}
+
 #[path = "pan_tests.rs"]
 mod pan;
 

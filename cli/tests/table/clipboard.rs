@@ -12,6 +12,8 @@ fn clipboard_reads_answer_on_supported_hosts() {
         ("app.test.contract", &tests[..]),
     ];
     for op in [
+        "exact check ios",
+        "exact check macos",
         "exact check android",
         "exact check linux",
         "exact check web",
@@ -23,28 +25,22 @@ fn clipboard_reads_answer_on_supported_hosts() {
     let renamed = entry
         .replace("use readText,", "use readText as clip,")
         .replace("= readText()", "= clip()");
-    for (host, instead) in [
-        ("ios", "`paste`"),
-        ("macos", "`paste`"),
-        ("windows", "paste into"),
-    ] {
-        for entry in [entry, &renamed] {
-            let (out, _) = run(
-                &format!("exact check {host}"),
-                &[files[0], ("app.contract", entry.as_bytes())],
-            );
-            let [refusal] = &out.findings[..] else {
-                panic!("{host}: {:?}", out.findings)
-            };
-            let text = format!("{refusal:?}");
-            for part in [
-                "contract-module-target-unsupported",
-                "`readText` from `@exact/clipboard`",
-                "Android, Linux and the web",
-                instead,
-            ] {
-                assert!(text.contains(part), "{host}: {text}");
-            }
+    for entry in [entry, &renamed] {
+        let (out, _) = run(
+            "exact check windows",
+            &[files[0], ("app.contract", entry.as_bytes())],
+        );
+        let [refusal] = &out.findings[..] else {
+            panic!("{:?}", out.findings)
+        };
+        let text = format!("{refusal:?}");
+        for part in [
+            "contract-module-target-unsupported",
+            "`readText` from `@exact/clipboard`",
+            "iOS, macOS, Android, Linux and the web",
+            "paste into",
+        ] {
+            assert!(text.contains(part), "{text}");
         }
     }
     // A saved plan is refused with the sentence of its source, whatever host it was built for.
@@ -56,35 +52,25 @@ fn clipboard_reads_answer_on_supported_hosts() {
         else {
             panic!()
         };
-        for host in ["ios", "macos", "windows"] {
-            let errors = contract::check_plan_target(&plan, host, None, &app).unwrap_err();
-            let [error] = &errors[..] else {
-                panic!("{host}: {errors:?}")
-            };
-            let refusal =
-                format!("`readText` from `@exact/clipboard` is not available on `{host}`");
-            assert!(error.message.contains(&refusal), "{}", error.message);
-        }
-        for host in ["android", "linux"] {
+        let errors = contract::check_plan_target(&plan, "windows", None, &app).unwrap_err();
+        let [error] = &errors[..] else {
+            panic!("{errors:?}")
+        };
+        let refusal = "`readText` from `@exact/clipboard` is not available on `windows`";
+        assert!(error.message.contains(refusal), "{}", error.message);
+        for host in ["ios", "macos", "android", "linux"] {
             assert!(contract::check_plan_target(&plan, host, None, &app).is_ok());
         }
     }
     let ungranted = manifest.replace(r#""clipboard.read", "#, "");
     // A host that refuses the call must not ask for its grant.
-    for host in ["ios", "macos", "windows"] {
-        let (out, _) = run(
-            &format!("exact check {host}"),
-            &[("app.json", ungranted.as_bytes()), files[1]],
-        );
-        let findings = format!("{:?}", out.findings);
-        assert_eq!(out.findings.len(), 1, "{host}: {findings}");
-        assert!(!findings.contains("manifest-grant-missing"), "{findings}");
-    }
-    for host in ["android", "linux", "web"] {
-        let (out, _) = run(
-            &format!("exact check {host}"),
-            &[("app.json", ungranted.as_bytes()), files[1]],
-        );
+    let ungranted = [("app.json", ungranted.as_bytes()), files[1]];
+    let (out, _) = run("exact check windows", &ungranted);
+    let findings = format!("{:?}", out.findings);
+    assert_eq!(out.findings.len(), 1, "{findings}");
+    assert!(!findings.contains("manifest-grant-missing"), "{findings}");
+    for host in ["ios", "macos", "android", "linux", "web"] {
+        let (out, _) = run(&format!("exact check {host}"), &ungranted);
         let refusal = format!("{:?}", out.findings);
         assert!(refusal.contains("clipboard.read"), "{host}: {refusal}");
     }
@@ -136,8 +122,8 @@ component App:
         panic!()
     };
     for (host, refused, instead) in [
-        ("ios", 3, "`paste` on a text"),
-        ("macos", 3, "`paste` on a text"),
+        ("ios", 3, "`readText`"),
+        ("macos", 3, "`readText`"),
         ("android", 3, "`readText`"),
         ("windows", 3, "`copyText`"),
         ("web", 1, "asking to read it"),
@@ -172,5 +158,67 @@ component App:
             assert_eq!(out.findings.len(), 2, "{host}: {text}");
             assert!(!text.contains("manifest-grant-missing"), "{host}: {text}");
         }
+    }
+}
+
+#[test]
+fn a_menu_can_ask_for_an_address_on_ios_and_macos() {
+    let entry = include_str!("../../../modules/packages/clipboard/tests/article/app.contract");
+    let manifest = include_str!("../../../modules/packages/clipboard/tests/article/app.json");
+    let tests =
+        include_bytes!("../../../modules/packages/clipboard/tests/article/app.test.contract");
+    let files = [
+        ("app.json", manifest.as_bytes()),
+        ("app.contract", entry.as_bytes()),
+        ("app.test.contract", &tests[..]),
+    ];
+    // The answer needs no press, so TypeScript can ask too.
+    let script = r#"import { hasProbableWebURL } from "@exact/clipboard";
+export async function linked(): Promise<boolean> {
+  return await hasProbableWebURL();
+}
+"#;
+    let page = r#"component App:
+  mutation link as shape bool
+  action menu:
+    send link = linked()
+  view:
+    column:
+      button "Import" press=menu
+      if link ?? false:
+        text "Paste Article"
+"#;
+    let typescript = [
+        ("app.json", manifest.as_bytes()),
+        ("app.contract", page.as_bytes()),
+        ("app.ts", script.as_bytes()),
+    ];
+    for files in [&files, &typescript] {
+        for op in ["exact check ios", "exact check macos"] {
+            let (out, _) = run(op, files);
+            assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+        }
+        for (host, instead) in [
+            ("android", "call `readText`"),
+            ("linux", "`clipboardKinds`"),
+            ("web", "asking to read it"),
+            ("windows", "paste into"),
+        ] {
+            let (out, _) = run(&format!("exact check {host}"), files);
+            let report = format!("{:?}", out.findings);
+            let refusal =
+                format!("`hasProbableWebURL` from `@exact/clipboard` is not available on `{host}`");
+            for part in [&refusal, "It works on iOS and macOS.", instead] {
+                assert!(report.contains(part), "{host}: {report}");
+            }
+        }
+    }
+    let (out, _) = run("exact test", &files);
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    let ungranted = manifest.replace(r#""clipboard.read""#, "");
+    for host in ["ios", "macos"] {
+        let files = [("app.json", ungranted.as_bytes()), files[1]];
+        let (out, _) = run(&format!("exact check {host}"), &files);
+        assert!(format!("{:?}", out.findings).contains("clipboard.read"));
     }
 }

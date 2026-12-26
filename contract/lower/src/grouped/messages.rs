@@ -197,6 +197,28 @@ fn shown(nodes: &[Node], span: Span) -> Expr {
     }
 }
 
+/// Whether a [`conditional_footer`] has its text, read from the section. `None` when a condition
+/// stands in an arm with declarations of its own, whose names the section cannot read.
+pub(super) fn footer_shown(footer: &Node, declaration_arms: &HashSet<(u32, u8)>) -> Option<Expr> {
+    fn reads(nodes: &[Node], declaration_arms: &HashSet<(u32, u8)>) -> bool {
+        let [chain] = nodes else { return true };
+        let (Some((first, second)), Node::When { tag, .. } | Node::Match { tag, .. }) =
+            (arms(chain), chain)
+        else {
+            return true;
+        };
+        [first, second].into_iter().zip(0..).all(|(arm, side)| {
+            !partial(arm)
+                || arm.is_empty()
+                || !declaration_arms.contains(&(*tag, side)) && reads(arm, declaration_arms)
+        })
+    }
+    let Node::Element { children, span, .. } = footer else {
+        return None;
+    };
+    reads(children, declaration_arms).then(|| shown(children, *span))
+}
+
 /// LLP 1116.017 D3: a `footer` whose chain leaves some case without a text is
 /// in the section only while there is one. The rows stay outside the
 /// condition, so a field among them keeps its node. `spaces` are the boxes

@@ -58,6 +58,18 @@ pub(super) fn look(written: &str, span: Span) -> Result<Look, LowerError> {
     Ok(look)
 }
 
+/// The two margins below a windowed section, which its footer's conditions choose between.
+/// Only the sheet can write these names.
+pub(crate) fn section_bottoms(value: &Expr) -> Option<[&Expr; 2]> {
+    let Expr::Ternary(_, footer, bare, _) = value else {
+        return None;
+    };
+    let named = |e: &Expr, names: &[&str]| matches!(e, Expr::Str(v, _) if names.iter().any(|name| *v == metric(name)));
+    (named(footer, &["section-bottom-footer"])
+        && named(bare, &["section-bottom", "compact-section-bottom"]))
+    .then_some([&**footer, &**bare])
+}
+
 /// The space that a list itself leaves around its sections. A class or a media query that sets
 /// none leaves it as it is.
 pub(crate) fn list_space(look: Look, children: &[Node], span: Span) -> Vec<(StyleId, Expr)> {
@@ -82,7 +94,7 @@ pub(crate) const CARD_INSET: &str = "cardInset";
 pub(crate) struct Sheet {
     pub look: Look,
     inset: Option<(f64, Span)>,
-    /// Its host gives every section the same margins, and none collapses.
+    /// Its host puts each section in a slot of its own, where no margin collapses.
     pub(super) windowed: bool,
 }
 

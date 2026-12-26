@@ -4,6 +4,8 @@ use super::*;
 
 #[path = "watch_state.rs"]
 mod watch_state;
+#[path = "widgets/values.rs"]
+mod widget_values;
 
 #[derive(Debug)]
 /// A product with a session archive of its own: Hello on the incremental core, the same
@@ -209,6 +211,7 @@ impl Selected {
         if self.watch_state.is_some() {
             manifest.admit_watch_sync(true)?;
         }
+        self.config.uikit.widget_values = false;
         self.own = None;
         Ok(())
     }
@@ -568,6 +571,7 @@ impl Selected {
         self.config.switch_control = exact_core_plan::needs_switch(plan);
         self.config.system_spacing = exact_core_plan::needs_system_spacing(plan);
         self.config.shared_streams = exact_core_plan::shares_streams(plan);
+        self.config.swipe_toggles = exact_core_plan::presentation::has_swipe_toggles(plan);
         self.config.uikit.grouped_rows = exact_core_plan::presentation::has_grouped_rows(plan);
         self.config.uikit.section_reorder = exact_core_plan::lists::uses_section_reorder(plan);
         self.config.uikit.section_rows = exact_core_plan::lists::windows_sections(plan);

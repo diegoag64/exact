@@ -177,6 +177,10 @@ pub(crate) fn compile_value(
     if let Some(ty) = prepare_value(l, asm, e, scope)? {
         return Ok(ty);
     }
+    // A chain of derives recurses through its operators, so they do without the emitter's frame.
+    if let Expr::Binary(op, a, b, _) = e {
+        return compile_binary(l, asm, *op, a, b, ValueScope(scope, locals, motion));
+    }
     emit(l, asm, e, scope, locals, motion)
 }
 

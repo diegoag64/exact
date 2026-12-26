@@ -16,20 +16,20 @@ fn open_in(column: Column, source: &str) -> (CoreEngine, Snapshot) {
     started(CoreEngine::selected(&compile(source), 1, inputs, links).unwrap())
 }
 
-fn started(mut engine: CoreEngine) -> (CoreEngine, Snapshot) {
+pub(super) fn started(mut engine: CoreEngine) -> (CoreEngine, Snapshot) {
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
     (engine, scene)
 }
 
-fn send(engine: &mut CoreEngine, scene: &mut Snapshot, event: Event) {
+pub(super) fn send(engine: &mut CoreEngine, scene: &mut Snapshot, event: Event) {
     assert_eq!(engine.post(event), Verdict::Queued);
     assert_eq!(engine.run(), Verdict::Accepted);
     sync_snapshot(engine, scene);
 }
 
-fn extent(engine: &mut CoreEngine, scene: &Snapshot) -> f32 {
+pub(super) fn extent(engine: &mut CoreEngine, scene: &Snapshot) -> f32 {
     let list = node_id(engine, "days");
     scene
         .row::<exact_scene::ScrollExtent>(list)
@@ -38,7 +38,7 @@ fn extent(engine: &mut CoreEngine, scene: &Snapshot) -> f32 {
         .height
 }
 
-fn frame(engine: &mut CoreEngine, scene: &Snapshot, name: &str) -> (f32, f32, f32, f32) {
+pub(super) fn frame(engine: &mut CoreEngine, scene: &Snapshot, name: &str) -> (f32, f32, f32, f32) {
     let id = node_id(engine, name);
     frame_of(engine, scene, id)
 }

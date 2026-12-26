@@ -22,7 +22,8 @@ pub struct Widget {
     pub component: String,
     /// Contract shape whose fields are the component's props.
     pub props: String,
-    /// Data-source function: `(epoch_ms: number) -> {date: number, props: Props}[]`.
+    /// A `derive`, `state` or `resource` of the root component, `{date: number, props: Props}[]`,
+    /// or a data-source function `(epoch_ms: number)` with that answer.
     pub refresh: String,
     /// Refresh reads account data; an unprovisioned Mac shows the placeholder.
     pub requires_secrets: bool,

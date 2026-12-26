@@ -1,7 +1,7 @@
 //! A cells list supplies the padding its row's author left unsaid. Compile that
 //! decision against the host's metric column once for each row declaration.
 use super::*;
-use crate::{RegionLinks, StyleColumn};
+use crate::{Declaration, RegionLinks, StyleColumn};
 use alloc::{boxed::Box, vec::Vec};
 use core::any::Any;
 use exact_core::keyed::tree::Node;
@@ -99,7 +99,7 @@ struct Cells {
     links: RegionLinks,
     inset: f64,
     fields: Box<[(u32, u8)]>,
-    sections: Vec<(NodesId, f64)>,
+    sections: Vec<(NodesId, SectionSpace)>,
 }
 impl Cells {
     fn get(program: &dyn Any) -> Result<&Self, Trap> {
@@ -131,33 +131,102 @@ pub(crate) fn authored(program: &dyn Any) -> &dyn Any {
         .map_or(program, |c| c.program.as_ref())
 }
 
-// Each section in a window has the same fixed margins. The preceding
-// section already paid its full bottom margin inside its own flex wrapper.
-fn following_top(p: &Plan, id: NodesId, host: &crate::Links) -> Option<f64> {
-    let margin = |key| {
-        let b = style(p, id, key)?;
-        if let Some(points) = fixed(&crate::literal_value(p, &b)?) {
-            return Some(points);
-        }
-        let length = crate::translate::linked_literal(p, &b, *host)?;
-        let units = match length {
-            StyleValue::ControllerMargin(default) => default,
-            _ => length.length(0).ok()??,
-        };
-        Some(f64::from(units) / 64.)
-    };
-    let top = margin(StyleId::MarginTop)?;
-    let bottom = margin(StyleId::MarginBottom)?;
-    (top > 0. && bottom > 0.).then(|| (top - bottom).max(0.))
+/// The margins of a windowed section between two others. No margin collapses across the slots.
+#[derive(Clone, Copy)]
+pub(crate) enum SectionSpace {
+    /// Fixed margins: the top margin of a section after the first.
+    Following(f64),
+    /// Each section's footer chooses its bottom margin. Every section but the last holds the
+    /// whole space to the next one, so that no slot reads another section's footer.
+    Chosen {
+        top: f64,
+        parse: crate::computed::StyleLink,
+    },
 }
 
-pub(crate) fn section_top(program: &dyn Any, list: NodesId) -> Option<f64> {
+impl SectionSpace {
+    /// Whether the last section has another margin than it would have before a section.
+    pub(crate) fn follows_end(&self) -> bool {
+        matches!(self, Self::Chosen { .. })
+    }
+
+    /// Whether the section at `index` takes other margins than its own.
+    pub(crate) fn places(&self, index: usize) -> bool {
+        index != 0 || self.follows_end()
+    }
+
+    pub(crate) fn place<'a>(
+        self,
+        p: &Plan,
+        section: u32,
+        (first, last): (bool, bool),
+        fields: impl Iterator<Item = &'a mut (Field, Option<Value>)>,
+    ) {
+        match self {
+            Self::Following(top) => {
+                for (field, value) in fields {
+                    if matches!(field, Field::Style(P::MARGIN_TOP, _)) {
+                        *value = Some(Value::Number(top));
+                    }
+                }
+            }
+            Self::Chosen { top, parse } => {
+                for (field, value) in fields {
+                    match field {
+                        Field::Style(P::MARGIN_TOP, _) if !first => {
+                            *value = Some(Value::Number(0.));
+                        }
+                        Field::Style(P::MARGIN_BOTTOM, _) if !last => {
+                            let bottom = value.as_ref().and_then(|value| {
+                                let b = style(p, NodesId(section), StyleId::MarginBottom)?;
+                                match parse(p, &b, value)? {
+                                    Declaration::Set(length) => points(length),
+                                    _ => None,
+                                }
+                            });
+                            if let Some(bottom) = bottom {
+                                *value = Some(Value::Number(bottom.max(top)));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn points(length: StyleValue) -> Option<f64> {
+    let units = match length {
+        StyleValue::ControllerMargin(default) => default,
+        _ => length.length(0).ok()??,
+    };
+    Some(f64::from(units) / 64.)
+}
+
+fn section_space(p: &Plan, id: NodesId, host: &crate::Links) -> Option<SectionSpace> {
+    let margin = |b: &BindingsRow| {
+        fixed(&crate::literal_value(p, b)?)
+            .or_else(|| points(crate::translate::linked_literal(p, b, *host)?))
+    };
+    let top = margin(&style(p, id, StyleId::MarginTop)?)?;
+    let bottom = style(p, id, StyleId::MarginBottom)?;
+    if crate::literal_value(p, &bottom).is_none() {
+        let parse = host.styles?.parse;
+        return Some(SectionSpace::Chosen { top, parse });
+    }
+    // The preceding section already paid its full bottom margin inside its own flex wrapper.
+    let bottom = margin(&bottom)?;
+    (top > 0. && bottom > 0.).then(|| SectionSpace::Following((top - bottom).max(0.)))
+}
+
+pub(crate) fn section_spacing(program: &dyn Any, list: NodesId) -> Option<SectionSpace> {
     Cells::get(program)
         .ok()?
         .sections
         .iter()
         .find(|(id, _)| *id == list)
-        .map(|(_, top)| *top)
+        .map(|(_, space)| *space)
 }
 
 /// Keep platform spacing with the region program. Only cell lists
@@ -197,8 +266,8 @@ pub(crate) fn select(
         let Some(list) = parent(&node) else { continue };
         if let Some(mask) = mask_for(&lists, list.0) {
             if mask & SECTION != 0 {
-                if let Some(top) = following_top(p, NodesId(i as u32), host) {
-                    sections.push((list, top));
+                if let Some(space) = section_space(p, NodesId(i as u32), host) {
+                    sections.push((list, space));
                 }
             }
             let mask = node_mask(p, NodesId(i as u32), mask & !SECTION);
@@ -242,4 +311,41 @@ pub(crate) fn select(
         };
     }
     (links, cells)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fields that a section's place in its list makes a render visit, and their values.
+    fn placed(space: SectionSpace, index: usize) -> (usize, Vec<f64>) {
+        let plan = contract::compile("component App\n  view\n    text \"x\"").unwrap();
+        let mut fields = [P::MARGIN_TOP, P::MARGIN_BOTTOM, P::SHRINK]
+            .map(|prop| (Field::Style(prop, false), Some(Value::Number(8.))));
+        let mut visited = 0;
+        if space.places(index) {
+            let fields = fields.iter_mut().inspect(|_| visited += 1);
+            space.place(&plan, 0, (index == 0, false), fields);
+        }
+        let values = fields.map(|(_, value)| value.unwrap().as_number().unwrap());
+        (visited, values.to_vec())
+    }
+
+    /// Only a footer that comes and goes makes the first section's render visit its fields, or
+    /// any render read a bottom margin.
+    #[test]
+    fn fixed_section_margins_visit_only_later_sections() {
+        fn unread(_: &Plan, _: &BindingsRow, _: &Value) -> Option<Declaration> {
+            panic!("the plan has no section")
+        }
+        let fixed = SectionSpace::Following(3.);
+        assert_eq!(placed(fixed, 0), (0, vec![8., 8., 8.]));
+        assert_eq!(placed(fixed, 1), (3, vec![3., 8., 8.]));
+        let chosen = SectionSpace::Chosen {
+            top: 5.,
+            parse: unread,
+        };
+        assert_eq!(placed(chosen, 0), (3, vec![8., 8., 8.]));
+        assert_eq!(placed(chosen, 1), (3, vec![0., 8., 8.]));
+    }
 }

@@ -177,6 +177,11 @@ const SLICES: &[(&str, &str, Android)] = &[
         "kinds",
         Refused("clipboardKinds on Linux"),
     ),
+    (
+        "@exact/clipboard",
+        "detect",
+        Refused("hasProbableWebURL on iOS and macOS"),
+    ),
     ("@exact/keyboard", "core", Served("ExactKeyboard.kt", &[])),
     (
         "@exact/device",

@@ -244,7 +244,7 @@ pub(crate) struct State<E: Engine> {
     pub(super) app: Option<PathBuf>,
     source: Option<TrackedFile>,
     selection: selection::History,
-    pub(super) authored: Option<Result<crate::authored::Sources, String>>,
+    pub(super) authored: std::cell::OnceCell<Option<Result<crate::authored::Sources, String>>>,
     source_shifts: Vec<(usize, crate::authored::Shift)>,
     edit_serial: u64,
     /// Hook invoked during replay just before compiling a fresh engine (used by tests to
@@ -327,13 +327,13 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         name: String,
     ) -> Self {
         Self {
-            authored: crate::authored::Sources::preview(app),
-            ..Self::without_sources(engine, make, app, name)
+            authored: crate::authored::Sources::preview(app).into(),
+            ..Self::with_lazy_sources(engine, make, app, name)
         }
     }
 
-    /// For a session that nobody selects in or edits, such as one of `exact test`.
-    pub fn without_sources(
+    /// Verification and tests only need source snapshots when resolving declarations.
+    pub fn with_lazy_sources(
         engine: E,
         make: Box<dyn Fn() -> Result<E, String>>,
         app: Option<&Path>,
@@ -353,7 +353,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             app: app.map(Path::to_path_buf),
             source: None,
             selection: Default::default(),
-            authored: None,
+            authored: Default::default(),
             source_shifts: vec![],
             edit_serial: 0,
             #[cfg(test)]
@@ -682,7 +682,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 self.kept.take().map_or(file, |k| k.0),
                 std::fs::read(path).unwrap_or_default(),
             ));
-            self.authored = crate::authored::Sources::preview(self.app.as_deref());
+            self.authored = crate::authored::Sources::preview(self.app.as_deref()).into();
         }
         // The replay maps accepted presentation records to the candidate's stamps.
         let retain = |op: &Op| match op {

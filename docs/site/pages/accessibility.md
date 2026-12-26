@@ -327,7 +327,7 @@ With VoiceOver on "Example sentence", "Listen" is in the Actions rotor on iOS an
 
 ### Choose where VoiceOver's touch starts
 
-On iOS, a person can double-tap and hold with VoiceOver, then drag. The app gets an ordinary touch that starts in the middle of the element. In a recording's waveform, that would move the playhead to the middle. Let the touch start at the playhead instead:
+On iOS, a person can double-tap and hold with VoiceOver, then drag. The app gets an ordinary touch that starts in the middle of the element. In a recording's waveform, that would move the playhead to the middle. Let the touch start at the playhead instead. `press` gets the point where the finger lifts:
 
 ```contract
 component App:
@@ -335,20 +335,19 @@ component App:
   state width = 0
   action sized(w: number, h: number):
     width = w
-  action seek(e: PointerEvent):
-    progress = width > 0 ? max(0, min(100, e.offsetX * 100 / width)) : progress
-  action restart:
-    progress = 0
+  action seek(e: MouseEvent):
+    if e.detail > 0 && width > 0:
+      progress = max(0, min(100, e.offsetX * 100 / width))
   view:
     main:
-      column role="button" aria-label="Recording" height=80 resize=sized press=restart pointerdown=seek -exact-accessibility-activation-point=`${progress}% 50%`:
+      button aria-label="Recording" height=80 resize=sized press=seek -exact-accessibility-activation-point=`${progress}% 50%`:
         box width=`${progress}%` height="100%" background-color="AccentColor"
 ```
 
 - The value is a point in the element, written as in `transform-origin`: a distance from the left edge, then one from the top edge. Use percentages, lengths in `px`, or words such as `right top`. The left edge is the left one in a right-to-left layout too.
 - Give a box a `role` and a name, so that VoiceOver can reach it. A `text` or a control needs neither.
 - The point follows the element as the page scrolls or the element changes its size.
-- A double tap without holding still runs `press`, without a pointer.
+- A double tap without holding still runs `press`, without a pointer. `e.detail` is 0 then, so the playhead stays where it is.
 - iOS uses the point from version 17. Before that, and for a computed text that is no point, the touch starts in the middle.
 - Every other host refuses the attribute.
 

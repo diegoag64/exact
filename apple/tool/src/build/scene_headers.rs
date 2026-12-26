@@ -1,6 +1,11 @@
 //! Exhaustive selection of generated `Scene.h` / `Scene.swift` header pairs across
 //! feature catalogues (`LLP 1236.000` D3).
 
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
 impl super::core_product::Selected {
     pub(super) fn scene_headers(
         &self,
@@ -33,6 +38,29 @@ impl super::core_product::Selected {
             scene_headers(admission, vectors, native, typography, images, tier2)
         }
     }
+}
+
+/// Writes the scene's header and Swift, and the Swift of each optional wire that the app reads.
+pub(super) fn write(
+    out: &Path,
+    (header, scene): (&str, &str),
+    (exgl, shadow, motion): (bool, bool, bool),
+    sources: &mut Vec<PathBuf>,
+) -> crate::Result<()> {
+    fs::write(out.join("Scene.h"), header)?;
+    for (selected, name, text) in [
+        (exgl, "ExglWire.swift", exact_scene::EXGL_SWIFT),
+        (shadow, "ShadowWire.swift", exact_scene::SHADOW_SWIFT),
+        (motion, "MotionWire.swift", exact_scene::MOTION_SWIFT),
+        (true, "Scene.swift", scene),
+    ] {
+        if selected {
+            let file = out.join(name);
+            fs::write(&file, text)?;
+            sources.push(file);
+        }
+    }
+    Ok(())
 }
 
 /// Select the generated C and Swift scene header pair for the build's active catalogue.

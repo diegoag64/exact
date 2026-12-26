@@ -592,3 +592,24 @@ fn a_scroll_box_in_a_dialog_reports_while_its_page_is_inert() {
         assert_eq!(text(&host, "offset"), "25");
     }
 }
+
+#[test]
+fn system_back_cancels_a_routed_picker() {
+    let source = include_str!("../../../apple/tool/tests/navigation/visit_picker.contract");
+    let mut host = boot(source);
+    let press = |host: &mut Host, id: &str| {
+        let node = host.find(id);
+        assert!(node.is_some(), "{id}");
+        host.set_focus(node);
+        key(host, Key::Ok);
+    };
+    press(&mut host, "show-0");
+    assert_eq!(host.url(), "/pick");
+    key(&mut host, Key::Back);
+    assert_eq!(host.url(), "/");
+    assert_eq!(text(&host, "draft-0"), "Draft / Inbox");
+    press(&mut host, "show-0");
+    press(&mut host, "select-2");
+    assert_eq!(host.url(), "/");
+    assert_eq!(text(&host, "draft-0"), "Draft / Travel");
+}

@@ -520,8 +520,8 @@ impl Begun {
     ) -> Live {
         let name = self.dir.file_name().unwrap_or_default().to_string_lossy();
         let new = match self.compile_mode {
-            mode if mode.is_authored() => state::State::without_sources,
-            _ => state::State::new,
+            CompileMode::Development => state::State::new,
+            _ => state::State::with_lazy_sources,
         };
         let mut state = new(engine, make, self.app.as_deref(), name.into_owned());
         if let Some(faults) = &self.test_faults {

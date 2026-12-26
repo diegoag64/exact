@@ -10,7 +10,7 @@ pub use macos_release::compile_macos_release;
 use macos_release::*;
 mod product;
 use product::*;
-pub(super) use product::{entitle_simulator, SimulatorEntitlements};
+pub(super) use product::{entitle_simulator, link_extension, SimulatorEntitlements};
 
 impl crate::admit::Playback {
     pub(super) fn now_playing(self) -> bool {

@@ -1,9 +1,12 @@
 //! Which hooks a plan, its options and a fixture app select.
 use super::super::{core_archive::CoreArchivePlan, core_product, Options, SwiftFiles};
 use super::{fades_disabled, swift, window_hooks, SwiftHooks};
-use crate::selection;
+use crate::{root, selection, Result};
 use exact_schema::PropId;
-use std::path::PathBuf;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 impl SwiftHooks {
     pub(in super::super) fn configure_window_hosts(
@@ -105,6 +108,35 @@ impl SwiftHooks {
     }
 
     /// Link the checks that a simulator test of text reads in its own fixture app.
+    /// Adds what VoiceOver reads and does in the app.
+    pub(in super::super) fn attach_accessibility(
+        &self,
+        out: &Path,
+        plan: &exact_plan::Plan,
+        (images, reloadable): (bool, bool),
+        sources: &mut Vec<PathBuf>,
+    ) -> Result<()> {
+        if !self.accessibility {
+            return Ok(());
+        }
+        let accessibility = swift(
+            images,
+            exact_scene_images::ACCESSIBILITY_SWIFT,
+            exact_scene::ACCESSIBILITY_SWIFT,
+        );
+        let file = out.join("SceneAccessibility.swift");
+        fs::write(&file, accessibility)?;
+        sources.push(file);
+        sources.push(root().join("apple/accessibility/Accessibility.swift"));
+        let default_focus = reloadable || exact_core_plan::default_focus(plan);
+        sources.swift(default_focus, "accessibility/DefaultFocus");
+        sources.group("", &selection::element_access(plan, reloadable));
+        if self.accessibility_acceptance {
+            sources.group("tool/tests/accessibility", &["Checks", "Reference", "Tree"]);
+        }
+        Ok(())
+    }
+
     pub(in super::super) fn select_text_checks(
         &mut self,
         app: &str,

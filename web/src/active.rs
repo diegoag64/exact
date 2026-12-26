@@ -905,6 +905,7 @@ fn visit_bodies(
                     inputs.extend(resource_inputs(plan, &plan.resources[i.args[0] as usize]));
                 }
             }
+            crate::route_results::codes(plan, code, &mut inputs);
             (0, ops, inputs.into_boxed_slice())
         });
         if *seen == bodies.walk {

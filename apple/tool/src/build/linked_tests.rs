@@ -123,7 +123,7 @@ fn a_link_that_changes_a_staged_file_leaves_no_record() {
 }
 
 #[test]
-fn the_link_reads_every_file_of_the_app_but_the_compiled_sources() {
+fn the_link_reads_the_assets_and_modules_but_the_compiled_sources() {
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path();
     for file in [
@@ -132,7 +132,10 @@ fn the_link_reads_every_file_of_the_app_but_the_compiled_sources() {
         "assets/icon.png",
         "modules/meter/ios/Meter.swift",
         "modules/meter/ios/Resources/words.json",
+        "modules/meter/notes.md",
         "node_modules/left/index.js",
+        "scripts/bench.swift",
+        "bench.swift",
         ".exact/build",
     ] {
         fs::create_dir_all(app.join(file).parent().unwrap()).unwrap();
@@ -147,9 +150,13 @@ fn the_link_reads_every_file_of_the_app_but_the_compiled_sources() {
     assert!(icon.ends_with("icon.png") && swift.ends_with(".swift") && words.ends_with(".json"));
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(app.join("assets"), app.join("shared")).unwrap();
-        let error = app_files(app, &mut inputs).unwrap_err().to_string();
-        assert!(error.contains("shared"), "{error}");
+        for link in ["modules/shared", "modules"] {
+            let link = app.join(link);
+            let _ = fs::remove_dir_all(&link);
+            std::os::unix::fs::symlink(app.join("assets"), &link).unwrap();
+            let error = app_files(app, &mut inputs).unwrap_err().to_string();
+            assert!(error.contains("symbolic link"), "{error}");
+        }
     }
 }
 
@@ -173,6 +180,31 @@ fn an_icon_in_a_skipped_folder_is_an_input() {
         let manifest = serde_json::json!({"icons": [{"src": "node_modules/brand/linked.png"}]});
         assert!(named_files(app, &manifest, &mut inputs).is_err());
     }
+}
+
+#[test]
+fn an_edited_widget_is_an_input_and_the_app_beside_it_is_not() {
+    let app = tempfile::tempdir().unwrap();
+    let manifest = serde_json::json!({
+        "app": {"id": "example.card", "name": "Card"},
+        "widgets": [{"kind": "card", "families": ["systemSmall"], "component": "Card",
+            "props": "Props", "refresh": "card", "preview": {"title": "Card"}}]
+    });
+    fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    let plans = |widget: &str, screen: &str| {
+        let source = format!(
+            "component Card\n  props\n    title: string\n  view\n    text title{widget}\ntype Props = {{ title: string }}\ncomponent App\n  view\n    text \"{screen}\"\n"
+        );
+        fs::write(app.path().join("app.contract"), source).unwrap();
+        let manifest = contract::Manifest::read(app.path()).unwrap();
+        let mut inputs = Digests::new();
+        widget_plans(app.path(), &manifest, &mut inputs).unwrap();
+        inputs
+    };
+    let first = plans("", "One");
+    assert_eq!(first.keys().collect::<Vec<_>>(), ["the widget card"]);
+    assert_eq!(first, plans("", "Two"));
+    assert_ne!(first, plans(" font-weight=700", "Two"));
 }
 
 #[test]

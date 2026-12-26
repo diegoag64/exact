@@ -37,7 +37,7 @@ pub(crate) fn literal(e: &Expr) -> bool {
         )
     })
 }
-fn words(e: &Expr, allowed: &[&str]) -> bool {
+pub(super) fn words(e: &Expr, allowed: &[&str]) -> bool {
     choices(
         e,
         &|e| matches!(e, Expr::Str(s, _) if allowed.contains(&s.as_str())),

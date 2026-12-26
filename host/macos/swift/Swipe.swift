@@ -6,7 +6,7 @@
     willSet { for element in targets { setElementActions(.swipe, [], on: element) } }
   }
   private var row: SwipeRow?
-  private var drag: (start: CGFloat, distance: CGFloat)?
+  private(set) var drag: (start: CGFloat, distance: CGFloat)?
 
   func reset(_ scroll: SceneScrollView) {
     guard row != nil else { return }
@@ -39,6 +39,7 @@
     {
       drag = nil
       close(scroll)
+      if previous?.generation == next.generation { rest(scroll, placed: next.generation) }
     }
   }
 
@@ -129,6 +130,7 @@
       }
       click.opened = scroll
       host.swipePresentation.click = click
+      rest(scroll)
     }
     return true
   }
@@ -142,7 +144,9 @@
 
   func close(_ scroll: SceneScrollView) {
     detach(scroll)
-    if let row { scroll.moveClip(to: CGPoint(x: row.closed - row.left, y: 0)) }
+    guard let row else { return }
+    scroll.moveClip(to: CGPoint(x: row.closed - row.left, y: 0))
+    rest(scroll)
   }
 }
 

@@ -14,7 +14,7 @@ pub(crate) struct CanvasSelection {
 }
 
 /// Select drawer admission without consulting or building the app data crate.
-pub(crate) fn app_drawers_requested(plan: &Plan, app: &Path, compile_only: bool) -> bool {
+pub fn app_drawers_requested(plan: &Plan, app: &Path, compile_only: bool) -> bool {
     !compile_only && app.join("data/Cargo.toml").is_file() && has_node(plan, NodeType::Canvas)
 }
 

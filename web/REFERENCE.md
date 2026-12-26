@@ -620,6 +620,14 @@ document initializes transient app state and starts its resource requests.
 Compatible visit history comes from the browser's entries, including visit
 slots on scalar routes.
 
+`push(nav, path(...), result=action)` keeps its receiver in the document's
+memory, under the ids of the picker's visit and the visit below it. The history
+entry holds the ids and no action. A back with a `result` runs the receiver in
+its own turn, after the guards admit the move. The turn is refused if the page
+that acts is not the visit on top. Any other way out of the picker, and a guard
+that shows another page instead, drops the receiver. A reload, a second tab and an entry reached with Forward
+have none, and there `back` only goes back.
+
 ### Slide between pages in one document
 
 For a web app with a single stack, set `web_routes` in the web app’s `app.json`.

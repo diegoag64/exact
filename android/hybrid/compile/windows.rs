@@ -60,6 +60,7 @@ pub(crate) struct Features {
     image_blur: bool,
     hit_slop: bool,
     keyframes: bool,
+    exits: bool,
     press: bool,
     access_actions: bool,
     access_sets: bool,
@@ -132,6 +133,8 @@ impl Features {
         flags.extend(keyframes.then_some("--cfg=exact_android_keyframes"));
         let drags = link::plan_uses_drag_timelines(plan);
         flags.extend(drags.then_some("--cfg=exact_android_drag_timelines"));
+        let exits = link::plan_uses_exits(plan);
+        flags.extend(exits.then_some("--cfg=exact_exit_motion"));
         let live_options = exact_core_plan::select_mounts(plan).next().is_some();
         flags.extend(live_options.then_some("--cfg=exact_live_options"));
         let keyboard_dismissal = exact_core_plan::keyboard_dismissal(plan);
@@ -189,6 +192,7 @@ impl Features {
             image_blur: link::plan_uses_foreground_blur(plan),
             hit_slop: link::plan_uses_hit_slop(plan),
             keyframes,
+            exits,
             press: link::plan_uses_press_feedback(plan),
             access_actions: exact_core_plan::access_actions(plan),
             access_sets: exact_core_plan::access_sets(plan),
@@ -229,6 +233,9 @@ impl Features {
         }
         if self.keyframes {
             map.push_str(" Java_exact_android_KeyframesNative_play;");
+        }
+        if self.exits {
+            map.push_str(" Java_exact_android_ExitNative_*;");
         }
         map.push_str(" local: *; };");
         map
@@ -274,6 +281,8 @@ impl Features {
             (self.image_blur, "paint", "ImageBlur"),
             (self.hit_slop, "geometry", "HitSlop"),
             (self.keyframes, "keyframes", "Keyframes"),
+            (self.exits, "motion", "ExitMotion"),
+            (self.exits, "motion", "InView"),
             (self.press, "press", "PressFeedback"),
             (self.context, "press", "ContextPress"),
             (self.access_actions, "press", "ElementActions"),

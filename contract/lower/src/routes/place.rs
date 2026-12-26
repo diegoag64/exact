@@ -313,7 +313,19 @@ impl NavPlace {
         }
         if has("navigationKey") {
             let shown = match self {
-                NavPlace::InRoot(p, _) => p.join(" > "),
+                NavPlace::InRoot(p, _) => {
+                    // The author wrote the `outlet`, not the key it gives each screen.
+                    let given = |a: &&Attr| a.name == "navigationKey" && a.written == crate::IMPLIED;
+                    if let Some(key) = attrs.iter().find(given) {
+                        let (root, inside) = (&p[0], p.join(" > "));
+                        return err(
+                            "lower-route-place",
+                            format!("the `outlet` that draws this `{tag}` is inside `{inside}`, where no host finds its screens. Put the `outlet` directly in `{root}`. Only an app with tabs has a box around it, beside a `role=\"tablist\"` whose tabs name their panels in `aria-controls`"),
+                            key.span,
+                        );
+                    }
+                    p.join(" > ")
+                }
                 // @ref LLP 1116.020 D2 — 's contacts took its add sheet out of the
                 // tab's stack and drew it beside the tabs: no host presented it, and its
                 // header sat under the status bar with Save and Cancel dead.
@@ -326,7 +338,7 @@ impl NavPlace {
                     };
                     return err(
                         "lower-route-place",
-                        format!("this `{tag}` has a `navigationKey` beside the root's tabpanels; with tabs every host finds routes only among a tabpanel's children, so this one is never a route{sheet}. Render it in the tab's stack, in the panel's `for e in t.stack` with the other routes and not filtered out of it: a modal route there is presented as a sheet over the tabs (docs/contract-for-agents.md, \"Tabs and stacks\")"),
+                        format!("this `{tag}` has a `navigationKey` beside the root's tabpanels; with tabs every host finds routes only among a tabpanel's children, so this one is never a route{sheet}. Render it in the tab's stack, in the panel's `for e in t.stack` with the other routes and not filtered out of it: a modal route there is presented as a sheet over the tabs (docs/site/pages/navigation.md)"),
                         modal.map_or(span, |a| a.span),
                     );
                 }
@@ -350,7 +362,7 @@ impl NavPlace {
             };
             return err(
                 "lower-route-place",
-                format!("this `{tag}` has a `navigationKey` but sits at `{shown} > {tag}`; the hosts find a route only as a child of the navigation root (the app view's first element, carrying `navigationKey`) or of a linked `role=\"tabpanel\"` in it, so this one is never shown. Put the route directly in the root or a linked panel; move any wrapper's layout onto the route or inside it (docs/contract-for-agents.md, \"Tabs and stacks\")"),
+                format!("this `{tag}` has a `navigationKey` but sits at `{shown} > {tag}`; the hosts find a route only as a child of the navigation root (the app view's first element, carrying `navigationKey`) or of a linked `role=\"tabpanel\"` in it, so this one is never shown. Put the route directly in the root or a linked panel; move any wrapper's layout onto the route or inside it (docs/site/pages/navigation.md)"),
                 span,
             );
         }
@@ -594,12 +606,12 @@ fn check_scroll<'a>(
     match still {
         None => err(
             "lower-route-scroll",
-            format!("this route's `navigationScroll=\"{name}\"` names no element: nothing in the route has `id=\"{name}\"`, so no host finds its content scroller (on iOS the large title stays still and nothing scrolls under the bar). Give the route's scroller, a `scroll` or `list` right after its `header`, `id=\"{name}\"`, or remove `navigationScroll` (docs/contract-for-agents.md, \"Routes and web documents\")"),
+            format!("this route's `navigationScroll=\"{name}\"` names no element: nothing in the route has `id=\"{name}\"`, so no host finds its content scroller (on iOS the large title stays still and nothing scrolls under the bar). Give the route's scroller, a `scroll` or `list` right after its `header`, `id=\"{name}\"`, or remove `navigationScroll` (docs/site/pages/navigation.md)"),
             named.span,
         ),
         Some((tag, span)) => err(
             "lower-route-scroll",
-            format!("this route's `navigationScroll=\"{name}\"` names a `{tag}` that never scrolls on y: its overflow-y is visible or hidden, so it grows with or clips its content and the host has no scroller to follow (on iOS the large title stays still). Make `id=\"{name}\"` a `scroll` or `list` with `flex=1 min-height=0`, or give it `overflow-y=\"auto\"` and a bounded height (docs/contract-for-agents.md, \"Routes and web documents\")"),
+            format!("this route's `navigationScroll=\"{name}\"` names a `{tag}` that never scrolls on y: its overflow-y is visible or hidden, so it grows with or clips its content and the host has no scroller to follow (on iOS the large title stays still). Make `id=\"{name}\"` a `scroll` or `list` with `flex=1 min-height=0`, or give it `overflow-y=\"auto\"` and a bounded height (docs/site/pages/navigation.md)"),
             span,
         ),
     }

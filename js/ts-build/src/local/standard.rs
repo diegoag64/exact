@@ -136,7 +136,13 @@ mod tests {
         };
         assert_eq!(
             names("@exact/clipboard"),
-            ["writeHtml", "writePng", "writeText", "writeUrl"]
+            [
+                "hasProbableWebURL",
+                "writeHtml",
+                "writePng",
+                "writeText",
+                "writeUrl"
+            ]
         );
         assert_eq!(names("@exact/dictionary"), ["hasDefinition"]);
         assert!(names("@exact/in-app-browser").is_empty());

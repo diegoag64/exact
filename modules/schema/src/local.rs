@@ -1005,6 +1005,11 @@ pub fn standalone_apple_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = (
             {
                 Some((name, id))
             }
+            clipboard::PACKAGE_ID
+                if matches!(name, clipboard::READ_TEXT | clipboard::HAS_WEB_URL) =>
+            {
+                Some((name, id))
+            }
             _ => None,
         }
     })
@@ -1077,11 +1082,12 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
             matches!(target, "ios" | "android")
         }
         (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::READ_TEXT) => {
-            matches!(target, "android" | "linux")
+            matches!(target, "ios" | "macos" | "android" | "linux")
         }
         (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_HTML)
         | (clipboard::PACKAGE_ID, clipboard::LINK, clipboard::WRITE_URL)
         | (clipboard::PACKAGE_ID, clipboard::KINDS, clipboard::CHANGES) => target == "linux",
+        (clipboard::PACKAGE_ID, clipboard::DETECT, _) => matches!(target, "ios" | "macos"),
         (webview::PACKAGE_ID, webview::BROWSER, _) => target == "macos",
         (scanner::PACKAGE_ID, _, _) => matches!(target, "ios" | "android" | "web"),
         (dictionary::PACKAGE_ID | translation::PACKAGE_ID, _, _) => {
@@ -1152,6 +1158,7 @@ pub fn clipboard_provider(
         (CORE, WRITE_HTML),
         (LINK, WRITE_URL),
         (KINDS, CHANGES),
+        (DETECT, HAS_WEB_URL),
     ];
     let rows = || plan.modules.iter().filter(|m| plan.str(m.package) == id);
     let called = |slice| -> Vec<&str> {
@@ -1163,11 +1170,17 @@ pub fn clipboard_provider(
         linked.map(|(_, name)| name).collect()
     };
     let (core, link, kinds) = (called(CORE), called(LINK), called(KINDS));
+    let detect = called(DETECT);
     let mut schema = linked_slice(
         plan,
         id,
         schema,
-        &[(CORE, &core), (LINK, &link), (KINDS, &kinds)],
+        &[
+            (CORE, &core),
+            (LINK, &link),
+            (KINDS, &kinds),
+            (DETECT, &detect),
+        ],
         include_bytes!("../../registry/declarations/clipboard.json"),
     )?;
     for slice in &mut schema.slices {

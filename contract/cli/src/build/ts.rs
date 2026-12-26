@@ -3,7 +3,7 @@ use contract::CompileError;
 use exact_js_api::CompiledModule;
 use serde_json::{json, Value};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 const BUNDLE: &str = "app.bundle.mjs";
@@ -83,28 +83,6 @@ fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn driver() -> Option<PathBuf> {
-    let directory = std::env::var_os("EXACT_TS_TOOLS_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            let cache = std::env::var_os("XDG_CACHE_HOME")
-                .map(PathBuf::from)
-                .or_else(|| {
-                    std::env::var_os("HOME")
-                        .or_else(|| std::env::var_os("USERPROFILE"))
-                        .map(|home| PathBuf::from(home).join(".cache"))
-                })?;
-            Some(cache.join("exact/ts-tools"))
-        })?;
-    directory
-        .join("bin/exact-ts-build")
-        .with_extension(std::env::consts::EXE_EXTENSION)
-        .canonicalize()
-        .ok()
-        .filter(|path| path.is_file())
-}
-
 pub(super) fn build(
     options: &Options<'_>,
     plan: &exact_plan::Plan,
@@ -112,13 +90,8 @@ pub(super) fn build(
     module: &Path,
     types: &str,
 ) -> Result<BuiltTs, CompileError> {
-    let driver = driver().ok_or_else(|| {
-        error(
-            "contract-ts-tools-missing",
-            "TypeScript native driver unavailable; set `EXACT_TS_TOOLS_DIR` to the directory containing bin/exact-ts-build".into(),
-            module.to_str(),
-        )
-    })?;
+    let driver = contract::ts_driver()
+        .map_err(|missing| error(&missing.id, missing.message, module.to_str()))?;
     let stateless_native = matches!(options.target, Some("ios" | "android" | "macos"))
         && options.map.is_none()
         && map

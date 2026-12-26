@@ -56,6 +56,12 @@ fn a_card_is_swiped_to_delete_like_a_list_row() -> Result<()> {
 }
 
 #[test]
+#[ignore = "opens and closes swipe actions in every way with real touches on an owned iOS simulator"]
+fn a_row_says_when_its_swipe_actions_open_and_close() -> Result<()> {
+    drag_test("gestures/swipe-state", "swipe-state", "testSwipeState")
+}
+
+#[test]
 #[ignore = "flips, chooses and drags controls that call a module on an owned iOS simulator"]
 fn a_choice_starts_a_presenting_call_and_a_drag_does_not() -> Result<()> {
     drag_test("gestures/activation", "activation", "testChoiceActivates")

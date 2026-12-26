@@ -152,24 +152,27 @@ fn assert_missing_extension(source: &Path, key: &str, extension: &str) {
 }
 
 #[test]
-fn seeded_widgets_stop_standalone_ios_builds_before_prebuild() {
+fn a_widget_that_the_extension_cannot_draw_stops_the_build_before_prebuild() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("app.contract");
-    fs::write(
-        &source,
-        r#"component App:
+    let write_view = |view: &str| {
+        let app = format!(
+            r#"component App:
   view:
     text "Ready"
 
-type SummaryProps = { note: string }
+type SummaryProps = {{ note: string }}
 component Summary:
   props:
     note: string
   view:
-    text note
-"#,
-    )
-    .unwrap();
+    column:
+      {view}
+"#
+        );
+        fs::write(&source, app).unwrap();
+    };
+    write_view("text note");
     let write_widgets = |widgets: serde_json::Value| {
         let app =
             json!({"app": {"id": "org.example.sample", "name": "Sample"}, "widgets": widgets});
@@ -183,7 +186,29 @@ component Summary:
         "props": "SummaryProps", "refresh": "refreshSummary", "preview": {"note": "Sample"}
     });
     write_widgets(json!([widget]));
-    assert_missing_extension(&source, "widgets", "WidgetKit extension");
+    assert_eq!(prepare_simulator(&source).to_string(), "reached prebuild");
+    for (view, place, said) in [
+        (
+            r#"video "clip.mp4""#,
+            ":11:7",
+            "`video` has no snapshot drawing",
+        ),
+        (
+            "text note opacity=0.5",
+            ":11:17",
+            "the iPhone widget does not draw it",
+        ),
+    ] {
+        write_view(view);
+        let refusal = prepare_simulator(&source);
+        assert_eq!(refusal.class(), exact_diag::Class::Finding, "{refusal}");
+        let message = refusal.to_string();
+        assert!(
+            message.contains(place) && message.contains(said),
+            "{message}"
+        );
+    }
+    write_view("text note");
 
     widget.as_object_mut().unwrap().remove("refresh");
     write_widgets(json!([widget]));
@@ -610,6 +635,8 @@ fn simulator_extensions_link_the_declared_keychain_groups() {
     ] {
         let (args, sections) = link_arguments(&inputs, &opts, &app).unwrap();
         let args: Vec<_> = args.iter().filter(|arg| *arg != "-Xlinker").collect();
+        let entry = args.iter().position(|arg| *arg == "-e").unwrap();
+        assert_eq!(args[entry + 1], "_NSExtensionMain", "{suffix}");
         let section = |name: &str| {
             let at = args.iter().position(|arg| *arg == name);
             let at = at.unwrap_or_else(|| panic!("{suffix} links no {name}"));

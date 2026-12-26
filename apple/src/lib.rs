@@ -71,6 +71,12 @@ mod watch_clock;
     any(test, not(feature = "captured-archive"))
 ))]
 mod watch_state;
+#[cfg(all(
+    target_vendor = "apple",
+    not(exact_core_product),
+    any(test, not(feature = "captured-archive"))
+))]
+mod widget;
 #[cfg(not(exact_core_no_std))]
 pub mod window;
 pub use exact_core_plan::NativeBand;
@@ -1085,6 +1091,11 @@ pub const ROUTES_LINKED: bool = cfg!(exact_apple_canvas) || core_product::ROUTES
 mod activities;
 #[cfg(any(exact_page, all(test, not(exact_core_product))))]
 mod page;
+#[cfg(all(
+    target_vendor = "apple",
+    any(exact_widget_values, all(test, not(exact_core_product)))
+))]
+mod widget_values;
 #[cfg(exact_host_appkit)]
 pub use core_product::PAGE_LINKED;
 

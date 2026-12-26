@@ -73,6 +73,7 @@ fn main() {
         ("live-font", "fixtures", "live-font"),
         ("grouped-button", "fixtures", "grouped-button"),
         ("list", "fixtures", "list-product"),
+        ("optional-footer", "fixtures", "optional-footer"),
         ("display-fill", plan, "display-length-fill"),
         ("display-nested", plan, "display-length-nested"),
         ("route", "fixtures", "route-product"),
@@ -100,8 +101,14 @@ fn main() {
     for (name, plan) in fixtures.chain(selection_cases::length_aliases(&output)) {
         let native = matches!(
             name,
-            "line-clamp" | "grouped-button" | "direct" | "alias" | "override"
+            "line-clamp" | "grouped-button" | "optional-footer" | "direct" | "alias" | "override"
         );
+        if name == "optional-footer" {
+            let mac = emit_appkit(&plan, false, false, true, false).unwrap();
+            fs::write(output.join("optional-footer.mac.rs"), mac).unwrap();
+            let android = exact_core_link::emit_android(&plan).unwrap();
+            fs::write(output.join("optional-footer.android.rs"), android).unwrap();
+        }
         if name == "grouped-button" {
             let mac = emit_appkit(&plan, false, false, true, false).unwrap();
             fs::write(output.join("grouped-button.mac.rs"), mac).unwrap();

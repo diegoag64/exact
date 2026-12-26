@@ -25,6 +25,7 @@ exact-origin-start = { path = "../../engine/origin-start" }
 exact-origin-state = { path = "../../engine/origin-state" }
 exact-partition-writer = { path = "../../engine/partition-writer" }
 exact-plan = { path = "../../plan" }
+exact-plan-observe = { path = "../../plan/observe" }
 exact-secrets = { path = "../../secrets" }
 exact-store-api = { path = "../../store/api" }
 exact-store-file-host = { path = "../../store/file-host" }

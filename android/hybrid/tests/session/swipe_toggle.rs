@@ -121,6 +121,30 @@ fn a_row_says_once_that_its_delete_opened_and_once_that_it_closed() {
     }
 }
 
+/// A right-to-left row has its Delete at the left edge, where offsets start.
+#[test]
+fn a_right_to_left_row_opens_at_its_left_edge() {
+    for list in [PLAIN, CARDS] {
+        let source = app(list, TOGGLE).replace(
+            "column width=390 height=\"100%\":",
+            "column width=390 height=\"100%\" direction=\"rtl\":",
+        );
+        let mut app = App::new(&source);
+        let (row, content, closed) = app.swipe("a");
+        let delete = app.scene.by_test_id("row-a-delete").unwrap();
+        assert!(app.scene.nodes[&delete].frame[0] < content, "{list}");
+        for (offset, log) in [
+            (closed, "log"),
+            (0., "log a:closed>open"),
+            // Where a synchronous `ListActionEvent` leaves the row.
+            (closed - 0.25, "log a:closed>open a:open>closed"),
+        ] {
+            app.rest_at(row, offset);
+            assert_eq!(app.log(), log, "{list}");
+        }
+    }
+}
+
 /// A refused action changed nothing, so the row's next rest at that end asks again.
 #[test]
 fn a_refused_action_runs_again_at_the_next_rest() {

@@ -62,6 +62,10 @@ fn macos_selection_links_follow_the_owner() {
         assert_eq!(swift.contains("MacSelections"), field || reader);
         assert_eq!(swift.contains("let macSelectsDocuments = true"), reader);
         assert_eq!(swift.contains("class MacParagraph"), reader);
+        // The host's field types compile only into an app with a field.
+        if reader {
+            assert!(!swift.contains("MacTextDraft"));
+        }
         let replace = command.starts_with("setRangeText");
         assert_eq!(
             swift.matches("struct TextReplacement {").count(),

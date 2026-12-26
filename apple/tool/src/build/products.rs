@@ -76,6 +76,27 @@ pub fn product_directory(name: &str) -> PathBuf {
     root().join(shared)
 }
 
+/// The folder that one build writes. A resident host brings its own.
+pub(super) fn output_directory(
+    name: &str,
+    resident: Option<&Path>,
+    compile_only: Option<&Path>,
+    action: &BuildAction<'_>,
+) -> PathBuf {
+    #[cfg(test)]
+    match action {
+        BuildAction::OriginLinkSeed { out, .. } => return out.to_path_buf(),
+        BuildAction::ListSwift(_, linked) => return linked.out.path().to_path_buf(),
+        _ => {}
+    }
+    match (resident, compile_only, action) {
+        (Some(out), ..) => out.to_path_buf(),
+        (_, Some(root), _) => root.join(name),
+        (_, _, BuildAction::LinkPath { out: Some(out), .. }) => out.to_path_buf(),
+        _ => product_directory(name),
+    }
+}
+
 /// Compile the selected Swift and C sources with the target SDK, without linking an app.
 pub fn compile_app(options: Options, app: &str) -> Result<()> {
     compile_app_from(options, app, &app_source(app))
