@@ -217,6 +217,24 @@ pub(super) fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sourc
             let at = at.map(|(x, y)| position(host, view.as_deref(), x, y));
             host.context_menu(at)?;
         }
+        #[cfg(feature = "pointers")]
+        Input::MouseDown(px, py, held) => {
+            let (x, y) = position(host, view.as_deref(), px, py);
+            host.pointer_down_with(x, y, held)?;
+        }
+        #[cfg(feature = "pointers")]
+        Input::MouseMove(px, py, held, down) => {
+            let (x, y) = position(host, view.as_deref(), px, py);
+            host.pointer_move_with(x, y, held, down)?;
+        }
+        #[cfg(feature = "pointers")]
+        Input::Lift(px, py, held) => {
+            let (x, y) = position(host, view.as_deref(), px, py);
+            host.pointer_lift(x, y, held)?;
+        }
+        #[cfg(feature = "pointers")]
+        Input::Cancel => host.pointer_cancel()?,
+        #[cfg(not(feature = "pointers"))]
         Input::Cancel => host.pointer_leave(),
         Input::Wheel(px, py, dy) => {
             let (x, y) = position(host, view.as_deref(), px, py);

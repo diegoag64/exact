@@ -661,6 +661,15 @@ pub enum Input {
     #[cfg(feature = "shell")]
     Pan(i32, i32, f32),
     Up(i32, i32),
+    /// Primary press with the modifiers from the window message.
+    #[cfg(feature = "pointers")]
+    MouseDown(i32, i32, Held),
+    /// A move with the modifiers, and whether the primary button is down.
+    #[cfg(feature = "pointers")]
+    MouseMove(i32, i32, Held, bool),
+    /// A primary release over a page that moved since the message, which presses nothing.
+    #[cfg(feature = "pointers")]
+    Lift(i32, i32, Held),
     /// Primary release with the modifiers from the window message.
     MouseUp(i32, i32, Held),
     /// Secondary press at a client point, or on the focused control.

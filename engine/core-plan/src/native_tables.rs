@@ -689,6 +689,7 @@ native_readers! {
         "web-links" => [web_links],
         "kept-window" => [kept_window],
         "full-screen" => [full_screen],
+        "pointer-events" => [pointer_events],
         "frame-moves" => [frame_moves],
         "before-unload" => [before_unload],
         "gtk-live" => [live_delivery],
@@ -776,6 +777,10 @@ impl NativeTables {
             "command.hideWindow" => self.kept_window,
             #[cfg(feature = "full-screen")]
             "command.requestFullscreen.window" | "command.exitFullscreen" => self.full_screen,
+            #[cfg(feature = "pointer-events")]
+            "handlers.event.pointerdown"
+            | "handlers.event.pointermove"
+            | "handlers.event.pointerup" => self.pointer_events,
             #[cfg(feature = "frame-moves")]
             "command.navigate"
             | "command.traverseHistory"
@@ -879,6 +884,13 @@ impl NativeTables {
     #[cfg(feature = "full-screen")]
     pub const fn with_full_screen(mut self) -> Self {
         self.full_screen = true;
+        self
+    }
+
+    /// A portable presenter that tells an element where the pointer is.
+    #[cfg(feature = "pointer-events")]
+    pub const fn with_pointer_events(mut self) -> Self {
+        self.pointer_events = true;
         self
     }
 

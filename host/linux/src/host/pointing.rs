@@ -153,6 +153,12 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         true
     }
 
+    /// Whether the pointer holds a scroll bar.
+    #[cfg(feature = "pointer-events")]
+    pub(super) fn gripping(&self) -> bool {
+        self.pointing.grip.is_some()
+    }
+
     /// A released bar rests on a snap position, when its scroller has some.
     pub(super) fn release_bar(&mut self) -> bool {
         let held = self.pointing.grip.take();

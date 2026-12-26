@@ -7,7 +7,7 @@ publish = false
 
 [features]
 frame-moves = ["desktop", "exact-core-plan/frame-moves"]
-desktop = ["exact-core-plan/full-screen", "exact-core-plan/kept-window", "exact-core-plan/scroll-spacing", "exact-core-plan/text-export", "exact-core-plan/web-links"]
+desktop = ["exact-core-plan/full-screen", "exact-core-plan/kept-window", "exact-core-plan/pointer-events", "exact-core-plan/scroll-spacing", "exact-core-plan/text-export", "exact-core-plan/web-links"]
 
 [dependencies]
 exact-core-fetch = { path = "../core-fetch" }

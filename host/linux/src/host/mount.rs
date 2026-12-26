@@ -150,6 +150,8 @@ impl<
             across: HashMap::new(),
             #[cfg(feature = "pointing")]
             pointing: Default::default(),
+            #[cfg(feature = "pointer-events")]
+            mouse: Default::default(),
             #[cfg(feature = "follow-end")]
             follow: Default::default(),
             typed: HashMap::new(),

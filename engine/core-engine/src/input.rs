@@ -1375,6 +1375,7 @@ mod selection;
 
 #[cfg(any(
     exact_engine_development,
+    feature = "pointer-events",
     all(exact_native, any(exact_host_appkit, exact_context_events))
 ))]
 pub(super) fn pointer_record(

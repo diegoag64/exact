@@ -265,16 +265,55 @@ impl Shell {
     }
 }
 
-/// The newest place of the pointer that the engine has not read.
-pub type Moved = Arc<Mutex<Option<(i32, i32)>>>;
+/// Where the pointer moved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Motion {
+    at: (i32, i32),
+    #[cfg(feature = "pointers")]
+    held: crate::Held,
+    /// Whether the primary button is down.
+    #[cfg(feature = "pointers")]
+    down: bool,
+}
+
+impl From<Motion> for Input {
+    fn from(motion: Motion) -> Self {
+        let (x, y) = motion.at;
+        #[cfg(feature = "pointers")]
+        return Input::MouseMove(x, y, motion.held, motion.down);
+        #[cfg(not(feature = "pointers"))]
+        Input::Move(x, y)
+    }
+}
+
+/// The newest motion that the engine has not read.
+pub type Moved = Arc<Mutex<Option<Motion>>>;
+
+/// The slot that a queued message shares with the moves after it.
+#[derive(Default)]
+pub(super) struct Moves(std::cell::RefCell<Moved>);
+
+impl Moves {
+    /// Keep `motion`, and give the slot when no queued message has it yet.
+    fn keep(&self, motion: Motion) -> Option<Moved> {
+        let slot = self.0.borrow();
+        let first = slot.lock().unwrap().replace(motion).is_none();
+        first.then(|| slot.clone())
+    }
+
+    /// Start a new slot, so that a later move cannot overtake the message queued next.
+    fn part(&self) {
+        self.0.take();
+    }
+}
 
 const CURSOR: u32 = WM_APP + 41;
 
 /// Read the pointer's place now, not when its message was sent.
 pub(super) fn latest(message: &mut crate::Message) {
     if let Some(moved) = message.moved.take() {
-        if let Some((x, y)) = moved.lock().unwrap().take() {
-            message.input = Input::Move(x, y);
+        if let Some(motion) = moved.lock().unwrap().take() {
+            message.input = motion.into();
         }
     }
 }
@@ -350,11 +389,20 @@ pub(super) unsafe fn handle(port: &Port, message: u32, w: usize, l: isize) -> Op
             return None;
         }
         WM_MOUSEMOVE => {
-            if port.moved.lock().unwrap().replace((x, y)).is_none() {
+            #[cfg(feature = "pointers")]
+            const MK_LBUTTON: usize = 0x0001;
+            let motion = Motion {
+                at: (x, y),
+                #[cfg(feature = "pointers")]
+                held: super::modifiers(),
+                #[cfg(feature = "pointers")]
+                down: w & MK_LBUTTON != 0,
+            };
+            if let Some(slot) = port.moved.keep(motion) {
                 let mut event = port.targets.capture(Input::Tick);
-                event.moved = Some(port.moved.clone());
+                event.moved = Some(slot.clone());
                 if port.tx.try_send(event).is_err() {
-                    port.moved.lock().unwrap().take();
+                    slot.lock().unwrap().take();
                 }
             }
             let mut track = TRACKMOUSEEVENT {
@@ -365,7 +413,12 @@ pub(super) unsafe fn handle(port: &Port, message: u32, w: usize, l: isize) -> Op
             };
             TrackMouseEvent(&mut track);
         }
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CAPTURECHANGED | WM_KILLFOCUS | WM_CANCELMODE => {
+            port.moved.part();
+            return None;
+        }
         WM_MOUSELEAVE => {
+            port.moved.part();
             post(Input::Leave);
         }
         WM_MOUSEHWHEEL | WM_MOUSEWHEEL => {
@@ -401,6 +454,27 @@ pub(super) unsafe fn handle(port: &Port, message: u32, w: usize, l: isize) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seeded_a_move_after_a_press_stays_behind_it() {
+        let moves = Moves::default();
+        let keep = |x| {
+            moves.keep(Motion {
+                at: (x, 0),
+                #[cfg(feature = "pointers")]
+                held: Default::default(),
+                #[cfg(feature = "pointers")]
+                down: false,
+            })
+        };
+        let read = |slot: &Moved| slot.lock().unwrap().take().map(|motion| motion.at.0);
+        let before = keep(1).unwrap();
+        assert!(keep(2).is_none());
+        // The press goes into the queue here, while the engine has read neither move.
+        moves.part();
+        let after = keep(3).expect("a move after the press takes its own turn");
+        assert_eq!((read(&before), read(&after)), (Some(2), Some(3)));
+    }
 
     #[test]
     fn seeded_a_window_never_opens_off_its_monitor() {

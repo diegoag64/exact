@@ -266,6 +266,8 @@ pub struct TerminalNodeMeta {
     pub has_press: bool,
     pub mouse_press: bool,
     pub has_hover: bool,
+    #[cfg(feature = "pointer-events")]
+    pub pointer: PointerHandlers,
     pub sticky: bool,
     pub has_key: bool,
     pub has_submit: bool,
@@ -286,6 +288,29 @@ pub struct TerminalNodeMeta {
     pub motion: Option<Box<crate::MotionStyle>>,
     /// The place of this element in an app's own list, tree or grid.
     pub widget: Option<Box<carried::WidgetFacts>>,
+}
+
+/// The pointer events that an element handles.
+#[cfg(feature = "pointer-events")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PointerHandlers {
+    pub down: bool,
+    pub moves: bool,
+    pub up: bool,
+}
+
+/// A mouse over an element, in layout pixels.
+#[cfg(feature = "pointer-events")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointerSample {
+    /// From the corner of the element's border box.
+    pub border: [f32; 2],
+    /// From the corner of the window's content.
+    pub client: [f32; 2],
+    /// Whether the primary button is down.
+    pub pressed: bool,
+    /// Bits 0 through 3 are Shift, Control, Alt and Meta.
+    pub modifiers: u8,
 }
 
 /// A scene command and the chords this owner wins on one desktop.

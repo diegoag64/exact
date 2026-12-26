@@ -1,0 +1,330 @@
+//! `pointerdown`, `pointermove` and `pointerup` without a window (LLP 1271.005 D12).
+#![cfg(feature = "standard")]
+mod support;
+use exact_windows::{Held, Input, Input::*};
+use exact_windows_app::Standard;
+
+type Display = exact_windows::Display<Standard>;
+
+const NONE: Held = Held {
+    control: false,
+    alt: false,
+    shift: false,
+    meta: false,
+};
+
+fn open_at(source: &str, dpi: u32) -> Display {
+    let mut display = support::open(source);
+    send(
+        &mut display,
+        [Resize((200 * dpi / 96, 200 * dpi / 96), dpi), Expose],
+    );
+    display
+}
+
+fn open(source: &str) -> Display {
+    open_at(source, 96)
+}
+
+fn send<const N: usize>(display: &mut Display, inputs: [Input; N]) {
+    for input in inputs {
+        support::send(display, input);
+    }
+}
+
+/// What the page heard since the last call.
+fn heard(display: &mut Display) -> String {
+    let log = display.host.text("log").unwrap_or_default();
+    let node = display.host.find("clear").unwrap();
+    display.host.set_focus(Some(node));
+    send(display, [Stroke("Enter", NONE, false)]);
+    assert_eq!(display.host.text("log").unwrap_or_default(), "");
+    log.trim_end().to_owned()
+}
+
+fn page(body: &str) -> String {
+    format!(
+        r##"component App:
+  state log = ""
+  state wide = 100
+  action clear:
+    log = ""
+  action down(e: PointerEvent):
+    log = `${{log}}down ${{e.offsetX}},${{e.offsetY}} `
+  action move(e: PointerEvent):
+    log = `${{log}}move ${{e.offsetX}},${{e.offsetY}} `
+  action up(e: PointerEvent):
+    log = `${{log}}up ${{e.offsetX}},${{e.offsetY}} `
+  action whole(e: PointerEvent):
+    log = `${{log}}${{e.clientX}},${{e.clientY}} ${{e.button}} ${{e.buttons}} ${{e.pressure}} ${{e.pointerType}} ${{e.shiftKey}} ${{e.ctrlKey}} ${{e.altKey}} `
+  action inner(e: PointerEvent):
+    log = `${{log}}inner `
+  action go:
+    log = `${{log}}press `
+  action slide(e: PointerEvent):
+    log = `${{log}}slide `
+    wide = 60
+  view:
+    column align-items="start" width=200 height=200:
+{body}
+      text log testId="log" position="absolute" top=140 left=0
+      button press=clear testId="clear" position="absolute" top=180 left=0 width=40 height=20:
+        text "x"
+"##
+    )
+}
+
+/// A button from (20, 10) to (120, 50).
+fn handle() -> String {
+    page(
+        r#"      button press=go pointerdown=down pointermove=move pointerup=up margin-left=20 margin-top=10 width=100 height=40:
+        text "Drag""#,
+    )
+}
+
+#[test]
+fn seeded_a_drag_keeps_its_element_and_ends_without_a_press() {
+    let mut display = open(&handle());
+    send(&mut display, [MouseDown(30, 20, NONE)]);
+    send(&mut display, [MouseMove(60, 25, NONE, true)]);
+    // Outside the element, and outside the window.
+    send(&mut display, [MouseMove(190, 120, NONE, true)]);
+    send(&mut display, [MouseMove(-20, 400, NONE, true)]);
+    send(&mut display, [MouseUp(-20, 400, NONE)]);
+    assert_eq!(
+        heard(&mut display),
+        "down 10,10 move 40,15 move 170,110 move -40,390 up -40,390"
+    );
+    // The release is the end. Nothing hears moves outside the element any more.
+    send(&mut display, [MouseMove(190, 120, NONE, false)]);
+    assert_eq!(heard(&mut display), "");
+}
+
+#[test]
+fn seeded_offsets_are_layout_units_at_any_scale() {
+    let mut display = open_at(&handle(), 192);
+    send(
+        &mut display,
+        [
+            MouseDown(60, 40, NONE),
+            MouseMove(120, 50, NONE, true),
+            MouseUp(121, 50, NONE),
+        ],
+    );
+    assert_eq!(heard(&mut display), "down 10,10 move 40,15 up 40.5,15");
+}
+
+#[test]
+fn seeded_a_click_ends_before_its_press() {
+    let mut display = open(&handle());
+    // A hand that shakes by up to four units still clicks.
+    send(
+        &mut display,
+        [
+            MouseDown(30, 20, NONE),
+            MouseMove(33, 20, NONE, true),
+            MouseUp(33, 20, NONE),
+        ],
+    );
+    assert_eq!(heard(&mut display), "down 10,10 move 13,10 up 13,10 press");
+    // A drag that returns to where it began is still a drag.
+    send(
+        &mut display,
+        [
+            MouseDown(30, 20, NONE),
+            MouseMove(60, 20, NONE, true),
+            MouseUp(30, 20, NONE),
+        ],
+    );
+    assert_eq!(heard(&mut display), "down 10,10 move 40,10 up 10,10");
+}
+
+#[test]
+fn seeded_without_pointermove_a_long_way_still_presses() {
+    let source = handle().replace(" pointermove=move", "");
+    let mut display = open(&source);
+    send(
+        &mut display,
+        [
+            MouseDown(30, 20, NONE),
+            MouseMove(90, 20, NONE, true),
+            MouseUp(90, 20, NONE),
+        ],
+    );
+    assert_eq!(heard(&mut display), "down 10,10 up 70,10 press");
+}
+
+#[test]
+fn seeded_a_lost_pointer_ends_the_press_once() {
+    let mut display = open(&handle());
+    send(
+        &mut display,
+        [
+            MouseDown(30, 20, NONE),
+            MouseMove(60, 25, NONE, true),
+            Cancel,
+            Cancel,
+            MouseUp(60, 25, NONE),
+        ],
+    );
+    assert_eq!(heard(&mut display), "down 10,10 move 40,15 up 40,15");
+}
+
+#[test]
+fn seeded_a_release_that_the_page_moved_under_still_ends_the_press() {
+    let mut display = open(&handle());
+    send(&mut display, [MouseDown(30, 20, NONE)]);
+    let release = display.targets().capture(MouseUp(31, 20, NONE));
+    let press = display.targets().capture(MouseDown(31, 20, NONE));
+    send(&mut display, [Resize((300, 300), 96), Expose]);
+    assert!(display.deliver(release, |frame, _| Ok(frame)).unwrap());
+    assert_eq!(heard(&mut display), "down 10,10 up 11,10");
+    assert!(display.deliver(press, |frame, _| Ok(frame)).unwrap());
+    assert_eq!(heard(&mut display), "");
+}
+
+#[test]
+fn seeded_the_innermost_element_that_listens_hears_the_pointer() {
+    let mut display = open(&page(
+        r#"      box pointerdown=down pointermove=move pointerup=up width=200 height=100:
+        column align-items="start":
+          button press=go margin-left=10 margin-top=10 width=60 height=30 testId="plain":
+            text "Plain"
+          box pointerdown=inner margin-left=10 width=60 height=30"#,
+    ));
+    // The button inside keeps its press and the area around it hears the pointer.
+    send(
+        &mut display,
+        [MouseDown(20, 20, NONE), MouseUp(20, 20, NONE)],
+    );
+    assert_eq!(heard(&mut display), "down 20,20 up 20,20 press");
+    send(
+        &mut display,
+        [MouseDown(20, 50, NONE), MouseUp(20, 50, NONE)],
+    );
+    assert_eq!(heard(&mut display), "inner");
+    // Without a press, a move goes to the innermost element that handles moves. Windows also
+    // sends one when a window under a still pointer changes.
+    send(
+        &mut display,
+        [
+            MouseMove(21, 50, NONE, false),
+            MouseMove(21, 50, NONE, false),
+            MouseMove(120, 90, NONE, false),
+            MouseMove(120, 110, NONE, false),
+        ],
+    );
+    assert_eq!(heard(&mut display), "move 21,50 move 120,90");
+    // A press that began below the area stays away from it.
+    send(
+        &mut display,
+        [
+            MouseDown(120, 120, NONE),
+            MouseMove(120, 90, NONE, true),
+            MouseUp(120, 90, NONE),
+        ],
+    );
+    assert_eq!(heard(&mut display), "");
+}
+
+#[test]
+fn seeded_an_event_has_the_buttons_and_the_keys() {
+    let source = handle()
+        .replace("pointerdown=down", "pointerdown=whole")
+        .replace("pointermove=move", "pointermove=whole")
+        .replace("pointerup=up", "pointerup=whole");
+    let mut display = open(&source);
+    let shift = Held {
+        shift: true,
+        ..NONE
+    };
+    let control = Held {
+        control: true,
+        ..NONE
+    };
+    send(&mut display, [MouseMove(29, 20, NONE, false)]);
+    assert_eq!(heard(&mut display), "29,20 -1 0 0 mouse false false false");
+    send(&mut display, [MouseDown(30, 20, shift)]);
+    assert_eq!(heard(&mut display), "30,20 0 1 0.5 mouse true false false");
+    send(&mut display, [MouseMove(60, 20, control, true)]);
+    assert_eq!(heard(&mut display), "60,20 -1 1 0.5 mouse false true false");
+    send(&mut display, [MouseUp(60, 20, NONE)]);
+    assert_eq!(heard(&mut display), "60,20 0 0 0 mouse false false false");
+}
+
+#[test]
+fn seeded_what_covers_an_element_keeps_the_pointer_from_it() {
+    let mut display = open(&page(
+        r#"      box pointerdown=down pointermove=move pointerup=up width=200 height=100
+      button press=go position="absolute" top=10 left=10 width=60 height=30:
+        text "Over""#,
+    ));
+    send(
+        &mut display,
+        [
+            MouseMove(20, 20, NONE, false),
+            MouseDown(20, 20, NONE),
+            MouseUp(20, 20, NONE),
+        ],
+    );
+    assert_eq!(heard(&mut display), "press");
+    // A disabled button hears nothing, as on the web.
+    let source = handle().replace("press=go", "press=go disabled=true");
+    let mut display = open(&source);
+    send(
+        &mut display,
+        [MouseDown(30, 20, NONE), MouseUp(30, 20, NONE)],
+    );
+    assert_eq!(heard(&mut display), "");
+}
+
+#[test]
+fn seeded_an_element_that_moves_under_a_drag_measures_from_its_new_place() {
+    let mut display = open(&page(
+        r#"      row:
+        box width=wide height=40
+        box pointerdown=down pointermove=slide pointerup=up width=40 height=40"#,
+    ));
+    send(&mut display, [MouseDown(110, 10, NONE)]);
+    send(&mut display, [MouseMove(70, 10, NONE, true)]);
+    // The first move shifted the element from 100 to 60.
+    send(&mut display, [MouseUp(70, 10, NONE)]);
+    assert_eq!(heard(&mut display), "down 10,10 slide up 10,10");
+}
+
+#[test]
+fn seeded_a_removed_element_hears_no_end() {
+    let source = page(
+        r#"      if wide == 100:
+        box pointerdown=down pointermove=slide pointerup=up width=40 height=40"#,
+    );
+    let mut display = open(&source);
+    send(
+        &mut display,
+        [
+            MouseDown(10, 10, NONE),
+            MouseMove(20, 10, NONE, true),
+            MouseMove(25, 10, NONE, true),
+            MouseUp(25, 10, NONE),
+        ],
+    );
+    assert_eq!(heard(&mut display), "down 10,10 slide");
+}
+
+#[test]
+fn seeded_a_scroll_bar_keeps_the_pointer() {
+    let mut display = open(&page(
+        r#"      scroll width=100 height=100:
+        box pointerdown=down pointermove=move pointerup=up width=100 height=400"#,
+    ));
+    send(
+        &mut display,
+        [
+            MouseDown(94, 10, NONE),
+            MouseMove(94, 40, NONE, true),
+            MouseUp(94, 40, NONE),
+        ],
+    );
+    assert!(display.host.presented().unwrap().scrollers[0].offset > 0.);
+    assert_eq!(heard(&mut display), "");
+}

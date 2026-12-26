@@ -236,6 +236,20 @@ fn seeded_what_the_window_does_not_perform_is_refused() {
 }
 
 #[test]
+fn seeded_pointer_events_need_the_standard_program() {
+    let page = |events: &str| {
+        plan(&format!(
+            "component App:\n  state x = 0\n  action at(e: PointerEvent):\n    x = e.offsetX\n  view:\n    box width=80 height=80{events}\n"
+        ))
+    };
+    let runner = |events: &str| admit(&page(events), &App::default()).unwrap();
+    assert_eq!(runner(""), Runner::Plain);
+    for event in ["pointerdown", "pointermove", "pointerup"] {
+        assert_eq!(runner(&format!(" {event}=at")), Runner::Standard, "{event}");
+    }
+}
+
+#[test]
 fn a_drag_of_a_list_is_refused_with_what_windows_has() {
     for event in ["scrolldragstart", "scrolldragend"] {
         let why = refused(&plan(&format!(

@@ -205,6 +205,8 @@ pub use terminal_companion::{
 };
 #[cfg(all(feature = "desktop-audio", not(exact_core_no_std)))]
 pub use terminal_companion::{AudioEvent, AudioTrack};
+#[cfg(feature = "pointer-events")]
+pub use terminal_companion::{PointerHandlers, PointerSample};
 #[cfg(not(exact_core_no_std))]
 pub use terminal_motion::MotionStyle;
 

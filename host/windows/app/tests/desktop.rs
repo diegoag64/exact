@@ -21,6 +21,9 @@ mod bounds;
 mod hints;
 #[path = "../../tests/desktop/isolated.rs"]
 mod isolated;
+#[cfg(feature = "standard")]
+#[path = "support/pointers.rs"]
+mod pointers;
 #[path = "../../tests/desktop/process.rs"]
 mod process;
 #[cfg(feature = "standard")]

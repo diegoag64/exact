@@ -312,7 +312,7 @@ struct Port {
     #[cfg(feature = "tray")]
     bar: Option<bar::Bar>,
     #[cfg(feature = "shell")]
-    moved: shell::Moved,
+    moved: shell::Moves,
     #[cfg(feature = "global-shortcuts")]
     hotkey: Option<hotkey::Hotkey>,
     #[cfg(feature = "full-screen")]
@@ -920,6 +920,9 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
         WM_LBUTTONDOWN => {
             #[cfg(feature = "slider")]
             (*sender).drag.take();
+            #[cfg(feature = "pointers")]
+            post(Input::MouseDown(x, y, modifiers()));
+            #[cfg(not(feature = "pointers"))]
             post(Input::Down(x, y));
             SetCapture(hwnd);
         }

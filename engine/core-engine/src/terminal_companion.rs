@@ -643,6 +643,36 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.companion_event(node, EventKind::Hover, Some(Value::Bool(entered)))
     }
 
+    /// Send a mouse event to the element that the host chose.
+    #[cfg(feature = "pointer-events")]
+    pub fn terminal_pointer(
+        &mut self,
+        node: u32,
+        event: EventKind,
+        sample: PointerSample,
+    ) -> Result<(), String> {
+        let button = match event {
+            EventKind::Pointerdown | EventKind::Pointerup => 0.,
+            EventKind::Pointermove => -1.,
+            _ => return Err("invalid companion pointer event".into()),
+        };
+        // A mouse without a pressure sensor reports 0.5 while a button is down.
+        let (buttons, pressure) = if sample.pressed { (1., 0.5) } else { (0., 0.) };
+        let primary = self.plan.names_primary().then_some(Value::Bool(true));
+        let character = self.plan.names_character().then_some(Value::NONE);
+        let record = super::input::pointer_record(
+            "mouse",
+            sample.border.map(f64::from),
+            sample.client.map(f64::from),
+            button,
+            buttons,
+            pressure,
+            sample.modifiers,
+            [primary, character],
+        );
+        self.companion_dispatch(node, event, None, &[record])
+    }
+
     pub(super) fn companion_event(
         &mut self,
         node: u32,
@@ -852,6 +882,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                                 );
                             }
                             EventKind::Hover => meta.has_hover = true,
+                            #[cfg(feature = "pointer-events")]
+                            EventKind::Pointerdown => meta.pointer.down = true,
+                            #[cfg(feature = "pointer-events")]
+                            EventKind::Pointermove => meta.pointer.moves = true,
+                            #[cfg(feature = "pointer-events")]
+                            EventKind::Pointerup => meta.pointer.up = true,
                             #[cfg(feature = "shortcut-menu")]
                             EventKind::Contextmenu => meta.has_context = true,
                             EventKind::Key => meta.has_key = true,

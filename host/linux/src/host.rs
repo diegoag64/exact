@@ -48,6 +48,8 @@ pub mod headless;
 pub mod height;
 mod menus;
 mod mount;
+#[cfg(feature = "pointer-events")]
+mod mouse;
 #[cfg(feature = "pages")]
 pub mod pages;
 #[cfg(feature = "pointing")]
@@ -385,6 +387,8 @@ pub struct Host<
     across: HashMap<u32, f32>,
     #[cfg(feature = "pointing")]
     pointing: pointing::Pointing,
+    #[cfg(feature = "pointer-events")]
+    mouse: mouse::Mouse,
     #[cfg(feature = "follow-end")]
     follow: follow::Follow,
     typed: HashMap<u32, String>,
