@@ -315,6 +315,7 @@ import UIKit
               container, kids, forAutomation: forAutomation, modal: modal as? NSObject)
             return [container]
           }
+          if !forAutomation, role.access == nil, isStructure(id) { return children() }
           let element: NSObject
           if let view = views[id] {
             element = view

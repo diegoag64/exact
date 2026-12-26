@@ -548,6 +548,7 @@ class ScreenController: WindowScreen {
             }
             return entry
           }
+          if !forAutomation, isStructure(id) { return nil }
           if let view = views[id] { return view }
           guard let node = snapshot.node(id), let (parent, frame) = placement(id) else {
             return nil
