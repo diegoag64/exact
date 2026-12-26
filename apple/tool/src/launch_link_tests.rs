@@ -682,7 +682,15 @@ component App:
         );
 
         write("app.contract", plain);
-        let refusal = Resident::preflight_interactive("dev", app.path()).unwrap_err();
+        let preview = Resident::preflight_interactive("dev", app.path());
+        if cfg!(target_os = "macos") {
+            assert!(matches!(
+                preview.unwrap().host,
+                InteractiveHost::Standalone(_)
+            ));
+            continue;
+        }
+        let refusal = preview.unwrap_err();
         let refusal = refusal.to_string();
         assert!(
             refusal.contains(&format!("host.ios.{field}"))

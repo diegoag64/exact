@@ -187,7 +187,7 @@ fn interactive_canvas_apps_name_the_source_no_host_answers() {
     assert!(!request.contains("example.org"), "{request}");
     assert!(!request.contains("standalone"), "{request}");
     let call = admit("", "shout(\"tea\")").unwrap_err();
-    assert!(call.contains("app.ts") && call.contains("build simulator"));
+    assert!(call.contains("app.ts") && call.contains("Exact checkout"));
     let plain = contract::compile("component App:\n  view:\n    text \"Tea\"\n").unwrap();
     check_canvas(&plain).unwrap();
 }
@@ -202,9 +202,13 @@ fn a_resident_app_copies_text_only_with_its_grant() {
             "{{\"app\":{{\"id\":\"org.example.copy\",\"name\":\"Copy\"}},\"grants\":{grants}}}"
         );
         fs::write(app.path().join("app.json"), manifest).unwrap();
-        match Resident::check("copy", app.path()) {
-            Ok(()) => assert!(granted),
-            Err(error) => assert!(!granted && error.to_string().contains("clipboard.write")),
+        // Linking the whole app would not repair a missing grant, so the launch stops too.
+        let launch = Resident::preflight_interactive("copy", app.path()).map(drop);
+        for result in [Resident::check("copy", app.path()), launch] {
+            match result {
+                Ok(()) => assert!(granted),
+                Err(error) => assert!(!granted && error.to_string().contains("clipboard.write")),
+            }
         }
     }
 }

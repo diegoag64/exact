@@ -57,7 +57,11 @@ fn ios_warns_about_the_styles_its_development_app_refuses() {
         .iter()
         .filter(|f| f.message.contains("The iOS development app cannot present"))
         .map(|f| {
-            assert!(f.message.contains("build simulator --app"), "{}", f.message);
+            assert!(
+                f.message.contains("On a Mac with an Exact checkout"),
+                "{}",
+                f.message
+            );
             let range = f.range.as_ref().unwrap();
             (f.id.as_str(), range.line, &app[range.start..range.end])
         })

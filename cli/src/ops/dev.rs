@@ -99,9 +99,7 @@ pub fn run(request: &Request) -> Outcome {
 
     // A save during startup must still be visible to the first poll.
     let mut inputs = InputWatch::new(&app);
-    if host == Some("macos") {
-        inputs.watch_typescript();
-    }
+    inputs.opens(host);
     let mut last_poll = Instant::now();
     let mut interval = poll_interval(host == Some("macos"), Duration::ZERO);
 
@@ -178,12 +176,13 @@ pub fn run(request: &Request) -> Outcome {
                     }
                     b'r' => manual = true,
                     b'm' => {
-                        inputs.watch_typescript();
+                        inputs.opens(Some("macos"));
                         if let Err(err) = macos.launch(&mut inputs) {
                             report_macos_error(&app, err);
                         }
                     }
                     key @ (b'i' | b'I') => {
+                        inputs.opens(Some("ios"));
                         let chosen = ios.choose(sim_arg, key == b'I', Some(&mut term));
                         if let Err(err) = chosen.and_then(|host| ios.stamp_and_launch(host)) {
                             report_ios_error(&app, err);
@@ -305,15 +304,18 @@ fn run_once(app: &Path, host: Option<&str>, sim_arg: Option<&str>) -> Outcome {
             Ok(host) => host,
             Err(error) => return Outcome::refused(ios_refusals(app, error)),
         };
-        let choice = resolve_simulator(app, sim_arg, false, None)
+        let choice = resolve_simulator(app, &host, sim_arg, false, None)
             .and_then(|sim| sim.ok_or_else(|| "no iOS Simulator selected".into()));
         let (sim, remember) = match choice {
             Ok(choice) => choice,
             Err(err) => return Outcome::refused(vec![refused(err, Some("--sim <udid|name>"))]),
         };
-        return stamp_ios_once(app, &sim, remember, |out| match host {
-            InteractiveHost::Resident => Resident::launch_live(DEV_SESSION, out, app).map(drop),
-            InteractiveHost::Modules => runner.modules.build(app, out).map(drop),
+        return stamp_ios_once(app, &sim, remember, |out| {
+            if matches!(host, InteractiveHost::Resident) {
+                return Resident::launch_live(DEV_SESSION, out, app).map(|_| None);
+            }
+            let (bundle, _) = runner.modules.build(&host, app, out)?;
+            Ok(Some(bundle).filter(|bundle| !bundle.starts_with(out)))
         });
     }
     if host == Some("macos") {
@@ -345,23 +347,32 @@ fn run_once(app: &Path, host: Option<&str>, sim_arg: Option<&str>) -> Outcome {
     dev_result(host, None, 1, None, false, text.into())
 }
 
+/// `stamp` builds into a temporary folder, or answers where the app stays.
 fn stamp_ios_once(
     app: &Path,
     sim: &HumanSimulator,
     remember: bool,
-    stamp: impl FnOnce(&Path) -> exact_apple_tool::Result<()>,
+    stamp: impl FnOnce(&Path) -> exact_apple_tool::Result<Option<PathBuf>>,
 ) -> Outcome {
     let build = tempfile::tempdir()
         .map_err(Into::into)
         .and_then(|out| stamp(out.path()));
-    if let Err(error) = build {
-        return Outcome::refused(ios_refusals(app, error));
-    }
+    let stays = match build {
+        Ok(stays) => stays,
+        Err(error) => return Outcome::refused(ios_refusals(app, error)),
+    };
     if remember {
         let _ = interactive::write_remembered(app, &sim.udid);
     }
     let target = simulator_label(sim);
-    let text = format!("exact dev --once: iOS build passed for {target}. It keeps no app: one under .exact/dev-ios is from an earlier run. To install and open this one, leave out --once.\n");
+    let mut text = format!("exact dev --once: iOS build passed for {target}. ");
+    text += &match stays {
+        Some(bundle) => format!(
+            "To install and open the app, leave out --once.\nApp: {}\n",
+            bundle.display()
+        ),
+        None => "It keeps no app: one under .exact/dev-ios is from an earlier run. To install and open this one, leave out --once.\n".into(),
+    };
     dev_result(Some("ios"), None, 1, Some(sim), false, text)
 }
 
@@ -369,12 +380,13 @@ fn stamp_ios_once(
 // Without `term`, there is no terminal to ask.
 fn resolve_simulator(
     app: &Path,
+    host: &InteractiveHost,
     sim_arg: Option<&str>,
     force_pick: bool,
     term: Option<&mut Option<TerminalGuard>>,
 ) -> Result<Option<(HumanSimulator, bool)>, String> {
     let candidates = interactive::list_available().map_err(|e| e.to_string())?;
-    let installed = installed_for_app(app, &candidates);
+    let installed = installed_for_app(app, host, &candidates);
     let remembered = interactive::read_remembered(app);
     let remembered = remembered.as_deref();
     let choices = if force_pick {
@@ -404,6 +416,8 @@ struct IosRunner {
     current_dir: Option<PathBuf>,
     active_sim: Option<HumanSimulator>,
     warned_split: bool,
+    /// Why the last build linked the whole app.
+    whole: Option<String>,
     launched_pid: Option<u32>,
     log_child: Option<Child>,
     logs_enabled: bool,
@@ -421,6 +435,7 @@ impl IosRunner {
             current_dir: None,
             active_sim: None,
             warned_split: false,
+            whole: None,
             launched_pid: None,
             log_child: None,
             logs_enabled: false,
@@ -441,6 +456,17 @@ impl IosRunner {
             )?;
         }
         self.warned_split = preview.omits_split;
+        let whole = match &preview.host {
+            InteractiveHost::Standalone(why) => Some(why.clone()),
+            _ => None,
+        };
+        if let Some(why) = whole.as_ref().filter(|_| whole != self.whole) {
+            writeln!(
+                warnings,
+                "exact dev (iOS): {why}\nexact dev (iOS): The Exact checkout links the whole app instead."
+            )?;
+        }
+        self.whole = whole;
         Ok(preview.host)
     }
 
@@ -452,7 +478,7 @@ impl IosRunner {
         term: Option<&mut Option<TerminalGuard>>,
     ) -> exact_apple_tool::Result<Option<InteractiveHost>> {
         let host = self.preflight(io::stderr())?;
-        let choice = resolve_simulator(&self.app, sim_arg, force_pick, term)?;
+        let choice = resolve_simulator(&self.app, &host, sim_arg, force_pick, term)?;
         let Some((chosen, remember)) = choice else {
             eprintln!("exact dev: simulator selection cancelled");
             return Ok(None);
@@ -494,13 +520,12 @@ impl IosRunner {
                 let pid = interactive::launch_interactive(&sim, &publication, &url)?;
                 (publication.identifier.clone(), Some(publication), pid)
             }
-            InteractiveHost::Modules => {
-                let product = self.modules.build(&self.app, &gen_dir)?;
+            linked => {
+                let (bundle, identifier) = self.modules.build(&linked, &self.app, &gen_dir)?;
                 interactive::boot_and_raise(&sim)?;
-                let url = interactive::first_url(&self.app, &product.bundle)?;
-                let pid =
-                    interactive::launch_bundle(&sim, &product.bundle, &product.identifier, &url)?;
-                (product.identifier, None, pid)
+                let url = interactive::first_url(&self.app, &bundle)?;
+                let pid = interactive::launch_bundle(&sim, &bundle, &identifier, &url)?;
+                (identifier, None, pid)
             }
         };
 
@@ -731,9 +756,9 @@ fn macos_refusals(app: &Path, error: BuildError) -> Vec<Diagnostic> {
 
 const SIMULATOR_BUILD: &str = "exact build ios --sdk simulator --profile direct";
 
-/// Why `exact dev ios` cannot run an app with its own module, by the plan of its build, and the
-/// first setting to blame. The check names the `styles` with their lines, in warnings of their own.
-/// Otherwise, whether that build links from source and takes no host pack.
+/// Why no prebuilt host of `exact dev ios` runs an app with its own module, by the plan of its
+/// build, and the first setting to blame. The check names the `styles` with their lines, in
+/// warnings of their own. Otherwise, whether that build links from source and takes no host pack.
 pub(super) fn module_refusal(app: &Path, styles: bool) -> Result<bool, (String, Option<String>)> {
     use exact_apple_stamp::classify::{module_supplies, NativeReason};
     let argv = SIMULATOR_BUILD.split(' ').skip(1).chain(["--plan"]);
@@ -756,7 +781,9 @@ pub(super) fn module_refusal(app: &Path, styles: bool) -> Result<bool, (String, 
     if blockers.is_empty() && count > 0 {
         return Ok(false);
     }
-    let mut message = String::from("`exact dev ios` cannot run this app with its own module.");
+    let mut message = String::from(
+        "The prebuilt hosts of `exact dev ios` cannot run this app with its own module.",
+    );
     if blockers.is_empty() {
         message.push_str(" The module SDK lacks its audio, another package or a part of its page.");
     }
@@ -816,7 +843,11 @@ fn launch_refusal(app: &Path, error: exact_apple_tool::Failure) -> Diagnostic {
         ))
 }
 
-fn installed_for_app(app: &Path, candidates: &[HumanSimulator]) -> BTreeSet<String> {
+fn installed_for_app(
+    app: &Path,
+    host: &InteractiveHost,
+    candidates: &[HumanSimulator],
+) -> BTreeSet<String> {
     let booted: Vec<_> = candidates
         .iter()
         .filter(|d| d.is_booted())
@@ -825,7 +856,7 @@ fn installed_for_app(app: &Path, candidates: &[HumanSimulator]) -> BTreeSet<Stri
     if booted.len() < 2 {
         return BTreeSet::new();
     }
-    stamped_bundle_id(app)
+    ios::bundle_id(app, host)
         .map(|id| interactive::installed_on(&booted, &id))
         .unwrap_or_default()
 }

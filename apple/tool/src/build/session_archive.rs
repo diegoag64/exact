@@ -6,7 +6,7 @@ use crate::{root, Result};
 use exact_core_plan::host_facts::PRODUCTION;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct SessionArchive {
     pub field_defaults: bool,
     pub functions: bool,

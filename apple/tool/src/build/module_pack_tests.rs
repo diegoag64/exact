@@ -37,6 +37,19 @@ fn the_installed_kit_binds_sdk_target_revision_and_each_input() {
     }
     fs::write(dir.join("LocalPrevious.swiftmodule"), "stale").unwrap();
     assert!(verify(&host).is_err());
+    fs::remove_file(dir.join("LocalPrevious.swiftmodule")).unwrap();
+
+    // A kept pack also needs the executable that its manifest names.
+    let mut kept = host.clone();
+    kept.hosts[0].executable_sha256 = sha256_hex(b"linked");
+    let app = temp.path().join(&kept.hosts[0].bundle_dir);
+    fs::create_dir_all(&app).unwrap();
+    let path = temp.path().join("apple/manifest.json");
+    fs::write(path, serde_json::to_vec(&kept).unwrap()).unwrap();
+    for (executable, usable) in [("linked", true), ("changed", false)] {
+        fs::write(app.join(&kept.hosts[0].executable_name), executable).unwrap();
+        assert_eq!(super::verify(temp.path()).is_ok(), usable);
+    }
 }
 
 /// The error names the app's own file, and needs no packed module SDK.
@@ -104,6 +117,10 @@ component App:
         let plan = contract::compile_path(&entry).unwrap();
         let mut packages = native_views::local::ios(&plan, app).unwrap();
         let work = tempfile::tempdir().unwrap();
+        // The build of a whole app keeps its link for the same app folders.
+        assert!(!packages.reads_only(&[work.path()]));
+        let shaded = module.join("ios/Wave.metal").exists();
+        assert_ne!(packages.reads_only(&[app]), shaded);
         (
             plan.encode(),
             packages.simulator_inputs(app, work.path()).unwrap(),
@@ -129,6 +146,14 @@ component App:
     assert!(inputs("second").1.is_none());
     fs::remove_file(shader).unwrap();
     assert!(inputs("second").1.is_some());
+    let notes = module.join("ios/Resources/Words.bundle/notes.md");
+    fs::create_dir_all(notes.parent().unwrap()).unwrap();
+    let plan = contract::compile_path(&app.join("app.contract")).unwrap();
+    let receipt = |text: &str| {
+        fs::write(&notes, text).unwrap();
+        native_views::local::ios(&plan, app).unwrap().receipt
+    };
+    assert_ne!(receipt("first"), receipt("second"));
     fs::create_dir(module.join("ios/Frameworks")).unwrap();
     assert!(inputs("second").1.is_none());
 }
@@ -235,6 +260,7 @@ component App:
         .unwrap();
         let plan = contract::compile_path(&entry).unwrap();
         let mut packages = native_views::local::ios(&plan, app).unwrap();
+        assert!(!packages.reads_only(&[app]));
         let work = tempfile::tempdir().unwrap();
         let build = work.path().join("build");
         fs::create_dir(&build).unwrap();

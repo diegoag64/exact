@@ -5,6 +5,7 @@ use super::*;
 #[path = "watch_state.rs"]
 mod watch_state;
 
+#[derive(Debug)]
 /// A product with a session archive of its own: Hello on the incremental core, the same
 /// build with the current engine in the core's place, or the stampable `dev-device` host
 /// linked against `exact_core_link::dynamic(StyleColumn::Web)` (LLP 1242 D2.2).
@@ -32,6 +33,7 @@ impl Own {
     }
 }
 
+#[derive(Debug)]
 /// What a build holds of a product with a session archive of its own: which of the pair
 /// it is, if either, whether it reports the host's launch mark on a device, and the core
 /// links generated for its plan.

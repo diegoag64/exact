@@ -188,6 +188,72 @@ fn claim_host_build_with(
     Ok(Some(build))
 }
 
+/// Keep one directory per checkout below the machine's host cache, and build it when `key`
+/// changes or `verify` refuses it. A key that changes during the build leaves nothing.
+pub(super) fn keep(
+    kind: &str,
+    key: impl Fn() -> Result<String>,
+    verify: impl Fn(&Path) -> Result<()>,
+    build: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
+    let kind = cache()?.join(kind);
+    let checkout = root();
+    let dir = kind.join(digest(checkout.as_os_str().as_encoded_bytes()));
+    let kept = keep_in(&dir, key, verify, build)?;
+    fs::write(dir.join(CHECKOUT), checkout.to_str().unwrap_or_default())?;
+    forget_removed_checkouts(&kind)?;
+    Ok(kept)
+}
+
+/// The file that names the checkout of a kept directory.
+const CHECKOUT: &str = "checkout.path";
+
+fn forget_removed_checkouts(kind: &Path) -> Result<()> {
+    for entry in fs::read_dir(kind)?.flatten() {
+        let checkout = fs::read_to_string(entry.path().join(CHECKOUT));
+        if checkout.is_ok_and(|path| !path.is_empty() && !Path::new(&path).exists()) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    Ok(())
+}
+
+fn keep_in(
+    dir: &Path,
+    current: impl Fn() -> Result<String>,
+    verify: impl Fn(&Path) -> Result<()>,
+    build: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    let key = &current()?;
+    let kept = dir.join(key);
+    if kept.exists() {
+        return_if!(verify(&kept).is_ok() => Ok(kept));
+        // Another run can find the damaged one too, so it goes in one step.
+        let damaged = tempfile::tempdir_in(dir)?;
+        match fs::rename(&kept, damaged.path().join(key)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    let Some(building) = claim_host_build(&kept, key)? else {
+        verify(&kept)?;
+        return Ok(kept);
+    };
+    build(&building.pending)?;
+    reject_if!(current()? != *key =>
+        "a file of the Exact checkout changed while its module SDK was built. Start again.");
+    verify(&building.pending)?;
+    building.publish(&kept)?;
+    for entry in fs::read_dir(dir)?.flatten() {
+        let older = entry.path();
+        if older != kept && older.is_dir() && older.extension().is_none() {
+            let _ = fs::remove_dir_all(older);
+        }
+    }
+    Ok(kept)
+}
+
 fn workspace(work: &Path) -> Result<()> {
     let parent = work
         .parent()

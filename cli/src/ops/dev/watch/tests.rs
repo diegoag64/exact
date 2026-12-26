@@ -18,6 +18,15 @@ fn seeded_macos_dev_watch_tracks_only_reachable_package_inputs() {
     fs::write(&entry, "export { answer } from './value';").unwrap();
     let value = package.join("value.ts");
     fs::write(&value, "export const answer = 1;").unwrap();
+    for (host, watches) in [(None, false), (Some("macos"), true), (Some("ios"), true)] {
+        fs::write(&value, "export const answer = 1;").unwrap();
+        let mut inputs = InputWatch::new(&app);
+        inputs.opens(host);
+        fs::write(&value, "export const answer = 10;").unwrap();
+        let mut built = false;
+        inputs.rebuild(false, |_| built = true);
+        assert_eq!(built, watches, "{host:?}");
+    }
     let mut inputs = InputWatch::new(&app);
     inputs.watch_typescript();
     fs::write(package.join("unused.ts"), "unreachable").unwrap();

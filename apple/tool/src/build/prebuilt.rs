@@ -432,9 +432,28 @@ pub(super) fn input_key(
     }
     let files = run("git", &args)?;
     hash_files(&mut hash, workspace, &files, &read)?;
+    let sdk = hash_toolchain(&mut hash, workspace, sdk_name, &read)?;
+    catalogue::frame(&mut hash, recipe.as_bytes());
+    Ok(Identity {
+        key: format!("{:x}", hash.finalize()),
+        sdk: Path::new(&sdk)
+            .file_name()
+            .ok_or("SDK path has no name; repair the selected Xcode SDK")?
+            .to_string_lossy()
+            .into_owned(),
+    })
+}
+
+/// Hash the environment, the Cargo configuration, the compilers and the SDK, whose path it returns.
+pub(super) fn hash_toolchain(
+    hash: &mut Sha256,
+    workspace: &Path,
+    sdk_name: &str,
+    read: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
+) -> Result<String> {
     let env: BTreeMap<std::ffi::OsString, std::ffi::OsString> = std::env::vars_os().collect();
     let cargo_home = cargo_home(workspace, &env);
-    hash_build_inputs(&mut hash, workspace, &env, cargo_home.as_deref(), &read)?;
+    hash_build_inputs(hash, workspace, &env, cargo_home.as_deref(), read)?;
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
     for identity in [
         run("cargo", &strings(&["-V"]))?,
@@ -445,19 +464,10 @@ pub(super) fn input_key(
         )?,
         sdk.clone(),
         fs::read_to_string(Path::new(&sdk).join("SDKSettings.json"))?,
-        recipe.into(),
     ] {
-        hash.update((identity.len() as u64).to_le_bytes());
-        hash.update(identity.as_bytes());
+        catalogue::frame(hash, identity.as_bytes());
     }
-    Ok(Identity {
-        key: format!("{:x}", hash.finalize()),
-        sdk: Path::new(&sdk)
-            .file_name()
-            .ok_or("SDK path has no name; repair the selected Xcode SDK")?
-            .to_string_lossy()
-            .into_owned(),
-    })
+    Ok(sdk)
 }
 
 fn hash_build_inputs(

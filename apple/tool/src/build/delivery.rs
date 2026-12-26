@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 
 pub const EXPRESSION_RECORD: &str = "linked-expressions.json";
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkedValues {
     pub bodies: Vec<Vec<u8>>,
@@ -13,7 +13,7 @@ pub struct LinkedValues {
     pub any_expression: Option<AnyExpression>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnyExpression {
     /// The evaluator's instructions and functions. A later compiler can write one that the

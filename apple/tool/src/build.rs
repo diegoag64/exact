@@ -103,6 +103,7 @@ pub mod module_pack;
 pub use images::{image_loader_swift, plan_uses_image_load, uses_image_data, ImageEvents};
 mod origin;
 pub use origin::{admit_ios_collection, collection_declaration_range, fixed_answers};
+mod linked;
 mod list_placement;
 mod moments;
 pub use moments::link as link_moments;
@@ -1396,7 +1397,8 @@ fn build_at(
         }
     };
     publication::add_launch_sources(&mut sources, &out, options, launch_marks, audit_launch)?;
-    let result = swift_link::compile_and_link(
+    let keeps = simulator_dev && matches!(action, BuildAction::LinkPath { core: true, .. });
+    let result = linked::compile_and_link(
         &swift_link::SwiftLinkInputs {
             share_code: share_code.as_ref(),
             flags,
@@ -1446,6 +1448,7 @@ fn build_at(
         },
         sources,
         action,
+        keeps,
     )?;
     if let (Some(stage), Some(_)) = (stage, &result) {
         let record = stage.path().join("product.json");

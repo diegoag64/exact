@@ -610,7 +610,7 @@ pub(super) fn host_defines(
     ]
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct SwiftFlags {
     pub scene_admission: bool,
     pub field_change: bool,

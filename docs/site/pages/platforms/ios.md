@@ -22,30 +22,42 @@ exact dev ios
 
 The first run can take several minutes to prepare the Simulator host. `exact dev ios` then boots a Simulator, installs the app and opens it, and relaunches it after each saved change. It also serves the web build at a local address, as `exact dev` does.
 
-The app it installs has its own bundle ID, `org.exact.skeleton.<app.id>.development.dev-interactive`. The line that starts with `exact dev (iOS): running` shows it. Use that ID, not the one in `app.json`, for commands such as `xcrun simctl terminate` and for tools that drive the Simulator.
+The app it installs has its own bundle ID, `org.exact.skeleton.<app.id>.development.dev-interactive`. The line that starts with `exact dev (iOS): running` shows it. Use that ID, not the one in `app.json`, for commands such as `xcrun simctl terminate` and for tools that drive the Simulator. An app that Exact [links whole](#link-the-whole-app-from-a-checkout) keeps the ID in `app.json`, and replaces an app that `exact build ios` installed with it.
 
-For a plain Swift provider in an [app-owned module](../../../@main/modules/AUTHORING.md), keep `exact dev ios` running. Changing a Contract label, an event handler or `app.ts` reuses the linked executable. Changing the Swift source links a new one. If you built the CLI from source, each invocation needs Git and the Exact checkout to prepare the module SDK. It compiles the app’s own Swift and `app.ts` first, so a mistake there ends the run before that work.
+For a plain Swift provider in an [app-owned module](../../../@main/modules/AUTHORING.md), keep `exact dev ios` running. Changing a Contract label, an event handler or `app.ts` reuses the linked executable. Changing the Swift source links a new one.
+
+If you built the CLI from an Exact checkout, the first run also builds the module SDK from that checkout, which takes several minutes and needs Git. It compiles the app’s own Swift and `app.ts` first, so a mistake there ends the run before that work. Later runs reuse the module SDK until you change Exact’s own files, its revision, Xcode, Rust or the CLI. Your app’s files and an uncommitted change in the `docs` folder leave it as it is. Exact keeps one module SDK per checkout, in the folder `.cache/exact3/ios-development/modules` of your home folder, until the checkout is gone.
 
 While it runs, press `I` to pick another Simulator, `l` to show the app's logs, `w` to open the web build and `q` to quit. The Simulator you pick is saved in `.exact/simulator` in the app's directory.
 
 `exact dev ios` uses the iPhone Simulator that is booted, or starts one if none is. If several are booted, it uses the only one that has the app, or else the saved one. If neither decides, it shows a list to pick from in a terminal; elsewhere it stops before it builds anything and lists the Simulators. Name one with `--sim <udid|name>`, which is also saved.
 
-Use `exact dev ios --once` to check that the app builds for the development host. It selects a Simulator and builds a temporary iOS app without booting the Simulator, installing the app or building the web preview. It keeps no app, so one under `.exact/dev-ios` is from an earlier run. To install the new one, leave out `--once`. With `--sim <udid>`, Exact saves the selection only if the build succeeds.
+Use `exact dev ios --once` to check that the app builds for the development host. It selects a Simulator and builds a temporary iOS app without booting the Simulator, installing the app or building the web preview. It keeps no app, so one under `.exact/dev-ios` is from an earlier run, unless Exact [linked the whole app](#link-the-whole-app-from-a-checkout) and names its path. To install the new one, leave out `--once`. With `--sim <udid>`, Exact saves the selection only if the build succeeds.
 
 The app sends its own requests, so its HTTP data sources and `app.ts` work as they do in a built app. To use a server on your Mac, give its loopback address, such as `http://127.0.0.1:3000`. iOS blocks plain HTTP to other computers by default, so use HTTPS for those, or [ask them from `app.ts`](../typescript.md#talk-to-a-device-on-the-local-network). An app with an `app.ts` needs the [TypeScript tools](../start.md#typescript-tools).
 
-The development host cannot do everything a built app can. `exact dev ios` stops with `dev.refused` for features the interactive Simulator host does not link, such as:
+The prebuilt development host cannot do everything a built app can. For most of the features below, `exact dev ios` from an Exact checkout [links the whole app](#link-the-whole-app-from-a-checkout). With an installed toolchain it stops with `dev.refused`.
 
-- An HTTP data source or `app.ts` in an app that draws a canvas. A standalone build runs the `app.ts`, but no iOS build sends requests from such an app yet.
+- An HTTP data source or `app.ts` in an app that draws a canvas. An app linked whole runs the `app.ts`, but no iOS build sends requests from such an app yet.
 - Swift files outside a declared module.
 - `keychainGroups`, `appGroups` or `associatedDomains` under `host.ios` in an app without its own Swift or Rust module. The error names the build to run instead.
 - `wakelock`, `scroll-start="end"` on a virtualized list, [declared sounds](../contract-grammar.md#theme-font-sound-and-other-resources), collections, declared game worlds or `surfaces`.
 - The [`resize` and `intersect` events](../contract-grammar.md#scrolling-and-layout) of an element. For the size of the window alone, read `exactViewport()`. To load more rows, use `reachend` on a virtualized list. `exact check ios` also refuses both events in an app that uses a collection, draws a canvas or declares a game world.
 - Text styles that need the standalone text renderer, such as `text-wrap="balance"` and `shape-outside`. `exact check ios` warns about each one and gives its line, and `--strict` leaves the warnings out because a standalone app draws them. `overflow-wrap="anywhere"` works on a `text` that is not inside another `text` or a `button`.
 
+### Link the whole app from a checkout
+
+Install the CLI from an Exact checkout, and `exact dev ios` runs an app that needs a feature above without another command. It says why the prebuilt host cannot run the app. The first build compiles Exact for your app into `.exact/dev-ios/standalone` in the app folder and can take several minutes. Later builds keep the linked executable when you change only `.contract` or `.ts` files, so a new label or a changed function in `app.ts` shows after a few seconds. Exact links the app again, and names the reason in the terminal, after you:
+
+- use a feature in the Contract file that the executable does not hold yet, such as the first image
+- change a Swift file, `app.json` or an asset
+- change the Exact checkout, Xcode, Rust or the CLI
+
+It links at every build for an app with a canvas, a control, a share target, a watch app, `delivery.json`, a Swift package, a Rust module, a Metal shader or Swift files outside a declared module. An app with a collection, or one that draws a canvas and sends requests, still stops with `dev.refused`.
+
 ### Build a standalone Simulator app
 
-Use this build for Swift files in `modules/apple/` and the other features above. Install the [TypeScript tools](../start.md#typescript-tools) first if the app uses `app.ts`.
+Use this build for Swift files in `modules/apple/` and the other features above when you want the app itself, without `exact dev ios`. Install the [TypeScript tools](../start.md#typescript-tools) first if the app uses `app.ts`.
 
 From the root of a fresh clone, prebuild the Simulator catalogue of Rust libraries. The first run can take several minutes. Cargo can download missing packages when it resolves the catalogue’s locked dependencies. For offline work, run `cargo fetch --locked` from the clone while online.
 

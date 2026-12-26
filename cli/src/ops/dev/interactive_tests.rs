@@ -15,7 +15,7 @@ fn ios_once_reports_the_stamped_target_and_discards_the_bundle() {
         output = Some(dir.to_owned());
         fs::create_dir(dir.join("Hello.app"))?;
         assert_eq!(interactive::read_remembered(app.path()), None);
-        Ok(())
+        Ok(None)
     });
     assert!(!output.unwrap().exists());
     assert_eq!(
@@ -93,8 +93,16 @@ component Detail:
         r#"text "Detail""#,
         r#"text `${splitCollapsed(nav, "home")}`"#,
     );
-    let err = preview(&reader).unwrap_err();
-    assert!(err.to_string().contains("splitCollapsed"), "{err}");
+    if cfg!(target_os = "macos") {
+        let reason = preview(&reader).unwrap();
+        assert!(reason.contains("splitCollapsed"), "{reason}");
+        assert!(preview(&reader).unwrap().is_empty());
+        let host = Resident::preflight_interactive(DEV_SESSION, dir).unwrap();
+        assert!(matches!(host.host, InteractiveHost::Standalone(_)));
+    } else {
+        let err = preview(&reader).unwrap_err();
+        assert!(err.to_string().contains("splitCollapsed"), "{err}");
+    }
 }
 
 #[test]
@@ -192,6 +200,21 @@ fn ios_error(dir: &Path) -> String {
     Resident::preflight(DEV_SESSION, dir)
         .unwrap_err()
         .to_string()
+}
+
+#[test]
+fn a_simulator_is_searched_for_the_identifier_that_the_host_installs() {
+    let app = tempfile::tempdir().unwrap();
+    let ids = |manifest: Value| {
+        fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+        let whole = InteractiveHost::Standalone(String::new());
+        [InteractiveHost::Resident, whole].map(|host| ios::bundle_id(app.path(), &host).unwrap())
+    };
+    let mut manifest = json!({"app": {"id": "org.example.tea", "name": "Tea"}});
+    let stamped = "org.exact.skeleton.org.example.tea.development.dev-interactive";
+    assert_eq!(ids(manifest.clone()), [stamped, "org.example.tea"]);
+    manifest["host"]["ios"]["bundleId"] = json!("org.example.tea.ios");
+    assert_eq!(ids(manifest), [stamped, "org.example.tea.ios"]);
 }
 
 fn meter() -> tempfile::TempDir {
@@ -469,4 +492,112 @@ fi
     runner.reload().unwrap();
     fs::remove_dir_all(resources).unwrap();
     runner.reload().unwrap();
+}
+
+/// The app needs a text style that no prebuilt host draws.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "links an app for a Simulator from the checkout and needs a disposable EXACT_SIM"]
+fn an_app_linked_whole_keeps_its_executable_until_an_input_changes() {
+    const INSIDE: &str = "EXACT_TEST_STANDALONE";
+    if std::env::var_os(INSIDE).is_none() {
+        let test = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--nocapture", "--exact"])
+            .arg(thread::current().name().unwrap())
+            .env(INSIDE, "1")
+            .env("EXACT_SHOW_SIMULATOR", "0")
+            .output()
+            .unwrap();
+        let log = String::from_utf8(test.stderr).unwrap();
+        assert!(test.status.success(), "{log}");
+        let builds: Vec<_> = log
+            .lines()
+            .filter_map(|line| line.strip_prefix("exact (iOS): "))
+            .collect();
+        let linked = |why: &str| format!("linking the app: {why}");
+        let kept = "the app keeps its linked executable".to_owned();
+        assert_eq!(
+            builds,
+            [
+                linked("no earlier link to keep"),
+                kept.clone(),
+                kept,
+                linked("modules/meter/ios/Meter.swift changed"),
+                linked("modules/meter/ios/Meter.swift changed"),
+                linked("what the app uses changed"),
+                linked("assets/icon.png changed"),
+            ],
+            "{log}"
+        );
+        return;
+    }
+    let app = meter();
+    let dir = app.path();
+    let edit = |file: &str, from: &str, to: &str| {
+        let text = fs::read_to_string(dir.join(file)).unwrap();
+        assert!(text.contains(from), "{file}: {from}");
+        fs::write(dir.join(file), text.replace(from, to)).unwrap();
+    };
+    edit(
+        "app.contract",
+        "component App:\n",
+        "component App:\n  resource word = words() as shape string\n",
+    );
+    edit(
+        "app.contract",
+        "    button \"Read\"",
+        "    column:\n      text `${word}: read` text-wrap-style=\"balance\"\n      button \"Read\"",
+    );
+    let words = "export const words = (): string => \"first\";\n";
+    fs::write(dir.join("app.ts"), words).unwrap();
+    let mut runner = IosRunner::new(dir.to_owned());
+    let host = runner
+        .choose(Some(&std::env::var("EXACT_SIM").unwrap()), false, None)
+        .unwrap();
+    assert!(matches!(host, Some(InteractiveHost::Standalone(_))));
+    runner.stamp_and_launch(host).unwrap();
+    let bundle = dev_cache(dir, "dev-ios").join("standalone/Meter Trial.app");
+    // Signing changes the executable's bytes but not its identity.
+    let uuid = || {
+        let file = bundle.join("Meter Trial").display().to_string();
+        exact_apple_tool::run("xcrun", &["dwarfdump", "--uuid", &file].map(String::from)).unwrap()
+    };
+    let holds = |file: &str, text: &str| {
+        let bytes = fs::read(bundle.join(file)).unwrap();
+        bytes
+            .windows(text.len())
+            .any(|part| part == text.as_bytes())
+    };
+    let first = uuid();
+
+    edit("app.contract", ": read`", ": read now`");
+    runner.reload().unwrap();
+    assert!(holds("hello.plan", "read now"));
+    edit("app.ts", "first", "second");
+    runner.reload().unwrap();
+    assert!(holds("app.ibc", "second"));
+    assert_eq!(uuid(), first);
+
+    let swift = "modules/meter/ios/Meter.swift";
+    edit(swift, "\"ready\"", "nothing");
+    let error = runner.reload().unwrap_err().to_string();
+    assert!(error.contains(&format!("{swift}:")), "{error}");
+    edit(swift, "nothing", "\"changed\"");
+    runner.reload().unwrap();
+    assert_ne!(uuid(), first);
+
+    edit(
+        "app.contract",
+        "      button",
+        "      text \"Low\" color=\"#a00\"\n      button",
+    );
+    runner.reload().unwrap();
+
+    let icon = include_bytes!("../../../../game/3d/tests/material_maps/base.png");
+    fs::create_dir(dir.join("assets")).unwrap();
+    fs::write(dir.join("assets/icon.png"), icon).unwrap();
+    let image = "      image \"assets/icon.png\" alt=\"\"\n      button";
+    edit("app.contract", "      button", image);
+    runner.reload().unwrap();
+    assert!(bundle.join("assets/icon.png").is_file());
 }

@@ -432,7 +432,7 @@ func destroySharedExactApp(_ delegate: AppDelegate, _ slot: inout UnsafeMutableR
     );
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct OwnerPolicy {
     pub arrangement: bool,
     pub route_bar: bool,

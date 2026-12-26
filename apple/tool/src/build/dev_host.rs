@@ -142,6 +142,26 @@ pub fn pack_dev_sim(out: &Path, commit: &str) -> Result<PathBuf> {
     )
 }
 
+/// The Simulator pack of this checkout. A later launch finds it again until a file of the
+/// checkout, a compiler or this program changes. `prepare` runs before a new pack is built.
+#[cfg(unix)]
+pub fn checkout_pack(app: &Path, prepare: impl FnOnce() -> Result<()>) -> Result<PathBuf> {
+    let revision = || run("git", &strings(&["rev-parse", "HEAD"]));
+    let key = || -> Result<_> {
+        let key = format!("{}{}", revision()?, linked::checkout_key(app)?);
+        Ok(sha256_hex(key.as_bytes()))
+    };
+    prebuilt::keep("modules", key, module_pack::verify, |out| {
+        prepare()?;
+        pack_dev_sim(out, &revision()?).map(drop)
+    })
+}
+
+#[cfg(not(unix))]
+pub fn checkout_pack(_: &Path, _: impl FnOnce() -> Result<()>) -> Result<PathBuf> {
+    Err(catalogue::requires_mac())
+}
+
 /// Packs an unsigned `dev-device` (`ios-dev-host`, `PLATFORM_IOS = 2`) directory on
 /// `engine/core` (`StyleColumn::Web`, unconditional `URLSession`, compiled without
 /// `-D RESIDENT`) with `apple/manifest.json`, `apple/dev-device/Hello.app`, and `ledger.json`.
