@@ -17,8 +17,10 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_no_system_spacing)',
 exact-auth-oauth = { path = "../oauth" }
 exact-collection-door = { path = "../../engine/api/collections" }
 exact-collection-api = { path = "../../store/collection-api" }
+exact-core-engine = { path = "../../engine/core-engine" }
 exact-engine-api = { path = "../../engine/api" }
 exact-engine-origin = { path = "../../engine/origin" }
+exact-origin-home = { path = "../../engine/origin-home" }
 exact-origin-start = { path = "../../engine/origin-start" }
 exact-origin-state = { path = "../../engine/origin-state" }
 exact-partition-writer = { path = "../../engine/partition-writer" }
