@@ -421,6 +421,9 @@ impl<'a> NodeContext<'a> {
         if crate::scroll_start::opens_at_end(plan, node_site, &node) {
             attrs.push(format!("'{}':''", crate::scroll_start::ATTRIBUTE));
         }
+        if crate::scroll_clip::margin(plan, &node).is_some() {
+            attrs.push(format!("'{}':{node_site}", crate::scroll_clip::ATTRIBUTE));
+        }
         let label = range_rows::plain_label(plan, node_id, tag);
         for id in node.bindings.iter().chain(label.map(|l| l.text)) {
             let b = plan.binding(id);

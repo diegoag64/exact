@@ -61,3 +61,8 @@ pub(super) fn optional_headers(source: &Value, out: &std::path::Path) {
     )
     .unwrap();
 }
+
+/// Whether this build carries `--cfg exact_<feature>`.
+pub(super) fn named(feature: &str) -> bool {
+    std::env::var_os(format!("CARGO_CFG_EXACT_{}", feature.to_uppercase())).is_some()
+}

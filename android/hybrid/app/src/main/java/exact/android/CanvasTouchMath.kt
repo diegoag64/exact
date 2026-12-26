@@ -323,7 +323,8 @@ internal class ScrollEdges(context: Context) {
     }
 
     inline fun draw(
-        canvas: Canvas, owner: Int, wPx: Float, hPx: Float, content: (Canvas) -> Unit,
+        canvas: Canvas, owner: Int, wPx: Float, hPx: Float, pastX: Float = 0f, pastY: Float = 0f,
+        content: (Canvas) -> Unit,
     ): Boolean {
         if (owner == 0 || !active) {
             content(canvas)
@@ -341,8 +342,12 @@ internal class ScrollEdges(context: Context) {
         // Stretch affects the entire recording and accumulates on a reused
         // RenderNode. Only View can clear it. Isolate this frame's viewport.
         val layer = RenderNode("scroll")
-        layer.setPosition(0, 0, wPx.roundToInt(), hPx.roundToInt())
+        // The recording ends at its bounds, so it holds what the scroller draws past its edges.
+        val x = if (SCROLL_CLIP) pastX.roundToInt() else 0
+        val y = if (SCROLL_CLIP) pastY.roundToInt() else 0
+        layer.setPosition(-x, -y, wPx.roundToInt() + x, hPx.roundToInt() + y)
         val target = layer.beginRecording()
+        if (SCROLL_CLIP) target.translate(x.toFloat(), y.toFloat())
         val more = try {
             if (EXACT_HOLES_ENABLED) recording = true
             content(target)

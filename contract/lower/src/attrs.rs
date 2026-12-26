@@ -720,6 +720,11 @@ impl Lowerer<'_> {
                         sites.text_language.get_or_insert(a.span);
                     }
                 }
+                if prop == PropId::ScrollClipMargin {
+                    if let Some(sites) = &mut self.sites {
+                        sites.scroll_clip_margin.get_or_insert(a.span);
+                    }
+                }
                 if prop == PropId::NeutralValue {
                     if let Some(sites) = &mut self.sites {
                         sites.neutral_value.get_or_insert(a.span);

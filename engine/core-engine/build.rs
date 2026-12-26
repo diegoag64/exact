@@ -72,6 +72,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_markdown_labels)");
     println!("cargo:rustc-check-cfg=cfg(exact_sdui)");
     println!("cargo:rustc-check-cfg=cfg(exact_text_language)");
+    println!("cargo:rustc-check-cfg=cfg(exact_scroll_clip)");
     println!("cargo:rustc-check-cfg=cfg(exact_back_fence_active)");
     println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
     println!("cargo:rustc-check-cfg=cfg(exact_dynamic_host)");
@@ -178,6 +179,9 @@ fn sides_visit() -> String {
                 Some("text_language") => {
                     "#[cfg(any(exact_text_language, not(any(target_os = \"android\", target_os = \"ios\", exact_no_scene_colours))))] ".into()
                 }
+                Some("scroll_clip") => {
+                    "#[cfg(any(exact_scroll_clip, not(any(target_os = \"android\", target_os = \"ios\", exact_no_scene_colours))))] ".into()
+                }
                 Some(other) => panic!("map the sparse scene feature {other} to its selection"),
             }
         } else {
@@ -205,7 +209,7 @@ fn sides_visit() -> String {
         visits += &format!("{cfg}add::<exact_scene::{name}>(scene, identities, {rows});\n");
     }
     let any =
-        "#[cfg(any(exact_text_language, not(any(target_os = \"ios\", exact_no_scene_colours))))] ";
+        "#[cfg(any(exact_text_language, exact_scroll_clip, not(any(target_os = \"ios\", exact_no_scene_colours))))] ";
     let destructure = format!(
         "let exact_scene::Sides {{\n{fields}{any}sparse,\n}} = sides;\n\
          {any}let exact_scene::SparseSides {{\n{sparse}}} = sparse.take();\n"

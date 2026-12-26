@@ -305,6 +305,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::ScrollFollowEnd | P::ScrollStart => {
             Inert("a list's window or a scroll's own script reads it, and admission refuses it elsewhere")
         }
+        P::ScrollClipMargin => Inert("the page's own rule widens the clip of the scroll it names"),
         P::ShowsScrollIndicator | P::Selectable | P::Focusable | P::ScrollLocked | P::NativeViewModuleName |
         P::NativeViewProps | P::ScrollTop | P::SwipeIndicator |
         P::ScrollLeft | P::EmojiPicker | P::ListItemKey |
@@ -349,6 +350,7 @@ pub(crate) fn inert_binding(binding: &exact_plan::BindingsRow) -> bool {
                 || binding.id == PropId::ScrollRestoration as u16
                 || binding.id == PropId::ScrollStart as u16
                 || binding.id == PropId::ScrollFollowEnd as u16
+                || binding.id == PropId::ScrollClipMargin as u16
                 || exact_kernel_style::safe_area::SCROLL_PROPERTIES
                     .iter()
                     .chain(&exact_kernel_style::safe_area::MARGIN_PROPERTIES)

@@ -177,6 +177,42 @@ impl<'a> Overflow<'a> {
     }
 }
 
+/// `-exact-scroll-clip-margin` widens the clip beside the one axis that a `scroll` moves along.
+pub(crate) fn check_clip_margin(tag: &str, attrs: &[Attr]) -> Result<(), crate::LowerError> {
+    const NAME: &str = "-exact-scroll-clip-margin";
+    let Some(margin) = attrs.iter().find(|a| a.name == NAME) else {
+        return Ok(());
+    };
+    let overflow = Overflow::of(attrs, "scroll");
+    if tag != "scroll" || !overflow.clipped_horizontal() && !overflow.clipped_vertical() {
+        return crate::err(
+            "lower-attr-tag",
+            format!("`{NAME}` goes on a `scroll` that moves along one axis. For a shelf of cards write `scroll overflow-x=\"scroll\" overflow-y=\"hidden\" {NAME}=8`"),
+            margin.span,
+        );
+    }
+    // A host may leave out what is more than 64 pixels past the edges of a scroller.
+    let length = margin.value.numeric_literal();
+    if !length.is_some_and(|n| (0. ..=64.).contains(&n)) {
+        return crate::err(
+            "lower-attr-value",
+            format!("`{NAME}` takes a literal length from 0 to 64 pixels, such as 8"),
+            margin.span,
+        );
+    }
+    if let Some(corner) = attrs
+        .iter()
+        .find(|a| a.name.starts_with("border-") && a.name.ends_with("radius"))
+    {
+        return crate::err(
+            "lower-attr-value",
+            format!("`{}` cuts the content of a `scroll` at its round corners, so `{NAME}` cannot show what is past them. Put the corners on a box around the `scroll`", corner.name),
+            corner.span,
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "overflow_tests.rs"]
 mod tests;

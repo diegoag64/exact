@@ -589,6 +589,11 @@ pub fn text_language(plan: &Plan) -> bool {
     binds_property(plan, crate::vocab::PropId::Lang)
 }
 
+/// Whether a `scroll` draws its content past the edges beside its axis.
+pub fn scroll_clip_margin(plan: &Plan) -> bool {
+    binds_property(plan, crate::vocab::PropId::ScrollClipMargin)
+}
+
 fn binds_property(plan: &Plan, prop: crate::vocab::PropId) -> bool {
     plan.bindings
         .iter()

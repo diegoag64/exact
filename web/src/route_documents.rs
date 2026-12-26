@@ -175,7 +175,7 @@ pub(crate) fn sheets(
         &page.split_style
     };
     let ground = &page.ground.css;
-    let page_css = crate::page_scroll::css(plan);
+    let page_css = crate::page_scroll::css(plan) + &crate::scroll_clip::css(plan);
     let mut root_css = format!(
         "{root_css}{page_css}{ground}{layout_css}{route_css}{}",
         fonts

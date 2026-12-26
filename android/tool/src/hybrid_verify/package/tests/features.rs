@@ -262,6 +262,31 @@ fn a_language_selects_its_scene_row_and_the_paint_that_reads_it() {
 }
 
 #[test]
+fn a_scroll_clip_margin_selects_its_scene_row_and_the_canvas_that_reads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    let scroll = "scroll overflow-x=\"scroll\" overflow-y=\"hidden\"";
+    for (body, selected) in [
+        (format!("{scroll} -exact-scroll-clip-margin=8"), true),
+        (scroll.into(), false),
+    ] {
+        let body = format!("{body}:\n      text \"Card\"");
+        let features = Features::for_plan(&hello_plan(dir.path(), &body));
+        let sources = features.kotlin_sources(&root, dir.path()).unwrap();
+        for (flag, with) in [
+            ("--cfg=exact_scroll_clip", selected),
+            ("--cfg=exact_no_scene_colours", true),
+        ] {
+            assert_eq!(features.link_flags.contains(&flag), with, "{body} {flag}");
+        }
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("ScrollClip.kt"), selected, "{body}");
+        assert_eq!(has("ScrollClipStub.kt"), !selected, "{body}");
+    }
+    assert!(!compile_only_classes(&root).any(|name| name == "ScrollClipKt"));
+}
+
+#[test]
 fn set_scheme_selects_its_bridge_in_kotlin_and_rust() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);

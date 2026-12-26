@@ -723,6 +723,7 @@ fn main() {
         "vector_images",
         "sdui",
         "text_language",
+        "scroll_clip",
         "tier2_text",
     ] {
         println!("cargo:rustc-check-cfg=cfg(exact_{cfg})");
@@ -847,14 +848,11 @@ fn main() {
         }
         generate_pair(native, &format!("-{catalogue}"));
     }
-    select_standalone(&mut table, |name| {
-        !runtime.native && env::var_os(format!("CARGO_CFG_EXACT_{}", name.to_uppercase())).is_some()
-    });
+    select_standalone(&mut table, |name| !runtime.native && optional::named(name));
     runtime.filter(&mut table);
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
-        for feature in ["sdui", "text_language"] {
-            let cfg = format!("CARGO_CFG_EXACT_{}", feature.to_uppercase());
-            if env::var_os(cfg).is_none() {
+        for feature in ["sdui", "text_language", "scroll_clip"] {
+            if !optional::named(feature) {
                 omit(&mut table, &["tables"], feature);
             }
         }
@@ -980,6 +978,8 @@ pub(crate) fn selected_android(mut source: Value, runtime: &Runtime) -> Value {
     omit(&mut selected, &["tables"], "sdui");
     #[cfg(all(target_os = "android", not(exact_text_language)))]
     omit(&mut selected, &["tables"], "text_language");
+    #[cfg(all(target_os = "android", not(exact_scroll_clip)))]
+    omit(&mut selected, &["tables"], "scroll_clip");
     runtime.reader_table(selected)
 }
 
@@ -1142,10 +1142,11 @@ fn generate(table: &Value, suffix: &str) {
     let mut literal = table.clone();
     let tables = literal["tables"].as_array_mut().unwrap();
     let all = tables.len();
-    // A build that names its features keeps the languages without the colour roles.
-    let language = env::var_os("CARGO_CFG_EXACT_TEXT_LANGUAGE").is_some();
-    tables
-        .retain(|r| r["sparse_extension"] != true || (language && r["feature"] == "text_language"));
+    // A build that names its features keeps their tables without the colour roles.
+    let named = ["text_language", "scroll_clip"].map(|f| optional::named(f).then_some(f));
+    tables.retain(|r| {
+        r["sparse_extension"] != true || named.iter().flatten().any(|f| r["feature"] == *f)
+    });
     literal["reserved_arrays"] = (all - tables.len()).into();
     generate_catalogue(&literal, suffix, false);
     if scene_colours() {

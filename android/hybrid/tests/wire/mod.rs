@@ -85,6 +85,8 @@ pub struct Node {
     pub font_size: f32,
     pub letter_spacing: f32,
     pub language: String,
+    /// How far a scroller draws past its edges, sideways and up and down.
+    pub clip_past: Option<[f32; 2]>,
     /// Whether a line that is too long keeps both of its ends.
     pub cuts_middle: bool,
     pub max_lines: u32,
@@ -398,9 +400,10 @@ impl Mirror {
                 };
             }
             if mask & MASK_CLIP != 0 {
-                let on = r.u8() != 0;
+                let bits = r.u8();
                 let rect = [r.f32(), r.f32(), r.f32(), r.f32()];
-                node.clip = on.then_some(rect);
+                node.clip = (bits & 1 != 0).then_some(rect);
+                node.clip_past = (bits & 2 != 0).then(|| [r.f32(), r.f32()]);
             }
             if mask & MASK_SCROLL != 0 {
                 let (w, h, _lo, _hi) = (r.f32(), r.f32(), r.f32(), r.f32());

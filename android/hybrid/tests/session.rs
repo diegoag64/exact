@@ -229,6 +229,39 @@ fn a_language_reaches_the_canvas_and_leaves_with_its_declaration() {
     }
 }
 
+#[test]
+fn a_scroll_tells_the_canvas_how_far_past_its_edges_to_draw() {
+    let plan = compile_plan(
+        r#"component App:
+  view:
+    column:
+      scroll overflow-x="scroll" overflow-y="hidden" height=120 -exact-scroll-clip-margin=8 testId="across":
+        view width=600 height=120
+      scroll overflow-x="hidden" overflow-y="scroll" height=120 -exact-scroll-clip-margin=4 testId="down":
+        view width=100 height=600
+      scroll height=120 testId="plain":
+        view width=100 height=600
+"#,
+    );
+    let viewport = Viewport {
+        width: 390.,
+        height: 844.,
+        font: 16.,
+    };
+    let mut session =
+        Session::boot(&plan, 1, viewport, SafeAreaInsets::default(), FixedMeasure).unwrap();
+    let mut mirror = wire::Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let node = |id| &mirror.nodes[&mirror.by_test_id(id).unwrap()];
+    let carried = cfg!(any(exact_scroll_clip, not(exact_no_scene_colours)));
+    assert_eq!(node("across").clip_past, carried.then_some([0., 8.]));
+    assert_eq!(node("down").clip_past, carried.then_some([4., 0.]));
+    assert_eq!(node("plain").clip_past, None);
+    for id in ["across", "down", "plain"] {
+        assert_eq!(node(id).clip.unwrap()[3], 120., "{id} keeps its own port");
+    }
+}
+
 #[cfg(exact_typography)]
 #[test]
 fn a_line_cut_in_its_middle_reaches_the_canvas() {

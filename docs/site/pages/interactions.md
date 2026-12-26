@@ -797,6 +797,28 @@ component Days:
 
 `mandatory` always rests on an element. `scroll-snap-type="x"` does so only when the scroll ends near one. For pages, give each child `width="100%"` and `scroll-snap-align="start"`. On iOS such pages run from edge to edge, also beside a camera. Keep their content clear of it with `padding-left="env(safe-area-inset-left)"` and `padding-right="env(safe-area-inset-right)"`. All hosts take these two attributes on a `scroll`. `scroll-snap-stop="always"`, which keeps a flick from passing an element, works on the web, iOS and Android, and `exact check` refuses it elsewhere.
 
+### Show the shadows of a row of cards
+
+A `scroll` cuts its content at its edges, and with it the shadow below a card. On the web and Android, `-exact-scroll-clip-margin=8` shows 8 more pixels above and below a sideways `scroll`:
+
+```contract
+component Shelf:
+  view:
+    scroll display="flex" flex-direction="row" gap=12 height=120 overflow-x="scroll" overflow-y="hidden" scrollbar-width="none" scroll-snap-type="x mandatory" -exact-scroll-clip-margin=8 aria-label="Shelf":
+      for name in ["Tea", "Coffee", "Cocoa"] key=name:
+        column width="11rem" height=120 flex-shrink=0 padding=16 border-radius=16 background-color="-exact-background" box-shadow="0 4px 4px rgba(0, 0, 0, 0.2)" scroll-snap-align="start":
+          text name
+```
+
+- The shelf is still 120 high, and what follows it stays where it was. The cards rest where they did.
+- A touch on a shadow outside the shelf goes to the page, so a drag there scrolls the page.
+- A box around the shelf that clips still cuts the shadow at its own edge.
+- Write a number from 0 to 64. The `scroll` must move along one axis and have square corners.
+- On the web, make the cards the scroll's own children, as above, and write `scrollbar-width="none"`. Put a background, a border or a shadow of the shelf itself on a box around it. The build refuses what the browser cannot do and says what to write.
+- iOS, macOS, Linux, Windows and the terminal refuse it. For those hosts leave the room inside the scroll, such as `padding-top=8 padding-bottom=8`, which makes it 16 higher.
+
+On Android it also works on a vertical `scroll`, where it shows more at the left and right.
+
 ### Open a sideways scroll at its end
 
 On the web, iOS, macOS and Android, set `scroll-start="end"` on a sideways `scroll` to open it at its trailing edge. The newest week comes last in this chart, and the chart opens there:

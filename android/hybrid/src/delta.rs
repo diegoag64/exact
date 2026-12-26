@@ -465,6 +465,11 @@ impl Session {
             #[cfg(all(exact_native, exact_context_events))]
             mark_rows!(context_menus, MASK_META_STR);
             mark_rows!(clips, MASK_CLIP);
+            #[cfg(any(
+                exact_scroll_clip,
+                not(any(target_os = "android", exact_no_scene_colours))
+            ))]
+            mark_rows!(scroll_clips, MASK_CLIP);
             mark_rows!(texts, MASK_TEXT_STR);
             mark_rows!(labels, MASK_META_STR);
             #[cfg(all(exact_native, any(exact_access_actions, not(target_os = "android"))))]
@@ -568,6 +573,11 @@ impl Session {
                     #[cfg(exact_canvas_images)]
                     Some(Table::ImageStyle) => MASK_TEXT_STYLE,
                     Some(Table::ClipRect) => MASK_CLIP,
+                    #[cfg(any(
+                        exact_scroll_clip,
+                        not(any(target_os = "android", exact_no_scene_colours))
+                    ))]
+                    Some(Table::ScrollClip) => MASK_CLIP,
                     Some(Table::Text) => MASK_TEXT_STR,
                     Some(Table::Label) => MASK_META_STR,
                     #[cfg(exact_native)]
@@ -1032,7 +1042,7 @@ impl Session {
                 }
                 let has_text_color = u8::from(text_color_opt.is_some());
 
-                let language = text_language(&self.snapshot, id);
+                let language = sparse::text_language(&self.snapshot, id);
                 if !language.is_empty() {
                     text_align |= 0x20;
                 }
@@ -1061,11 +1071,16 @@ impl Session {
 
             if mask & MASK_CLIP != 0 {
                 let clip = self.snapshot.row::<ClipRect>(id);
-                buf.push(u8::from(clip.is_some()));
+                // Bit 1 announces how far past the edges a scroller draws.
+                let past = sparse::scroll_clip(&self.snapshot, id);
+                buf.push(u8::from(clip.is_some()) | (u8::from(past.is_some()) << 1));
                 push_floats(
                     &mut buf,
                     clip.map_or([0.; 4], |(c, _)| [c.x, c.y, c.width, c.height]),
                 );
+                if let Some(past) = past {
+                    push_floats(&mut buf, past);
+                }
             }
 
             if mask & MASK_SCROLL != 0 {
@@ -1428,24 +1443,6 @@ pub(crate) fn rgba_to_argb(rgba: u32) -> u32 {
     rgba.rotate_right(8)
 }
 
-#[cfg(any(
-    exact_text_language,
-    not(any(target_os = "android", exact_no_scene_colours))
-))]
-fn text_language(snapshot: &Snapshot, id: u32) -> &str {
-    snapshot
-        .row::<exact_scene::TextLanguage>(id)
-        .map_or("", |(_, tag)| tag)
-}
-
-#[cfg(not(any(
-    exact_text_language,
-    not(any(target_os = "android", exact_no_scene_colours))
-)))]
-fn text_language(_: &Snapshot, _: u32) -> &str {
-    ""
-}
-
 mod bytes;
 #[cfg(any(exact_android_child_order, not(target_os = "android")))]
 mod children;
@@ -1455,4 +1452,5 @@ mod extent;
 #[cfg(exact_native)]
 mod motion;
 mod positions;
+mod sparse;
 mod whole;

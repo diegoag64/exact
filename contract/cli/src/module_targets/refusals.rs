@@ -147,6 +147,14 @@ pub(crate) fn clipboard_refusal(package: &str, operation: &str, target: &str) ->
     ))
 }
 
+pub(crate) fn scroll_clip_margin_refusal(target: &str, span: Span) -> Option<CompileError> {
+    (!matches!(target, "web" | "android")).then(|| contract_lower::LowerError {
+        id: "lower-attr-tag",
+        span,
+        message: format!("`{target}` cuts the content of a `scroll` at its edges. Remove `-exact-scroll-clip-margin` and leave room for a shadow inside the `scroll`, such as `padding-top=8 padding-bottom=8`, which makes it 16 taller. The web and Android draw past the edges."),
+    }.into())
+}
+
 pub(crate) fn form_width_refusal(target: &str, span: Span) -> Option<CompileError> {
     (!matches!(target, "ios" | "macos" | "web")).then(|| name_error(
         "route-sizing",

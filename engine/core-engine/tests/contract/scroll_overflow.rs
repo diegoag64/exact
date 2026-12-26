@@ -639,3 +639,54 @@ component App:
     assert_eq!(refusal.detail, "layout.reverse-scroll");
     assert_eq!(engine.resize(VIEWPORT), Verdict::Accepted);
 }
+
+#[test]
+fn a_clip_margin_widens_the_paint_beside_the_scroll_axis_and_moves_nothing() {
+    let open = |margin: &str| {
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      scroll overflow-x="scroll" overflow-y="hidden" height=120 {margin}:
+        view width=600 height=120
+      scroll overflow-x="hidden" overflow-y="scroll" height=120 {margin}:
+        view width=100 height=600
+      text "Below"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        super::present(&mut engine, &mut scene);
+        scene
+    };
+    let plain = open("");
+    let wide = open("-exact-scroll-clip-margin=8");
+    let children = |scene: &Snapshot| {
+        let root = scene.item(scene.tables().roots[0]).unwrap();
+        root.children.to_vec()
+    };
+    let (before, after) = (children(&plain), children(&wide));
+    for (i, past) in [Some((0., 8.)), Some((8., 0.)), None]
+        .into_iter()
+        .enumerate()
+    {
+        let row = wide.row::<exact_scene::ScrollClip>(after[i]);
+        assert_eq!(row.map(|(r, _)| (r.x, r.y)), past);
+        assert!(plain.row::<exact_scene::ScrollClip>(before[i]).is_none());
+        let frame = |scene: &Snapshot, id| {
+            let node = scene.item(id).unwrap().node;
+            let clip = scene.row::<exact_scene::ClipRect>(id);
+            (
+                [node.x, node.y, node.width, node.height],
+                clip.map(|(c, _)| [c.x, c.y, c.width, c.height]),
+            )
+        };
+        assert_eq!(frame(&plain, before[i]), frame(&wide, after[i]));
+    }
+    let zero = open("-exact-scroll-clip-margin=0");
+    assert!(zero
+        .row::<exact_scene::ScrollClip>(children(&zero)[0])
+        .is_none());
+}

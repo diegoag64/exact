@@ -601,6 +601,10 @@ pub(super) fn open(
                     crate::scroll_start::opens_at_end(plan, site.0 as usize, &plan.node(site)),
                     &props::html_attribute(crate::scroll_start::ATTRIBUTE, ""),
                 ),
+                PropId::ScrollClipMargin => attrs.push_if(
+                    crate::scroll_clip::margin(plan, &plan.node(site)).is_some(),
+                    &props::html_attribute(crate::scroll_clip::ATTRIBUTE, &site.0.to_string()),
+                ),
                 PropId::Target if tag == "a" && namespace == nodes::HTML => {
                     let raw = value.as_str().unwrap_or("");
                     let win_mode = props::exact_link_window(raw);

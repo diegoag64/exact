@@ -61,7 +61,7 @@ open class ShadowHost : StatusHost() {
             var n = box
             while (branches.add(n)) {
                 n = nodeById(n.parentId) ?: break
-                if (n.isScrollable) break
+                if (n.isScrollable && (!SCROLL_CLIP || n.clipPastX + n.clipPastY == 0f)) break
             }
         }
     }
