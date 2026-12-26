@@ -308,6 +308,7 @@ fn seeded_only_a_package_with_an_iframe_lets_its_app_start_a_sandbox() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn seeded_a_package_holds_the_library_of_its_surfaces() {
     use std::{fs, process::Command};
