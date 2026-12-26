@@ -9,7 +9,7 @@ use crate::LowerError;
 use contract_syntax::{Attr, Expr, Node, Span, VisitSpans};
 use std::collections::BTreeSet;
 
-fn elements<'a>(nodes: &'a [Node], visit: &mut impl FnMut(&'a [Attr], Span)) {
+fn elements<'a>(nodes: &'a [Node], visit: &mut impl FnMut(&'a [Attr], &'a [Node], Span)) {
     for node in nodes {
         match node {
             Node::Element {
@@ -18,7 +18,7 @@ fn elements<'a>(nodes: &'a [Node], visit: &mut impl FnMut(&'a [Attr], Span)) {
                 span,
                 ..
             } => {
-                visit(attrs, *span);
+                visit(attrs, children, *span);
                 elements(children, visit);
             }
             Node::Use { .. } | Node::Children { .. } => {}
@@ -41,12 +41,12 @@ pub(super) struct Controlled<'a> {
     exprs: Vec<(Span, Expr)>,
 }
 
-pub(super) fn controlled<'a>(checked: &'a contract_types::Checked<'_>) -> Controlled<'a> {
+pub(super) fn controlled(view: &[Node]) -> Controlled<'_> {
     let mut out = Controlled {
         ids: BTreeSet::new(),
         exprs: Vec::new(),
     };
-    elements(&checked.expanded.root.view, &mut |attrs, span| {
+    elements(view, &mut |attrs, _, span| {
         let Some(value) = attrs.iter().rev().find(|a| a.name == "aria-controls") else {
             return;
         };
@@ -101,14 +101,48 @@ fn keyed(nodes: &[Node]) -> bool {
     })
 }
 
-/// Composite widget roles whose keyboard behavior an author must supply
-/// (LLP 1166.000 D5). The generated table removes roles with built-in keys:
-/// the kernel matches its rows to the written role exactly, as the web host's
-/// `[role="tablist"]` selectors do, so `role="Tablist"` or a fallback list
-/// gets no keys and is warned of. A group another element names is a field's
-/// popup, whose keys the field handles: its literal `id` is among the ids an
-/// `aria-controls` can evaluate to, or its computed `id` is written as some
-/// `aria-controls` is.
+/// Whether the app leaves the keys of a composite widget to Exact (LLP 1166.000 D5).
+/// A group another element names is a field's popup, whose keys the field handles: its
+/// literal `id` is among the ids an `aria-controls` can evaluate to, or its computed `id`
+/// is written as some `aria-controls` is.
+fn unkeyed(attrs: &[Attr], children: &[Node], span: Span, controlled: &Controlled<'_>) -> bool {
+    let named = attrs
+        .iter()
+        .rev()
+        .find(|a| a.name == "id")
+        .is_some_and(|id| match &id.value {
+            Expr::Str(id, _) => (controlled.ids.iter()).any(|(site, to)| *site != span && to == id),
+            id => {
+                let id = unplaced(id);
+                (controlled.exprs.iter()).any(|(site, written)| *site != span && *written == id)
+            }
+        });
+    !(named || has(attrs, "keydown") || has(attrs, "keycapture") || keyed(children))
+}
+
+/// Whether an element under `nodes` is, or may be, a row of a grid.
+fn may_hold_row(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Element {
+            tag,
+            attrs,
+            children,
+            ..
+        } => {
+            tag == "tr"
+                || computed(attrs, "role")
+                || literal(attrs, "role").and_then(crate::roles::applied) == Some("row")
+                || may_hold_row(children)
+        }
+        Node::Use { .. } | Node::Children { .. } => true,
+        other => other.child_lists().any(may_hold_row),
+    })
+}
+
+/// Composite widget roles whose keyboard behavior an author must supply. The generated
+/// table removes roles with built-in keys: the kernel matches its rows to the written role
+/// exactly, as the web host's `[role="tablist"]` selectors do, so `role="Tablist"` or a
+/// fallback list gets no keys and is warned of.
 pub(super) fn keys(
     attrs: &[Attr],
     children: &[Node],
@@ -128,54 +162,67 @@ pub(super) fn keys(
     ];
     let written = literal(attrs, "role")?;
     let role = crate::roles::applied(written)?;
-    let named = |id: &str| {
-        controlled
-            .ids
+    let has_keys = |role: &str| {
+        exact_kernel_style::ROLE_KEYS
             .iter()
-            .any(|(site, target)| *site != span && *target == id)
+            .any(|row| row.role == role)
     };
-    let same = |id: &Attr| {
-        let id = unplaced(&id.value);
-        controlled
-            .exprs
-            .iter()
-            .any(|(site, written)| *site != span && *written == id)
-    };
-    let supplied = exact_kernel_style::ROLE_KEYS
-        .iter()
-        .any(|row| row.role == written);
+    let supplied = has_keys(written);
     if !COMPOSITES.contains(&role)
-        || supplied
+        || supplied && (role != "grid" || may_hold_row(children))
         || role == "toolbar" && has(attrs, "toolbarPlacement")
-        || literal(attrs, "id").is_some_and(named)
-        || attrs
-            .iter()
-            .rev()
-            .find(|a| a.name == "id")
-            .is_some_and(|id| !matches!(id.value, Expr::Str(..)) && same(id))
-        || has(attrs, "keydown")
-        || has(attrs, "keycapture")
-        || keyed(children)
+        || !unkeyed(attrs, children, span, controlled)
     {
         return None;
     }
-    let exactly = if exact_kernel_style::ROLE_KEYS
-        .iter()
-        .any(|row| row.role == role)
-    {
-        format!(
-            "; or write `role=\"{role}\"`, in lower case and alone, for the keys Exact supplies"
-        )
+    let message = if supplied {
+        r#"this `role="grid"` holds no `role="row"`, so the arrows do nothing. Put each line of cells in a `row role="row"`, and give a cell the role `gridcell`, `columnheader` or `rowheader`"#.into()
     } else {
-        ".".into()
+        let exactly = if has_keys(role) {
+            format!("; or write `role=\"{role}\"`, in lower case and alone, for the keys Exact supplies")
+        } else {
+            ".".into()
+        };
+        format!(
+            "Exact supplies no keys for `role=\"{written}\"`: the arrows do nothing. Give the group one Tab stop (a `tabindex=0` that follows the active member, or `aria-activedescendant` on the group) and write the keys in a `keydown` action{exactly}"
+        )
     };
     Some(LowerError {
         id: "lower-role-keys",
-        message: format!(
-            "Exact supplies no keys for `role=\"{written}\"`: the arrows do nothing. Give the group one Tab stop (a `tabindex=0` that follows the active member, or `aria-activedescendant` on the group) and write the keys in a `keydown` action{exactly}"
-        ),
+        message,
         span,
     })
+}
+
+/// A toolbar or a grid without keys of its own, for a target that supplies none. UIKit
+/// refuses both roles itself.
+pub(crate) fn unsupplied(view: &[Node], target: Option<&str>) -> Vec<LowerError> {
+    let Some(host) = target.filter(|host| !matches!(*host, "web" | "ios")) else {
+        return Vec::new();
+    };
+    let controlled = controlled(view);
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    elements(view, &mut |attrs, children, span| {
+        let Some(role @ ("toolbar" | "grid")) = literal(attrs, "role") else {
+            return;
+        };
+        if role == "toolbar" && has(attrs, "toolbarPlacement")
+            || !unkeyed(attrs, children, span, &controlled)
+            || !seen.insert(span)
+        {
+            return;
+        }
+        let host = crate::control_roles::host_name(host);
+        out.push(LowerError {
+            id: "lower-role-keys",
+            message: format!(
+                "Only the web gives `role=\"{role}\"` one Tab stop and arrow keys. On {host}, write the keys in a `keydown` action, or write `role=(page.platform == \"web\" ? \"{role}\" : \"group\")` to leave each control to the Tab order"
+            ),
+            span,
+        });
+    });
+    out
 }
 
 /// What a `tag` element says of itself as a button: holding another.

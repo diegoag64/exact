@@ -35,7 +35,7 @@ mod nested_header;
 mod parts;
 mod plain_field;
 mod required_header;
-mod roles;
+pub(crate) mod roles;
 mod root_replace;
 mod routeless_header;
 mod rows;
@@ -103,7 +103,7 @@ pub(crate) fn with_text_styles(
     mut out: Vec<LowerError>,
 ) -> Vec<LowerError> {
     let root = &checked.expanded.root;
-    let controlled = roles::controlled(checked);
+    let controlled = roles::controlled(&root.view);
     let ios = crate::icons::concerns_ios(cx);
     if ios {
         routeless_header::check(checked, &mut out);

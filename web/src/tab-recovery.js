@@ -6,11 +6,19 @@ const mount=root.nodeType===1?root:null;
 const opens=n=>n?.commandForElement?/^(show|toggle)-popover$/i.test(n.command)&&n.commandForElement:
     n?.popoverTargetAction!=='hide'&&n?.popoverTargetElement;
 let opened,last;/*}else{*//*}menus*/
+/*widgets{*/
+const supplied=p=>p.hasAttribute('data-exact-arrows');
+const widgets='button,a[href],summary,input[type=checkbox],[data-exact-press]:not([aria-hidden=true])';
+const inside=(n,p)=>[...n.querySelectorAll(widgets)].filter(w=>w.closest('[popover],dialog,'+groups)===p);
+/*}else{*//*}widgets*/
+/*grid{*//*grid-keys*//*}else{*//*}grid*/
 function takes(p,i){
+    /*widgets{*/if(/^(toolbar|grid)$/.test(p.role)&&!supplied(p))return;/*}else{*//*}widgets*/
     const {axis,orient}=rules[p.role];
     return axis&&(axis==='both'||!(i%2)===(axis==='vertical'||orient&&p.ariaOrientation==='vertical'));
 }
 function members(p){
+    /*widgets{*/if(supplied(p))return inside(p,p);/*}else{*//*}widgets*/
     const {selector,direct}=rules[p.role];
     return [...p.querySelectorAll('button,a[href]')].filter(n=>
         (direct?n.parentNode:group(n))===p&&n.matches(selector));
@@ -37,9 +45,11 @@ function uniquePanel(all,stop){
 const state=new WeakMap();
 let focused=doc.activeElement;
 function update(p){
-    if(!p?.isConnected||!root.contains(p)||p.hasAttribute('data-exact-key')||
+    if(!p?.isConnected||!root.contains(p)||p.hasAttribute('data-exact-key')||/*grid{*/p.role==='grid'&&!supplied(p)||/*}else{*//*}grid*/
         p.closest('[data-exact-tabs]')!==mount)return;
-    const all=/*panels{*/p.role==='tablist'?members(p):[]/*}else{*/members(p)/*}panels*/;
+    /*widgets{*/if(supplied(p))p.addEventListener('keydown',arrows);/*}else{*//*}widgets*/
+    /*grid{*/const grid=p.role==='grid'&&rows(p);/*}else{*//*}grid*/
+    const all=/*panels{*/p.role==='tablist'?members(p):[]/*}else{*//*grid{*/grid?grid.flatMap(line):/*}else{*//*}grid*/members(p)/*}panels*/;
     const live=all.filter(eligible),active=doc.activeElement;
     const prev=state.get(p),old=prev?.stop;
     /*panels{*/
@@ -56,8 +66,11 @@ function update(p){
     const take=lost&&(!active||active===doc.body||active===old);
     const {entry}=rules[p.role];
     let stop=live.includes(active)?active:null;
-    /*panels{*//*}else{*/if(!stop&&p.role==='toolbar')stop=live.find(n=>n.tabIndex===0);/*}panels*/
-    const chosen=!stop&&entry&&live.find(n=>n.getAttribute(entry)==='true');
+    /*panels{*//*}else{*/if(!stop&&p.role==='toolbar')stop=/*widgets{*/supplied(p)&&live.find(n=>n===old&&n.tabIndex===0)||/*}else{*//*}widgets*/live.find(n=>n.tabIndex===0);/*}panels*/
+    const chosen=!stop&&entry&&live.find(n=>/*grid{*/{
+        if(p.role==='grid')n=n.closest(`[${entry}]`);
+        return p.contains(n)&&n.getAttribute(entry)==='true';
+    }/*}else{*/n.getAttribute(entry)==='true'/*}grid*/);
     if(!take&&chosen)stop=chosen;
     /*replace{*/
     if(!stop&&prev?.id&&!old.isConnected){
@@ -69,16 +82,17 @@ function update(p){
     if(!stop&&/*panels{*/lost/*}else{*/old/*}panels*/){
         const i=prev.all.indexOf(old);
         const remaining=new Set(live);
-        stop=prev.all.slice(i+1).find(n=>remaining.has(n))||
+        stop=/*grid{*/prev.grid&&beside(prev.grid,old).find(n=>remaining.has(n))||/*}else{*//*}grid*/prev.all.slice(i+1).find(n=>remaining.has(n))||
             prev.all.slice(0,i).findLast(n=>remaining.has(n));
     }
     stop??=chosen||live[0];
     state.set(p,{all,stop
+        /*grid{*/,grid/*}else{*//*}grid*/
         /*replace{*/,id:p.role==='tablist'&&stop&&uniquePanel(all,stop)/*}else{*//*}replace*/
     });
     for(const n of all){
         const index=n===stop?0:-1;
-        if(n.tabIndex!==index)n.tabIndex=index;
+        if(/*widgets{*/n.getAttribute('tabindex')!=index/*}else{*/n.tabIndex!==index/*}widgets*/)n.tabIndex=index;
     }
     if(lost)focused=null;
     if(take)stop?.focus();
@@ -91,7 +105,7 @@ function update(p){
         if(p===last)last=null;
     }/*}else{*//*}menus*/
 }
-root.addEventListener('focusin',e=>update(group(focused=e.target)));
+root.addEventListener('focusin',e=>/*grid{*/moved(group(focused=e.target),focused)||/*}else{*//*}grid*/update(group(focused=e.target)));
 root.addEventListener('focusout',({target,relatedTarget})=>{
     if(relatedTarget)focused=null;
     queueMicrotask(()=>{
@@ -113,8 +127,10 @@ new MutationObserver(records=>{
         [...addedNodes,...removedNodes].some(n=>n.matches?.(panel)||n.querySelector?.(panel))))
         root.querySelectorAll('[role=tablist]').forEach(add);
     /*}else{*//*}panels*/
-    for(const {target,addedNodes,attributeName} of records){
+    for(const /*grid{*/record of records){
+        const {target,addedNodes,attributeName}=record;/*}else{*/{target,addedNodes,attributeName} of records){/*}grid*/
         const p=group(target);
+        /*grid{*/if(p?.role==='grid'&&settled(p,record))continue;/*}else{*//*}grid*/
         if(p)add(p);
         for(const n of addedNodes)scan(n,add);
         if(attributeName&&!p&&target.childElementCount)scan(target,add);
@@ -122,7 +138,7 @@ new MutationObserver(records=>{
     dirty.forEach(update);
 }).observe(root,{subtree:true,childList:true,attributeFilter:[
     /*replace{*/'aria-controls','data-exact-ref-aria-controls',/*}else{*//*}replace*/
-    'role','disabled','aria-disabled','aria-selected',/*panels{*/'aria-controls','id'/*}else{*/'aria-checked'/*}panels*/,'inert','open','hidden','tabindex','style','class']});
+    'role','disabled','aria-disabled','aria-selected',/*panels{*/'aria-controls','id'/*}else{*/'aria-checked'/*}panels*/,'inert','open','hidden','tabindex',/*grid{*/'aria-colindex','colspan',/*}else{*//*}grid*/'style','class']});
 root.addEventListener('toggle',({target:p,newState})=>{
     /*menus{*/if(p===opened)opened=null;
     if(newState==='open'&&automatic(p))return p.addEventListener('toggle',()=>{
