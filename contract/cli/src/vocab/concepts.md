@@ -1318,7 +1318,7 @@ A test opens one with `tap "sort"`, a long-press one with `tap "row-1" contextme
 taps the item. A row whose `popovertarget` names another menu is its submenu.
 
 ## search: the bar's search field, filtering a list or querying a server, and a search tab
-names: searchable, searchbar, search-bar, UISearchBar, UISearchController, search bar, search field, hidesSearchBarWhenScrolling, hideWhenScrolling, sticky search, search tab, UISearchTab, Tab(role: .search), automaticallyActivatesSearch
+names: searchable, searchbar, search-bar, UISearchBar, UISearchController, search bar, search field, hidesSearchBarWhenScrolling, hideWhenScrolling, sticky search, search tab, UISearchTab, Tab(role: .search), automaticallyActivatesSearch, searchTabSelection
 
 An `input type="search"` in a route's `header` is the bar's search field: on iOS UIKit's
 search controller (a magnifier, a clear button, Cancel), on the web a field under the title.
@@ -1410,8 +1410,9 @@ More: docs/recipes/list-rows.md
 and later, UIKit shows a `UISearchTab` with the tab's own symbol and label.
 
 With no search field, iOS 26.5 sets the tab apart at the trailing end of the bar.
-iOS 27.0 and 27.2 group it with the other tabs. The web, the Mac's sidebar and the
-other hosts keep the tab where it is written.
+iOS 27.0 and 27.2 group it with the other tabs. The Mac's sidebar and Android keep the
+tab where it is written. The web, Linux and Windows refuse `rel` on a tab; leave it out
+in an app for them.
 
 To add a search field, put `input type="search"` in the `header` of the tab's root route.
 On iOS, `autofocus` only requests focus when the field appears. In the example below,
@@ -1456,6 +1457,9 @@ component App
           text "Speakers"
 ```
 
+- For Cancel to return to the tab the search was opened from, keep `nav.tab` in the action
+  that opens Search and give the field a `cancel` action that selects it again. Only iOS
+  sends `cancel`. The tabs recipe has the whole app.
 - A field on a list's own screen filters that list (`contract vocab search`); a search tab
   searches the app. Never push a route for the bar's search.
 - A tablist accepts only tabs, so `role="search"` on a tab is an error. A second
