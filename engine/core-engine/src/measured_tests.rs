@@ -136,6 +136,9 @@ fn scroll_metrics_count_like_a_browser() {
     assert_eq!(read(&mut host), "-20,0 320x50 200x50");
     scroll(&mut host, 0.);
     assert_eq!(read(&mut host), "-120,0 320x50 200x50");
+    // No host scrolls this box, so it stays at its start.
+    let mut host = metrics("s", &row("row", rtl));
+    assert_eq!(read(&mut host), "0,0 320x50 200x50");
     // Nobody can scroll this box, but a browser still says how much it hides.
     let mut host = metrics("s", &row("row", "overflow=\"hidden\""));
     assert_eq!(read(&mut host), "0,0 320x50 200x50");

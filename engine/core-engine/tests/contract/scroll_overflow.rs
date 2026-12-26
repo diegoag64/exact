@@ -572,6 +572,41 @@ fn wide_content_of_a_right_to_left_page_shows_its_start() {
     }
 }
 
+/// A native build leaves a box with `overflow: auto` a view when it is reversed or paints a gradient,
+/// and a button always. No host scrolls these.
+#[test]
+fn a_right_to_left_box_that_stays_a_view_shows_its_start() {
+    let cards = r#"
+      for i in range(3) key=i:
+        view width=100 height=40 flex-shrink=0 background-color="gray""#;
+    let label = r#"
+      text "abcdefgh" flex-shrink=0"#;
+    let row = |tag, flow, width, content| {
+        let style = r#"direction="rtl" display="flex" overflow-x="auto" height=40"#;
+        format!(
+            "component App:\n  view:\n    {tag} {style} flex-direction=\"{flow}\" width={width}:{content}\n"
+        )
+    };
+    for (source, expected) in [
+        (row("view", "row", 200, cards), &[100., 0., -100.][..]),
+        (row("view", "row-reverse", 200, cards), &[0., 100., 200.]),
+        (
+            row("button padding=0 border-width=0", "row", 20, label),
+            &[-44.],
+        ),
+    ] {
+        let plan = contract::compile(&source).unwrap();
+        let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        super::present(&mut engine, &mut scene);
+        let children = &scene.item(scene.tables().roots[0]).unwrap().children;
+        let left = |&child| scene.item(child).unwrap().node.x;
+        let found: Vec<_> = children.iter().map(left).collect();
+        assert_eq!(found, expected, "{source}");
+    }
+}
+
 #[test]
 fn a_resize_that_reverses_a_scroll_container_is_refused_by_its_key() {
     let plan = contract::compile(
