@@ -37,6 +37,14 @@
             "kind": "string",
             "max_bytes": null
           }
+        },
+        "text": {
+          "optional": true,
+          "type": "option<string>",
+          "wire": {
+            "kind": "string",
+            "max_bytes": null
+          }
         }
       },
       "result": {
@@ -92,11 +100,73 @@
         "kind": "unit"
       },
       "slice": "core"
+    },
+    {
+      "answers": null,
+      "grants": [
+        {
+          "kind": "capability",
+          "name": "clipboard.write"
+        }
+      ],
+      "name": "writeUrl",
+      "options": {
+        "title": {
+          "optional": true,
+          "type": "option<string>",
+          "wire": {
+            "kind": "string",
+            "max_bytes": null
+          }
+        },
+        "url": {
+          "optional": false,
+          "type": "string",
+          "wire": {
+            "kind": "string",
+            "max_bytes": null
+          }
+        }
+      },
+      "result": {
+        "kind": "unit"
+      },
+      "slice": "link"
     }
   ],
   "publishedValues": {},
   "schemaVersion": 1,
   "shapes": {
+    "ClipboardKinds": {
+      "html": {
+        "optional": false,
+        "type": "bool",
+        "wire": {
+          "kind": "bool"
+        }
+      },
+      "image": {
+        "optional": false,
+        "type": "bool",
+        "wire": {
+          "kind": "bool"
+        }
+      },
+      "text": {
+        "optional": false,
+        "type": "bool",
+        "wire": {
+          "kind": "bool"
+        }
+      },
+      "url": {
+        "optional": false,
+        "type": "bool",
+        "wire": {
+          "kind": "bool"
+        }
+      }
+    },
     "ClipboardText": {
       "text": {
         "optional": false,
@@ -115,9 +185,45 @@
     "core": {
       "grants": [],
       "linkUnit": "exact_clipboard_core"
+    },
+    "kinds": {
+      "grants": [],
+      "linkUnit": "exact_clipboard_kinds",
+      "targetRefusals": {
+        "android": "writeUrl works on Linux and the web, and clipboardKinds on Linux.",
+        "ios": "writeUrl works on Linux and the web, and clipboardKinds on Linux.",
+        "macos": "writeUrl works on Linux and the web, and clipboardKinds on Linux.",
+        "web": "A page cannot see what the clipboard holds without asking to read it.",
+        "windows": "writeUrl works on Linux and the web, and clipboardKinds on Linux."
+      }
+    },
+    "link": {
+      "grants": [],
+      "linkUnit": "exact_clipboard_link",
+      "targetRefusals": {
+        "android": "writeUrl works on Linux and the web, and clipboardKinds on Linux.",
+        "ios": "writeUrl works on Linux and the web, and clipboardKinds on Linux.",
+        "macos": "writeUrl works on Linux and the web, and clipboardKinds on Linux.",
+        "windows": "writeUrl works on Linux and the web, and clipboardKinds on Linux."
+      }
     }
   },
-  "streams": {},
+  "streams": {
+    "clipboardKinds": {
+      "contract": {
+        "kind": "latest-value",
+        "window_ms": 16
+      },
+      "doc": "The kinds of content on the clipboard, never the content.",
+      "grants": [],
+      "item": {
+        "kind": "named",
+        "name": "ClipboardKinds"
+      },
+      "name": "clipboardKinds",
+      "slice": "kinds"
+    }
+  },
   "targetRefusals": {
     "tvos": "tvOS has no system pasteboard"
   },

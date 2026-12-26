@@ -170,6 +170,12 @@ const SLICES: &[(&str, &str, Android)] = &[
         Refused("library access has no Android adapter"),
     ),
     ("@exact/clipboard", "core", Served("ExactClipboard.kt", &[])),
+    ("@exact/clipboard", "link", Refused("Linux and the web")),
+    (
+        "@exact/clipboard",
+        "kinds",
+        Refused("clipboardKinds on Linux"),
+    ),
     ("@exact/keyboard", "core", Served("ExactKeyboard.kt", &[])),
     (
         "@exact/device",

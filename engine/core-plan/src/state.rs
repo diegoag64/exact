@@ -772,6 +772,9 @@ struct ActionIntents {
     #[cfg(exact_send_keys)]
     send_key: Option<Value>,
     commands: Vec<(String, Vec<Value>)>,
+    /// How many of `sends` a clipboard text already carries.
+    #[cfg(feature = "clipboard-order")]
+    carried: usize,
     #[cfg(any(not(exact_core_product), exact_reveal_results))]
     around: Vec<reveals::Around>,
     head: Option<usize>,
@@ -1072,7 +1075,12 @@ impl<const DATA: bool, const SELECT: u32> Scope for Image<'_, DATA, SELECT> {
         self.turn = callee.turn;
         Ok(())
     }
-    fn command(&mut self, name: StrId, args: Vec<Value>, pc: usize) -> Result<(), Trap> {
+    fn command(
+        &mut self,
+        name: StrId,
+        #[cfg_attr(not(feature = "clipboard-order"), expect(unused_mut))] mut args: Vec<Value>,
+        pc: usize,
+    ) -> Result<(), Trap> {
         let Some((plan, _)) = self.allowed else {
             return Err(Trap::Malformed { pc });
         };
@@ -1086,6 +1094,18 @@ impl<const DATA: bool, const SELECT: u32> Scope for Image<'_, DATA, SELECT> {
         #[cfg(any(not(exact_core_product), exact_reveal_results))]
         if exact_plan::command_result(plan.str(name)).is_some() {
             self.turn.around.push(self.context.addresses().collect());
+        }
+        #[cfg(feature = "clipboard-order")]
+        if crate::clipboard_command(plan, plan.str(name)) {
+            let sends = self.turn.sends.iter().skip(self.turn.carried);
+            let calls = sends.map(|s| {
+                Value::record(vec![
+                    Value::str(plan.str(s.source)),
+                    Value::list(s.args.clone()),
+                ])
+            });
+            args.push(Value::list(calls.collect()));
+            self.turn.carried = self.turn.sends.len();
         }
         self.turn.commands.push((plan.str(name).to_owned(), args));
         Ok(())

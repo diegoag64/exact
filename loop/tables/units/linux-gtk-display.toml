@@ -1,4 +1,4 @@
-check = 'RUSTFLAGS="--cfg exact_canvas_draw --cfg exact_app_calls" xvfb-run -a cargo test --locked -p exact-linux --lib --features transfers,canvas-trial,glass-trial,clipboard-read -- --ignored --test-threads=1'
+check = 'RUSTFLAGS="--cfg exact_canvas_draw --cfg exact_app_calls" xvfb-run -a cargo test --locked -p exact-linux --lib --features transfers,canvas-trial,glass-trial,clipboard,clipboard-rich -- --ignored --test-threads=1'
 
 builds = "Build the GTK library tests with the drawing and app call paths enabled."
 exclusive = ["build-directory"]

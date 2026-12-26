@@ -314,7 +314,8 @@ pub(crate) fn admits_source(package: &str, group: &str, name: &str) -> bool {
         || group == "streams"
             && matches!(
                 (package, name),
-                (local::device::PACKAGE_ID, local::device::CHANGES)
+                (local::clipboard::PACKAGE_ID, local::clipboard::CHANGES)
+                    | (local::device::PACKAGE_ID, local::device::CHANGES)
                     | (
                         local::local_network::PACKAGE_ID,
                         local::local_network::NEARBY
@@ -708,7 +709,7 @@ impl ModuleRequirements {
         targets.iter().all(|target| {
             self.target_refusals.contains_key(*target)
                 || slice.target_refusals.contains_key(*target)
-                || crate::module_targets::clipboard_read_refusal(package, op_name, target).is_some()
+                || crate::module_targets::clipboard_refusal(package, op_name, target).is_some()
         })
     }
 
@@ -766,8 +767,7 @@ impl ModuleRequirements {
                 issues.named("contract-module-target-unsupported", pointer, name, remedy);
             }
             for (operation, call) in &package.operations {
-                let refusal =
-                    crate::module_targets::clipboard_read_refusal(name, operation, target);
+                let refusal = crate::module_targets::clipboard_refusal(name, operation, target);
                 let Some(remedy) = refusal else {
                     continue;
                 };
@@ -795,6 +795,11 @@ impl ModuleRequirements {
                     for target in targets {
                         if let Some(reason) = slice.target_refusals.get(*target) {
                             refused_targets += 1;
+                            let op = &operation.operation.name;
+                            if crate::module_targets::clipboard_refusal(name, op, target).is_some()
+                            {
+                                continue;
+                            }
                             issues.diagnostics.push(PreflightDiagnostic {
                                 code: "contract-module-target-unsupported".into(),
                                 file: issues.path.into(),

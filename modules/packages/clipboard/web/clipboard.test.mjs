@@ -101,6 +101,13 @@ function makeClipboard() {
   return { clipboard, ClipboardItem, touches, items };
 }
 
+/** The text of each part of the one item that a session wrote. */
+async function written({ items: [item, ...more] }) {
+  expect(more).toEqual([]);
+  const parts = Object.entries(item.entries).map(async ([type, blob]) => [type, await (await blob).text()]);
+  return Object.fromEntries(await Promise.all(parts));
+}
+
 /** Imports the module with each `[anchor, replacement]` applied, each anchor matching exactly once. */
 async function mutated(name, edits) {
   let source = readFileSync(SOURCE_PATH, "utf8");
@@ -227,8 +234,26 @@ describe("@exact/clipboard web session", () => {
   });
 
   test("seeded: an HTML-only clipboard item fails the plain-text check", async () => {
-    const seeded = await mutated("no-plain", [[', "text/plain": plainText(clean)', ""]]);
+    const seeded = await mutated("no-plain", [[', "text/plain": plain }', " }"]]);
     expect(await htmlUsesClipboardItem(seeded)).toBe(false);
+  });
+
+  test("a plain-text field gets the text that writeHtml names", async () => {
+    const env = makeClipboard();
+    const session = createClipboardSession(env);
+    expect(await session.writeHtml("<b>Tea</b><script>x</script>", GRANTED, "*Tea*")).toBe("<b>Tea</b>");
+    expect(await written(env)).toEqual({ "text/html": "<b>Tea</b>", "text/plain": "*Tea*" });
+  });
+
+  test("an address answers every shared vector", async () => {
+    const links = JSON.parse(readFileSync(new URL("../vectors/link.json", import.meta.url), "utf8"));
+    for (const { name, url, title, html, error } of links) {
+      const env = makeClipboard();
+      const wrote = createClipboardSession(env).writeUrl(url, title ?? null, GRANTED);
+      const got = await wrote.then(() => written(env), (err) => err.code);
+      const wanted = error ?? { "text/plain": url, ...(html && { "text/html": html }) };
+      expect([name, got]).toEqual([name, wanted]);
+    }
   });
 
   test("writes a sanitized PNG as an image/png item and refuses an invalid one", async () => {

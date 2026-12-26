@@ -312,22 +312,35 @@ pub(crate) fn reminder_refusal(plan: &Plan, target: &str) -> Option<CompileError
     ))
 }
 
-/// The remedy for `readText` on a host that only writes the clipboard.
-pub(crate) fn clipboard_read_refusal(
-    package: &str,
-    operation: &str,
-    target: &str,
-) -> Option<String> {
-    if (package, operation) != (local::clipboard::PACKAGE_ID, local::clipboard::READ_TEXT) {
+/// The remedy for a clipboard call on a host that does not answer it yet.
+pub(crate) fn clipboard_refusal(package: &str, operation: &str, target: &str) -> Option<String> {
+    use local::clipboard::{CHANGES, READ_TEXT, WRITE_HTML, WRITE_URL};
+    if package != CLIPBOARD {
         return None;
     }
-    let instead = match target {
+    let paste = match target {
         "ios" | "macos" => "handle `paste` on a text `input` or `textarea`, whose event has the text that a person pastes",
         "windows" => "let a person paste into a text field",
+        "android" | "web" => "always show the button that pastes, and call `readText` from it",
         _ => return None,
     };
+    let copy = match target {
+        "windows" => "copy the text with `copyText`",
+        _ => "copy the text with `writeText`",
+    };
+    let (hosts, instead) = match (operation, target) {
+        (READ_TEXT | WRITE_HTML | WRITE_URL, "web") | (READ_TEXT, "android") => return None,
+        (READ_TEXT, _) => ("Android, Linux and the web", paste),
+        (WRITE_HTML | WRITE_URL, _) => ("Linux and the web", copy),
+        (CHANGES, _) => ("Linux", paste),
+        _ => return None,
+    };
+    let yet = match target {
+        "web" => ", because a page can learn what the clipboard holds only by asking to read it",
+        _ => " yet",
+    };
     Some(format!(
-        "`readText` from `@exact/clipboard` is not available on `{target}` yet. It works on Android, Linux and the web. On `{target}`, {instead}."
+        "`{operation}` from `@exact/clipboard` is not available on `{target}`{yet}. It works on {hosts}. On `{target}`, {instead}."
     ))
 }
 
@@ -514,6 +527,10 @@ fn check_target_with(
                 let Some(why) = package_reason.or(slice_reason) else {
                     continue;
                 };
+                // The loop below names each of its calls.
+                if pkg == CLIPBOARD && package_reason.is_none() {
+                    continue;
+                }
                 if package_reason.is_some() && !reported.insert((pkg, digest)) {
                     continue;
                 }
@@ -535,10 +552,10 @@ fn check_target_with(
         };
         errors.push(at_use(name, id, message));
     }
-    // This operation shares its slice with `writeText`, which these targets have.
+    // Some of these share a slice with `writeText`, which these targets have.
     for row in &plan.modules {
         let package = local::provider_interface(plan.str(row.package));
-        if let Some(message) = clipboard_read_refusal(package, plan.str(row.declared), target) {
+        if let Some(message) = clipboard_refusal(package, plan.str(row.declared), target) {
             let name = plan.str(plan.source(row.source).name);
             errors.push(at_use(name, "contract-module-target-unsupported", message));
         }

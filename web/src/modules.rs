@@ -9,7 +9,7 @@ use crate::routes::select_template;
 use crate::{plan::Plan, projection::props, resource::quote, ResolveInput};
 use exact_kernel_style::{NodeType, PropId};
 use exact_module_schema::local::{device, media, MAPS, MAPS_PROVIDER, NOTIFICATIONS};
-use exact_pkg_clipboard::PACKAGE_ID as CLIPBOARD;
+use exact_pkg_clipboard::{PACKAGE_ID as CLIPBOARD, WRITE_HTML, WRITE_URL};
 use exact_plan::{EventKind, NodesRow, Opcode, ResourcesRow, StrId};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -320,6 +320,10 @@ impl Modules {
                         .get(ext)
                         .is_some_and(|s| !s["streams"][name].is_null())
                 };
+                let calls = |name: &str| {
+                    let mut rows = plan.modules.iter();
+                    rows.any(|m| plan.str(m.package) == pkg && plan.str(m.declared) == name)
+                };
                 for &(name, bytes) in files {
                     let bytes = if pkg == media::PACKAGE_ID {
                         if name == media::PLAYBACK && !live(media::PLAYBACK_LEVEL) {
@@ -329,6 +333,12 @@ impl Modules {
                         let source = select_template(source, "levels", live(media::LEVEL));
                         select_template(&source, "playback", live(media::PLAYBACK_LEVEL))
                             .into_bytes()
+                    } else if pkg == CLIPBOARD {
+                        let (html, link) = (calls(WRITE_HTML), calls(WRITE_URL));
+                        let source = std::str::from_utf8(bytes).unwrap();
+                        let source = select_template(source, "markup", html || link);
+                        let source = select_template(&source, "html", html);
+                        select_template(&source, "link", link).into_bytes()
                     } else {
                         bytes.to_vec()
                     };

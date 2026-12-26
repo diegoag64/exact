@@ -1,0 +1,176 @@
+use super::run;
+use std::path::Path;
+
+#[test]
+fn clipboard_reads_answer_on_supported_hosts() {
+    let entry = include_str!("../../../modules/packages/clipboard/tests/paste/app.contract");
+    let manifest = include_str!("../../../modules/packages/clipboard/tests/paste/app.json");
+    let tests = include_bytes!("../../../modules/packages/clipboard/tests/paste/app.test.contract");
+    let files = [
+        ("app.json", manifest.as_bytes()),
+        ("app.contract", entry.as_bytes()),
+        ("app.test.contract", &tests[..]),
+    ];
+    for op in [
+        "exact check android",
+        "exact check linux",
+        "exact check web",
+        "exact test",
+    ] {
+        let (out, _) = run(op, &files);
+        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+    }
+    let renamed = entry
+        .replace("use readText,", "use readText as clip,")
+        .replace("= readText()", "= clip()");
+    for (host, instead) in [
+        ("ios", "`paste`"),
+        ("macos", "`paste`"),
+        ("windows", "paste into"),
+    ] {
+        for entry in [entry, &renamed] {
+            let (out, _) = run(
+                &format!("exact check {host}"),
+                &[files[0], ("app.contract", entry.as_bytes())],
+            );
+            let [refusal] = &out.findings[..] else {
+                panic!("{host}: {:?}", out.findings)
+            };
+            let text = format!("{refusal:?}");
+            for part in [
+                "contract-module-target-unsupported",
+                "`readText` from `@exact/clipboard`",
+                "Android, Linux and the web",
+                instead,
+            ] {
+                assert!(text.contains(part), "{host}: {text}");
+            }
+        }
+    }
+    // A saved plan is refused with the sentence of its source, whatever host it was built for.
+    let app = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../modules/packages/clipboard/tests/paste/app.contract");
+    for built in ["android", "web"] {
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&app, built).unwrap()
+        else {
+            panic!()
+        };
+        for host in ["ios", "macos", "windows"] {
+            let errors = contract::check_plan_target(&plan, host, None, &app).unwrap_err();
+            let [error] = &errors[..] else {
+                panic!("{host}: {errors:?}")
+            };
+            let refusal =
+                format!("`readText` from `@exact/clipboard` is not available on `{host}`");
+            assert!(error.message.contains(&refusal), "{}", error.message);
+        }
+        for host in ["android", "linux"] {
+            assert!(contract::check_plan_target(&plan, host, None, &app).is_ok());
+        }
+    }
+    let ungranted = manifest.replace(r#""clipboard.read", "#, "");
+    // A host that refuses the call must not ask for its grant.
+    for host in ["ios", "macos", "windows"] {
+        let (out, _) = run(
+            &format!("exact check {host}"),
+            &[("app.json", ungranted.as_bytes()), files[1]],
+        );
+        let findings = format!("{:?}", out.findings);
+        assert_eq!(out.findings.len(), 1, "{host}: {findings}");
+        assert!(!findings.contains("manifest-grant-missing"), "{findings}");
+    }
+    for host in ["android", "linux", "web"] {
+        let (out, _) = run(
+            &format!("exact check {host}"),
+            &[("app.json", ungranted.as_bytes()), files[1]],
+        );
+        let refusal = format!("{:?}", out.findings);
+        assert!(refusal.contains("clipboard.read"), "{host}: {refusal}");
+    }
+}
+
+#[test]
+fn rich_clipboard_calls_answer_on_supported_hosts() {
+    let entry = include_str!("../../../modules/packages/clipboard/tests/copy/app.contract");
+    let manifest = include_str!("../../../modules/packages/clipboard/tests/copy/app.json");
+    let tests = include_bytes!("../../../modules/packages/clipboard/tests/copy/app.test.contract");
+    let files = [
+        ("app.json", manifest.as_bytes()),
+        ("app.contract", entry.as_bytes()),
+        ("app.test.contract", &tests[..]),
+    ];
+    for op in ["exact check linux", "exact test"] {
+        let (out, _) = run(op, &files);
+        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+    }
+    let writes = r#"use writeHtml, writeUrl from "@exact/clipboard"
+component App:
+  mutation copied as shape string
+  action copy:
+    send copied = writeHtml(html="<b>Tea</b>", text="*Tea*")
+    writeUrl(url="https://example.org", title="Tea")
+  view:
+    button "Copy" press=copy
+"#;
+    let ungranted =
+        r#"{"app":{"id":"dev.exact.copy","name":"Copy"},"packages":["@exact/clipboard"]}"#;
+    for host in ["linux", "web"] {
+        let check = |manifest: &str| {
+            let files = [
+                ("app.json", manifest.as_bytes()),
+                ("app.contract", writes.as_bytes()),
+            ];
+            run(&format!("exact check {host}"), &files).0
+        };
+        let out = check(manifest);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+        let findings = format!("{:?}", check(ungranted).findings);
+        assert!(findings.contains("clipboard.write"), "{host}: {findings}");
+    }
+    let app = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../modules/packages/clipboard/tests/copy/app.contract");
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&app, "linux").unwrap()
+    else {
+        panic!()
+    };
+    for (host, refused, instead) in [
+        ("ios", 3, "`paste` on a text"),
+        ("macos", 3, "`paste` on a text"),
+        ("android", 3, "`readText`"),
+        ("windows", 3, "`copyText`"),
+        ("web", 1, "asking to read it"),
+    ] {
+        let check = format!("exact check {host}");
+        let (out, _) = run(&check, &files[..2]);
+        let findings: Vec<_> = out.findings.iter().map(|f| f.message.clone()).collect();
+        let errors = contract::check_plan_target(&plan, host, None, &app).unwrap_err();
+        let saved: Vec<_> = errors.iter().map(|e| e.message.clone()).collect();
+        for reports in [findings, saved] {
+            let text = reports.join("\n");
+            let calls = ["clipboardKinds", "writeHtml", "writeUrl"];
+            let named = calls.iter().filter(|call| {
+                let refusal =
+                    format!("`{call}` from `@exact/clipboard` is not available on `{host}`");
+                text.matches(&refusal).count() == 1
+            });
+            let total = text
+                .matches("from `@exact/clipboard` is not available")
+                .count();
+            assert_eq!((named.count(), total), (refused, refused), "{host}: {text}");
+            assert!(text.contains(instead), "{host}: {text}");
+        }
+        // A host that refuses the calls must not ask for their grant.
+        if refused == 3 {
+            let files = [
+                ("app.json", ungranted.as_bytes()),
+                ("app.contract", writes.as_bytes()),
+            ];
+            let (out, _) = run(&check, &files);
+            let text = format!("{:?}", out.findings);
+            assert_eq!(out.findings.len(), 2, "{host}: {text}");
+            assert!(!text.contains("manifest-grant-missing"), "{host}: {text}");
+        }
+    }
+}

@@ -1062,6 +1062,9 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
         (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::READ_TEXT) => {
             matches!(target, "android" | "linux")
         }
+        (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_HTML)
+        | (clipboard::PACKAGE_ID, clipboard::LINK, clipboard::WRITE_URL)
+        | (clipboard::PACKAGE_ID, clipboard::KINDS, clipboard::CHANGES) => target == "linux",
         (webview::PACKAGE_ID, webview::BROWSER, _) => target == "macos",
         (scanner::PACKAGE_ID, _, _) => matches!(target, "ios" | "android" | "web"),
         (dictionary::PACKAGE_ID | translation::PACKAGE_ID, _, _) => {
@@ -1118,22 +1121,47 @@ pub fn browser_provider(
     )
 }
 
-/// The operation carries the grant, because the other operations of its slice write.
+/// Keeps only the calls of the plan. Each carries its own grant, because the calls of one slice
+/// need different ones.
 pub fn clipboard_provider(
     plan: &exact_plan::Plan,
     id: &str,
     schema: ModuleSchema,
+    target: Target,
 ) -> Result<ModuleSchema, String> {
+    use clipboard::*;
+    let calls = [
+        (CORE, READ_TEXT),
+        (CORE, WRITE_HTML),
+        (LINK, WRITE_URL),
+        (KINDS, CHANGES),
+    ];
+    let rows = || plan.modules.iter().filter(|m| plan.str(m.package) == id);
+    let called = |slice| -> Vec<&str> {
+        let linked = calls.into_iter().filter(|(of, name)| {
+            *of == slice
+                && links_call(PACKAGE_ID, slice, name, target.as_str())
+                && rows().any(|m| plan.str(m.declared) == *name)
+        });
+        linked.map(|(_, name)| name).collect()
+    };
+    let (core, link, kinds) = (called(CORE), called(LINK), called(KINDS));
     let mut schema = linked_slice(
         plan,
         id,
         schema,
-        &[(clipboard::CORE, &[clipboard::READ_TEXT])],
+        &[(CORE, &core), (LINK, &link), (KINDS, &kinds)],
         include_bytes!("../../registry/declarations/clipboard.json"),
     )?;
-    schema.slices[0].grants = schema.operations[0].grants.clone();
-    // A read changes nothing that another read must wait for.
-    schema.operations[0].resources.clear();
+    for slice in &mut schema.slices {
+        let calls = schema.operations.iter().filter(|op| op.slice == slice.name);
+        let grants: BTreeSet<_> = calls.flat_map(|op| op.grants.iter().cloned()).collect();
+        slice.grants = grants.into_iter().collect();
+    }
+    // Each call reads or replaces the whole clipboard at once, so none waits for another.
+    for op in &mut schema.operations {
+        op.resources.clear();
+    }
     Ok(schema)
 }
 

@@ -296,6 +296,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 #[cfg(exact_send_keys)]
                     send_key: _,
                 mut commands,
+                #[cfg(feature = "clipboard-order")]
+                    carried: _,
                 #[cfg(any(not(exact_core_product), exact_reveal_results))]
                 around,
                 head,

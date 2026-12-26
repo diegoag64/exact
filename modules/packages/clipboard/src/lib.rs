@@ -7,6 +7,7 @@ mod apple_writer;
 #[cfg(test)]
 mod apple_writer_tests;
 pub mod ffi;
+mod link;
 pub mod native;
 mod sanitize;
 pub mod writer;
@@ -16,6 +17,7 @@ mod native_tests;
 #[cfg(test)]
 mod tests;
 
+pub use link::link_html;
 pub use sanitize::{
     crc32_ieee, sanitize_html, sanitize_png, SanitizeError, ALLOWED_PNG_CHUNKS, ALLOWED_TAGS,
     DROP_BODY_TAGS, MAX_CLIPBOARD_BYTES, MAX_DEPTH,
@@ -28,8 +30,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 mod identity;
-pub use identity::{CORE, MAX_READ_BYTES, PACKAGE_ID};
-use identity::{READ_TEXT, WRITE_TEXT};
+use identity::{CHANGES, KINDS, LINK, READ_TEXT, WRITE_TEXT};
+pub use identity::{CORE, MAX_READ_BYTES, PACKAGE_ID, WRITE_HTML, WRITE_URL};
 
 /// The reader that the Android host calls. `ExactClipboard.kt` is the session adapter.
 pub const ANDROID_SOURCE: &str = include_str!("../android/ReadText.kt");
@@ -84,6 +86,22 @@ impl ClipboardTempTracker {
 }
 
 pub fn schema() -> ModuleSchema {
+    let slice = |name: &str, link_unit: &str, doc: &str| SliceDecl {
+        name: name.into(),
+        link_unit: link_unit.into(),
+        shared_rust_core: None,
+        host_services: vec![],
+        grants: vec![],
+        contributions: vec![],
+        required_config_keys: vec![],
+        doc: doc.into(),
+    };
+    let kind = |name: &str, doc: &str| FieldDecl {
+        name: name.into(),
+        ty: TypeRef::Bool,
+        optional: false,
+        doc: doc.into(),
+    };
     ModuleSchema {
         package_id: PACKAGE_ID.into(),
         kind: ModuleKind::FirstParty,
@@ -102,6 +120,16 @@ pub fn schema() -> ModuleSchema {
                 doc: "Plain text read from the clipboard, or none when empty.".into(),
             }],
             doc: "Result record for reading plain text from the clipboard.".into(),
+        },
+        ShapeDecl {
+            name: "ClipboardKinds".into(),
+            fields: vec![
+                kind("text", "Plain text."),
+                kind("url", "An address or a list of files."),
+                kind("html", "HTML."),
+                kind("image", "A picture."),
+            ],
+            doc: "The kinds of content on the clipboard.".into(),
         }],
         enums: vec![],
         slices: vec![SliceDecl {
@@ -113,7 +141,9 @@ pub fn schema() -> ModuleSchema {
             contributions: vec![],
             required_config_keys: vec![],
             doc: "Text, sanitized HTML, and sanitized PNG/APNG clipboard read/write.".into(),
-        }],
+        },
+        slice(LINK, "exact_clipboard_link", "Write an address."),
+        slice(KINDS, "exact_clipboard_kinds", "Follow the kinds of content on the clipboard.")],
         providers: vec![ProviderDecl {
             name: "default".into(),
             default_for_targets: vec![
@@ -128,14 +158,31 @@ pub fn schema() -> ModuleSchema {
                 .into_iter()
                 .map(|t| {
                     let supported = t != Target::Tvos;
+                    let (served, refusal) = match t {
+                        Target::Tvos => (None, Some("tvOS has no system pasteboard")),
+                        Target::Linux => (None, None),
+                        Target::Web => (
+                            Some(vec![CORE, LINK]),
+                            Some("A page cannot see what the clipboard holds without asking to read it."),
+                        ),
+                        _ => (
+                            Some(vec![CORE]),
+                            Some("writeUrl works on Linux and the web, and clipboardKinds on Linux."),
+                        ),
+                    };
                     TargetSupport {
                         target: t,
                         supported,
                         min_os: None,
-                        refusal_reason: (!supported)
-                            .then(|| "tvOS has no system pasteboard".into()),
+                        refusal_reason: refusal.map(str::to_owned),
                         binding: supported.then(|| format!("clipboard_{}", t.as_str())),
-                        predicates: vec![],
+                        predicates: served
+                            .map(|slices| SupportPredicate {
+                                field: SLICE_PREDICATE.into(),
+                                allowed_values: slices.into_iter().map(str::to_owned).collect(),
+                            })
+                            .into_iter()
+                            .collect(),
                         receipt_class: ReceiptClass::Unattended,
                     }
                 })
@@ -196,16 +243,24 @@ pub fn schema() -> ModuleSchema {
                 doc: "Write plain text to clipboard.".into(),
             },
             OperationDecl {
-                name: "writeHtml".into(),
+                name: WRITE_HTML.into(),
                 slice: "core".into(),
                 affinity: ExecutionAffinity::Pool,
                 sync_from_owner: false,
-                args: vec![FieldDecl {
-                    name: "html".into(),
-                    ty: TypeRef::String { max_bytes: None },
-                    optional: false,
-                    doc: "HTML markup sanitized before writing.".into(),
-                }],
+                args: vec![
+                    FieldDecl {
+                        name: "html".into(),
+                        ty: TypeRef::String { max_bytes: None },
+                        optional: false,
+                        doc: "HTML markup sanitized before writing.".into(),
+                    },
+                    FieldDecl {
+                        name: "text".into(),
+                        ty: TypeRef::String { max_bytes: None },
+                        optional: true,
+                        doc: "What a plain-text field gets. Without it, the text of the HTML.".into(),
+                    },
+                ],
                 result: TypeRef::String { max_bytes: None },
                 errors: vec!["PAYLOAD_TOO_LARGE".into()],
                 resources: vec![ResourceKey::new(PACKAGE_ID, "pasteboard")],
@@ -221,6 +276,41 @@ pub fn schema() -> ModuleSchema {
                 requires_user_activation: false,
                 requires_foreground: true,
                 doc: "Sanitize and write HTML to clipboard.".into(),
+            },
+            OperationDecl {
+                name: WRITE_URL.into(),
+                slice: LINK.into(),
+                affinity: ExecutionAffinity::Pool,
+                sync_from_owner: false,
+                args: vec![
+                    FieldDecl {
+                        name: "url".into(),
+                        ty: TypeRef::String { max_bytes: None },
+                        optional: false,
+                        doc: "Absolute address.".into(),
+                    },
+                    FieldDecl {
+                        name: "title".into(),
+                        ty: TypeRef::String { max_bytes: None },
+                        optional: true,
+                        doc: "Name that formatted text shows for the address.".into(),
+                    },
+                ],
+                result: TypeRef::Unit,
+                errors: vec!["INVALID_URL".into(), "PAYLOAD_TOO_LARGE".into()],
+                resources: vec![ResourceKey::new(PACKAGE_ID, "pasteboard")],
+                coordinators: vec![],
+                contention: ContentionPolicy::Queue,
+                retain_lease_across_callbacks: false,
+                callbacks: vec![],
+                durable: None,
+                grants: vec![GrantSpec::Capability {
+                    name: "clipboard.write".into(),
+                }],
+                read_only: false,
+                requires_user_activation: false,
+                requires_foreground: true,
+                doc: "Write an address that other apps take as a link.".into(),
             },
             OperationDecl {
                 name: "writePng".into(),
@@ -257,10 +347,33 @@ pub fn schema() -> ModuleSchema {
             },
         ],
         published_values: vec![],
-        streams: vec![],
+        streams: vec![StreamDecl {
+            name: CHANGES.into(),
+            slice: KINDS.into(),
+            args: vec![],
+            item: TypeRef::Named {
+                name: "ClipboardKinds".into(),
+            },
+            contract: StreamContract::LatestValue { window_ms: 16 },
+            grants: vec![],
+            doc: "The kinds of content on the clipboard, never the content.".into(),
+        }],
         views: vec![],
         activation_roots: vec![],
     }
+}
+
+/// The sanitized HTML, and the text that a plain-text field gets.
+pub fn rich_html(html: &str, text: Option<&str>) -> Result<(String, String), SanitizeError> {
+    let clean = sanitize_html(html)?;
+    let text = match text {
+        Some(text) => {
+            sanitize::check_cap(text.len())?;
+            text.to_owned()
+        }
+        None => sanitize::plain_text(&clean),
+    };
+    Ok((clean, text))
 }
 
 /// Text representations of the current item, also stored in the test double's session.
@@ -278,9 +391,9 @@ impl ClipboardItem {
         }
     }
 
-    fn html(clean: &str) -> Self {
+    fn html(clean: &str, text: Option<&str>) -> Self {
         Self {
-            text: Some(sanitize::plain_text(clean)),
+            text: Some(text.map_or_else(|| sanitize::plain_text(clean), str::to_owned)),
             html: Some(clean.to_owned()),
         }
     }
@@ -323,14 +436,26 @@ impl L1Reducer for ClipboardReducer {
                 }
             }
             READ_TEXT => Ok(json!({ "text": next.session["text"] })),
-            "writeHtml" => {
+            WRITE_HTML => {
                 let raw = args.get("html").and_then(Json::as_str).unwrap_or("");
-                sanitize_html(raw)
-                    .map(|clean| {
-                        next.session = json!(ClipboardItem::html(&clean));
+                let text = args.get("text").and_then(Json::as_str);
+                rich_html(raw, text)
+                    .map(|(clean, text)| {
+                        next.session = json!(ClipboardItem::html(&clean, Some(&text)));
                         Json::String(clean)
                     })
                     .map_err(|error| error.code().to_owned())
+            }
+            WRITE_URL => {
+                let url = args.get("url").and_then(Json::as_str).unwrap_or("");
+                let title = args.get("title").and_then(Json::as_str);
+                link_html(url, title)
+                    .map(|html| {
+                        let text = Some(url.to_owned());
+                        next.session = json!(ClipboardItem { text, html });
+                        Json::Null
+                    })
+                    .map_err(str::to_owned)
             }
             "writePng" => {
                 let bytes: Option<Vec<u8>> =

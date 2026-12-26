@@ -197,8 +197,10 @@ copy-output = []
 text-export = ["exact-core-plan/text-export"]
 range-text = ["exact-core-plan/range-text"]
 clipboard = ["providers", "dep:exact-pkg-clipboard"]
-# `readText` from the clipboard package, for an app that calls it.
-clipboard-read = ["providers"]
+# The clipboard package, for an app that calls more of it than `writeText`.
+clipboard-read = ["providers", "exact-core-engine/clipboard-order"]
+# `writeHtml` and `writeUrl`, with the sanitizer.
+clipboard-rich = ["clipboard-read", "dep:exact-pkg-clipboard"]
 notifications = ["providers"]
 camera = ["providers", "dep:gstreamer", "dep:gstreamer-app"]
 providers = ["desktop", "services", "dep:qrcodegen", "exact-linux-api/providers"]

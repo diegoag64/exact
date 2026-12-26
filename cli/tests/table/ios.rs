@@ -1,5 +1,4 @@
 use super::{finding, finding_sites, run, Files};
-use std::path::Path;
 
 #[test]
 fn native_targets_report_each_unlinked_gap_at_its_authored_span() {
@@ -1173,95 +1172,6 @@ test "{status}":
     let report = format!("{:?} {}", out.findings, out.result);
     assert!(report.contains("cancelled") && report.contains("other"));
     assert!(!report.contains(secret), "{report}");
-}
-
-#[test]
-fn clipboard_reads_answer_on_supported_hosts() {
-    let entry = include_str!("../../../modules/packages/clipboard/tests/paste/app.contract");
-    let manifest = include_str!("../../../modules/packages/clipboard/tests/paste/app.json");
-    let tests = include_bytes!("../../../modules/packages/clipboard/tests/paste/app.test.contract");
-    let files = [
-        ("app.json", manifest.as_bytes()),
-        ("app.contract", entry.as_bytes()),
-        ("app.test.contract", &tests[..]),
-    ];
-    for op in [
-        "exact check android",
-        "exact check linux",
-        "exact check web",
-        "exact test",
-    ] {
-        let (out, _) = run(op, &files);
-        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
-    }
-    let renamed = entry
-        .replace("use readText,", "use readText as clip,")
-        .replace("= readText()", "= clip()");
-    for (host, instead) in [
-        ("ios", "`paste`"),
-        ("macos", "`paste`"),
-        ("windows", "paste into"),
-    ] {
-        for entry in [entry, &renamed] {
-            let (out, _) = run(
-                &format!("exact check {host}"),
-                &[files[0], ("app.contract", entry.as_bytes())],
-            );
-            let [refusal] = &out.findings[..] else {
-                panic!("{host}: {:?}", out.findings)
-            };
-            let text = format!("{refusal:?}");
-            for part in [
-                "contract-module-target-unsupported",
-                "`readText` from `@exact/clipboard`",
-                "Android, Linux and the web",
-                instead,
-            ] {
-                assert!(text.contains(part), "{host}: {text}");
-            }
-        }
-    }
-    // A saved plan is refused with the sentence of its source, whatever host it was built for.
-    let app = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../modules/packages/clipboard/tests/paste/app.contract");
-    for built in ["android", "web"] {
-        let contract::PortCompiled::Ordinary(plan, _) =
-            contract::compile_path_ported_for_target(&app, built).unwrap()
-        else {
-            panic!()
-        };
-        for host in ["ios", "macos", "windows"] {
-            let errors = contract::check_plan_target(&plan, host, None, &app).unwrap_err();
-            let [error] = &errors[..] else {
-                panic!("{host}: {errors:?}")
-            };
-            let refusal =
-                format!("`readText` from `@exact/clipboard` is not available on `{host}`");
-            assert!(error.message.contains(&refusal), "{}", error.message);
-        }
-        for host in ["android", "linux"] {
-            assert!(contract::check_plan_target(&plan, host, None, &app).is_ok());
-        }
-    }
-    let ungranted = manifest.replace(r#""clipboard.read", "#, "");
-    // A host that refuses the call must not ask for its grant.
-    for host in ["ios", "macos", "windows"] {
-        let (out, _) = run(
-            &format!("exact check {host}"),
-            &[("app.json", ungranted.as_bytes()), files[1]],
-        );
-        let findings = format!("{:?}", out.findings);
-        assert_eq!(out.findings.len(), 1, "{host}: {findings}");
-        assert!(!findings.contains("manifest-grant-missing"), "{findings}");
-    }
-    for host in ["android", "linux", "web"] {
-        let (out, _) = run(
-            &format!("exact check {host}"),
-            &[("app.json", ungranted.as_bytes()), files[1]],
-        );
-        let refusal = format!("{:?}", out.findings);
-        assert!(refusal.contains("clipboard.read"), "{host}: {refusal}");
-    }
 }
 
 #[test]

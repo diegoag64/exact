@@ -298,7 +298,9 @@ fn granted(
     root: &Path,
 ) -> Result<(ModuleSchema, Option<String>)> {
     let mut schema = match local::provider_interface(id) {
-        clipboard::PACKAGE_ID => local::clipboard_provider(plan, id, clipboard::schema()),
+        clipboard::PACKAGE_ID => {
+            local::clipboard_provider(plan, id, clipboard::schema(), Target::Android)
+        }
         contacts::PACKAGE_ID => local::contacts_provider(plan, id, contacts::schema()),
         device::PACKAGE_ID => local::device_provider(plan, id, device::schema()),
         local_auth::PACKAGE_ID => local::local_auth_provider(plan, id, local_auth::schema()),
