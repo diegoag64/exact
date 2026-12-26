@@ -883,6 +883,16 @@ fn emit_shortcut_and_context_menu_links(selected: &SelectedPlan, swift: &mut Str
 }"#], "false";
     }
 
+    hooks! { swift, selected.shortcuts && selected.native_hints;
+        "dispatchAppChord(_ host: SessionView, _ event: NSEvent) -> Bool" => [r#"{
+  // Window delivery bypasses the menu bar. Queue a matched command by identity
+  // before a pending worker action can change which button owns the chord.
+  event.type == .keyDown
+    && !event.modifierFlags.isDisjoint(with: [.command, .control, .option])
+    && dispatchAppMenuKeyEquivalent(host, event)
+}"#], "false";
+    }
+
     hooks! { swift, selected.toolbar_menus();
         "toolbarMenuButton(_ title: String, _ target: AnyObject, _ action: Selector) -> NSButton?" =>
             "MacToolbarMenuButton(title: title, target: target, action: action)", "nil";

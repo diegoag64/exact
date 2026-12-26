@@ -229,30 +229,38 @@ final class SessionView: SessionViewBase {
   }
 
   private func installInputMonitor() {
-    // Dispatch the pending blur before a keystroke can reach the next responder.
     localEventMonitor = NSEvent.addLocalMonitorForEvents(
       matching: macInputEvents
     ) { [weak self] event in
       guard let self else { return event }
-      if event.type == .keyUp {
-        heldKeys.release(event, self)
-        return event
-      }
-      pendingContextMenu = nil
-      if event.type == .leftMouseDown { cueMacPress(self, event) }
-      if event.window === window { editorIdle.activity() }
-      flushPendingFocusOut()
-      prepareMacNativeTab(self, event)
-      // Only AppKit-supplied windows lack our sendEvent override.
-      if let owner = event.window, owner !== window, owner !== routeSheets.front,
-        owner === macInputWindow(self)
-      {
-        if shortcutInput.hold(event, self) || routeAppEditorKey(self, owner, event) {
-          return nil
-        }
-      }
+      return monitorInput(event)
+    }
+  }
+
+  /// Returns the event for AppKit to dispatch, or nil if the page has taken it.
+  func monitorInput(_ event: NSEvent) -> NSEvent? {
+    if event.type == .keyUp {
+      heldKeys.release(event, self)
       return event
     }
+    pendingContextMenu = nil
+    if event.type == .leftMouseDown { cueMacPress(self, event) }
+    if event.window === window { editorIdle.activity() }
+    // Dispatch the pending blur before a keystroke can reach the next responder.
+    flushPendingFocusOut()
+    prepareMacNativeTab(self, event)
+    guard let owner = event.window, owner !== window, macHearsKeys(self, owner) else {
+      return event
+    }
+    // The menu bar would hear a chord before the window of a sheet does.
+    if dispatchAppChord(self, event) { return nil }
+    // Only AppKit-supplied windows lack our sendEvent override.
+    if owner !== routeSheets.front, owner === macInputWindow(self),
+      shortcutInput.hold(event, self) || routeAppEditorKey(self, owner, event)
+    {
+      return nil
+    }
+    return event
   }
 
   override var isFlipped: Bool { true }

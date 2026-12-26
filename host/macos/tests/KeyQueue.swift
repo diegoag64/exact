@@ -53,6 +53,7 @@ func postAppNativeEvent(
 {
   input
 }
+@MainActor func dispatchAppChord(_: SessionView, _: NSEvent) -> Bool { false }
 @MainActor func routeAppEditorKey(_: SessionView, _: NSWindow, _: NSEvent) -> Bool { false }
 @MainActor func replayMacEdit(_: SessionView, _: NSWindow, _: NSEvent) -> Bool { false }
 

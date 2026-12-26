@@ -12,15 +12,6 @@ extension MacKeyChord {
   var showsInMenu: Bool { !(key.first.map { "\u{E000}"..."\u{E00F}" ~= $0 } ?? false) }
 }
 
-/// A key goes to the window of the open dialog. A controller has no window, so only the buttons
-/// inside that dialog hear it.
-func macPadReaches(
-  _ host: SessionView, _ id: UInt32, _ chord: MacKeyChord, _ snapshot: Snapshot
-) -> Bool {
-  guard !chord.showsInMenu, let dialog = macModalDialog(host) else { return true }
-  return sequence(first: id) { UInt32(exactly: snapshot.parent($0)) }.contains(dialog)
-}
-
 @MainActor func hearPads(_ menus: MacMenuHost) {
   let pads = PadKeys { [weak menus] name in
     guard let menus, let host = menus.host, let chord = MacKeyChord.parse(name),

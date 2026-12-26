@@ -63,6 +63,7 @@ pub(crate) fn emit_router_and_href_links(
   @inline(__always) var toolbar: AnyObject? { nil }
   @inline(__always) func prepare(_ groups: [[ExactSceneEntry]]) -> UInt32? { nil }
   @inline(__always) var transitioning: Bool { false }
+  @inline(__always) func hearsKeys(_ window: NSWindow) -> Bool { false }
   @inline(__always) var probePending: Bool { false }
   @inline(__always) func deferTake() -> Bool { false }
   @discardableResult

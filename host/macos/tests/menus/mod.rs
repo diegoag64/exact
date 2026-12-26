@@ -170,6 +170,52 @@ fn a_controller_button_presses_the_button_that_names_it() {
     );
 }
 
+/// Opens real sheets, popovers and alerts over an offscreen window and sends keys to them.
+fn dialog_keys_window(name: &str, worker: bool, contract: &str, exercise: &str) {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(app.path().join("app.contract"), contract).unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        serde_json::json!({
+            "app":{"name":name,"id":"org.example.keys"},
+            "host":{"macos":{"workerEngine":worker}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join(format!("target/macos-{name}-{worker}")),
+        name,
+        &format!("{}\n{exercise}", include_str!("DialogKeys.swift")),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "sends keys to AppKit sheets, popovers and alerts"]
+fn a_key_reaches_only_the_dialog_in_front() {
+    for worker in [false, true] {
+        dialog_keys_window(
+            "DialogKeys",
+            worker,
+            include_str!("dialog_keys.contract"),
+            include_str!("DialogKeysWindow.swift"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "sends keys to a page, its inspector and its sheets"]
+fn a_key_reaches_only_the_page_in_front() {
+    dialog_keys_window(
+        "RouteKeys",
+        false,
+        include_str!("route_keys.contract"),
+        include_str!("RouteKeysWindow.swift"),
+    );
+}
+
 #[test]
 fn menu_names_and_sections_keep_the_existing_placement_rules() {
     let source = include_str!("app.contract");

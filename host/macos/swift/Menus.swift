@@ -576,17 +576,18 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   }
 
   func dispatchKeyEquivalent(_ event: NSEvent) -> Bool {
-    guard let host, host.isWindowKey, event.window == nil || event.window === host.window,
+    guard let host, let window = event.window ?? host.window,
+      window === host.window ? host.isWindowKey : macHearsKeys(host, window),
       let chord = MacKeyChord.from(event)
     else { return false }
     if macFocusEvents && holdFocusEquivalent(host, event) { return true }
-    return dispatchShortcut(chord)
+    return dispatchShortcut(chord, in: window)
   }
 
-  func dispatchShortcut(_ chord: MacKeyChord) -> Bool {
+  func dispatchShortcut(_ chord: MacKeyChord, in window: NSWindow? = nil) -> Bool {
     guard let nodes = shortcutIndex[chord], let host, let snapshot = host.snapshot
     else { return false }
-    let responder = macInputWindow(host)?.firstResponder
+    let responder = (window ?? macInputWindow(host))?.firstResponder
     if let editor = responder as? NSTextView,
       chord.belongsToEditor || (chord.formatsMarkdown && macEditsMarkdown(editor))
     {
@@ -594,9 +595,9 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     }
     let typing = chord.typesCharacter
     if typing && pageHasFocus(responder) { return false }
-    return nodes.contains { id in
+    return macKeyOwners(host, nodes, snapshot).contains { id in
       guard let node = snapshot.node(id), !snapshot.inert(id) || macBarShortcut(snapshot, node),
-        (node.flags & SceneFlag.disabled) == 0, macPadReaches(host, id, chord, snapshot)
+        (node.flags & SceneFlag.disabled) == 0
       else { return false }
       // A closed popover retains its layout, so a frame alone cannot make its letters active.
       if typing && macosHasDialogs {
@@ -606,7 +607,9 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
           at = snapshot.parent(UInt32(at))
         }
       }
-      return host.performAccessiblePress(id, shortcut: host.isWindowKey)
+      return pressMacAlertButton(host, id)
+        || host.performAccessiblePress(
+          id, shortcut: host.isWindowKey || macInputWindow(host) !== host.window)
     }
   }
 
@@ -833,12 +836,25 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   }
 }
 
-// AppKit chains a popover's window to the one it was shown from, which for a status item
-// belongs to the menu bar. Take the keys that this popover's own chain declined.
-private final class MacPopoverKeys: NSResponder {
-  weak var host: SessionView?
+// The page is outside the responder chain of a sheet, an alert or a popover. AppKit chains a
+// popover's window to the one it was shown from, which for a status item belongs to the menu bar.
+// Take the keys that the window's own chain declined.
+final class MacPresentedKeys: NSResponder {
+  private weak var host: SessionView?
 
-  // A game behind the popover does not have the focus.
+  init(_ host: SessionView, _ window: NSWindow) {
+    self.host = host
+    super.init()
+    nextResponder = window.nextResponder
+    window.nextResponder = self
+    // A window does not retain its next responder.
+    let key = unsafeBitCast(MacPresentedKeys.self, to: UnsafeRawPointer.self)
+    objc_setAssociatedObject(window, key, self, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  // A game behind the window does not have the focus.
   override func keyDown(with event: NSEvent) {
     guard let host, !host.retired, host.dispatchMacKeyEvent(event, toWorld: false) else {
       return super.keyDown(with: event)
@@ -872,12 +888,7 @@ final class MacPopoverHost: NSObject, NSPopoverDelegate {
       pop.show(relativeTo: anchor.rect, of: anchor.view, preferredEdge: edge)
     }
     guard pop.isShown else { return false }
-    let keys = MacPopoverKeys()
-    keys.host = host
-    keys.nextResponder = content.window?.nextResponder
-    content.window?.nextResponder = keys
-    // The window does not retain its next responder.
-    vc.representedObject = keys
+    if let window = content.window { _ = MacPresentedKeys(host, window) }
     active[id] = (pop, onClose)
     return true
   }

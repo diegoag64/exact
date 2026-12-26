@@ -603,14 +603,7 @@ struct MacPointerInput {
     swift_sources!(swift; keys || selected.pointer || selected.hover || menus => [
         "    if let host = sessionView, host.session != nil {\n",
         optional(selected.opening_keys, "      if host.openingKeys.hold(event, host) { return }\n"),
-        optional(selected.shortcuts, r#"      // Window delivery bypasses the menu bar. Queue a matched command by identity
-      // before a pending worker action can change which button owns the chord.
-      if event.type == .keyDown, !event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
-        dispatchAppMenuKeyEquivalent(host, event)
-      {
-        return
-      }
-"#),
+        optional(selected.shortcuts, "      if dispatchAppChord(host, event) { return }\n"),
         r#"      if host.shortcutInput.hold(event, host) { return }
       if host.routePointer(event, from: self) { return }
       if routeAppEditorKey(host, self, event) { return }

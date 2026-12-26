@@ -61,7 +61,6 @@ func holdFocusEquivalent(_ host: SessionView, _ event: NSEvent) -> Bool {
     if menus {
         swift_sources!(swift; selected.pad_buttons => [include_str!("../../../apple/keyboard/PadKeys.swift"), include_str!("../swift/PadButtons.swift")]
             else r#"@inline(__always) func macPadKey(_: Substring) -> String? { nil }
-@inline(__always) func macPadReaches(_: SessionView, _: UInt32, _: MacKeyChord, _: Snapshot) -> Bool { true }
 "#);
         swift_sources!(swift; selected.dock => [include_str!("../swift/Dock.swift")]
             else "@inline(__always) func activateMacDock(_ controller: MacMainMenuController, _ owner: MacMenuHost) {}\n");
@@ -168,6 +167,8 @@ func holdFocusEquivalent(_ host: SessionView, _ event: NSEvent) -> Bool {
             "(host.dialogHostStorage as? MacDialogHost)?.isExternallyHostedDialog(dialogId) ?? false", "false";
         "macInputWindow(_ host: SessionView) -> NSWindow?" =>
             "(host.dialogHostStorage as? MacDialogHost)?.inputWindow ?? host.routeSheets.front ?? host.window", "host.routeSheets.front ?? host.window";
+        "macHearsKeys(_ host: SessionView, _ window: NSWindow) -> Bool" =>
+            "(host.dialogHostStorage as? MacDialogHost)?.hearsKeys(window) ?? host.routeSheets.hearsKeys(window)", "host.routeSheets.hearsKeys(window)";
         "appDialogsPresentedCount(_ host: SessionView) -> Int" =>
             "(host.dialogHostStorage as? MacDialogHost)?.presentedCount ?? 0", "0";
         "appOpenDialogsCount(_ host: SessionView) -> Int" =>
@@ -176,6 +177,10 @@ func holdFocusEquivalent(_ host: SessionView, _ event: NSEvent) -> Bool {
             "((host.dialogHostStorage as? MacDialogHost)?.surfaceCount ?? 0) > 0", "false";
         "macModalDialog(_ host: SessionView) -> UInt32?" =>
             "(host.dialogHostStorage as? MacDialogHost)?.modal", "nil";
+        "macKeyOwners(_ host: SessionView, _ nodes: [UInt32], _ snapshot: Snapshot) -> [UInt32]" =>
+            "(host.dialogHostStorage as? MacDialogHost)?.keyOwners(nodes, in: snapshot) ?? nodes", "nodes";
+        "pressMacAlertButton(_ host: SessionView, _ id: UInt32) -> Bool" =>
+            "(host.dialogHostStorage as? MacDialogHost)?.pressAlertButton(id) ?? false", "false";
         "requestCloseAppDialog(_ host: SessionView, _ dialogId: UInt32) -> Bool" =>
             "(host.dialogHostStorage as? MacDialogHost)?.requestCloseDialog(dialogId) ?? false", "false";
         "requestCloseTopmostAppDialog(_ host: SessionView)" =>
