@@ -5620,7 +5620,6 @@ grow = [
   [211, "Decoding a JPEG in strips at the size of its box, so a 48 megapixel phone photo opens within the memory limit on Windows and Linux; asked for in an issue."],
   [132, "The host keeps the shape of a page at WM_SIZING for an app that installs a module."],
   [3, "Put the Windows engine thread and the frame turn where they belong. `host/windows/src/win32.rs` (1,451 lines) and `host/windows/src/lib.rs` (1,405) had little room left."],
-  [137, "Scroll panes with their positions for assistive technology"],
 ]
 
 [[piece]]
@@ -5985,7 +5984,6 @@ grow = [
   [32, "Apply maxlength in the fields of the Linux desktop and the terminal. `exact check linux` refused `maxlength`, and a terminal app ignored it, so an app had to check the length of a field itself on both."],
   [183, "An app sends an app file, or a range of it, as a request body on Linux and Windows without holding it in memory: host/linux opens the files that the app can name, those in its folder and those a person picked, and streams them, and host/windows/app names its folder."],
   [30, "Give the gestures and the menus of the Linux host their own files. `host/linux/src/host.rs` held 1,461 of the 1,500 lines that a file may have."],
-  [7, "A client's move of a pane ends on a snap position, and a list that mounts only the rows near its port goes on when it does not know the next one."],
 ]
 
 [[piece]]
