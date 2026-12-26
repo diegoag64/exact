@@ -461,3 +461,74 @@ for (const engine of ['chromium', 'webkit', 'firefox']) {
     } finally { await host.close(); }
   }, 60000);
 }
+/** The filters that a page shows as chosen, and what its action has received. */
+const filters = page => page.evaluate(() => [
+  [...document.querySelector('select').selectedOptions].map(o => o.value).join(),
+  document.querySelector('[data-testid=got]').textContent,
+]);
+/** Clicks the option with this value as a person adds to or takes from a selection. */
+const toggleFilter = (page, value) => page.locator(`option[value="${value}"]`).click({modifiers: ['ControlOrMeta']});
+for (const engine of ['chromium', 'firefox', 'webkit']) for (const mode of ['release', 'development']) {
+  browserTest(`${engine} ${mode} keeps a multiple select on the state of its options`, async () => {
+    const host = await suiteBrowser(engine);
+    const page = await host.newPage({viewport: {width: 400, height: 500}});
+    const press = id => page.locator(`[data-testid=${id}]`).click();
+    try {
+      await page.setContent(readFileSync(resolve(temp, `several-${mode}.html`), 'utf8'));
+      expect(await filters(page)).toEqual(['deck-1,deck-2', '']);
+      expect(await page.locator('select').ariaSnapshot()).toContain('listbox "Filters"');
+      // One of two filters with the same label goes, then a third comes, in the options' order.
+      await toggleFilter(page, 'deck-1');
+      await toggleFilter(page, 'verbs');
+      let got = '[deck-2][deck-2,verbs]';
+      expect(await filters(page)).toEqual(['deck-2,verbs', got]);
+      // A state that refuses the choice sets the browser's selection back.
+      await press('lock');
+      await toggleFilter(page, 'deck-2');
+      got += '[verbs]';
+      expect(await filters(page)).toEqual(['deck-2,verbs', got]);
+      await press('lock');
+      await press('turn');
+      await toggleFilter(page, 'deck-1');
+      got += '[deck-2,verbs,deck-1]';
+      expect(await filters(page)).toEqual(['deck-2,verbs,deck-1', got]);
+      await press('reset');
+      expect(await filters(page)).toEqual(['deck-2', got]);
+    } finally { await page.close(); }
+  }, 30000);
+}
+for (const name of ['several', 'several-large']) browserTest(`${name}: a choice made before the script runs reaches the action before the next press`, async () => {
+  const host = await suiteBrowser();
+  const page = await host.newPage();
+  try {
+    const html = readFileSync(resolve(temp, `${name}-release.html`), 'utf8');
+    // The page adopts its own elements by position, so this script leaves none behind.
+    const early = `<script>document.querySelector("option[value=deck-1]").selected=false;document.currentScript.remove()</script>`;
+    const at = html.indexOf('<script', html.indexOf('</select>'));
+    expect(at).toBeGreaterThan(0);
+    await page.setContent(html.slice(0, at) + early + html.slice(at));
+    await page.locator('[data-testid=lock]').click();
+    await page.waitForFunction(() => document.querySelector('[data-testid=got]').textContent);
+    expect(await filters(page)).toEqual(['deck-2', '[deck-2]']);
+  } finally { await page.close(); }
+});
+for (const [name, shown, heard] of [
+  ['several', 'deck-1,deck-2,verbs', '[deck-1,deck-2,verbs]'],
+  // Nobody can choose here until the page lets go of the select again.
+  ['several-inert', 'deck-1,deck-2', ''],
+]) browserTest(`${name}: a choice that the browser restores reaches the action, or goes`, async () => {
+  const host = await suiteBrowser();
+  const page = await host.newPage();
+  try {
+    html = readFileSync(resolve(temp, `${name}-release.html`), 'utf8');
+    await page.goto(server.url.href);
+    if (name !== 'several') await page.locator('[data-testid=lock]').click();
+    await toggleFilter(page, 'verbs');
+    expect(await filters(page)).toEqual(['deck-1,deck-2,verbs', '[deck-1,deck-2,verbs]']);
+    await page.goto(new URL('/leave', server.url).href);
+    // The page's own `pageshow` listener runs before the event that ends this wait.
+    await page.goBack({waitUntil: 'load'});
+    await page.evaluate(() => new Promise(done => setTimeout(done)));
+    expect(await filters(page)).toEqual([shown, heard]);
+  } finally { await page.close(); }
+});

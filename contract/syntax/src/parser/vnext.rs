@@ -56,6 +56,18 @@ pub(super) fn canonical_html_tag(word: String) -> String {
     }
 }
 
+/// Refuses a second attribute of this name on one element.
+fn once(attrs: &[Attr], name: &str, span: Span) -> R<()> {
+    if attrs.iter().any(|a| a.name == name) {
+        return Err(SyntaxError {
+            id: "syntax-duplicate-attr",
+            message: format!("attribute `{name}` appears twice on the same element"),
+            span,
+        });
+    }
+    Ok(())
+}
+
 impl Parser<'_> {
     /// Whether the next token is the slashdash `/-` prefix (`LLP 1223.000` D1/D3).
     pub(super) fn at_slashdash(&self) -> bool {
@@ -748,13 +760,7 @@ impl Parser<'_> {
                 };
             self.record_extent(aspan);
             if !disabled {
-                if attrs.iter().any(|a| a.name == name) {
-                    return Err(SyntaxError {
-                        id: "syntax-duplicate-attr",
-                        message: format!("attribute `{name}` appears twice on the same element"),
-                        span: aspan,
-                    });
-                }
+                once(attrs, &name, aspan)?;
                 attrs.push(Attr {
                     name,
                     value,
@@ -767,13 +773,15 @@ impl Parser<'_> {
             if !disabled {
                 positional.push(value);
             }
-        } else if matches!(self.peek_kind(), TokenKind::Ident(n) if n == "autofocus")
-            && matches!(self.peek2(), TokenKind::Punct("," | ")"))
+        } else if let Some(name) = self
+            .boolean_attr(tag)
+            .filter(|_| matches!(self.peek2(), TokenKind::Punct("," | ")")))
         {
             let aspan = self.next().span;
             if !disabled {
+                once(attrs, name, aspan)?;
                 attrs.push(Attr {
-                    name: "autofocus".into(),
+                    name: name.into(),
                     value: Expr::Bool(true, aspan),
                     span: aspan,
                     written: true,
@@ -793,15 +801,7 @@ impl Parser<'_> {
                 {
                     positional.push(Expr::Ident(name, aspan));
                 } else {
-                    if attrs.iter().any(|a| a.name == name) {
-                        return Err(SyntaxError {
-                            id: "syntax-duplicate-attr",
-                            message: format!(
-                                "attribute `{name}` appears twice on the same element"
-                            ),
-                            span: aspan,
-                        });
-                    }
+                    once(attrs, &name, aspan)?;
                     attrs.push(Attr {
                         name: name.clone(),
                         value: Expr::Ident(name, aspan),
@@ -818,6 +818,15 @@ impl Parser<'_> {
         }
         self.finish(am, crate::cst::SyntaxKind::Attr);
         Ok(())
+    }
+
+    /// The HTML boolean attribute whose bare word is next, which means true and names no value.
+    pub(super) fn boolean_attr(&self, tag: &str) -> Option<&'static str> {
+        match self.peek_kind() {
+            TokenKind::Ident(word) if word == "autofocus" => Some("autofocus"),
+            TokenKind::Ident(word) if word == "multiple" && tag == "select" => Some("multiple"),
+            _ => None,
+        }
     }
 
     /// Wrap `for x in xs key=k ... empty ...` into `if xs.length == 0 { empty } else { for ... }`.

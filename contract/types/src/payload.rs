@@ -286,6 +286,9 @@ fn payload(event: &str, control: Option<&str>) -> Vec<(&'static str, &'static st
         ("change" | "input", Some("range")) => one("value", "number", "the range's new `value`"),
         ("change" | "input", Some("file")) => one("files", "Picked[]", "the picked `files`"),
         ("change" | "input", Some("select")) => one("value", "string", "the select's new `value`"),
+        ("change", Some("select multiple")) => {
+            one("values", "string[]", "the chosen options' values")
+        }
         ("compositionstart", _) => one(
             "value",
             "string",

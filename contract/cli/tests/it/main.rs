@@ -134,6 +134,7 @@ mod migrate;
 mod miswiring;
 mod motion_feel;
 mod multicol_width;
+mod multiple_select;
 mod named_host;
 mod named_windows;
 mod names;

@@ -1140,7 +1140,9 @@ fn check_control(
             );
         }
         "select" => {
-            need("`value`", has(attrs, "value"));
+            if !contract_syntax::select_multiple(tag, attrs) {
+                need("`value`", has(attrs, "value"));
+            }
             need(
                 "its `option`s",
                 children.iter().any(|c| {

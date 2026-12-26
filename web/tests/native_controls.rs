@@ -1436,3 +1436,72 @@ fn only_the_style_runner_can_observe_a_computed_outline() {
         .unwrap();
     assert_eq!(outline(runner.kernel()), None);
 }
+
+/// Two filters share a label, and the state decides what stays chosen.
+const FILTERS: &str = r#"type Filter = { id: string, label: string, active: bool }
+
+component App:
+  state filters = [Filter(id="deck-1", label="Study", active=true), Filter(id="deck-2", label="Study", active=true), Filter(id="verbs", label="Verbs", active=false), Filter(id="off", label="Archived", active=false)]
+  state got = ""
+  state locked = false
+  action choose(ids: string[]):
+    got = `${got}[${ids.join(",")}]`
+    if !locked:
+      filters = filters.map(f => f with { active: ids.includes(f.id) })
+  action lock:
+    locked = !locked
+  action reset:
+    filters = filters.map(f => f with { active: f.id == "deck-2" })
+  action turn:
+    filters = filters.slice(1).concat(filters.slice(0, 1))
+  view:
+    column:
+      select multiple change=choose aria-label="Filters" testId="filters":
+        for f in filters key=f.id:
+          option f.label value=f.id selected=f.active disabled=(f.id == "off")
+      text got testId="got"
+      button "Lock" testId="lock" press=lock
+      button "Reset" testId="reset" press=reset
+      button "Turn" testId="turn" press=turn
+"#;
+
+#[test]
+fn a_multiple_select_takes_its_choices_from_its_options() {
+    let html = publish("several", FILTERS, false);
+    let options: Vec<_> = html
+        .split("<option")
+        .skip(1)
+        .map(|o| o.split("</option").next().unwrap())
+        .map(|o| {
+            (
+                o.split('>').next().unwrap().contains(" selected"),
+                o.contains("Study"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        options[..4],
+        [(true, true), (true, true), (false, false), (false, false)]
+    );
+    assert!(html.contains(" multiple"), "{html}");
+    assert!(!html.contains(r#"role="listbox""#));
+    assert!(html.contains("attachChoices(n,run)"));
+    // A page of this size keeps its script for the first press, unless it shows such a select.
+    let rows = |i| format!("      text \"Row {i}\" padding={i} color=\"#{i:06}\"\n");
+    let large = FILTERS.to_owned() + &(100..700).map(rows).collect::<String>();
+    publish("several-large", &large, false);
+    let inert = FILTERS
+        .replace("select multiple", "select multiple inert=(!locked)")
+        .replace("if !locked", "if locked");
+    publish("several-inert", &inert, false);
+    let one = FILTERS
+        .replace(
+            "select multiple change=choose",
+            r#"select value="verbs" change=choose"#,
+        )
+        .replace(" selected=f.active", "")
+        .replace("ids: string[]", "id: string")
+        .replace("ids.join(\",\")", "id")
+        .replace("ids.includes(f.id)", "id == f.id");
+    assert!(!publish("one-of-several", &one, false).contains("attachChoices"));
+}

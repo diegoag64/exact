@@ -556,10 +556,13 @@ impl<'a> NodeContext<'a> {
                     let value = match (shape, prop) {
                         (_, PropId::AccessibilityRole) if tag == "select" => {
                             use crate::projection::nodes;
+                            let implicit = nodes::select_role(plan, node_site);
                             match split::literal_value(plan, b.expr) {
-                                Some(nodes::SELECT_ROLE) => return Ok(()),
+                                Some(role) if role == implicit => return Ok(()),
                                 Some(_) => read(census),
-                                None => nodes::live_select_role(plan, b.expr, inner_scope)?,
+                                None => {
+                                    nodes::live_select_role(plan, b.expr, implicit, inner_scope)?
+                                }
                             }
                         }
                         (Some(_), PropId::TestId) => "s[4]".into(),
@@ -825,6 +828,9 @@ impl<'a> NodeContext<'a> {
                     census.media.recorded.player_event(event)
                 }
                 Ok(event) if node.node_type == NodeType::Text as u8 => events::on_text(plan, event),
+                Ok(event) if crate::projection::nodes::several(plan, node_site) => {
+                    events::on_control(event, "select multiple")
+                }
                 Ok(event) if node.node_type == NodeType::Control as u8 => {
                     let kind = props::literal(plan, node_site, PropId::Type).unwrap_or_default();
                     crate::active::events::on_control(event, &kind)
@@ -952,7 +958,8 @@ impl<'a> NodeContext<'a> {
                 Content::Children(children) => {
                     let children =
                         crate::drawing::children(plan, &node, id, scope, census, children);
-                    let children = if tag == "select" {
+                    let blank = tag == "select" && !crate::projection::nodes::several(plan, id);
+                    let children = if blank {
                         format!(
                             "[{{tag:'option',key:'b{id}'+k,attrs:{{'data-control-blank':'',role:'none',hidden:'',disabled:''}},text:''}},...{children}]"
                         )

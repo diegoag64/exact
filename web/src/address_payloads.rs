@@ -194,6 +194,7 @@ pub(super) fn attach(graph: &mut Graph, plan: &Plan) -> Result<(), String> {
                 | Carried::Control
                 | Carried::Checked
                 | Carried::Files
+                | Carried::Choices
                 | Carried::Number
                 | Carried::Key
                 | Carried::ImageError

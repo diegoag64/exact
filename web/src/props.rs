@@ -101,7 +101,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::Autofocus => Attribute("autofocus", Printer::Presence, Target::Any),
         P::Disabled => Attribute("disabled", Printer::Presence, Target::Disableable),
         P::Checked => Attribute("checked", Printer::Presence, Target::Input),
-        P::Multiple => Attribute("multiple", Printer::Presence, Target::Input),
+        P::Multiple => Attribute("multiple", Printer::Presence, Target::Html(&["input", "select"])),
         P::TabIndex => Attribute("tabindex", Printer::Number, Target::Any),
         P::AccessibilityHeadingLevel => Attribute("aria-level", Printer::Number, Target::Any),
         P::AccessibilityMultiSelectable | P::AccessibilityReadOnly =>
@@ -439,6 +439,7 @@ pub(crate) fn live(plan: &Plan) -> bool {
 fn own_attribute(id: PropId, tag: &str) -> Option<(&'static str, Printer)> {
     match (id, tag) {
         (PropId::AccessibilityLabel, "optgroup") => Some(("label", Printer::String)),
+        (PropId::Checked, "option") => Some(("selected", Printer::Presence)),
         _ => crate::disclosure::attribute(id, tag),
     }
 }

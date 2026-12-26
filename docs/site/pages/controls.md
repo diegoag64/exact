@@ -312,6 +312,28 @@ component App:
 
 `exact check` refuses a group on iOS, macOS, Android, Linux and Windows (`select.optgroup`). For those hosts, put the options directly in the `select`.
 
+### Choose several values on the web
+
+Write `select multiple` for a list in which a person can choose more than one option. Each `option` says with `selected` whether it is chosen, and `change` hands its action the values of all chosen options as a `string[]`, in the order they are written.
+
+```contract
+type Filter = { id: string, label: string, active: bool }
+
+component App:
+  state filters = [Filter(id="deck-1", label="Study", active=true), Filter(id="deck-2", label="Study", active=false), Filter(id="verbs", label="Verbs", active=false)]
+  action choose(ids: string[]):
+    filters = filters.map(f => f with { active: ids.includes(f.id) })
+  view:
+    column padding=16:
+      select multiple change=choose aria-label="Filters":
+        for f in filters key=f.id:
+          option f.label value=f.id selected=f.active
+```
+
+Give each option its own `value`. Labels can repeat. If the action leaves the state as it was, the browser's selection goes back to it. `select multiple` takes no `value`, `input` or `bind`. For an `Id<T>`, write `value=formatId(id)`.
+
+`exact check` refuses `select multiple` on every host but the web. There, write a switch (`input type="checkbox" switch`) for each choice, or a `select` of one value.
+
 ### Choose one entity by its ID
 
 Give a `select` an `Id<T>` value to have the compiler hold every option and the change action to that entity. The host still receives strings.

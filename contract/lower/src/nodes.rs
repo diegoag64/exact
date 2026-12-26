@@ -481,7 +481,13 @@ impl Lowerer<'_> {
             sites.stepper.get_or_insert(*at);
         }
         let expanded = stepper.as_ref().map_or(expanded, |(rest, _)| rest);
-        let kind = stepper.as_ref().map_or(control, |_| Some("stepper"));
+        let kind = if stepper.is_some() {
+            Some("stepper")
+        } else if contract_syntax::select_multiple(tag, expanded) {
+            Some("select multiple")
+        } else {
+            control
+        };
         let t = kind.map_or(t.clone(), |kind| controls::tag(kind, t.clone()));
         crate::roles::check_widgets(tag, &t, expanded)?;
         let face = self.control_children(tag, control, children, *span)?;
@@ -497,6 +503,7 @@ impl Lowerer<'_> {
         controls::check_nesting(tag, parent_tag, *span)?;
         // As written: the refusal of a `class` names it, not the rows it expands to.
         controls::check_optgroup(tag, attrs, *span)?;
+        controls::multiple::check_options(tag, expanded, children)?;
         search::check_results(tag, parent_tag, expanded)?;
         search::check_placement(tag, self.in_header, expanded)?;
         search::check_scopes(tag, self.in_header, expanded)?;

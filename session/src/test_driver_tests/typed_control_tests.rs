@@ -482,3 +482,39 @@ fn a_typed_control_records_that_a_refused_value_ran_no_action() {
         });
     }
 }
+
+#[test]
+fn hostless_type_adds_and_removes_an_option_of_a_multiple_select() {
+    check(
+        r#"component App:
+  state deck = true
+  state verbs = false
+  state got = ""
+  action choose(ids: string[]):
+    got = `${got}[${ids.join(",")}]`
+    verbs = ids.includes("verbs")
+  view:
+    select multiple change=choose aria-label="Filters" testId="filters":
+      option "Study" value="deck" selected=deck
+      option "Study" value="verbs" selected=verbs
+      option "Old  words" selected=false
+      option "Closed" value="closed" disabled=true selected=false
+      optgroup label="More":
+        option "Nouns" value="nouns" selected=false
+"#,
+        r#"test "reports every chosen value in the options' order":
+  type "filters" "verbs"
+  expect state got == "[deck,verbs]"
+  type "filters" "deck"
+  expect state got == "[deck,verbs][verbs]"
+  type "filters" "Old words"
+  expect state got == "[deck,verbs][verbs][deck,verbs,Old words]"
+  type "filters" "verbs"
+  expect state verbs == false
+  type "filters" "nouns"
+  expect state got == "[deck,verbs][verbs][deck,verbs,Old words][deck][deck,nouns]"
+  type "filters" "closed" expect refusal
+"#,
+        1,
+    );
+}

@@ -5,7 +5,7 @@ use exact_plan::{EventKind, NodesRow, Opcode};
 
 pub(crate) const SVG: &str = "http://www.w3.org/2000/svg";
 pub(crate) const HTML: &str = "http://www.w3.org/1999/xhtml";
-pub(crate) const SELECT_ROLE: &str = "combobox";
+const SELECT_ROLE: &str = "combobox";
 pub(crate) const FILE_INPUT: &str =
     "file inputs need picker and file-record delivery; use an app web module with pickFiles";
 
@@ -186,16 +186,36 @@ fn control_row(kind: exact_kernel_style::ControlKind) -> Result<&'static str, St
     })
 }
 
+/// Whether the element is a `select multiple`, whose options hold its state. Its `change` listener
+/// keeps the browser's selection to them, so the control writer leaves it alone.
+pub(crate) fn several(plan: &exact_plan::Plan, site: usize) -> bool {
+    super::props::binding(plan, site, PropId::Multiple).is_some()
+        && super::props::direct(plan, site, PropId::Type) == Some("select")
+}
+
+/// Whether the document can show a `select multiple`. Its script starts with the page: at the next
+/// press, a choice made before the script would come too late for that press's action.
+pub(crate) fn shows_several(plan: &crate::plan::Plan) -> bool {
+    let mut nodes = plan.nodes.iter().enumerate();
+    nodes.any(|(site, node)| several(plan, site) && crate::regions::emitted_node(plan, &node))
+}
+
+/// The role that the browser gives a select.
+pub(crate) fn select_role(plan: &crate::plan::Plan, site: usize) -> &'static str {
+    crate::control_emission::choose(several(plan, site), "listbox", SELECT_ROLE)
+}
+
 // Returning to the implicit role must clear the previous attribute on a retained select.
 pub(crate) fn live_select_role(
     plan: &crate::plan::Plan,
     code: exact_plan::Code,
+    implicit: &str,
     scope: &crate::expr::Scope,
 ) -> Result<String, String> {
     let mut scope = scope.clone();
     scope.finite_items = true;
     let (role, _) = crate::expr::finite(plan, code, &scope, &mut |v| match v.as_str() {
-        Some(SELECT_ROLE) => Ok("null".into()),
+        Some(role) if role == implicit => Ok("null".into()),
         Some(role) => Ok(crate::resource::quote(role)),
         None => Err("A select role needs text".into()),
     })?;
@@ -304,6 +324,9 @@ pub(crate) fn needs_control(
         return false;
     };
     if tag != "select" && !(tag == "input" && node.node_type == NodeType::Control as u8) {
+        return false;
+    }
+    if several(plan, site) {
         return false;
     }
     // A file change needs the real FileList, not the control writer's value snapshot.

@@ -334,14 +334,15 @@ impl Lowerer<'_> {
             }
             _ => {}
         }
-        let heading = tag == "optgroup" && a.name == "label";
-        let known = if heading {
-            Some(tags::AttrTarget::Prop(
-                exact_kernel_style::PropId::AccessibilityLabel,
-            ))
-        } else {
-            tags::attr_valued(&a.name, &a.value)
+        // HTML's names: an `optgroup`'s heading, and an `option`'s state that CSS calls `:checked`.
+        let own = match (tag, a.name.as_str()) {
+            ("optgroup", "label") => Some(exact_kernel_style::PropId::AccessibilityLabel),
+            ("option", "selected") => Some(exact_kernel_style::PropId::Checked),
+            _ => None,
         };
+        let known = own
+            .map(tags::AttrTarget::Prop)
+            .or_else(|| tags::attr_valued(&a.name, &a.value));
         let Some(mut target) = known else {
             return Err(lint::unknown_attr(tag, a));
         };

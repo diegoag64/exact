@@ -3,7 +3,9 @@
 //! `select` and `option`, and the bare words and derived rows a control
 //! carries.
 
+pub(crate) mod multiple;
 mod native_rows;
+use multiple::{check_multiple, MULTIPLE_OWNER};
 pub(crate) use native_rows::{always_empty, literals, native_row};
 use native_rows::{button_line_clamp_ok, may_be_empty, native_motion, NATIVE_ROWS};
 
@@ -376,6 +378,9 @@ pub(crate) fn control(
                 a.span,
             );
         }
+        if contract_syntax::select_multiple(tag, attrs) {
+            check_multiple(attrs)?;
+        }
         return Ok(Some("select"));
     }
     if tag != "input" {
@@ -456,9 +461,6 @@ pub(crate) fn control(
     }
     Ok(control)
 }
-
-const MULTIPLE_OWNER: &str =
-    "`multiple` belongs to `input type=\"file\"` or `input type=\"email\"`";
 
 fn email_input(attrs: &[contract_syntax::Attr]) -> bool {
     attrs.iter().any(|a| {
@@ -591,6 +593,14 @@ pub(crate) const CONTAINED: &[(StyleId, &str)] = &[(StyleId::MaxWidth, "100%")];
 pub(crate) fn tag(kind: &str, t: Tag) -> Tag {
     match kind {
         "button" => native_tag(),
+        // ARIA's role for a select of several values.
+        "select multiple" => Tag {
+            fixed_props: &[
+                (PropId::Type, "select"),
+                (PropId::AccessibilityRole, "listbox"),
+            ],
+            ..t
+        },
         // A file input (LLP 1069.002 D1): the kernel's `Control`, a measured
         // leaf the host presents as its own control (the browser's "Choose
         // File"). No control has a margin of its own (below).

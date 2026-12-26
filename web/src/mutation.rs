@@ -643,7 +643,8 @@ pub(crate) fn script(
         && !module_url
         && !census.split_regions
         && !shapes.selected()
-        && page.drag_style.is_empty();
+        && page.drag_style.is_empty()
+        && !crate::projection::nodes::shows_several(plan);
     page.boot.early_actions = page.cold.actions();
     page.boot.queued = page.cold.queued;
     // Deferred activation can open a different history entry before adoption.
