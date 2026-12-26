@@ -394,13 +394,11 @@ fn build<C: Sources>(
                 name,
                 value,
                 range: slider(host, node),
-                scroll: if flags & flag::SCROLLS != 0 {
-                    host.extent(node, Axis::Across)
-                        .zip(host.extent(node, Axis::Down))
-                        .map(|(x, y)| [Scroll::read(x), Scroll::read(y)])
-                } else {
-                    None
-                },
+                scroll: (flags & flag::SCROLLS != 0).then(|| {
+                    // An empty pane has no clip row, but still owns both axes.
+                    [Axis::Across, Axis::Down]
+                        .map(|axis| Scroll::read(host.extent(node, axis).unwrap_or_default()))
+                }),
                 bounds: grid.rect(rect.intersect(*clip)),
                 state: states,
                 enabled: flags & flag::DISABLED == 0 && usable,

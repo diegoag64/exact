@@ -90,3 +90,71 @@ fn seeded_scroll_moves_only_the_requested_pane_and_axes() -> Result<()> {
     }
     packaged(env!("CARGO_BIN_EXE_exact-windows-plain"), PAGE, check)
 }
+
+#[test]
+#[ignore = "requires a signed-in Windows session for UI Automation"]
+fn seeded_empty_pane_keeps_its_scroll_pattern() -> Result<()> {
+    const PAGE: &str = r#"component App:
+  state full = true
+  action toggle:
+    full = !full
+  view:
+    column align-items="start":
+      button press=toggle:
+        text "Toggle"
+      text `Full ${full}`
+      scroll aria-label="Items" width=200 height=100 overflow-x="auto" overflow-y="auto":
+        if full:
+          box width=400 height=400 flex-shrink=0
+"#;
+    unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
+        let window = Window::open(desktop, program)?;
+        let pane = until("Items", || window.find("Items"));
+        let scroll: IUIAutomationScrollPattern = pane.GetCurrentPatternAs(UIA_ScrollPatternId)?;
+        let toggle: IUIAutomationInvokePattern = window.pattern("Toggle", UIA_InvokePatternId);
+        assert_eq!(scroll.CurrentVerticalViewSize()?, 25.);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let changes: IUIAutomationPropertyChangedEventHandler = Changes(tx).into();
+        window.client.AddPropertyChangedEventHandlerNativeArray(
+            &pane,
+            TreeScope_Element,
+            None,
+            &changes,
+            &[UIA_ScrollVerticalScrollPercentPropertyId],
+        )?;
+        toggle.Invoke()?;
+        window.shows("Full false");
+        assert_eq!(
+            scroll.CurrentVerticalScrollPercent()?,
+            UIA_ScrollPatternNoScroll
+        );
+        assert_eq!(
+            scroll.CurrentHorizontalScrollPercent()?,
+            UIA_ScrollPatternNoScroll
+        );
+        assert_eq!(scroll.CurrentHorizontalViewSize()?, 100.);
+        assert_eq!(scroll.CurrentVerticalViewSize()?, 100.);
+        assert!(!scroll.CurrentHorizontallyScrollable()?.as_bool());
+        assert!(!scroll.CurrentVerticallyScrollable()?.as_bool());
+        let _: IUIAutomationScrollPattern = pane.GetCurrentPatternAs(UIA_ScrollPatternId)?;
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(8)).unwrap(),
+            UIA_ScrollPatternNoScroll
+        );
+        toggle.Invoke()?;
+        window.shows("Full true");
+        let restored = rx.recv_timeout(Duration::from_secs(8));
+        window
+            .client
+            .RemovePropertyChangedEventHandler(&pane, &changes)?;
+        assert_eq!(restored.unwrap(), 0.);
+        assert_eq!(scroll.CurrentVerticalViewSize()?, 25.);
+        assert_eq!(scroll.CurrentHorizontalViewSize()?, 50.);
+        scroll.SetScrollPercent(100., 100.)?;
+        until("restored pane scrolls", || {
+            (scroll.CurrentVerticalScrollPercent().ok()? == 100.).then_some(())
+        });
+        window.close()
+    }
+    packaged(env!("CARGO_BIN_EXE_exact-windows-plain"), PAGE, check)
+}

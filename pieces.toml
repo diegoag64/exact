@@ -5517,6 +5517,7 @@ grow = [
   [448, "An app shows a hint beside a button or link on Windows, on hover and on keyboard focus, and aria-describedby reaches a screen reader there."],
   [339, "An app on Windows hears what the web page of an iframe does: its address, title, history, errors and the links that a person follows."],
   [142, "UI Automation clients can read and move a Windows pane on either axis and receive changes to its position, visible share and ability to scroll (LLP 1271.006)."],
+  [-3, "Read both scroll axes the same way so an empty pane keeps its UI Automation pattern (LLP 1271.006)."],
 ]
 
 [[piece]]
