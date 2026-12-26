@@ -300,6 +300,38 @@ impl Lowerer<'_> {
 }
 
 impl Lowerer<'_> {
+    /// Record a native button that can show a second `text` under the first. A menu's row and an
+    /// alert's action have their own rules for it.
+    pub(crate) fn subtitle_site(
+        &mut self,
+        class: &[Attr],
+        own: &[Attr],
+        children: &[Node],
+    ) -> Result<(), LowerError> {
+        let mut attrs = class.iter().chain(own).rev();
+        let direction = attrs.find(|a| a.name == "flex-direction");
+        let Some(direction) =
+            direction.filter(|a| !matches!(&a.value, Expr::Str(v, _) if v == "row"))
+        else {
+            return Ok(());
+        };
+        let panel = matches!(
+            self.menu_parent,
+            None | Some(crate::menu_rows::Parent::Popover)
+        );
+        if !panel || self.sites.is_none() {
+            return Ok(());
+        }
+        let face = crate::grouped::unsheet(children);
+        let tab = own.iter().any(|a| a.name == "aria-controls");
+        let faces = crate::controls::face_counts(self, face.as_deref().unwrap_or(children), tab)?;
+        if faces.iter().any(|face| face.0 > 1) {
+            let sites = self.sites.as_mut().unwrap();
+            sites.button_subtitles.insert(direction.span);
+        }
+        Ok(())
+    }
+
     /// `-exact-sizing-titles`, the titles the native button around this caption can show. The
     /// caption carries them, one to a line, as the width candidates a live time also has, so each
     /// is measured as it is. A caption in a branch reads them from there. A blank first title says

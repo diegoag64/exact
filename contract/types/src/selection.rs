@@ -315,7 +315,7 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) {
     );
     // DOM's `ClipboardEvent`, its data as plain text (`getData("text/plain")`)
     // and its `clipboardData.files` as `app:/tmp/picked/` paths of copies the
-    // host made, image data with no file or text among them as a PNG:
+    // host made, image data with no file or text among them as a picture file:
     // what a paste carries; empty on copy and cut, as the DOM's is until a
     // listener sets it — the action writes the clipboard with `copyText`.
     // `html` is `getData("text/html")`. It stays last: lowering leaves it out

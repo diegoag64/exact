@@ -419,7 +419,7 @@ impl Built {
     /// Install the revision's rows in the last projection once it is published: the host
     /// numbers, the rebuilt and removed rows, each splice, and the place of
     /// every row a splice moved.
-    pub(crate) fn install(
+    pub(crate) fn install<const SELECT: u32>(
         mut self,
         core: &exact_core::CoreSession,
         numbers: &mut NodeNumbers,
@@ -499,7 +499,7 @@ impl Built {
         });
         #[cfg(exact_native)]
         {
-            if let Some(nav) = &mut last.nav {
+            if let Some(nav) = crate::native::with_bar::<SELECT, _>(last.nav.as_mut()) {
                 for &(_, node, _) in &self.removed {
                     nav.remove(node);
                 }
@@ -522,7 +522,7 @@ impl Built {
                 }
             }
             if !self.nav_unchanged || rebuild_dialogs {
-                last.publish_bars_and_dialogs(
+                last.publish_bars_and_dialogs::<SELECT>(
                     core,
                     numbers,
                     pushed,
@@ -1038,7 +1038,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         nav_children: Option<&[u32]>,
         built: &mut Built,
     ) -> Result<(), String> {
-        if self.navigation {
+        if const { SELECT & exact_core_plan::NATIVE_BAR != 0 } && self.navigation {
             let site = self.site(core, host.row.id).ok_or("missing mounted site")?;
             let update = crate::native::Navigation::extract(
                 node,

@@ -987,7 +987,7 @@ pub(crate) fn visit_row(plan: &Plan, node: &exact_plan::NodesRow) -> Option<Regi
                     pending.push((derive.body, derive.owner));
                 }
                 Opcode::LoadItem => {
-                    let &(_, row) = plan.lexical_arms(arm).get(id)?;
+                    let (_, row) = plan.lexical_arm(arm, id)?;
                     if visit_stack(plan, row) {
                         return Some(row);
                     }
@@ -1107,6 +1107,15 @@ pub(crate) fn depends_on_route(plan: &Plan, code: Code) -> bool {
 }
 
 pub(crate) fn changing_regions(plan: &Plan) -> bool {
+    // A selection of timers can write fewer slots.
+    if !plan.timers.is_whole() {
+        return changes_regions(plan);
+    }
+    let known = &plan.facts.view.changing_regions;
+    *known.get_or_init(|| changes_regions(plan))
+}
+
+fn changes_regions(plan: &Plan) -> bool {
     // The resource runtime already observes its gates and arguments. Only local
     // reads in the region itself or a derive require the transaction runtime.
     let roots = plan

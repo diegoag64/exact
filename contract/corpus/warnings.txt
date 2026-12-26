@@ -41,6 +41,15 @@ component App:
   view:
     button "OK" accent-color="red"
 ---
+== lower-command-id
+component App:
+  action show:
+    scrollIntoView("save")
+  view:
+    column:
+      button "Show" press=show
+      button "Save" testId="save"
+---
 == lower-count-plural
 component App:
   state taps = 0

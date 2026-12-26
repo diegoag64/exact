@@ -854,6 +854,11 @@ pub trait Engine {
     /// even if `before` is past it. A reader requesting a forgotten index starts
     /// at the oldest record still kept.
     fn forget_turns(&mut self, _before: u64) {}
+    /// The next refusal by the step limit that the host has not logged, each value's only once.
+    /// A reply causes most of them, and a refused reply shows nothing but `failed` on the screen.
+    fn next_limit(&mut self) -> Option<String> {
+        None
+    }
     /// Poll one bounded step of closing and releasing retained layout storage.
     /// Returns `true` when nothing remains to release, leaving the engine ready
     /// to drop in bounded work.

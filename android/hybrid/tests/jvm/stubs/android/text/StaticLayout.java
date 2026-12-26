@@ -1,8 +1,13 @@
 package android.text;
 
-// Record only the requested spacing. This stub does not advance lines or lay out glyphs.
+// Record only the requested spacing and alignment. This stub does not advance lines or lay out glyphs.
 public class StaticLayout {
     private float extra;
+    private Layout.Alignment alignment;
+
+    public Layout.Alignment getAlignment() {
+        return alignment;
+    }
 
     public float getSpacingAdd() {
         return extra;
@@ -16,6 +21,7 @@ public class StaticLayout {
         }
 
         public Builder setAlignment(Layout.Alignment alignment) {
+            layout.alignment = alignment;
             return this;
         }
 

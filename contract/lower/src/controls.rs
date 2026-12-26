@@ -1234,7 +1234,7 @@ fn badges(nodes: &[contract_syntax::Node]) -> usize {
 /// saturated above two texts/one image; refusing what a face cannot hold (LLP 1069.011.001 D3, D12): repeated/arbitrary children and non-face
 /// rows, after each child's class merge. A tab that names its panel
 /// (`badge`) may also hold a badge, which is no part of its face.
-fn face_counts(
+pub(crate) fn face_counts(
     lower: &Lowerer<'_>,
     nodes: &[contract_syntax::Node],
     badge: bool,

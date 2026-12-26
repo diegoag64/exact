@@ -37,6 +37,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Ok(Some(writes))
     }
 
+    /// Wait for the next connection of a stream that opens again by itself.
+    pub fn lose_stream(&mut self, cap: Capability) -> Result<Vec<SlotsId>, ActionError> {
+        let index = self.stream_index(cap)?;
+        self.stream_turn(index, Some(Sample::Lost), None)
+    }
+
     /// Commit the end with its callback's writes, then spend the request. If the callback
     /// refuses, the stream ends as failed without it. An end before any event leaves the
     /// placeholder, which is not `current`. Return the writes and what the callback refused.
@@ -108,7 +114,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     changes.insert(cell(ResourcePart::Value), value);
                     Some((None, true))
                 }
-                Sample::Clear => None,
+                Sample::Clear | Sample::Lost => None,
                 Sample::End { failure, current } => Some((failure.as_ref(), *current)),
             };
             if let Some((failure, current)) = settled {

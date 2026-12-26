@@ -14,6 +14,7 @@ private class Window {
         AudioManager.holder = null
         AudioManager.refuses = false
         SoundNative.hits = 0
+        SoundNative.kind = 1
         SoundNative.counted = 0
         SoundOutput.live = 0
         SoundOutput.opened = 0
@@ -145,6 +146,13 @@ fun main() {
         hit()
         expect("after idling", 1, streaming = true, focus = true)
         check(SoundOutput.starts == 2 && SoundOutput.opened == 1)
+    }
+
+    // A loop opens the stream as any hit does.
+    Window().run {
+        SoundNative.kind = 4
+        hit()
+        expect("a loop", 1, streaming = true, focus = true)
     }
 
     // A window without a sound never loads the library, and no call follows its close.

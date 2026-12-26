@@ -88,16 +88,22 @@ pub(super) fn product_literal(
     parse_with_roles(plan, b, value, allow_roles)
 }
 
-// A bound disabled state can select a grouped colour metric as well as a role.
 pub(super) fn ios_literal(plan: &Plan, b: &BindingsRow, value: &Value) -> Option<Declaration> {
-    product_literal(plan, b, value, Column::Ios, true).or_else(|| {
-        match StyleId::from_bit(b.id.into())? {
-            StyleId::TextColor | StyleId::TintColor if !b.written => {
-                metric_literal_colours(plan, b, value, Column::Ios)
-            }
-            _ => None,
-        }
-    })
+    let ink = || metric_literal_colours(plan, b, value, Column::Ios);
+    product_literal(plan, b, value, Column::Ios, true)
+        .or_else(|| grouped_ink(b).then(ink).flatten())
+}
+
+// The Mac host opens a session in the web column.
+pub(super) fn appkit_literal(plan: &Plan, b: &BindingsRow, value: &Value) -> Option<Declaration> {
+    let ink = || appkit_metric(plan, b, value, Column::Web);
+    product_literal(plan, b, value, Column::Mac, true)
+        .or_else(|| grouped_ink(b).then(ink).flatten())
+}
+
+// A bound disabled state can select a grouped colour metric as well as a role.
+fn grouped_ink(b: &BindingsRow) -> bool {
+    !b.written && (b.is_style(StyleId::TextColor) || b.is_style(StyleId::TintColor))
 }
 
 pub(crate) fn parse_with_roles_and_themes(

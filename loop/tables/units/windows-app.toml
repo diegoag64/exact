@@ -10,6 +10,7 @@ paths = [
     "host/linux/src",
     "host/linux/Cargo.toml",
     "host/linux/api",
+    "host/linux/tests/photos/large.rs",
     "apps/apple-images",
     "apps/apple-text",
     "modules/door",

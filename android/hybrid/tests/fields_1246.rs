@@ -197,7 +197,7 @@ fn android_field_host_source_contracts_and_line_caps_hold() {
 }
 
 #[test]
-fn input_alignment_preserves_the_resolved_edges_and_native_default() {
+fn alignment_preserves_the_resolved_edges_and_native_default() {
     let plan = compile_plan(
         r#"component App:
   view:
@@ -211,6 +211,10 @@ fn input_alignment_preserves_the_resolved_edges_and_native_default() {
       textarea text-align="right" aria-label="area-right" testId="area-right"
       textarea text-align="start" aria-label="area-start" testId="area-start"
       input direction="rtl" text-align="end" aria-label="end" testId="end"
+      text "Left" text-align="left" testId="text-left"
+      text "Right" text-align="right" testId="text-right"
+      text "Start" text-align="start" testId="text-start"
+      text "Rtl" direction="rtl" testId="text-rtl"
 "#,
     );
     let mut session = Session::boot(
@@ -233,6 +237,10 @@ fn input_alignment_preserves_the_resolved_edges_and_native_default() {
         ("right", 2),
         ("left", 3),
         ("end", 3),
+        ("text-left", 3),
+        ("text-right", 2),
+        ("text-start", 0),
+        ("text-rtl", 2),
     ] {
         assert_eq!(
             scene.nodes[&scene.by_test_id(name).unwrap()].text_align,

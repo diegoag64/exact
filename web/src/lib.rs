@@ -71,6 +71,7 @@ pub(crate) mod head;
 mod height_drag;
 pub(crate) mod img_dims;
 mod keyframes;
+mod known_values;
 pub(crate) mod leaf_updates;
 mod leaving;
 mod list_maximum;
@@ -298,6 +299,13 @@ fn prepare_inner(
     let authored = compiled;
     let mut compiled = compiled.clone();
     lower_plan(&mut compiled, admitted, !options.development)?;
+    let mut expansions = std::borrow::Cow::Borrowed(map.expansions());
+    if !options.development && !census.check_only {
+        let settled = known_values::settle(compiled, &expansions)
+            .map_err(input_error("Repair the plan expression"))?;
+        compiled = settled.0;
+        expansions = std::borrow::Cow::Owned(settled.1);
+    }
     let reading = timed();
     let compiled_text = map.compiled_sources().collect::<BTreeMap<_, _>>();
     // Reuse the SourceMap's already-loaded sources and design directly instead of
@@ -452,7 +460,7 @@ fn prepare_inner(
     let _theme_tables = exact_plan_kernel_helpers::bridge::hold_theme_tables(&compiled);
     let mut plan = plan::Plan::new(&compiled);
     plan.event_fields = Some(map.event_fields());
-    plan.expansions = Some(map.expansions());
+    plan.expansions = Some(&expansions);
     readers.check_baked(&plan, &mut replies, map, app)?;
     plan.facts.replies = replies;
     plan.locations = Some(&locations);
@@ -1117,7 +1125,7 @@ fn prepare_inner(
         assets::image_paths::check(&plan, routed, &files, census);
     }
     if census.refusals.is_empty() {
-        census.finish(&plan, base_live || census.local_turn)?;
+        census.finish(&plan, base_live || census.local_turn, &routes, map, app)?;
     }
     let mut ranges = provenance::NodeRanges::new(map);
     let mut warnings = collected.warnings;
@@ -1256,6 +1264,8 @@ pub(crate) mod census_tests;
 pub(crate) mod expr_tests;
 #[cfg(test)]
 pub(crate) mod external_paths_tests;
+#[cfg(test)]
+mod many_routes_tests;
 #[cfg(test)]
 pub(crate) mod regressions_tests;
 #[cfg(test)]

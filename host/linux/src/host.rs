@@ -99,6 +99,14 @@ pub trait Calls {
 
     fn cancel(&mut self, _key: u64) {}
 
+    /// A person picked a file, and `name` is these bytes of the window's `copy`.
+    #[cfg(feature = "app-http")]
+    fn picked(&self, _name: &str, _copy: &Arc<std::fs::File>, _bytes: std::ops::Range<u64>) {}
+
+    /// The window has given up every file that a person picked.
+    #[cfg(feature = "app-http")]
+    fn revoke_files(&self) {}
+
     #[cfg(all(target_os = "linux", any(test, feature = "providers")))]
     fn view_command(&self, _name: &str, _args: &[Value]) -> Option<crate::providers::ViewCommand> {
         None
@@ -290,7 +298,7 @@ pub struct Host<
     pub(crate) wall: Option<Box<crate::desktop::wall::Clock>>,
     #[cfg(all(target_os = "linux", feature = "activities"))]
     pub(crate) activities: Option<Box<crate::desktop::activity::Service>>,
-    calls: C,
+    pub(crate) calls: C,
     #[cfg(feature = "copy-output")]
     copy: Option<Box<dyn Fn(&str)>>,
     #[cfg(feature = "web-links")]
@@ -1205,7 +1213,8 @@ impl<
         field_value(&self.snapshot, &self.companion, &self.typed, node)
     }
 
-    /// Give the field `node` the text `text`, as typing it would.
+    /// Give the field `node` the text `text`, as typing it would. A native editor calls this
+    /// after it has applied `maxlength`, so that Undo can restore a longer text.
     pub fn enter(&mut self, node: u32, text: String) -> Result<(), String> {
         self.type_text(node, text);
         self.settle()
@@ -1271,8 +1280,16 @@ impl<
         self.given
             .retain(|source, _| held.binary_search(&source.as_str()).is_ok());
         self.stale |= self.given.len() != before;
+        #[cfg(feature = "artwork")]
+        let artwork = self.artwork.as_deref();
         #[cfg(feature = "web-reads")]
-        held.retain(|&source| !self.stills || !self.given.contains_key(source));
+        held.retain(|&source| {
+            #[cfg(feature = "artwork")]
+            if artwork.is_some_and(|all| all.artist.borrow().wants(source)) {
+                return true;
+            }
+            !self.stills || !self.given.contains_key(source)
+        });
         for source in held {
             if let Some(picture) = pictures(source) {
                 self.given.insert(source.to_string(), picture);

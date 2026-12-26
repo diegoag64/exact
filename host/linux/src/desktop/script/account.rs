@@ -88,6 +88,7 @@ impl<C> AccountCalls<C> {
                 send: Some(send),
                 thread: None,
                 owner,
+                files: (),
             };
             (generation, CollectionCalls::attach(worker, input.clone()))
         });

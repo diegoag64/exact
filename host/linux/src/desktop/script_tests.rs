@@ -10,6 +10,7 @@ fn seeded_collection_calls_settle_once_even_if_the_worker_stops() {
                 send: Some(send),
                 thread: None,
                 owner: Arc::default(),
+                files: (),
             }),
             replies: Arc::default(),
             pending: HashMap::new(),

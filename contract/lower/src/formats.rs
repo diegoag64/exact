@@ -43,14 +43,18 @@
 //! | `fileSizes` | the units of `formatNumber`'s `"file"`, only when it is used: the plural category letters of 0–199 up to the last that is not `x`, then the forms of a byte, KB, MB, GB, TB and PB. A form is `other`'s, then each category's own that differs, after its letter. English writes `KB`; the rest is CLDR's |
 //! | `durations` | `formatDuration`'s units, only when it is used: the letters as in `fileSizes`, then twice, short and long, the forms of an hour, a minute and a second, and the text between two parts, between the first two of three and between the last two of three. Short English has a space there, where CLDR has a comma |
 
+use crate::{LowerError, Lowerer};
+use contract_syntax::Expr;
+use contract_types::Scope;
+use exact_plan::{asm::Asm, Opcode, Stdlib};
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 pub use tzdb::TZ_NAMES;
 
-impl super::Lowerer<'_> {
+impl Lowerer<'_> {
     /// All calls on a web page read one keyboard, including calls inside components.
-    pub(crate) fn keyboard(&mut self) -> Result<exact_plan::ResourcesId, super::LowerError> {
+    pub(crate) fn keyboard(&mut self) -> Result<exact_plan::ResourcesId, LowerError> {
         use exact_plan::page::{KEYBOARD, SOURCE};
         let plan = self.b.plan();
         if let Some(i) = plan
@@ -70,16 +74,13 @@ impl super::Lowerer<'_> {
     }
 }
 
-pub(crate) fn time_zones(
-    builder: &mut exact_plan::builder::PlanBuilder,
-    zone: &contract_syntax::Expr,
-) {
+pub(crate) fn time_zones(builder: &mut exact_plan::builder::PlanBuilder, zone: &Expr) {
     if builder.plan().time_zones.len() == TZ_NAMES.len() {
         return;
     }
     let literal;
     let names = match zone {
-        contract_syntax::Expr::Str(name, _) => {
+        Expr::Str(name, _) => {
             literal = [name.as_str()];
             &literal
         }
@@ -90,6 +91,75 @@ pub(crate) fn time_zones(
             .iter()
             .filter_map(|&name| Some((name, tzdb::raw_tz_by_name(name)?))),
     );
+}
+
+/// An offset that no zone has, so that every format of it is `""`.
+const NO_OFFSET: f64 = 1e99;
+
+/// The arguments of a format up to and including its zone, given by name, and
+/// how many they are: 0 for an offset in minutes, which compiles as written.
+///
+/// Each instant takes the zone's own offset. `formatDay` has one offset for
+/// two instants, so `now` moves by the difference and keeps its local day.
+pub(crate) fn zoned(
+    l: &mut Lowerer<'_>,
+    asm: &mut Asm,
+    f: Stdlib,
+    args: &[Expr],
+    scope: &Scope,
+    locals: &mut u16,
+) -> Result<usize, LowerError> {
+    let Some(at) = contract_types::offset_param(f) else {
+        return Ok(0);
+    };
+    let zone = &args[at];
+    if !contract_types::infer(zone, scope, &l.types.shapes).is_ok_and(|t| t.is_string()) {
+        return Ok(0);
+    }
+    time_zones(&mut l.b, zone);
+    // A zone written in the call stays a constant, so a web page looks up that zone alone.
+    let named = match zone {
+        Expr::Str(name, _) => Some(l.b.str(name)),
+        _ => None,
+    };
+    let mut bound = [0; 3];
+    let mut key = false;
+    for (i, arg) in args[..at + usize::from(named.is_none())].iter().enumerate() {
+        let ty = crate::expr::compile(l, asm, arg, scope, locals)?;
+        key |= i == 0 && ty.is_string();
+        asm.bind_local();
+        bound[i] = crate::next_local(locals, arg.span())?;
+    }
+    let offset = |asm: &mut Asm, instant: Option<u16>| {
+        let (unknown, end) = (asm.label(), asm.label());
+        match instant {
+            Some(local) => asm.load_local(local),
+            None => asm.number(0.0),
+        };
+        match named {
+            Some(name) => asm.str(name),
+            None => asm.load_local(bound[at]),
+        };
+        asm.call(Stdlib::UtcOffsetAt);
+        asm.jump_if_none(unknown).simple(Opcode::Unwrap).jump(end);
+        asm.place(unknown).simple(Opcode::Pop).number(NO_OFFSET);
+        asm.place(end);
+    };
+    asm.load_local(bound[0]);
+    if at == 1 {
+        // A day key keeps its day in every zone.
+        offset(asm, (!key).then_some(bound[0]));
+        return Ok(2);
+    }
+    offset(asm, Some(bound[0]));
+    asm.bind_local();
+    let then = crate::next_local(locals, zone.span())?;
+    asm.load_local(bound[1]);
+    offset(asm, Some(bound[1]));
+    asm.load_local(then).simple(Opcode::Sub);
+    asm.number(60_000.0).simple(Opcode::Mul).simple(Opcode::Add);
+    asm.load_local(then);
+    Ok(3)
 }
 
 /// The record's fields, in order.

@@ -1,5 +1,17 @@
 //! What a host reads from a mounted session, and the commands and sizes it exchanges with it.
 use super::*;
+use exact_core::{layout_seam::LayoutRefusalKey, scene_names::Names};
+
+/// Why layout refused the last refused turn: the box, and the solver's words or the repair.
+pub(super) fn layout_refusal(core: &CoreSession, names: &Names, key: LayoutRefusalKey) -> String {
+    let refused = (core.refused_box.as_ref()).filter(|(r, _)| r.1 == CoreFault::LayoutRefused(key));
+    let role = refused.and_then(|(r, row)| names.role(r.0).or_else(|| row.as_ref()?.text_role()));
+    let target = role.and_then(|(_, name)| Some(format!(" on testId {:?}", name?)));
+    let target = target.unwrap_or_default();
+    let why = refused.map(|(r, _)| r.2).filter(|why| !why.is_empty());
+    let why = why.unwrap_or(key.fix());
+    format!("{}{target}: {why}", key.key())
+}
 
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// What the session retains beyond its slots, as text two sessions of the same state
@@ -80,6 +92,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
         }
         Some(&state.graph.slots[state.derives.get(id.0 as usize)?.as_ref()?.slot.0 as usize].value)
+    }
+    pub fn layout_refusal(&self, key: LayoutRefusalKey) -> String {
+        layout_refusal(&self.core, &self.mounted.names, key)
     }
     /// Read a repeated declaration and the test name from the same keyed row.
     pub fn display_site(&self, id: SlotId) -> (Option<u32>, Option<&str>) {

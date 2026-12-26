@@ -198,3 +198,17 @@ component App:
     let calls = std::fs::read_to_string(out.join("calls.kt")).unwrap();
     assert!(calls.contains("override fun close() { device.close(); recorder.close() }"));
 }
+
+#[test]
+fn a_contact_pick_adds_no_permission() {
+    let packages = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/packages");
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("invite");
+    stage_package(&packages.join("contacts/tests/invite"), &out);
+    let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
+    let manifest = read("AndroidManifest.xml");
+    assert!(!manifest.contains("CONTACTS"), "{manifest}");
+    let calls = read("calls.kt");
+    let pick = r#""local/@exact/contacts/selectContacts" -> setOf<String>()"#;
+    assert!(calls.contains(pick), "{calls}");
+}

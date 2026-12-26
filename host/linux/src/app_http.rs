@@ -1,12 +1,14 @@
 //! Send what app.ts asks of `exact:http`, on Linux and Windows. The carrier checks the grant, the
 //! address and each redirect. This sends one request to the address that it checked.
+use crate::app_files::{AppFiles, Sending};
 use exact_js_ibex::capsec_carriers::{
     CarrierError, HttpCalls, HttpRequest, HttpResponse, HttpTransport, PendingHop,
 };
+use exact_js_ibex::upload::{self, AppFile};
 use std::{
     io::Read,
     net::{IpAddr, SocketAddr, ToSocketAddrs},
-    sync::Weak,
+    sync::{Arc, Weak},
     time::Duration,
 };
 use ureq::{
@@ -16,6 +18,7 @@ use ureq::{
         resolver::{ResolvedSocketAddrs, Resolver},
         transport::{DefaultConnector, NextTimeout},
     },
+    AsSendBody, SendBody,
 };
 
 /// A transfer has no limit of its own while bytes move.
@@ -58,13 +61,24 @@ impl Read for Body {
     }
 }
 
-pub(crate) struct Sender(pub(crate) Weak<crate::worker::Owner>);
+pub struct Sender {
+    pub owner: Weak<crate::worker::Owner>,
+    pub files: Arc<AppFiles>,
+}
 
 impl HttpTransport for Sender {
     fn resolve_ips(&self, host: &str) -> Result<Vec<IpAddr>, String> {
         let host = host.trim_start_matches('[').trim_end_matches(']');
         let found = (host, 0).to_socket_addrs().map_err(|e| e.to_string())?;
         Ok(found.map(|address| address.ip()).collect())
+    }
+
+    fn file_bodies(&self) -> Result<upload::Read, &'static str> {
+        Ok(upload::read)
+    }
+
+    fn open_file(&self, path: &str) -> Result<AppFile, String> {
+        self.files.open(path)
     }
 
     fn send_hop(
@@ -81,13 +95,22 @@ impl HttpTransport for Sender {
         for (name, value) in &req.headers {
             request = request.header(name, value.as_bytes());
         }
-        let request = request.body(&req.body).map_err(invalid)?;
+        let mut bytes = &req.body;
+        let mut file = req.file.as_deref().map(Sending::from);
+        let body = match &mut file {
+            Some(file) => {
+                request = request.header("content-length", file.part.len);
+                SendBody::from_reader(file)
+            }
+            None => bytes.as_body(),
+        };
+        let request = request.body(body).map_err(invalid)?;
 
         // An agent of its own has no other connection that it could use or try again.
         let to = Checked(SocketAddr::new(ip, req.origin.port));
         let config = crate::http_agent::agent().config().clone();
         let agent = ureq::Agent::with_parts(config, DefaultConnector::default(), to);
-        let task = HttpCalls::start(&self.0, || Task(agent.clone()), |_| ());
+        let task = HttpCalls::start(&self.owner, || Task(agent.clone()), |_| ());
         let task = task.map_err(CarrierError::Transport)?;
         let request = agent.configure_request(request).timeout_global(None);
         let request = request.timeout_per_read(Some(STILL));

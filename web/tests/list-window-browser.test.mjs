@@ -1412,9 +1412,11 @@ test('omits the fragment door without item-dependent ids',()=>{
     const source = key => inlineDevelopment(join(work, key), published(key)[0]);
     const html = source('element-'+mode+'-no-ids');
     expect(html).not.toContain('function windowQueueFragment');
-    expect(html).not.toContain('scrollIntoView');
+    const reveal = "target.scrollIntoView({block:'start'})";
+    expect(html).not.toContain(mode==='release'?'scrollIntoView':reveal);
     expect(html).toContain('function windowBand');
     const noRoutes = source('element-'+mode+'-fragment-cold-baked');
+    expect(noRoutes).toContain(reveal);
     expect(noRoutes).not.toContain('function windowAnchor');
     expect(noRoutes).not.toContain('function windowOffset');
   }

@@ -12,7 +12,7 @@ use display::Rect;
 use exact_windows_editor::{
     draft::{Draft, Published},
     tsf::{EditTarget, Line, Parked, Typeface},
-    Edit, Field,
+    Edit, Field, Top,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -64,6 +64,8 @@ pub(super) fn publish<C: crate::Sources>(
 struct Kept {
     draft: Draft,
     parked: Option<Parked>,
+    /// Where a field of several lines was scrolled to when it was left.
+    top: Option<Top>,
 }
 
 struct Open {
@@ -71,6 +73,10 @@ struct Open {
     active: RefCell<Active>,
     /// The engine's newest answer, until no text service is writing.
     held: RefCell<Option<Published>>,
+    /// The scroll position that the painter was last given.
+    top: Cell<Option<Top>>,
+    /// Whether the next report brings the caret into view on the page.
+    follow: Cell<bool>,
 }
 
 #[derive(Default)]
@@ -126,6 +132,8 @@ fn typeface(active: &Active) -> Result<Typeface> {
         tabular: face.tabular,
         height,
         baseline,
+        rtl: style.rtl,
+        wrap: style.wrap,
     })
 }
 
@@ -175,6 +183,17 @@ impl Editor {
             };
         }
         let open = open.filter(|o| o.control.hwnd.0 == hwnd)?;
+        // As over a scroll view, the page takes a turn that this text cannot.
+        let up = (w >> 16) as i16 > 0;
+        if msg == WM_MOUSEWHEEL && open.control.multiline && !open.control.store().scrolls(up) {
+            return Some(Ok(DefWindowProcW(
+                open.control.hwnd,
+                msg,
+                WPARAM(w),
+                LPARAM(l),
+            )
+            .0));
+        }
         let window = Window { port, editor: self };
         let outer = !self.busy.replace(true);
         let result = open.control.handle(&window, msg, WPARAM(w), LPARAM(l));
@@ -184,7 +203,7 @@ impl Editor {
         Some(result.and_then(|v| {
             // A menu over the field can outlast it. Settle the field there now.
             if let Some(open) = self.current().filter(|_| outer) {
-                self.settle(port, &open)?;
+                self.finish_edit(port, &open)?;
             }
             Ok(v.0)
         }))
@@ -208,14 +227,25 @@ impl Editor {
             lParam: LPARAM(msg.lParam),
             ..Default::default()
         };
-        if control.key(&window, &key)? {
-            self.settle(port, &open)?;
+        // A text area with nothing to submit leaves Ctrl+Enter to the page.
+        let held = modifiers();
+        let enter = msg.wParam == usize::from(VK_RETURN.0) && held.control && !held.alt;
+        let chord = down && enter && !composing && {
+            let face = &open.active.borrow().face;
+            face.multiline && !face.submit
+        };
+        let at = control.store().caret_offset();
+        if !chord && control.key(&window, &key)? {
+            // An arrow can leave the part of a tall field that the page shows.
+            if control.store().caret_offset() != at {
+                open.follow.set(true);
+            }
+            self.finish_edit(port, &open)?;
             return Ok(true);
         }
         if !down || composing {
             return Ok(false);
         }
-        let held = modifiers();
         let Some(name) = keys::name(msg.message, msg.wParam as u16, held) else {
             return Ok(false);
         };
@@ -269,7 +299,7 @@ impl Editor {
         let (window, control) = (Window { port, editor: self }, &open.control);
         let same = || control.hwnd == hwnd && control.store().edit_target() == Some(target);
         control.menu_with(&window, LPARAM(-1), |_, _| if same() { id } else { 0 })?;
-        self.settle(port, &open)
+        self.finish_edit(port, &open)
     }
 
     /// The window has already stopped handling messages.
@@ -311,8 +341,13 @@ impl Editor {
             }
             _ => false,
         };
+        // New words need another editor, and the person keeps their place in it.
+        let mut renewed = false;
         if !same {
             if let Some(open) = current.take() {
+                renewed = active
+                    .as_ref()
+                    .is_some_and(|a| a.face.field == open.control.id);
                 self.close(port, &open)?;
             }
         }
@@ -322,6 +357,7 @@ impl Editor {
         let Some(active) = active else {
             return Ok(());
         };
+        let opened = current.is_none();
         let open = match current {
             Some(open) => open,
             None => self.open(port, active.clone())?,
@@ -338,6 +374,19 @@ impl Editor {
         if !self.busy.get() {
             self.settle(port, &open)?;
         }
+        if opened && open.active.borrow().face.multiline {
+            let store = open.control.store();
+            match open.top.get() {
+                Some(top) => store.scroll_to(top)?,
+                // Typing goes on after a write that also changed the words.
+                None if renewed => (),
+                // The caret of a text that is new here starts where the reader does.
+                None => {
+                    store.select_span(0..0)?;
+                    store.scroll_to(Top::default())?;
+                }
+            }
+        }
         if ours && GetFocus() != open.control.hwnd {
             let _ = SetFocus(Some(open.control.hwnd));
         }
@@ -345,6 +394,10 @@ impl Editor {
         if let Some(at) = click.filter(|&at| open.active.borrow().takes(at)) {
             self.click.take();
             open.press(at);
+        }
+        // An app write is painted by now, and no message to the editor has to follow.
+        if !self.busy.get() {
+            self.report(port, &open)?;
         }
         Ok(())
     }
@@ -363,15 +416,21 @@ impl Editor {
             control,
             active: RefCell::new(active),
             held: RefCell::default(),
+            top: Cell::default(),
+            follow: Cell::default(),
         });
         let field = face.field;
-        let (text, parked) = {
+        let (text, parked, top) = {
             let mut kept = self.kept.borrow_mut();
             let kept = kept.entry(field).or_insert_with(|| Kept {
                 draft: Draft::new(field, &open.active.borrow().published),
                 parked: None,
+                top: None,
             });
-            (kept.draft.text(), kept.parked.take())
+            // Text that the app wrote since is shown from its start.
+            let written = kept.draft.serial() != open.active.borrow().published.serial;
+            let top = kept.top.filter(|_| !written);
+            (kept.draft.text(), kept.parked.take(), top)
         };
         if face.secure {
             let end = text.encode_utf16().count();
@@ -384,6 +443,7 @@ impl Editor {
             open.control.store().resume(parked);
         }
         open.control.set_limit(face.max_length);
+        open.top.set(top);
         self.open.replace(Some(open.clone()));
         SetLastError(WIN32_ERROR(0));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, port as *const Port as isize);
@@ -407,6 +467,7 @@ impl Editor {
             let parked = control.store().park()?;
             if let Some(kept) = self.kept.borrow_mut().get_mut(&control.id) {
                 kept.parked = Some(parked);
+                kept.top = Some(open.top.get().unwrap_or_default());
             }
         }
         SetWindowLongPtrW(control.hwnd, GWLP_USERDATA, 0);
@@ -430,13 +491,22 @@ impl Editor {
         };
         let limit = open.active.borrow().face.max_length;
         let written = match self.kept.borrow_mut().get_mut(&open.control.id) {
-            Some(kept) => kept
-                .draft
-                .receive(&published, limit.map_or(usize::MAX, |n| n as usize)),
+            Some(kept) => {
+                let typed = kept.draft.waits();
+                let limit = limit.map_or(usize::MAX, |n| n as usize);
+                kept.draft.receive(&published, limit).map(|w| (w, typed))
+            }
             None => None,
         };
-        if let Some(written) = written {
+        if let Some((written, typed)) = written {
             open.control.rewrite(&written.text, written.caret)?;
+            // The engine shows a written text from its start.
+            open.top.take();
+            // The report that followed the edit has the old serial. The page stays
+            // where it is when the app writes on its own.
+            if typed {
+                open.follow.set(true);
+            }
             open.control.set_limit(limit);
             if let Some(sent) = written.sent {
                 port.post_field(port.targets.draft(sent))?;
@@ -444,6 +514,38 @@ impl Editor {
             if written.submit {
                 window.submit(open.control.id, 0, 0)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Apply the app's answer before reporting the painted caret and scroll position.
+    unsafe fn finish_edit(&self, port: &Port, open: &Open) -> Result<()> {
+        self.settle(port, open)?;
+        self.report(port, open)
+    }
+
+    /// Tell the painter where a field of several lines is scrolled to.
+    unsafe fn report(&self, port: &Port, open: &Open) -> Result<()> {
+        if !open.control.multiline {
+            return Ok(());
+        }
+        let store = open.control.store();
+        let Some(top) = store.top()? else {
+            return Ok(());
+        };
+        let caret = if open.follow.replace(false) {
+            store.field_caret()?
+        } else {
+            None
+        };
+        if caret.is_none() && top == open.top.get().unwrap_or_default() {
+            return Ok(());
+        }
+        let field = open.control.id;
+        if let Some(kept) = self.kept.borrow().get(&field) {
+            open.top.set(Some(top));
+            let serial = kept.draft.serial();
+            port.post_field(port.targets.field_scroll(field, serial, top, caret))?;
         }
         Ok(())
     }
@@ -533,6 +635,9 @@ impl FieldHost for Window<'_> {
             let kept = kept.get_mut(&edit.field).ok_or(E_UNEXPECTED)?;
             kept.draft.edit(edit.replaced, &edit.inserted)
         };
+        if let Some(open) = self.editor.current() {
+            open.follow.set(true);
+        }
         self.port.post_field(self.port.targets.draft(sent))
     }
 

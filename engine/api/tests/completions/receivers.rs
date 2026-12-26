@@ -84,6 +84,7 @@ fn methods(source: &str, namespace: &str) -> BTreeSet<String> {
         ("Engine::turns", "synchronous development record query"),
         ("Engine::next_turn_index", "absolute journal cursor"),
         ("Engine::forget_turns", "turn retention boundary"),
+        ("Engine::next_limit", "synchronous development log query"),
         ("Engine::retire_step", "bounded layout retirement step"),
         (
             "Draws::take_draw_retirements",

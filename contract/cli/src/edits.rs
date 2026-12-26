@@ -1459,7 +1459,7 @@ fn sibling_use_fix(
     }
     let spec = format!("./{}", matches[0]);
     let parsed_self = contract_syntax::parse(text).ok();
-    // A `by platform` line names components only, and stays as it is.
+    // A name in a `by platform` line must be in each platform's file, so the fix adds none there.
     let use_line = match parsed_self
         .as_ref()
         .and_then(|f| f.uses.iter().find(|u| u.path == spec && !u.by_platform))

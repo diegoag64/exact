@@ -119,6 +119,8 @@ pub(super) trait SwiftFiles {
     /// answer for an older SDK.
     fn sdk_swift(&mut self, enabled: bool, source: &str, sdk: &str) -> Result<()>;
     fn group(&mut self, directory: &str, files: &[&str]);
+    /// Add the one writer of an element's actions when a listed file puts actions on one.
+    fn element_actions(&mut self);
 }
 
 impl SwiftFiles for Vec<PathBuf> {
@@ -141,6 +143,16 @@ impl SwiftFiles for Vec<PathBuf> {
     fn group(&mut self, directory: &str, files: &[&str]) {
         let base = root().join("apple").join(directory);
         self.extend(files.iter().map(|name| base.join(format!("{name}.swift"))));
+    }
+
+    fn element_actions(&mut self) {
+        let writers = [
+            "AccessActions.swift",
+            "ReorderGesture.swift",
+            "SwipeActions.swift",
+        ];
+        let writes = self.iter().any(|f| writers.iter().any(|w| f.ends_with(w)));
+        self.swift(writes, "accessibility/ElementActions");
     }
 }
 

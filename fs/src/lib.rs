@@ -21,7 +21,7 @@ mod windows_fs;
 #[cfg(windows)]
 mod windows_path;
 
-pub use app_fs::{resolve_sqlite, AppDirectories, AtomicTarget, Staged};
+pub use app_fs::{open_data_file, resolve_sqlite, AppDirectories, AtomicTarget, Staged};
 pub use documents::{
     copy_document, run_document, DocumentAccess, DocumentError, DocumentErrorKind, DocumentLease,
     Documents, DOCUMENT_PREFIX,

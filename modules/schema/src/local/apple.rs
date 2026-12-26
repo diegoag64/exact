@@ -355,7 +355,14 @@ pub fn apple_access(
                 }
                 continue;
             }
-            "reminders.write" => &["NSRemindersFullAccessUsageDescription"],
+            "reminders.write" => {
+                // Reminders have no entitlement of their own.
+                let calendar = row("device.calendar").filter(|_| target == Target::Macos);
+                result
+                    .entitlements
+                    .extend(calendar.and_then(|row| row.hardened));
+                &["NSRemindersFullAccessUsageDescription"]
+            }
             "geolocation" if target == Target::Ios => {
                 location_keys(&manifest)?;
                 &[PURPOSE]
@@ -445,11 +452,13 @@ pub fn apple_provider(
         media_schema,
         notification_schema,
         browser_schema,
+        contacts_schema,
         device_schema,
         local_auth_schema,
         location_schema,
         passkeys_schema,
     ): (
+        impl FnOnce() -> ModuleSchema,
         impl FnOnce() -> ModuleSchema,
         impl FnOnce() -> ModuleSchema,
         impl FnOnce() -> ModuleSchema,
@@ -505,12 +514,14 @@ pub fn apple_provider(
             .ok_or_else(|| format!("No browser provider for {}", target.as_str()))?;
         let sources = paths.iter().map(|path| folder.join(path)).collect();
         (schema, folder, sources)
-    } else if let package @ (device::PACKAGE_ID
+    } else if let package @ (contacts::PACKAGE_ID
+    | device::PACKAGE_ID
     | local_auth::PACKAGE_ID
     | location::PACKAGE_ID
     | passkeys::PACKAGE_ID) = provider_interface(id)
     {
         let schema = match package {
+            contacts::PACKAGE_ID => contacts_provider(plan, id, contacts_schema()),
             device::PACKAGE_ID => device_provider(plan, id, device_schema()),
             local_auth::PACKAGE_ID => local_auth_provider(plan, id, local_auth_schema()),
             location::PACKAGE_ID => location_provider(plan, id, location_schema()),

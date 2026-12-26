@@ -246,18 +246,12 @@ func deliverySessionRefusal(_ plan: Data) -> String? {
             );
             area
         };
-        if selected.archive_plan.mac_paste {
+        if selected.archive_plan.paste {
             swift.push_str(&format!("typealias MacPasteBase = {area}\n"));
             swift.push_str(include_str!("../swift/FieldPaste.swift"));
-            swift_sources!(swift; selected.archive_plan.mac_paste_html => [include_str!("../swift/PasteHTML.swift")] else r#"
-struct MacPasteHTML: Sendable {
-  @MainActor @inline(__always) static func read<T>(_: NSPasteboard, plain _: Bool, _ contents: () -> T) -> (T, Self) {
-    (contents(), Self())
-  }
-  @inline(__always) var request: UInt64 { 0 }
-  @inline(__always) func payload(_ text: String) -> String { text }
-}
-"#);
+            swift.push_str(include_str!("../../../apple/scene/PasteOrder.swift"));
+            swift_sources!(swift; selected.archive_plan.paste_html => [include_str!("../../../apple/scene/PasteHTML.swift")]
+                else include_str!("../../../apple/scene/PastePlain.swift"));
         } else {
             swift.push_str(&format!(
                 "typealias MacAreaView = {area}\ntypealias MacLineCell = SceneTextFieldCell\n"
@@ -891,7 +885,7 @@ fn emit_field_cells(selected: &SelectedPlan, swift: &mut String) {
 "#;
     swift_sources! { swift;
         selected.field => [
-            optional(!selected.archive_plan.mac_paste, "final "),
+            optional(!selected.archive_plan.paste, "final "),
             r#"class SceneTextFieldCell: NSTextFieldCell, MacInsetCell {
 "#, optional(selected.spaced_field, SPACING), r#"
   // The first keystroke can precede controlTextDidBeginEditing.

@@ -123,12 +123,14 @@ class SceneSelectView: MacFormView {
   private var opening: UInt64 = 0
   struct Choice: Equatable {
     let title: String, value: String
+    let name: String?
     let enabled: Bool
 
     func hasValue(_ key: String) -> Bool { value.utf8.elementsEqual(key.utf8) }
 
     static func == (lhs: Choice, rhs: Choice) -> Bool {
-      lhs.enabled == rhs.enabled && lhs.title == rhs.title && lhs.hasValue(rhs.value)
+      lhs.enabled == rhs.enabled && lhs.title.utf8.elementsEqual(rhs.title.utf8)
+        && lhs.hasValue(rhs.value)
     }
   }
 
@@ -147,11 +149,9 @@ class SceneSelectView: MacFormView {
 
   func option(_ id: UInt32, _ snapshot: Snapshot) -> Choice? {
     guard let node = snapshot.node(id) else { return nil }
-    let title = snapshot.text(id)
-    // An explicit value, including the empty string, occupies the option's label row.
-    let explicit: ExactSceneLabel? = snapshot.row(id, .label)
+    let (title, (value, name)) = (snapshot.text(id), snapshot.option(id))
     return Choice(
-      title: title, value: explicit == nil ? title : snapshot.name(id),
+      title: title.isEmpty ? name ?? "" : title, value: value, name: name,
       enabled: node.flags & SceneFlag.disabled == 0 && !snapshot.inert(id))
   }
 
@@ -159,7 +159,10 @@ class SceneSelectView: MacFormView {
     let ids = snapshot.children(nodeId)
     let unchanged =
       ids.count == choices.count
-      && ids.indices.allSatisfy { option(ids[$0], snapshot) == choices[$0] }
+      && ids.indices.allSatisfy {
+        let next = option(ids[$0], snapshot)
+        return next == choices[$0] && macSameUTF8(next?.name ?? "", choices[$0].name ?? "")
+      }
     if !unchanged {
       choices = ids.compactMap { option($0, snapshot) }
       popup.removeAllItems()
@@ -167,6 +170,7 @@ class SceneSelectView: MacFormView {
         // NSPopUpButton.addItem(withTitle:) merges equal titles, shifting later indices.
         let item = NSMenuItem(title: choice.title, action: nil, keyEquivalent: "")
         item.isEnabled = choice.enabled
+        if let name = choice.name { item.setAccessibilityLabel(name) }
         popup.menu?.addItem(item)
       }
     }

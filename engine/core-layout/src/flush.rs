@@ -131,6 +131,11 @@ impl CoreLayoutDriver {
                 &mut symbol,
                 &mut custom_caption,
             );
+            let subtitle = if BUTTON_SUBTITLES {
+                self.split_subtitle(button, &mut joined)
+            } else {
+                None
+            };
             let face = symbol.and_then(|child| self.intrinsic.get(&child).copied());
             let mut titles = None;
             if self.looks_for_titles() {
@@ -176,7 +181,7 @@ impl CoreLayoutDriver {
                 .and_then(|child| self.nodes.find(&slot_key(child)))
                 .filter(|meta| meta.text.starts_with("symbol:"))
                 .map_or(0, |meta| font_size(meta.kind, &meta.style).units.max(0));
-            let leaf = leaf::CoreLeaf::with_natural(
+            let mut leaf = leaf::CoreLeaf::with_natural(
                 LayoutKind::Button,
                 DriverText::from_owned(joined),
                 titles,
@@ -190,6 +195,9 @@ impl CoreLayoutDriver {
                 self.measurer.clone(),
                 self.asked.clone(),
             );
+            if let Some(subtitle) = subtitle {
+                leaf.set_subtitle(subtitle);
+            }
             let leaf: Rc<dyn MeasureLeaf> = match self.typography {
                 Some(attach) => attach(leaf, style),
                 None => Rc::new(leaf),

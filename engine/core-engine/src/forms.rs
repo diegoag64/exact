@@ -137,15 +137,15 @@ mod desktop {
             let mut options = Vec::new();
             for &child in &control.children {
                 let item = scene.item(child)?;
-                let title = text(child).to_owned();
-                let value = scene
-                    .row::<exact_scene::Label>(child)
-                    .map_or_else(|| title.clone(), |(_, label)| label.to_owned());
+                let title = text(child);
+                let label = scene.row::<exact_scene::Label>(child);
+                let label = label.map_or(title, |(_, label)| label);
+                let value = label.split_once('\0').map_or(label, |(value, _)| value);
                 options.push(Choice {
                     node: child,
                     generation: item.node.generation,
-                    title,
-                    value,
+                    title: title.to_owned(),
+                    value: value.to_owned(),
                     // The host judges the select, so an option answers only for itself.
                     enabled: item.node.flags
                         & (exact_scene::flag::DISABLED | exact_scene::flag::AUTHOREDINERT)

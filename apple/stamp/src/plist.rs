@@ -393,6 +393,7 @@ pub struct PlistOptions {
     pub query_schemes: Vec<String>,
     pub url_schemes: Vec<String>,
     pub protocol_routes: BTreeMap<String, String>,
+    pub start_location: Option<String>,
     pub authentication_schemes: Vec<String>,
     pub allows_local_networking: bool,
     pub allows_arbitrary_loads: bool,
@@ -464,6 +465,9 @@ impl PlistOptions {
                 .collect::<Result<_, _>>()?,
         };
         self.info_keys = info_keys(&manifest.json, Target::Ios).map_err(invalid_manifest)?;
+        let start = manifest.json["start_url"].as_str().unwrap_or("/");
+        validate_plist_xml_string("start_url", start).map_err(invalid_manifest)?;
+        self.start_location = (!matches!(start, "" | "/")).then(|| start.to_owned());
         let ats = &ios["appTransportSecurity"];
         self.local_network_usage = ios["localNetworking"].as_str().map(str::to_owned);
         if let Some(text) = &self.local_network_usage {
@@ -729,6 +733,9 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
             w.str_entry(scheme, template);
         }
         w.0.push_str("</dict>\n");
+    }
+    if let Some(start) = &opts.start_location {
+        w.str_entry("ExactStartLocation", start);
     }
     let multiple_scenes = opts.multiple_scenes;
     let scene_delegate = format!("{}.SceneDelegate", opts.module_name);

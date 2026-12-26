@@ -625,7 +625,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     fs::write(
         &links,
         format!(
-            "import UIKit\n{dismissal}\nextension SessionView {{\n{methods}}}\n{}",
+            "import UIKit\n{dismissal}\nextension SessionView {{\n  typealias PlatformTextField = InsetTextField\n{methods}}}\n{}",
             length_override("extension SceneTextArea")
         ),
     )

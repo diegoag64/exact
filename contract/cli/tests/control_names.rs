@@ -59,6 +59,10 @@ const REFUSED: &[(&str, &str)] = &[
     ),
     (
         "lower-control-unnamed",
+        "select value=q aria-label=\"Size\"\n  option \"\" value=\"x\" aria-label=\"Small\"",
+    ),
+    (
+        "lower-control-unnamed",
         "link href=\"/\" width=20 height=20",
     ),
     (
@@ -117,6 +121,7 @@ const ACCEPTED: &[&str] = &[
     "input type=\"hidden\" value=q",
     "textarea value=q aria-label=\"Notes\"",
     "select value=q aria-label=\"Size\"\n  option \"One\" value=\"x\"",
+    "select value=q aria-label=\"Size\"\n  option \"S\" value=\"x\" aria-label=\"Small\"",
     "input type=\"checkbox\" checked=on aria-label=\"Done\"",
     "input type=\"range\" value=\"1\" aria-label=\"Volume\"",
     "input type=\"file\" aria-label=\"Attachment\"",
@@ -152,7 +157,7 @@ fn every_unnamed_control_is_refused_by_its_reason_and_every_name_is_seen() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!((REFUSED.len(), ACCEPTED.len()), (31, 26));
+    assert_eq!((REFUSED.len(), ACCEPTED.len()), (32, 27));
 }
 
 #[test]

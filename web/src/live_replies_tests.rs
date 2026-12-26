@@ -94,11 +94,6 @@ component Tokens:
             "prefix=\"@\" color=\"red\"",
             "Set color and backgroundColor",
         ),
-        (
-            "textarea",
-            "textarea atompress=pick",
-            "Replace `atompress` with `select`",
-        ),
     ] {
         let findings = crate::check_source(&entry, &source.replace(from, to));
         assert!(

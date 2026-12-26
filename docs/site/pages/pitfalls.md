@@ -232,7 +232,7 @@ When an action fails partway, Exact undoes every write it made and keeps the sta
 
 ### A list updates on the web and not on a phone or a Mac
 
-With many rows, a page that works on the web can keep its old rows on iOS, macOS, Android, Linux or Windows, or show the message meant for a failed request. One evaluation there may take at most 65,536 list steps, and a refused update also makes `failed(x)` true for the resource whose reply caused it. `exact check` names the place in a `lower-termination-bound` warning, and a development page on the web prints `IterationLimit` in the browser console. [Evaluation limits](contract.md#evaluation-limits) shows how to write it with fewer steps.
+With many rows, a page that works on the web can keep its old rows on iOS, macOS, Android, Linux or Windows, or show the message meant for a failed request. One evaluation there may take at most 65,536 list steps, and a refused update also makes `failed(x)` true for the resource whose reply caused it. `exact check` names the place in a `lower-termination-bound` warning, and a development page on the web prints `IterationLimit` in the browser console. When a reply passes the limit, `exact test` warns once for each value, with its line. The iOS development host and Android log it with `IterationLimit` in the message: press `l` in `exact dev ios`, or run `adb logcat -s Exact:W`. [Evaluation limits](contract.md#evaluation-limits) shows how to write it with fewer steps.
 
 ### A child component starts again when it comes back
 
@@ -427,9 +427,9 @@ A host can accept a control that it doesn't draw yet, as iOS does with `input ty
 `exact test web` accepts only some steps:
 
 - **At launch:** `at`, `size`, `epoch`, `time-zone`, `locale`, `stored NAME JSON`, `before data`, and `prefer` with `prefers-color-scheme` or `prefers-reduced-motion`.
-- **After launch:** plain `tap`, plain `type` (without `append`), the Enter key in a field, `back`, `answer fetch`, `fail fetch`, `pass fetch`, `answer call`, `fail call`, the `defer` and `release` steps for sends, fetches and calls, `clock data`, `clock settle`, `clock +MS`, `resize`, `reload`, `expect fetch`, `expect request`, `expect no requests`, `expect text`, `expect tree`, `expect state`, `expect sent`, `expect layout`, `expect name`, `expect focused`, `expect enabled`, `expect disabled`, `expect refusal`, `expect no failures` and screenshot comparisons.
+- **After launch:** `tap` in every form but `pinch`, `mediasession` and `midi`, `scroll`, `type`, `pick`, `burst`, `back`, `answer fetch`, `fail fetch`, `pass fetch`, `answer call`, `fail call`, the `defer` and `release` steps for sends, fetches and calls, `clock data`, `clock settle`, `clock +MS`, `resize`, `reload`, `expect fetch`, `expect request`, `expect no requests`, `expect text`, `expect tree`, `expect state`, `expect sent`, `expect layout`, `expect name`, `expect focused`, `expect enabled`, `expect disabled`, `expect refusal`, `expect no failures` and screenshot comparisons.
 
-It checks the whole case before opening a browser. If any step is unsupported, the case is `unknown` and no steps run. A `stored` line also makes the case `unknown` in an app with web sign-in. To send stream events, use plain `exact test`. See [Run a file in a browser](testing.md#run-a-file-in-a-browser).
+It checks the whole case before opening a browser. If any step is unsupported, such as a drag with `into keyboard` or `during`, the case is `unknown` and no steps run. A `stored` line also makes the case `unknown` in an app with web sign-in. To send stream events, use plain `exact test`. See [Run a file in a browser](testing.md#run-a-file-in-a-browser).
 
 ### A resource stays pending in a test
 

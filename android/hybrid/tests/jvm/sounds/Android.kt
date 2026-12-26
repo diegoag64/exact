@@ -15,6 +15,8 @@ class ExactActivity : SoundActivity()
 /** The engine's side: the hits of the turns since the last take. */
 internal object SoundNative {
     var hits = 0
+    /** 1 for a hit and 4 for a loop. */
+    var kind: Byte = 1
     /** Whether the engine still counts the voices that it handed over. */
     var counted = 0
 
@@ -24,7 +26,7 @@ internal object SoundNative {
         if (ended || now == 0L) counted = 0
         if (now == 0L || taken == 0) return null
         counted += taken
-        return ByteArray(56 * taken) { if (it % 56 == 0) 1 else 0 }
+        return ByteArray(56 * taken) { if (it % 56 == 0) kind else 0 }
     }
 
     @JvmStatic fun files(handle: Long) = arrayOf("assets/kick.wav")

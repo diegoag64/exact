@@ -121,6 +121,64 @@ const fragment = `component App:
     column testId="top" width=(open ? 300 : 100) background-color="#ddeeff" -exact-layout-transition="400ms linear":
       button "Toggle" testId="toggle" press=toggle
 `;
+// A page of flat boxes beside a sidebar, taller than the window. While the sidebar closes, the page
+// reaches past the right edge of the window.
+const sidebar = `style Move:
+  -exact-layout-transition="200ms linear"
+component App:
+  state open = true
+  action toggle:
+    open = !open
+  view:
+    main display="flex" flex-direction="row":
+      view class=Move testId="side" width=(open ? 240 : 72) overflow="hidden" background-color="#ccddee":
+        button "Toggle" testId="toggle" press=toggle white-space="nowrap"
+      view class=Move testId="page" flex=1 height=2000:
+        text "Page title" testId="title"
+        view class=Move testId="card" height=80 background-color="#334455"
+`;
+// The page beside the sidebar can grow past the window, and so can a picture that loads.
+const shell = `style Move:
+  -exact-layout-transition="200ms linear"
+component App:
+  state open = true
+  state tall = false
+  state lower = false
+  state picture = "/none.svg"
+  action toggle:
+    open = !open
+  action widen:
+    lower = !lower
+  action grow:
+    tall = !tall
+  action load:
+    picture = "/late.svg"
+  view:
+    column:
+      main display="flex" flex-direction="row" overflow-y="clip":
+        view class=Move testId="side" width=(open ? 240 : 72) background-color="#ccddee":
+          button "Toggle" testId="toggle" press=toggle
+          button "Grow" testId="grow" press=grow
+          button "Load" testId="load" press=load
+          button "Widen" testId="widen" press=widen
+        view class=Move testId="page" flex=1 height=(tall ? 900 : 200) background-color="#334455"
+      view class=Move testId="below" width=(lower ? 240 : 72) height=20
+      image picture testId="late" alt=""
+`;
+// A box in a scroller of its own, and one that gains a shadow on the way.
+const port = `style Move:
+  -exact-layout-transition="200ms linear"
+component App:
+  state wide = false
+  action toggle:
+    wide = !wide
+  view:
+    column:
+      button "Toggle" testId="toggle" press=toggle
+      scroll testId="port" width=400 height=100:
+        view class=Move testId="inside" width=(wide ? 300 : 100) height=40 background-color="#ccddee"
+      view class=Move testId="raised" width=(wide ? 300 : 100) height=60 background-color="#334455" box-shadow=(wide ? "0px 4px 12px 0px #000000" : "none") transition="box-shadow 200ms linear"
+`;
 const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="50" height="60"><rect width="50" height="60"/></svg>';
 
 const dir = mkdtempSync(resolve(tmpdir(), 'exact-layout-motion-'));
@@ -129,7 +187,8 @@ beforeAll(() => {
   writeFileSync(resolve(dir, 'app.json'), '{"app":{"id":"dev.exact.test.layout-motion","name":"LayoutMotion"},"host":{"web":{}}}');
   const cli = webPublisher(process.env.EXACT_BIN);
   for (const [site, source, ...flags] of [['app', app], ['embed', app, '--embed'], ['list', list], ['extras', extras],
-    ['scalar', scalar], ['routed', routed, '--embed', '--history', 'memory'], ['fragment', fragment, '--fragment', 'host']]) {
+    ['scalar', scalar], ['routed', routed, '--embed', '--history', 'memory'], ['fragment', fragment, '--fragment', 'host'], ['sidebar', sidebar],
+    ['light', sidebar, '--embed'], ['shell', shell], ['port', port]]) {
     writeFileSync(resolve(dir, 'app.contract'), source);
     const built = Bun.spawnSync([cli, '--static-web', 'build', dir, '--out', resolve(dir, site), ...flags], {cwd: root});
     const output = built.stdout.toString() + built.stderr.toString();
@@ -138,10 +197,11 @@ beforeAll(() => {
   }
   server = Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(request) {
     const {pathname} = new URL(request.url);
-    if (pathname === '/mount') return new Response('<!doctype html><div id="host"></div>', {headers: {'Content-Type': 'text/html'}});
-    if (pathname === '/shadow') {
+    if (pathname === '/mount') return new Response('<!doctype html><div id="around" style="overflow:auto"><div id="host"></div></div>', {headers: {'Content-Type': 'text/html'}});
+    if (pathname === '/shadow' || pathname === '/inline') {
       const inside = await Bun.file(resolve(dir, 'fragment/index.html')).text();
-      return new Response(`<!doctype html><div id="host"><template shadowrootmode="open">${inside}</template></div>`, {headers: {'Content-Type': 'text/html'}});
+      const host = pathname === '/inline' ? inside : `<div id="host"><template shadowrootmode="open">${inside}</template></div>`;
+      return new Response(`<!doctype html><div id="around" style="overflow:auto">${host}</div>`, {headers: {'Content-Type': 'text/html'}});
     }
     if (pathname.endsWith('.svg') && pathname !== '/none.svg') return new Response(svg, {headers: {'Content-Type': 'image/svg+xml'}});
     const file = Bun.file(resolve(dir, pathname.slice(1) + (pathname.endsWith('/') ? 'index.html' : '')));
@@ -386,7 +446,7 @@ for (const engine of engines) {
       await new Promise(requestAnimationFrame);
       await new Promise(requestAnimationFrame);
       const plates = [swaying, risen].map(node => node.previousElementSibling);
-      return [Math.round(plates[0].getBoundingClientRect().x - swaying.getBoundingClientRect().x),
+      return [Math.round(plates[0].getBoundingClientRect().x - swaying.getBoundingClientRect().x) + 0,
         plates[1]?.inert, getComputedStyle(plates[1] ?? risen).opacity === getComputedStyle(risen).opacity];
     });
     expect(seen).toEqual([0, true, true]);
@@ -443,6 +503,90 @@ for (const engine of engines) {
     await at(page, 200);
     expect((await plate(page, 'top')).box[1]).toBe(200);
     await page.close();
+  });
+
+  test(`${engine}: a sidebar carries the page beside it, which gains no scrolling and no layout per frame`, async () => {
+    const page = await open(await suiteBrowser(engine), 'sidebar/', {viewport: {width: 900, height: 600}});
+    await page.evaluate(() => scrollTo(0, 100));
+    await press(page, 'toggle');
+    const layouts = engine === 'chromium' && await page.context().newCDPSession(page);
+    if (layouts) await layouts.send('Performance.enable');
+    const laidOut = async () => layouts && (await layouts.send('Performance.getMetrics')).metrics.find(({name}) => name === 'LayoutCount').value;
+    let before;
+    for (const [ms, edge] of [[50, 198], [100, 156], [150, 114]]) {
+      await at(page, ms);
+      expect([(await plate(page, 'side')).box[1], (await box(page, 'page'))[0], (await box(page, 'title'))[0]]).toEqual([edge, edge, edge]);
+      expect((await plate(page, 'card')).box.slice(0, 2)).toEqual([edge, 900 - edge]);
+      before ??= await laidOut();
+    }
+    expect(await laidOut()).toBe(before);
+    // The page keeps its place, and the axis that fits offers no scrolling.
+    expect(await page.evaluate(() => [getComputedStyle(document.documentElement).overflowX, scrollX, scrollY])).toEqual(['hidden', 0, 100]);
+    await page.evaluate(() => document.getAnimations().forEach(animation => animation.finish()));
+    await page.waitForFunction(() => !document.querySelector('[inert]'));
+    expect(await page.evaluate(() => [getComputedStyle(document.documentElement).overflowX, scrollY])).toEqual(['visible', 100]);
+    expect([await box(page, 'side'), await box(page, 'page')]).toEqual([[0, -100, 72, 2000], [72, -100, 828, 2000]]);
+    await page.close();
+  });
+
+  test(`${engine}: a moving box stops scrolling only along an axis that its scroller fits`, async () => {
+    const page = await open(await suiteBrowser(engine), 'shell/', {viewport: {width: 900, height: 260}});
+    const flow = () => page.evaluate(() => {
+      const root = document.documentElement, css = getComputedStyle(root);
+      return [css.overflowX === 'hidden', css.overflowY === 'hidden', root.getAnimations().length];
+    });
+    // The parent of the sidebar clips only the vertical axis. The box below has no such parent.
+    await press(page, 'toggle');
+    await at(page, 50);
+    expect(await flow()).toEqual([true, false, 1]);
+    await press(page, 'widen');
+    expect(await flow()).toEqual([true, true, 2]);
+    // The page now needs to scroll down, whichever box needed it first.
+    await press(page, 'grow');
+    expect(await flow()).toEqual([true, false, 1]);
+    await press(page, 'grow');
+    expect(await flow()).toEqual([true, true, 2]);
+    // The picture makes the page taller than the window without moving a marked box.
+    await press(page, 'load');
+    await page.waitForFunction(() => getComputedStyle(document.documentElement).overflowY !== 'hidden');
+    expect(await flow()).toEqual([true, false, 1]);
+    await page.evaluate(() => document.getAnimations().forEach(animation => animation.finish()));
+    await page.waitForFunction(() => !document.querySelector('[inert]'));
+    expect(await flow()).toEqual([false, false, 0]);
+    await page.close();
+  });
+
+  test(`${engine}: a scroller inside the page is held, and a shadow that appears is not scaled`, async () => {
+    const page = await open(await suiteBrowser(engine), 'port/', {viewport: {width: 900, height: 600}});
+    const held = () => page.evaluate(() => [getComputedStyle(document.querySelector('[data-testid=port]')).overflowY,
+      document.documentElement.getAnimations().length]);
+    const rest = await held();
+    await press(page, 'toggle');
+    await at(page, 100);
+    expect(await page.getByTestId('port').evaluate(node => [getComputedStyle(node).overflowY, node.getAnimations().length > 0])).toEqual(['hidden', true]);
+    const laid = id => page.getByTestId(id).evaluate(node => [node.previousElementSibling.offsetWidth, Math.round(node.previousElementSibling.getBoundingClientRect().width)]);
+    expect([await laid('inside'), await laid('raised')]).toEqual([[300, 200], [200, 200]]);
+    await page.evaluate(() => document.getAnimations().forEach(animation => animation.finish()));
+    await page.waitForFunction(() => !document.querySelector('[inert]'));
+    expect(await held()).toEqual(rest);
+    expect(rest[0]).toBe('auto');
+    await page.close();
+  });
+
+  test(`${engine}: a view in the light DOM leaves the scrollers around it alone`, async () => {
+    const browser = await suiteBrowser(engine);
+    for (const site of ['mount', 'inline']) {
+      const page = await open(browser, site);
+      if (site === 'mount') await page.evaluate(async () => {
+        const {mount} = await import('/light/index.js');
+        mount(document.querySelector('#host'), {shadow: false});
+        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      });
+      await press(page, 'toggle');
+      expect(await page.evaluate(() => [document.querySelectorAll('[inert]').length > 0,
+        ...['html', 'body', '#around'].map(name => document.querySelector(name).getAnimations().length)])).toEqual([true, 0, 0, 0]);
+      await page.close();
+    }
   });
 
   test(`${engine}: an embedded view opens its address in place and ends its motion with its signal`, async () => {

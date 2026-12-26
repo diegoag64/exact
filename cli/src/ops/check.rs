@@ -877,9 +877,6 @@ fn check_report(
                     Default::default(),
                 );
             }
-            if let Err(message) = exact_js_ts_build::calls::check_android(app_dir) {
-                refuse(message, Some("exact:http".into()), None, Default::default());
-            }
             if request.args.get("host-pack").is_some_and(Option::is_some) {
                 let mut unsupported = |feature: &str| {
                     refuse(

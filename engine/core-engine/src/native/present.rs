@@ -37,7 +37,8 @@ pub(in super::super) fn field(
         search: u32::from(ty == "search"),
         secure: u32::from(ty == "password"),
         editor_events: u32::from((is_textarea || Site::SELECTION) && site.selection_change)
-            | (u32::from(site.composition_end) << 1),
+            | (u32::from(site.composition_end) << 1)
+            | (u32::from(site.paste) << 2),
         content_sizing: u32::from(is_textarea && site.content_sizing),
         coloured: site.placeholder_colour.is_some().into(),
         light,

@@ -248,7 +248,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
         #[cfg(feature = "commands")]
         let mut pickers = input::Pickers::default();
         #[cfg(feature = "commands")]
-        cache.revoke();
+        cache.revoke(host);
         let mut pending = None;
         let mut shown: ShownGround = None;
         let mut displayed = paint::Palette::default();
@@ -295,7 +295,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     changed = true;
                     resume_input = false;
                     live = LiveRegions::default();
-                    cache.revoke();
+                    cache.revoke(host);
                     pickers = input::Pickers::default();
                     host.revoke()?;
                 }
@@ -319,7 +319,7 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     displayed = paint::Palette::default();
                     #[cfg(feature = "commands")]
                     {
-                        cache.revoke();
+                        cache.revoke(host);
                         pickers = input::Pickers::default();
                     }
                     queued.clear();

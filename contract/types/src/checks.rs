@@ -31,10 +31,35 @@ pub(super) fn roster_accepts(f: exact_plan::Stdlib, spec: &str, t: &Ty) -> bool 
     }
 }
 
-/// A roster parameter as a refusal spells it.
-pub(super) fn roster_spelling(f: exact_plan::Stdlib, spec: &str) -> &str {
+/// The parameter of `f` that takes minutes east of UTC, or the name of an IANA zone.
+pub fn offset_param(f: exact_plan::Stdlib) -> Option<usize> {
+    use exact_plan::Stdlib;
+    match f {
+        Stdlib::FormatTime | Stdlib::FormatDate => Some(1),
+        Stdlib::FormatDay => Some(2),
+        _ => None,
+    }
+}
+
+/// Whether text is a language tag such as `en-US`, `ja` or `zh-Hans`, the web's
+/// first argument for a format. Zone names match in any case, and no zone but
+/// `gb`, `nz` and their longer forms starts as a tag does. Three letters alone
+/// may be a zone, such as `utc`.
+pub(super) fn names_a_language(arg: &Expr) -> bool {
+    let Expr::Str(text, _) = arg else {
+        return false;
+    };
+    let language = text.split('-').next().unwrap_or_default();
+    language.bytes().all(|b| b.is_ascii_lowercase())
+        && (language.len() == 2 || language.len() == 3 && language.len() < text.len())
+        && !["gb", "nz"].contains(&language)
+}
+
+/// Parameter `i` of `f`, which the roster spells `spec`, as a refusal spells it.
+pub(super) fn roster_spelling(f: exact_plan::Stdlib, i: usize, spec: &str) -> &str {
     use exact_plan::Stdlib;
     match (f, spec) {
+        _ if offset_param(f) == Some(i) => "number | string",
         (Stdlib::Length | Stdlib::IsEmpty, "any") => "string | list",
         (Stdlib::ToString, "any") => "number | string | bool",
         (Stdlib::First | Stdlib::At, "any") => "list",

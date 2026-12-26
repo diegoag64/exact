@@ -653,7 +653,9 @@ internal class CanvasPrimitives(
         val drawPaint = measurer.drawPaintFor(node, color)
         val align = when (node.textAlign) {
             1 -> Layout.Alignment.ALIGN_CENTER
-            2 -> Layout.Alignment.ALIGN_OPPOSITE
+            // The SDK hides the physical edges. ALIGN_OPPOSITE turns with each paragraph's direction.
+            2 -> Layout.Alignment.valueOf("ALIGN_RIGHT")
+            3 -> Layout.Alignment.valueOf("ALIGN_LEFT")
             else -> Layout.Alignment.ALIGN_NORMAL
         }
         val source = content()

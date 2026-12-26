@@ -16,6 +16,7 @@ fn available(text: &Text) -> bool {
 
 /// Outside a user action GtkEditable treats every write as irreversible.
 /// The focused delegate groups a committed replacement just like typing.
+#[cfg(feature = "commands")]
 pub(super) fn commit(text: &Text, [a, z]: [i32; 2], value: &str) -> bool {
     if !available(text) {
         return false;

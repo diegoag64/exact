@@ -39,6 +39,19 @@ fn macos_links_the_first_voiceover_target_only_for_a_marked_element() {
     }
 }
 
+#[test]
+fn macos_links_element_actions_only_for_an_element_that_names_buttons() {
+    let config = MacosAppConfig::defaults_for("Player");
+    for (attribute, linked) in [("aria-actions=\"listen\"", true), ("", false)] {
+        let source = format!(
+            "component App:\n  state plays = 0\n  action play:\n    plays = plays + 1\n  view:\n    column:\n      text \"Sentence\" {attribute}\n      button \"Listen\" id=\"listen\" press=play\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let swift = emit_links(&select_for_plan(&plan, &config, true)).1;
+        assert_eq!(swift.contains(".accessactions"), linked, "{attribute}");
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn voiceover_announces_visible_changes_in_reading_order() {
@@ -52,6 +65,7 @@ fn voiceover_announces_visible_changes_in_reading_order() {
         &source,
         [
             &masks,
+            include_str!("../swift/ShownNodes.swift"),
             include_str!("../swift/LiveRegions.swift"),
             include_str!("LiveRegions.swift"),
         ]

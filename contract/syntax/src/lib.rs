@@ -314,7 +314,7 @@ pub const HOST_COMMANDS: &[&str] = &[
     // as `BrowserWindow.hide`. The Mac's; a host or an app that cannot keep running refuses
     // it.
     "hideWindow",
-    // @ref LLP 1096 D2, D14 — `playSound(src, at=, gain=, group=, playbackRate=, pan=)`,
+    // @ref LLP 1096 D2, D14 — `playSound(src, at=, gain=, group=, playbackRate=, pan=, loop=)`,
     // `playSounds(hits)`, `stopSounds(group=)` and `setSounds(group=, gain=,
     // playbackRate=, pan=, ramp=)`: the runner keeps the voice table, so
     // every host skips them as the runner's own.

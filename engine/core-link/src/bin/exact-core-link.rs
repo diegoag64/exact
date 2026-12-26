@@ -47,6 +47,7 @@ const QUERIES: &[&str] = &[
     "--has-pan",
     "--has-paragraphs",
     "--has-player-events",
+    "--has-popover-anchor",
     "--has-popovers",
     "--has-press-detail",
     "--has-press-feedback",
@@ -190,6 +191,7 @@ fn main() {
                     plan.router.is_some()
                         && bindings.iter().any(|b| b.is_prop(PropId::NavigationSource))
                 }
+                "--has-popover-anchor" => native_tables::popover_anchor(&plan),
                 "--has-popovers" => bindings.iter().any(|b| b.is_prop(PropId::Popover)),
                 "--has-composition-end" => exact_core_link::plan_uses_composition_end(&plan),
                 "--has-field-sizing" => exact_core_link::plan_uses_growing_textarea(&plan),

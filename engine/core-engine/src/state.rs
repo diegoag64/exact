@@ -77,6 +77,9 @@ pub(super) struct WindowState {
     /// Ordered resolved host commands waiting to be delivered on revision acknowledgement or command-only drain.
     #[cfg(not(exact_core_no_std))]
     pub(super) resolved_host_commands: Vec<HostCommand>,
+    /// The last id that a reveal did not find on the screen.
+    #[cfg(any(exact_core_dynamic, not(exact_core_product)))]
+    pub(super) missed_reveal: Option<String>,
     #[cfg(not(exact_core_no_std))]
     pub(super) in_flight_host_commands: Option<(exact_scene::Acknowledgement, Vec<HostCommand>)>,
     pub(super) points: Option<[f32; 2]>,
@@ -348,6 +351,9 @@ pub(super) struct TurnLog {
     pub(super) forgotten: u64,
     /// Diagnostics by recorded turn index, in commit order.
     pub(super) refused: Vec<(u64, refusal::Reason)>,
+    /// The refusals by the step limit that a device host has logged.
+    #[cfg(any(test, exact_ios_development, exact_android_diagnostics))]
+    pub(super) limits: alloc::collections::BTreeSet<String>,
     /// The solver's refusal of the last resize, if one refused it.
     pub(super) resize_refused: Option<LayoutRefusalKey>,
     /// Why the last measurement was refused, in a development build.

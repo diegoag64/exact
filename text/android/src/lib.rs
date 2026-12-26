@@ -131,6 +131,12 @@ impl Utf16Map {
 pub struct AndroidFonts {
     faces: Vec<(String, u16)>,
     face_index: HashMap<String, u32>,
+    /// The faces that the host chose for the glyphs of each requested face and weight. Text that
+    /// shares a font file keeps a face for each request, because the host opens a family by the
+    /// requested name, slant and weight, which the key of a font file does not tell.
+    chosen: HashMap<(u32, u16), HashMap<String, u32>>,
+    /// The requested face of each chosen one.
+    requested: HashMap<u32, u32>,
     bold_face: Option<u32>,
     /// Plan-declared custom font stacks (`stack >= 8`) mapped to ordered host keys
     /// (e.g. `["family:DisplayHeavy", "sans-serif"]`).
@@ -152,6 +158,8 @@ impl AndroidFonts {
         Self {
             faces: vec![(SYSTEM_REGULAR_FACE.to_owned(), 400)],
             face_index,
+            chosen: HashMap::new(),
+            requested: HashMap::new(),
             bold_face: None,
             custom_stacks: HashMap::new(),
             metrics_cache: HashMap::new(),
@@ -172,6 +180,30 @@ impl AndroidFonts {
         self.faces.push((face_key.to_owned(), default_weight));
         self.face_index.insert(face_key.to_owned(), idx);
         idx
+    }
+
+    /// Intern the face that the host chose for glyphs of a run in `requested`.
+    fn intern_chosen(&mut self, face_key: &str, weight: u16, requested: FontId) -> u32 {
+        let asked = *self.requested.get(&requested.0).unwrap_or(&requested.0);
+        if self.face_key(FontId(asked)).0 == face_key {
+            return asked;
+        }
+        let chosen = self.chosen.entry((asked, weight)).or_default();
+        if let Some(&idx) = chosen.get(face_key) {
+            return idx;
+        }
+        let idx = self.faces.len() as u32;
+        chosen.insert(face_key.to_owned(), idx);
+        self.faces.push((face_key.to_owned(), weight));
+        self.requested.insert(idx, asked);
+        idx
+    }
+
+    /// The key and weight that open `id` on the host.
+    fn host_key(&self, id: FontId) -> (String, u16) {
+        let asked = self.requested.get(&id.0).copied().unwrap_or(id.0);
+        let key = self.face_key(FontId(asked)).0;
+        (key.to_owned(), self.face_key(id).1)
     }
 
     pub fn resolve_font(&mut self, base: FontId, size: f32, weight: u16) -> FontId {
@@ -499,8 +531,7 @@ impl<B: AndroidShaperBridge> Shaper for AndroidShaper<B> {
             } else {
                 req.font
             };
-        let (face_key, weight) = self.fonts.face_key(req_font);
-        let face_key = face_key.to_owned();
+        let (face_key, weight) = self.fonts.host_key(req_font);
         let lang_tag = self.fonts.lang_tag(req.lang).to_owned();
         let host_req = HostShapeRequest {
             context,
@@ -516,7 +547,7 @@ impl<B: AndroidShaperBridge> Shaper for AndroidShaper<B> {
         let mut resolved_font = req.font;
         if let Some(first) = host_out.glyphs.first() {
             if !first.face_key.is_empty() {
-                let idx = self.fonts.intern(&first.face_key, weight);
+                let idx = self.fonts.intern_chosen(&first.face_key, weight, req_font);
                 resolved_font = FontId(idx).at_size(req.font.size());
             }
         }
@@ -585,8 +616,7 @@ impl<B: AndroidShaperBridge> Shaper for AndroidShaper<B> {
         if let Some(&cached) = self.fonts.metrics_cache.get(&font) {
             return cached;
         }
-        let (face_key, weight) = self.fonts.face_key(font);
-        let face_key = face_key.to_owned();
+        let (face_key, weight) = self.fonts.host_key(font);
         let metrics = self.bridge.font_metrics(&face_key, font.size(), weight);
         self.fonts.metrics_cache.insert(font, metrics);
         metrics
@@ -605,8 +635,7 @@ impl<B: AndroidShaperBridge> Shaper for AndroidShaper<B> {
             .fonts
             .resolve_font(style.font, style.size, style.weight);
         self.utf16.fill(text);
-        let (face_key, weight) = self.fonts.face_key(requested);
-        let face_key = face_key.to_owned();
+        let (face_key, weight) = self.fonts.host_key(requested);
         let lang_tag = self.fonts.lang_tag(lang).to_owned();
         let host_out = self.bridge.shape_run(&HostShapeRequest {
             context: text,
@@ -634,7 +663,8 @@ impl<B: AndroidShaperBridge> Shaper for AndroidShaper<B> {
             let fid = if g.face_key.is_empty() {
                 requested
             } else {
-                let idx = self.fonts.intern(&g.face_key, style.weight.max(weight));
+                let weight = style.weight.max(weight);
+                let idx = self.fonts.intern_chosen(&g.face_key, weight, requested);
                 FontId(idx).at_size(style.size)
             };
             pairs.push((byte, fid));

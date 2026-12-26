@@ -448,9 +448,11 @@ shrink(duringDrag: true, recycle: true)
   for i in 0..<5 {
     snapshot.wrappers[UInt32(i + 10)] = .init(y: 400 + 40 * Float(i), height: 40)
   }
-  func apply(_ seq: UInt32, _ deltas: [Float], _ total: Float, paid: CGFloat = 0) {
+  func apply(
+    _ seq: UInt32, _ deltas: [Float], _ total: Float, paid: CGFloat = 0, kind: UInt32 = 1
+  ) {
     let next = ExactSceneScrollPlacement(
-      sequence: seq, kind: 1, input_epoch: 1, run: 1, total: total)
+      sequence: seq, kind: kind, input_epoch: 1, run: 1, total: total)
     captureListPlacementsHook(view, Revision(scroll_placements: [next]))
     snapshot.row = next
     for (i, shift) in deltas.enumerated() { snapshot.wrappers[UInt32(i + 10)]!.y += shift }
@@ -465,9 +467,12 @@ shrink(duringDrag: true, recycle: true)
   check(shown == 420, "the first delivery counted rows under the bar")
   apply(2, Array(repeating: 104, count: 5), 80, paid: 24)
   check(shown == 524, "the native padding adjustment ran twice")
+  apply(3, Array(repeating: 0, count: 5), 140, kind: 2)
+  check(shown == 584, "rows that moved inside a section left the reader behind")
+  apply(4, Array(repeating: 0, count: 5), 80, kind: 2)
   scroll.adjustedContentInset.top = 0
   beginListGestureHook(view, scroll)
-  apply(3, [4000, 1600, 1600.00025, 1600.0005, 1600.00075], 1680)
+  apply(5, [4000, 1600, 1600.00025, 1600.0005, 1600.00075], 1680)
   check(abs(shown - 2124) < 0.01, "fractional rows split a majority")
   scroll.contentOffset.y = -1620
   boundListDragHook(view, scroll)
@@ -477,7 +482,7 @@ shrink(duringDrag: true, recycle: true)
   check(abs(shown - 1600) < 0.01 && row.layer.position.y == 0, "a reveal lost the shown origin")
   check(answers.last?.offset == shown, "the reveal acknowledged the old offset")
   scroll.contentOffset.y = 120
-  apply(4, Array(repeating: 80, count: 5), 1760)
+  apply(6, Array(repeating: 80, count: 5), 1760)
   check(shown == 120 && answers.last?.cancelled == true, "an edit interrupted a reveal")
   scroll.contentOffset.y = 0
   resumeListPlacementsHook(view, scroll)

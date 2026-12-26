@@ -364,11 +364,14 @@ rm -f "$stage/assets/app.plan.map.json" "$stage/assets/app.bundle.json" "$stage/
 if [ -d "$nv_stage/src/assets" ]; then
     cp -R "$nv_stage/src/assets/." "$stage/assets/"
 fi
+has_app_http=0
 if [ "$has_ibc" = "1" ]; then
     if [ ! -s "$stage/assets/app.ibc" ]; then
         echo "error: app sources require nonempty assets/app.ibc" >&2
         exit 1
     fi
+    host_tool exact-android-tool ibex-features "$stage/assets/app.ibc" >> "$stage/providers.meta"
+    has_app_http=$(provider_flag app_http)
 else
     rm -f "$stage/assets/app.ibc"
 fi
@@ -450,7 +453,8 @@ for option in \
     "$has_toggles:--cfg exact_android_toggles --cfg exact_control_label" \
     "$has_slider:--cfg exact_android_slider --cfg exact_slider_text" \
     "$has_text_selection:--cfg exact_android_selection" \
-    "$has_sizing_titles:--cfg exact_sizing_titles"
+    "$has_sizing_titles:--cfg exact_sizing_titles" \
+    "$has_popover_anchor:--cfg exact_popover_anchor"
 do
     if [ "${option%:*}" = 1 ]; then
         rustflags="${option#*:} $rustflags"
@@ -523,8 +527,13 @@ fi
 if [ "$has_native_views" = "1" ]; then
     rustflags="--cfg exact_native_views $rustflags"
 fi
-if [ "$has_local_calls" = 1 ]; then
+# Requests of `app.ts` share the queue of the calls to app-owned modules.
+if [ "$has_local_calls$has_app_http" != 00 ]; then
     rustflags="--cfg exact_local_calls $rustflags"
+    [ "$has_local_calls" = 1 ] || rustflags="--cfg exact_no_module_calls $rustflags"
+fi
+if [ "$has_app_http" = 1 ]; then
+    rustflags="--cfg exact_app_http $rustflags"
 fi
 if [ "$profile" = host-dev ]; then
     rustflags="--cfg exact_android_diagnostics $rustflags"
@@ -583,6 +592,7 @@ for option in \
     "$has_hrefs:hrefs:Java_exact_android_HrefNative_*;" \
     "$has_native_views:native-views:Java_exact_android_ExactNativeViewHost_nativeCapability; Java_exact_android_NativeMeasurement_report;" \
     "$has_local_calls:calls:Java_exact_android_LocalCalls_*;" \
+    "$has_app_http:http:Java_exact_android_AppHttpNative_*;" \
     "$has_clipboard:clipboard:Java_exact_android_ClipboardNative_*;" \
     "$has_root_settings:settings:Java_exact_android_SettingsNative_createApp;" \
     "$has_wakelock:wake:Java_exact_android_power_WakeNative_takeDelta;" \
@@ -833,6 +843,7 @@ for f in "$host_dir"/*.kt; do
             [ "$profile" != host-dev ] && [ "$has_scene_overflow" = 0 ] || f="$host_dir/scroll/WheelScroll.kt"
             ;;
         ScrollSnapStub.kt) [ "$has_scroll_snap" = 0 ] || f="$host_dir/scroll/ScrollSnap.kt" ;;
+        PopoverAnchorStub.kt) [ "$has_popover_anchor" = 0 ] || f="$host_dir/dialogs/PopoverAnchor.kt" ;;
         PopoverStub.kt) [ "$has_popovers" = 0 ] || f="$host_dir/dialogs/Popover.kt" ;;
         RouteSheetsStub.kt) [ "$has_route_sheets" = 0 ] || f="$host_dir/dialogs/RouteSheets.kt" ;;
         RouteZoomStub.kt) [ "$has_route_zoom" = 0 ] || f="$host_dir/motion/RouteZoom.kt" ;;
@@ -936,6 +947,7 @@ for f in "$host_dir"/*.kt; do
         "$has_set_scheme:scheme/AppScheme.kt" \
         "$has_hrefs:ExactExternalLinkStub.kt" \
         "$has_ibc:ExactIbexBootStub.kt" \
+        "$has_app_http:ibex/AppHttp.kt" \
         "$has_frames:ExactFrameHostStub.kt" \
         "$has_video:ExactVideoHostStub.kt" \
         "$has_audio:ExactAudioHostStub.kt" \
@@ -1103,14 +1115,14 @@ compile_host() {
             SettingsStubKt.class ScrollSnapStubKt.class orientation/ScreenActivityStubKt.class \
             HapticsStubKt.class ShareStubKt.class SoundsStubKt.class \
             power/WakeActivityStubKt.class StatusBarStubKt.class BorderPatternStubKt.class BoxShadowStubKt.class \
-            PopoverStubKt.class RouteSheetsStubKt.class RouteZoomStubKt.class RoundedClipsStubKt.class VirtualHitTestStubKt.class \
+            PopoverAnchorStubKt.class PopoverStubKt.class RouteSheetsStubKt.class RouteZoomStubKt.class RoundedClipsStubKt.class VirtualHitTestStubKt.class \
             InlineControlsStubKt.class OpenUrlStubKt.class ExactGradientsStubKt.class \
             ExactBackdropBlurStubKt.class CanvasEffectsKt.class SceneOverflowStubKt.class \
             TextBoxStubKt.class TextSelectionStubKt.class TextDecorationStubKt.class TextDecorationKt.class CaretStubKt.class \
             TapPositionsStubKt.class ExactPickerHostStubKt.class CompositionStubKt.class FieldCommandsStubKt.class ListRevealsStubKt.class \
             SelectMenuStubKt.class \
             ExactLocalCallsStubKt.class ExactAudioHostStubKt.class OffsetWakeStubKt.class ExactWallClockStubKt.class PreferredLanguagesStubKt.class \
-            RustSourcesStubKt.class \
+            RustSourcesStubKt.class AppHttpStubKt.class \
             ExactPageStubKt.class PlayerReportsStubKt.class WindowSchemeStubKt.class MotionPreferenceStubKt.class KeyboardMotionStubKt.class KeyboardDismissalStubKt.class \
             ProgressStubKt.class TogglesStubKt.class SliderStubKt.class AppSchemeStubKt.class \
             MaterialBackdropStubKt.class ChildOrderStubKt.class ExactControlsStubKt.class \

@@ -38,12 +38,12 @@ final class SceneBoxView: NSView {
   func enclosingSessionView() -> SessionView? { superview as? SessionView }
 }
 func macLocalTransfer(_ sender: NSDraggingInfo?) -> LocalLinkTransfer? { nil }
-func registerMacFiles(_ view: SessionView, _ files: PickedFiles, _ count: Int) -> Bool {
-  view.registered.append(files.directory.lastPathComponent)
+func registerPickedFiles(_ view: SessionView, _ directory: URL, _ paths: [String]) -> Bool {
+  view.registered.append(directory.lastPathComponent)
   return false
 }
-func forgetMacFiles(_ view: SessionView, _ files: PickedFiles) {
-  view.registered.removeAll { $0 == files.directory.lastPathComponent }
+func forgetPickedFiles(_ view: SessionView, _ directory: URL) {
+  view.registered.removeAll { $0 == directory.lastPathComponent }
 }
 final class SessionView: NSView {
   var views: [UInt32: NSView] = [:]

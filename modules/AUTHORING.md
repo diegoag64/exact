@@ -131,6 +131,7 @@ key a sentence in `apple.permissions` explaining how the app uses the data.
 | [`audio`](#schedule-short-sounds) | Standalone iOS, Android, web | None | None |
 | `camera` | iOS, macOS, web | `media.camera` | `NSCameraUsageDescription` |
 | `contacts` | iOS, macOS | `contacts.read` | `NSContactsUsageDescription` |
+| [`desktop-window`](#move-the-window-and-hold-its-shape) | macOS | None | None |
 | [`global-shortcuts`](https://exact.expo.dev/docs/platforms/windows#hear-a-shortcut-in-any-program) | Windows | `device.global-shortcuts` | None |
 | [`maps`](#draw-routes-and-areas-on-the-web) | web | None | None |
 | [`midi`](#read-notes-from-a-midi-keyboard) | Standalone iOS, Android, web | `device.midi` | None |
@@ -304,6 +305,76 @@ Use positive widths in CSS pixels and `#rrggbb` or `#rrggbbaa` colors.
 Higher `zIndex` paints later. Ties follow list order, polygons first.
 Each list needs unique, nonempty IDs. Keep the ID to edit an item and
 remove it from the list to hide it. Markers stay above both layers.
+
+### Move the window and hold its shape
+
+A video app docks its window in a corner, expands it to read a page and
+puts it back. Run `exact module install desktop-window` for macOS. This page
+expands the window and keeps the frame it had before. If the app quits while
+expanded, the next launch puts the window back:
+
+```contract
+use { WindowBounds, getWindowBounds, setAspectRatio, setBounds } from "local/desktop-window"
+
+component App:
+  state small = none persist
+  mutation bounds as shape WindowBounds then place
+  mutation moved as shape bool
+  mutation held as shape bool
+  action expand:
+    send bounds = getWindowBounds()
+  action place:
+    match bounds:
+      some(b):
+        if small.isNone():
+          small = some(b)
+        send moved = setBounds(x=b.availLeft, y=b.availTop, width=b.availWidth, height=b.availHeight, animate=true)
+      none:
+  action restore:
+    match small:
+      some(s):
+        send moved = setBounds(x=s.screenX, y=s.screenY, width=s.outerWidth, height=s.outerHeight, animate=false)
+      none:
+    small = none
+  action hold:
+    send held = setAspectRatio(ratio=16 / 9)
+  task launch mount:
+    after(1ms, restore)
+  view:
+    row(gap=8):
+      button "Expand" press=expand
+      button "Restore" press=restore
+      button "Hold 16:9" press=hold
+```
+
+- `getWindowBounds()` answers the frame of the window as `screenX`,
+  `screenY`, `outerWidth` and `outerHeight`. `availLeft`, `availTop`,
+  `availWidth` and `availHeight` are the part of its display that the menu
+  bar and the Dock leave free. All are CSS pixels from the top left of the
+  primary display. On a display to the left of it or above it they are negative.
+- `setBounds(…)` moves and resizes in one step. macOS puts a window on
+  whole pixels. With `animate=true` the page lays out at each step. The move
+  is immediate if the person has
+  [Reduce Motion](https://support.apple.com/guide/mac-help/mchlc03f57a1/mac)
+  on. The answer is `false` in full screen, while the person drags an
+  edge, and if a newer call or the person's hand ended the move early.
+- `setAspectRatio(ratio=16 / 9)` resizes the page at once and keeps its
+  width at 16 to 9 of its height while the person drags an edge. `ratio=0`
+  lets go. The answer is `false` in full screen, while the person drags an
+  edge, and if the display has no room for the shape. A later `setBounds` can give the window another shape
+  until the person drags again.
+
+The calls need no press, so an action that runs after a reply can use them.
+They never bring the window to the front. A window stays where a person can
+reach it: if a frame would take its title bar off every display, it moves
+to the nearest place where the title bar shows. A window without a title
+bar keeps 40 pixels in reach.
+
+By default, Exact opens the main window in the middle of the display, so
+keep the frame in the app if it should return, as this page does.
+
+On Linux `exact check linux` refuses the module, since Wayland does not let
+an app place its window. Windows has no provider yet.
 
 ## Highlight the spoken text
 
@@ -3550,7 +3621,7 @@ The first command creates a new file. The second checks compatibility
 locally. It does not upload the app or authenticate the source of either
 file. A different app, target, public contract, implementation or new
 grant requires a new native release. So does adding a protocol handler
-or changing its destination. An update can drop a package or
+or an `infoPlist` key, or changing one. An update can drop a package or
 start using a public sibling that was already linked.
 
 For web, publish the complete site together and keep earlier hashed assets

@@ -142,6 +142,8 @@ import UIKit
       if n.flags & SceneFlag.disabled != 0 {
         traits.insert(.notEnabled)
       }
+      let passive = passiveGroup(id, in: snapshot)
+      if passive { traits.insert(.staticText) }
       lazy var name = snapshot.name(id)
       if let bar = view as? UIProgressView {
         bar.setProgress(accessValue(id), animated: false)
@@ -170,6 +172,9 @@ import UIKit
       #endif
       if let access = role.access, !access.element {
         retireAccessObject(id)
+      }
+      if passive { view.isAccessibilityElement = true }
+      if let access = role.access, !access.element, !passive {
         let silent = access.container == .none && access.traits.isEmpty && !access.modal
         let active = !silent && !(access.named && name.isEmpty)
         view.isAccessibilityElement = false
@@ -194,6 +199,31 @@ import UIKit
         syncSeparatorHook(self, view, id, false)
       }
     }
+    /// The compiler hides the texts it joins into a group's name. A named group with nothing else
+    /// to read is one item, because VoiceOver does not stop at an empty container.
+    private func passiveGroup(_ id: UInt32, in scene: Snapshot) -> Bool {
+      func named(_ id: UInt32, _ role: SceneRole) -> Bool {
+        role.access?.named == true && !scene.name(id).isEmpty
+      }
+      let role = scene.role(id)
+      guard named(id, role), role.access?.element == false else { return false }
+      var pending = scene.children(id)
+      while let child = pending.popLast() {
+        guard accessExposed(child, in: scene), !nativeDialogOwnsAccessibility(child) else {
+          continue
+        }
+        if let view = views[child], isNativeViewHook(self, view) || isSystemPicker(self, view) {
+          return false
+        }
+        let role = scene.role(child)
+        guard
+          role == .none || role == .list || role == .listitem
+            || role.access?.element == false && !named(child, role)
+        else { return false }
+        pending.append(contentsOf: scene.children(child))
+      }
+      return true
+    }
     private func rangeValue(_ id: UInt32, _ role: SceneRole, _ state: UInt32) -> String? {
       guard role.access?.percent == true, state & SceneState.valued != 0 else { return nil }
       return NumberFormatter.localizedString(
@@ -201,6 +231,7 @@ import UIKit
     }
     func accessibleTree(_ root: UInt32?, forAutomation: Bool = false) -> [Any] {
       guard let snapshot = snapshot else { return [] }
+      defer { refreshAccessActions(self) }
       let covered = coveredControllerRoots(self)
       // UIKit can request a sheet or route directly, below a hidden group.
       if let root, let parent = UInt32(exactly: snapshot.parent(root)),
@@ -238,7 +269,14 @@ import UIKit
             return identifiedContainer(id, forAutomation: forAutomation, children: children)
               ?? children()
           }
-          if let access = role.access, !access.element {
+          let passive = passiveGroup(id, in: snapshot)
+          // A child can appear or leave without an update of the group's own view.
+          if role.access?.element == false, let view = views[id],
+            view.isAccessibilityElement != passive
+          {
+            presentAccess(view, id)
+          }
+          if let access = role.access, !access.element, !passive {
             let name = snapshot.name(id)
             let silent = access.container == .none && access.traits.isEmpty && !access.modal
             if silent || (access.named && name.isEmpty) {
@@ -282,6 +320,7 @@ import UIKit
             synthesized.accessibilityTraits =
               (role.access?.traits ?? role.traits(for: snapshot.node(id)?.kind)).union(
                 stateTraits(state))
+            if passive { synthesized.accessibilityTraits.insert(.staticText) }
             synthesized.accessibilityValue = rangeValue(id, role, state)
             synthesized.accessibilityContainerType = .none
             synthesized.accessibilityViewIsModal = false
@@ -670,6 +709,7 @@ private func spokenByParagraph(_: some UIView, _: UInt32, _: Bool) -> Bool { fal
 @inline(__always) private func atomElements(_: some UIView, _: UInt32) -> [Any]? { nil }
 
 private func isSystemPicker(_: some UIView, _: UIView) -> Bool { false }
+private func refreshAccessActions(_: some UIView) {}
 
 @MainActor @inline(__always)
 private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessibilityTraits) {

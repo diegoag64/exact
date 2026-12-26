@@ -452,8 +452,13 @@ impl<'a> Names<'a> {
         at: &Call<'a>,
     ) -> Option<(&'static str, String)> {
         let (kind, from_content) = kind;
+        // HTML requires text in an `option`, which every host's menu shows. A name is not shown.
+        let shown = kind == "picker row" && !hidden(attrs);
         // The host names a button that has a system role.
-        if hidden(attrs) || at.own(attrs) || super::has(attrs, crate::menus::BUTTON_ROLE) {
+        if hidden(attrs)
+            || (at.own(attrs) && !shown)
+            || super::has(attrs, crate::menus::BUTTON_ROLE)
+        {
             return None;
         }
         let why = match positional.first() {
@@ -465,6 +470,7 @@ impl<'a> Names<'a> {
         Unnamed::Image => ("lower-control-image-unnamed", format!(
             "this {kind} shows only an image with no name: the web reads it as just \"{kind}\", and VoiceOver by the symbol's own name, not what it does. Name it: `aria-label=\"Add\"` on it, beside its `image`"
         )),
+        Unnamed::Nothing if shown => ("lower-control-unnamed", "this picker row shows no text, and the menu draws nothing else of it: an `aria-label` only replaces the text for a screen reader. Give it text (`option \"Archived\" value=\"archived\"`)".into()),
         Unnamed::Nothing if from_content => ("lower-control-unnamed", format!(
             "this {kind} has no name: it holds no text and writes no `aria-label`, so it is blank to a person and just \"{kind}\" to VoiceOver. Give it text (a `text \"Save\"` inside it), or `aria-label=\"Save\"`"
         )),
@@ -477,27 +483,5 @@ impl<'a> Names<'a> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn visits(depth: usize) -> usize {
-        let mut source = String::from("component App\n  view\n    column\n");
-        for level in 0..depth {
-            source += &format!("{}Twice()\n", "  ".repeat(level + 3));
-        }
-        source += &format!("{}text \"x\"\n", "  ".repeat(depth + 3));
-        source += "component Twice()\n  slot\n  view\n    column\n      children\n      children\n";
-        let file = contract_syntax::parse(&source).unwrap();
-        let checked = contract_types::check(&file, crate::is_module_tag).unwrap();
-        assert!(!checked.expanded.unexpanded.is_empty());
-        let names = Names::read(&file, &checked.expanded);
-        assert!(names.out.is_empty());
-        names.visits
-    }
-
-    #[test]
-    fn the_children_of_nested_calls_are_read_once() {
-        let (half, full) = (visits(12), visits(24));
-        assert!(full <= 2 * half, "{half} visits, then {full}");
-    }
-}
+#[path = "names_tests.rs"]
+mod tests;

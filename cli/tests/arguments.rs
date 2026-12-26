@@ -368,7 +368,7 @@ fn installed_web_tests_check_steps_before_requiring_browser_parts() {
         &file,
         r#"test "refused"
   tap "go"
-  type "search" key "Escape"
+  expect stored secret "token" none
 test "needs browser"
   tap "go"
 "#,
@@ -377,7 +377,10 @@ test "needs browser"
     let (code, out) = installed(&["test", "web", file.to_str().unwrap()]);
     assert_eq!(code, 1, "{out}");
     let tests = &out["result"]["tests"];
-    assert!(tests[0]["unknown"].as_str().unwrap().contains("Escape"));
+    assert!(tests[0]["unknown"]
+        .as_str()
+        .unwrap()
+        .contains("expect stored secret"));
     assert!(tests[1]["unknown"].as_str().unwrap().contains("CHROME"));
     for row in tests.as_array().unwrap() {
         assert_eq!(row["inputs"], serde_json::json!([]));

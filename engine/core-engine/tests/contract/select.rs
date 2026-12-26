@@ -167,9 +167,8 @@ fn an_accessible_name_leaves_the_value_of_an_option() {
         option "NY" aria-label="New York"
 "#,
     );
-    let children = &scene.item(select).unwrap().children;
-    let value = |i: usize| scene.row::<Label>(children[i]).map(|row| row.1.as_str());
-    assert_eq!([value(0), value(1)], [Some("ca"), None]);
+    let expected = [("CA", "ca\0California"), ("NY", "NY\0New York")];
+    assert_eq!(options(&scene, select), expected);
 }
 
 #[test]

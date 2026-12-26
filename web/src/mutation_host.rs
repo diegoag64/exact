@@ -317,6 +317,7 @@ pub(super) fn page_request_template(
     let instances = plan.repeated_mutations();
     let newest = delivery && crate::tx_opt::newest_only_no_resources(plan, development);
     let keys = delivery && plan.has_send_keys();
+    let replies = handlers && (0..plan.mutations.len()).any(|i| plan.receives_replies(i));
     let numeric = plan.fetches.iter().any(|f| {
         let params = &plan.sources[f.source.0 as usize].params;
         params
@@ -338,6 +339,7 @@ pub(super) fn page_request_template(
         "owners" => owners,
         "keys" => keys,
         "handlers" => handlers,
+        "replies" => replies,
         "preparation" => delivery && preparation,
         "queues" => !newest,
         "mixed" => writes && !bare,
@@ -367,6 +369,7 @@ pub(super) fn page_request_template(
         let choices = [
             ("instances", instances),
             ("keys", keys),
+            ("replies", replies),
             ("handlers", handlers),
             ("refresh", !plan.resources.is_empty()),
             ("owners", owners),
@@ -405,6 +408,7 @@ fn request_template(source: &str, needs: impl Fn(&str) -> bool) -> String {
         "resources",
         "owners",
         "keys",
+        "replies",
         "handlers",
         "preparation",
         "queues",
@@ -420,7 +424,7 @@ fn request_template(source: &str, needs: impl Fn(&str) -> bool) -> String {
 /// The transaction with every record and queue, for a page that sends writes or only reads.
 fn whole_template(source: &str, writes: bool) -> String {
     request_template(source, |choice| match choice {
-        "draft" | "hydrate" | "live" | "instances" | "owners" | "keys" | "handlers"
+        "draft" | "hydrate" | "live" | "instances" | "owners" | "keys" | "replies" | "handlers"
         | "preparation" => false,
         "mixed" | "scheduled" | "writes" => writes,
         _ => true,

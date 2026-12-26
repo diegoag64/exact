@@ -25,7 +25,7 @@ mod bounds;
 mod calls;
 pub use calls::{resolve_stdlib, BUILTIN_FLAT};
 mod checks;
-pub use checks::{can_unify, style_value};
+pub use checks::{can_unify, offset_param, style_value};
 mod closed;
 pub use closed::page_roots;
 mod collections;

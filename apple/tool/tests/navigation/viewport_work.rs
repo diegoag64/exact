@@ -531,7 +531,7 @@ fn duo_fullscreen_clears_the_window_and_restores_the_presenter() -> Result<()> {
         .as_array()
         .unwrap()
         .iter()
-        .find(|label| label["text"] == "Content edges")
+        .find(|label| label["text"] == "Content edges" && label["shown"] == true)
         .unwrap()["node"];
     for (index, state) in states.iter().enumerate() {
         let covered = index == 1;

@@ -3,6 +3,7 @@
 mod account;
 use crate::Result;
 use exact_module_schema::{local, BundleContribution, ModuleSchema, Target, TypeRef};
+use exact_pkg_contacts as contacts;
 use exact_pkg_device as device;
 use exact_pkg_in_app_browser as browser;
 use exact_pkg_local_auth as local_auth;
@@ -282,6 +283,7 @@ fn granted(
     root: &Path,
 ) -> Result<(ModuleSchema, Option<String>)> {
     let mut schema = match local::provider_interface(id) {
+        contacts::PACKAGE_ID => local::contacts_provider(plan, id, contacts::schema()),
         device::PACKAGE_ID => local::device_provider(plan, id, device::schema()),
         local_auth::PACKAGE_ID => local::local_auth_provider(plan, id, local_auth::schema()),
         location::PACKAGE_ID => local::location_provider(plan, id, location::schema()),
@@ -337,6 +339,7 @@ pub fn check_manifests(plan: &exact_plan::Plan, app: &Path, min_sdk: u32) -> Res
     };
     for id in packages.into_values().filter(|id| id.starts_with("local/")) {
         if let local::media::PACKAGE_ID
+        | contacts::PACKAGE_ID
         | device::PACKAGE_ID
         | local_auth::PACKAGE_ID
         | location::PACKAGE_ID
@@ -552,6 +555,11 @@ pub fn stage_hybrid(plan: &exact_plan::Plan, app: &Path, out: &Path) -> Result<(
             custom_tabs = true;
             sources += 1;
             (schema, browser::KOTLIN_PACKAGE.into(), Vec::new())
+        } else if local::provider_interface(id) == contacts::PACKAGE_ID {
+            let (schema, _) = granted(plan, id, &root)?;
+            write(dir, "Contacts.kt", contacts::ANDROID_SOURCE)?;
+            sources += 1;
+            (schema, contacts::KOTLIN_PACKAGE.into(), Vec::new())
         } else if local::provider_interface(id) == local_auth::PACKAGE_ID {
             let (schema, permission) = permitted(plan, id, &root)?;
             // The permission is granted at install, so no call asks for it.

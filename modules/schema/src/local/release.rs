@@ -488,7 +488,8 @@ fn plays_media(plan: &exact_plan::Plan) -> bool {
     plan.nodes.iter().any(|node| node.node_type == media)
 }
 
-/// No release record and no file for apps without a recorded provider.
+/// No release record and no file for an app without a recorded provider, an
+/// `infoPlist` key, a protocol handler or background audio.
 pub fn release(
     app: &Path,
     plan: &exact_plan::Plan,
@@ -507,12 +508,19 @@ pub fn release_record(
     providers: LinkedCalls,
 ) -> Result<Option<Release>, String> {
     if providers.is_empty() && recorded_providers(plan, target).next().is_none() {
-        if target == Target::Ios {
-            let manifest = read_manifest(app)?;
-            check_ios_background(&manifest, &BTreeSet::new())?;
-            ios_background_audio(&manifest, [], plays_media(plan))?;
+        if !target.is_apple() {
+            return Ok(None);
         }
-        return Ok(None);
+        let manifest = read_manifest(app)?;
+        let mut fixed = !info_keys(&manifest, target)?.is_empty() || !routes(&manifest)?.is_empty();
+        if target == Target::Ios {
+            check_ios_background(&manifest, &BTreeSet::new())?;
+            fixed |= ios_background_audio(&manifest, [], plays_media(plan))?;
+        }
+        // An update cannot change what the build fixed, so that needs a record too.
+        if !fixed {
+            return Ok(None);
+        }
     }
     inspect_selected(app, plan, target, providers).map(Some)
 }
@@ -547,7 +555,7 @@ fn inspect_selected(
     let id = manifest["app"]["id"]
         .as_str()
         .or_else(|| manifest["id"].as_str())
-        .ok_or("local modules need an app.id for a release")?;
+        .ok_or("set app.id in app.json; a release record needs it")?;
     if target == Target::Ios {
         ios_background_audio(&manifest, packages.iter().copied(), plays_media(plan))?;
     }

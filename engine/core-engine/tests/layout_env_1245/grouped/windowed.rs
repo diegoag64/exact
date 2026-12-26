@@ -4,7 +4,19 @@ use exact_engine_api::{Event, ScrollMotion};
 const DIARY: &str = include_str!("diary.contract");
 
 fn open(source: &str) -> (CoreEngine, Snapshot) {
-    let mut engine = uikit(&compile(source), host(sample_at(390., 800.).viewport()));
+    let engine = uikit(&compile(source), host(sample_at(390., 800.).viewport()));
+    started(engine)
+}
+
+fn open_in(column: Column, source: &str) -> (CoreEngine, Snapshot) {
+    let mut inputs = host(sample_at(390., 800.).viewport());
+    inputs.column = column;
+    // Products resolve platform metrics separately from literal styles.
+    let links = exact_core_link::DYNAMIC.in_column(column);
+    started(CoreEngine::selected(&compile(source), 1, inputs, links).unwrap())
+}
+
+fn started(mut engine: CoreEngine) -> (CoreEngine, Snapshot) {
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
@@ -27,8 +39,12 @@ fn extent(engine: &mut CoreEngine, scene: &Snapshot) -> f32 {
 }
 
 fn frame(engine: &mut CoreEngine, scene: &Snapshot, name: &str) -> (f32, f32, f32, f32) {
+    let id = node_id(engine, name);
+    frame_of(engine, scene, id)
+}
+
+fn frame_of(engine: &mut CoreEngine, scene: &Snapshot, mut id: u32) -> (f32, f32, f32, f32) {
     let list = node_id(engine, "days");
-    let mut id = node_id(engine, name);
     let node = scene.item(id).unwrap().node;
     let (mut x, mut y) = (0., 0.);
     // A window slot can introduce another parent between the section and list.
@@ -111,6 +127,111 @@ fn grouped_window_keeps_the_same_card_edges_and_row_positions_as_the_full_list()
 }
 
 #[test]
+fn a_tall_section_shows_the_card_and_the_rows_of_the_full_list() {
+    let styles = ["inset-grouped", "grouped", "plain"];
+    for (i, style) in styles.into_iter().cycle().take(9).enumerate() {
+        let column = [Column::Ios, Column::Mac, Column::Web][i / 3];
+        let source = DIARY
+            .replace("inset-grouped", style)
+            .replace("range(8)", "range(3)")
+            .replace("range(12)", "range(90)");
+        let (mut whole, all) = open_in(column, &source.replace(" virtualized=true", ""));
+        let (mut engine, mut scene) = open_in(column, &source);
+        let end = extent(&mut whole, &all) - 600.;
+        let mut offset = 0.;
+        loop {
+            let node = node_id(&mut engine, "days");
+            let scroll = Event::Scroll {
+                node,
+                motion: ScrollMotion::Offset(offset.into()),
+                position: None,
+            };
+            send(&mut engine, &mut scene, scroll);
+            let mut built = 0;
+            for (s, r) in (0..3).flat_map(|s| (0..90).map(move |r| (s, r))) {
+                let test_id = format!("row-{s}-{r}");
+                let expected = frame(&mut whole, &all, &test_id);
+                let find = Question::Find {
+                    test_id: test_id.clone(),
+                };
+                let Answered::Node(Some(id)) = engine.sync(find).unwrap() else {
+                    let (_, y, _, height) = expected;
+                    assert!(
+                        y >= offset + 600. || y + height <= offset,
+                        "missing {style} {test_id} at {offset}"
+                    );
+                    continue;
+                };
+                built += 1;
+                assert_eq!(frame_of(&mut engine, &scene, id), expected, "{test_id}");
+                // The card that draws the corners keeps the edges of every row.
+                let card = scene.parent(id).unwrap();
+                let full = node_id(&mut whole, &test_id);
+                let full = all.parent(full).unwrap();
+                assert_eq!(
+                    frame_of(&mut engine, &scene, card),
+                    frame_of(&mut whole, &all, full),
+                    "{style} card {s} at {offset}"
+                );
+            }
+            assert!((11..45).contains(&built), "{style} {offset} {built}");
+            if offset == end {
+                break;
+            }
+            offset = (offset + 430.).min(end);
+        }
+        assert_eq!(extent(&mut engine, &scene), end + 600., "{style}");
+    }
+}
+
+#[test]
+fn a_section_with_one_row_in_its_port_is_as_tall_as_in_the_full_list() {
+    for column in [Column::Ios, Column::Mac, Column::Web] {
+        let source = DIARY
+            .replace("range(8)", "range(30)")
+            .replace("range(12)", "range(20)")
+            .replace("min-height=60", "min-height=6000");
+        let (mut whole, all) = open_in(column, &source.replace(" virtualized=true", ""));
+        let height = frame(&mut whole, &all, "section-20").3;
+        let estimate = format!("virtualized=true estimated-item-height={height}");
+        let source = source.replace("virtualized=true", &estimate);
+        let (mut engine, mut scene) = open_in(column, &source);
+        let node = node_id(&mut engine, "days");
+        let scroll = |engine: &mut CoreEngine, scene: &mut Snapshot, offset: f32| {
+            let motion = ScrollMotion::Offset(offset.into());
+            let position = None;
+            let scroll = Event::Scroll {
+                node,
+                motion,
+                position,
+            };
+            send(engine, scene, scroll);
+        };
+        // The first report gives the list the height of a row.
+        scroll(&mut engine, &mut scene, 10.);
+        // The first row of one section, and then the last row of the next. Neither section has
+        // been in the scene.
+        for (section, bottom) in [("section-20", false), ("section-21", true)] {
+            let y = frame(&mut whole, &all, section).1;
+            let offset = if bottom { y + height - 900. } else { y + 300. };
+            scroll(&mut engine, &mut scene, offset);
+            let row = |r| Question::Find {
+                test_id: section.replace("section", "row") + r,
+            };
+            let rows = ["-0", "-1", "-18", "-19"].map(|r| engine.sync(row(r)).unwrap());
+            let built = rows.map(|row| row != Answered::Node(None));
+            assert_eq!(
+                built,
+                [!bottom, false, false, bottom],
+                "{column:?} {section}"
+            );
+            let height_here = frame(&mut engine, &scene, section).3;
+            assert_eq!(height_here, height, "{column:?} {section}");
+        }
+    }
+}
+
+#[test]
 fn a_row_key_belongs_to_its_section_when_items_move() {
     let (mut engine, mut scene) = open(
         r#"
@@ -187,19 +308,7 @@ fn section_margins_collapse_across_slots_and_follow_the_first_key() {
             {tail}
 "#
                 );
-                let mut inputs = host(sample_at(390., 800.).viewport());
-                inputs.column = column;
-                let mut engine = CoreEngine::selected(
-                    &compile(&source),
-                    1,
-                    inputs,
-                    // Products resolve platform metrics separately from literal styles.
-                    exact_core_link::DYNAMIC.in_column(column),
-                )
-                .unwrap();
-                engine.open("/").unwrap();
-                let mut scene = Snapshot::default();
-                sync_snapshot(&mut engine, &mut scene);
+                let (mut engine, mut scene) = open_in(column, &source);
                 let read = |engine: &mut CoreEngine, scene: &Snapshot| {
                     (
                         frame(engine, scene, "s0"),

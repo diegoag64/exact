@@ -706,6 +706,7 @@ pub(super) fn stamp_with<'a>(
     )?
     .with_protocol_routes(exact_module_schema::local::protocol_routes(app)?);
     opts.app_accent = exact_core_link::app_accent(&plan);
+    opts.start_location = opts.start_location.filter(|_| plan.router.is_some());
     module_pack::compile_host_icons(&manifest, app, "iphonesimulator", &bundle, &mut opts)?;
     let plist = exact_apple_stamp::plist::render_info_plist(&opts);
     fs::write(bundle.join("Info.plist"), &plist)?;

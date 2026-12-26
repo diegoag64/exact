@@ -1109,7 +1109,7 @@ fn standalone_actions_match_recorded_turns() {
             accepted,
             json!([null, "false"]),
             json!([null, "true"]),
-            "...(false?[{tag:'button',key:'n2'+k",
+            r#"event:["submit","Form"]}]},{tag:'div',key:'n4'+k"#,
             "...(false?[{tag:'button',key:'n2'+k",
         ),
         (

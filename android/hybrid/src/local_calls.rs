@@ -41,7 +41,7 @@ impl LocalCalls {
         self.serial
     }
 
-    fn issue(
+    pub(crate) fn issue(
         &mut self,
         cap: Capability,
         package: &str,
@@ -104,6 +104,10 @@ impl Session {
     pub(crate) fn pump_with_local_calls(&mut self, now_ms: u64) {
         for _ in 0..16 {
             self.engine.sync_auth_fence();
+            #[cfg(exact_app_http)]
+            let mut progressed = self.drain_app_http();
+            #[cfg(not(exact_app_http))]
+            let mut progressed = false;
             let _ = self
                 .loader
                 .pump(&mut self.engine, &mut self.transport, now_ms);
@@ -114,9 +118,8 @@ impl Session {
                 .engine
                 .released_calls()
                 .into_iter()
-                .map(|c| (c, false, None));
+                .map(|c| (c, false, None::<u32>));
             let activation = std::mem::take(&mut self.local_calls.activation);
-            let mut progressed = false;
             for (call, _, _origin) in calls {
                 if self.engine.sync_auth_fence() {
                     progressed = true;
@@ -169,9 +172,13 @@ impl Session {
                         continue;
                     }
                 }
+                #[cfg(exact_app_http)]
+                let Some(call) = self.send_app_http(call, activated) else {
+                    continue;
+                };
                 #[cfg(feature = "ibex-carrier")]
                 let reply = if let Some(carrier) = self.ibex.as_mut() {
-                    if plan.modules.is_empty() {
+                    if self.engine.plan().modules.is_empty() {
                         carrier.answer(&call, call.capability.info().kind())
                     } else {
                         let script =
@@ -305,6 +312,10 @@ impl Session {
             return verdict == Verdict::Accepted;
         }
         let reply = bytes.map_or_else(unavailable, |b| Reply::Called(Ok(b)));
+        #[cfg(exact_app_http)]
+        if self.complete_app_http(id, &reply) {
+            return true;
+        }
         #[cfg(feature = "ibex-carrier")]
         let reply = if let Some((script, request)) = self.local_calls.continuations.remove(&id) {
             let Some((_, mut call)) = self.local_calls.scripts.remove(&script) else {

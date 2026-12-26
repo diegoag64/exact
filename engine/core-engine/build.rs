@@ -26,6 +26,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_inline_atoms)");
     println!("cargo:rustc-check-cfg=cfg(exact_atom_press)");
     println!("cargo:rustc-check-cfg=cfg(exact_positions)");
+    println!("cargo:rustc-check-cfg=cfg(exact_later_rows)");
     println!("cargo:rustc-check-cfg=cfg(exact_invokers)");
     println!("cargo:rustc-check-cfg=cfg(exact_popover_side)");
     println!("cargo:rustc-check-cfg=cfg(exact_font_smoothing)");
@@ -38,8 +39,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_popovers)");
     println!("cargo:rustc-check-cfg=cfg(exact_selection_events)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_file_drops)");
-    println!("cargo:rustc-check-cfg=cfg(exact_mac_paste)");
-    println!("cargo:rustc-check-cfg=cfg(exact_mac_paste_html)");
+    println!("cargo:rustc-check-cfg=cfg(exact_paste)");
+    println!("cargo:rustc-check-cfg=cfg(exact_paste_html)");
     println!("cargo:rustc-check-cfg=cfg(exact_composition)");
     println!("cargo:rustc-check-cfg=cfg(exact_audio_reports)");
     println!("cargo:rustc-check-cfg=cfg(exact_video_picture)");
@@ -97,15 +98,18 @@ fn main() {
             println!("cargo:rustc-cfg=exact_dynamic_slider_text");
         }
     }
-    // Origin cannot receive copies of a Mac's pasted or dropped files.
+    // Origin cannot receive copies of pasted or dropped files.
     println!("cargo:rerun-if-env-changed=EXACT_ORIGIN_CODE");
-    if enabled("HOST_APPKIT")
+    let uikit = enabled("NATIVE") && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios");
+    if (enabled("HOST_APPKIT") || uikit)
         && (!product || enabled("CORE_DYNAMIC"))
         && env::var_os("EXACT_ORIGIN_CODE").is_none()
     {
-        println!("cargo:rustc-cfg=exact_mac_file_drops");
-        println!("cargo:rustc-cfg=exact_mac_paste");
-        println!("cargo:rustc-cfg=exact_mac_paste_html");
+        if enabled("HOST_APPKIT") {
+            println!("cargo:rustc-cfg=exact_mac_file_drops");
+        }
+        println!("cargo:rustc-cfg=exact_paste");
+        println!("cargo:rustc-cfg=exact_paste_html");
     }
     if general {
         println!("cargo:rustc-cfg=exact_dynamic_host");

@@ -47,6 +47,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 let wake = self.wake_change();
                 self.refresh_wake(wake);
             }
+            #[cfg(exact_later_rows)]
+            return self.later_rows();
+            #[cfg(not(exact_later_rows))]
             return Ok(None);
         }
         if ROUTES {
@@ -64,6 +67,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let wake = self.wake_change();
         #[cfg(exact_native)]
         let next = self.walk_native(!moved)?;
+        #[cfg(exact_later_rows)]
+        let next = next.map(|revision| self.without_later_rows(revision));
         #[cfg(not(exact_native))]
         let next = {
             let next = self.delta(true)?;

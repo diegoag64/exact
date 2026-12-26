@@ -6,15 +6,16 @@
   return verdict = 'CommitRefused';
 }
 
-function recordReply(m, failure/*keys{*/, key/*}else{*//*}keys*/) {
+function recordReply(m, failure/*keys{*/, key/*}else{*//*}keys*//*replies{*/, value/*}else{*//*}replies*/) {
   if (failure ? !m.failed : !m.then) return;
-  if (m.completed) m.completed = [...m.completed, /*keys{*/[failure, key]/*}else{*/failure/*}keys*/];
+  if (m.completed) m.completed = [...m.completed, /*replies{*/[failure, value/*keys{*/, key/*}else{*//*}keys*/]/*}else{*//*keys{*/[failure, key]/*}else{*/failure/*}keys*//*}replies*/];
   if (!m.completed || !Number.isFinite(m.due)) m.due = sample();
 }
 
 function runReply(m) {
-  /*keys{*/const [error, key] = m.completed?.shift() ?? [];/*}else{*/const error = m.completed?.shift();/*}keys*/
+  /*replies{*/const [error, value/*keys{*/, key/*}else{*//*}keys*/] = m.completed?.shift() ?? [];/*}else{*//*keys{*/const [error, key] = m.completed?.shift() ?? [];/*}else{*/const error = m.completed?.shift();/*}keys*//*}replies*/
   if (m.completed?.length) m.due = sample();
+  /*replies{*/if (!error && m.completed && m.mode === 'parallel') return turn(mode => m.then(value, /*keys{*/key, /*}else{*//*}keys*/mode));/*}else{*//*}replies*/
   if (!error) return turn(m.then);
   return turn(mode => {
     m.failed(error, /*keys{*/key, /*}else{*//*}keys*/mode);

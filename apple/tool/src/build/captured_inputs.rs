@@ -286,17 +286,16 @@ pub(super) fn add_event_sources(
     fields: bool,
     all_events: bool,
     other_native: bool,
-) {
+) -> bool {
     use exact_plan::EventKind::{Blur, Focus};
     let observe = fields
         && (all_events
             || crate::selection::field_handles(plan, Focus)
             || crate::selection::field_handles(plan, Blur));
     sources.swift(observe, "swift/FieldEvents");
-    sources.swift(
-        observe || other_native || crate::selection::scroll_drag_start(plan),
-        "swift/NativeInput",
-    );
+    let native = observe || other_native || crate::selection::scroll_drag_start(plan);
+    sources.swift(native, "swift/NativeInput");
+    native
 }
 
 impl super::swift_hooks::SwiftHooks {

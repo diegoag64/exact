@@ -1102,7 +1102,7 @@ pub(crate) fn verify_hybrid_with(
             let Some(ibc) = ibc_bytes else {
                 bail!("plan declares app sources but {HYBRID_IBC} is missing");
             };
-            exact_js_ibex::IbexAppCarrier::verify_plan_exports(&plan, ibc)
+            exact_js_ibex::IbexAppCarrier::verify_sending(plan, ibc, &[])
                 .map_err(|e| format!("{HYBRID_IBC} export parity failed: {e}"))?;
             reject_if!(!has_ibex_native_class =>
                 "{HYBRID_IBC} is present but DEX is missing {IBEX_NATIVE_CLASS}");

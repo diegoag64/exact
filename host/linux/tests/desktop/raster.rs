@@ -164,7 +164,7 @@ fn seeded_handing_pixels_to_the_window_keeps_the_session_charge() {
             rgba: vec![0; 4],
         })))
     };
-    assert!(matches!(more(&cache), State::Failed));
+    assert!(matches!(more(&cache), State::Failed(_)));
     cache.current.remove("1");
     assert!(matches!(more(&cache), State::Ready(_)));
 }
@@ -236,7 +236,7 @@ fn seeded_equal_files_share_pixels_but_keep_their_sources() {
     assert_eq!(changes.len(), 3);
     assert_eq!(sizes.len(), 3);
     for ((change, size), row) in changes.iter().zip(sizes).zip(&rows) {
-        assert!(change.loaded);
+        assert!(change.loaded.is_ok());
         assert_eq!(change.row.source, row.source);
         assert_eq!(size.source, row.source);
     }
@@ -385,7 +385,7 @@ fn seeded_installed_pixels_reach_the_window_in_native_order() {
         let path = "assets/a.png";
         inputs.files.insert(path.into(), data.clone());
         let mut cache = Cache::new(inputs, mpsc::channel().0);
-        cache.start(&(), path, &mut None);
+        cache.start(&(), path, (0, 0), &mut None);
         let State::Ready(Asset::Pixels(image)) = &cache.current[path] else {
             panic!("missing {color:?}")
         };
@@ -403,8 +403,8 @@ fn seeded_installed_pixels_reach_the_window_in_native_order() {
         cache.current.clear();
         data.truncate(data.len() - 12);
         cache.opening.inputs.files.insert(path.into(), data);
-        cache.start(&(), path, &mut None);
-        assert!(matches!(cache.current[path], State::Failed));
+        cache.start(&(), path, (0, 0), &mut None);
+        assert!(matches!(cache.current[path], State::Failed(_)));
     }
 }
 
@@ -559,7 +559,7 @@ fn seeded_opening_paints_a_single_thumbnail_and_restores_the_exact_original() {
     let mut late = Cache::new(open(""), mpsc::channel().0);
     late.opening.items.clear();
     late.opening.inputs.finish_initial();
-    late.start(&(), path, &mut None);
+    late.start(&(), path, (0, 0), &mut None);
     assert!(matches!(late.current[path], State::Ready(Asset::Pixels(_))));
 
     // The compositor can shrink the row before assigning the final width.
@@ -567,7 +567,7 @@ fn seeded_opening_paints_a_single_thumbnail_and_restores_the_exact_original() {
     if !cfg!(feature = "commands") {
         let first = |size| {
             let mut cache = Cache::new(open(""), mpsc::channel().0);
-            cache.start(&(), path, &mut None);
+            cache.start(&(), path, (0, 0), &mut None);
             let State::Ready(Asset::Pixels(image)) = &cache.current[path] else {
                 panic!("expected opening pixels");
             };
@@ -608,7 +608,7 @@ fn seeded_opening_paints_a_single_thumbnail_and_restores_the_exact_original() {
     }
     let mut cache = Cache::new(open(""), mpsc::channel().0);
     let checked = cache.opening.inputs.files[path].as_ptr();
-    cache.start(&(), path, &mut None);
+    cache.start(&(), path, (0, 0), &mut None);
     let State::Ready(Asset::Pixels(image)) = &cache.current[path] else {
         panic!("expected a prepared picture");
     };
@@ -722,7 +722,7 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
         assert_eq!(opening.items.len(), 1);
         let mut cache = Cache::new(opening, mpsc::channel().0);
         let path = "assets/a.png";
-        cache.start(&(), path, &mut None);
+        cache.start(&(), path, (0, 0), &mut None);
         assert!(cache.opening.items.is_empty());
         assert!(cache.opening.inputs.files.contains_key(path));
         let State::Ready(Asset::Pixels(prepared)) = &cache.current[path] else {
@@ -783,20 +783,22 @@ fn seeded_collection_files_ignore_retired_decodes_even_for_reused_handles() {
     cache.displayed.insert((1, 0), url.clone());
     cache.pending = 1;
     cache.serial = 1;
-    cache.revoke();
+    let plan = contract::compile("component App:\n  view:\n    text \"Files\"\n").unwrap();
+    let host: crate::Host = crate::Host::boot(plan, "/", (), (), (100, 100)).unwrap();
+    cache.revoke(&host);
     assert_eq!(cache.serial, 1);
     assert!(cache.displayed.is_empty());
     assert!(cache.current.is_empty());
-    cache.start(&(), &url, &mut None);
-    assert!(matches!(cache.current[&url], State::Failed));
+    cache.start(&(), &url, (0, 0), &mut None);
+    assert!(matches!(cache.current[&url], State::Failed(_)));
     cache.current.insert(url.clone(), State::Pending(2));
     cache.pending += 1;
-    cache.finish(url.clone(), 1, Loaded::Failed);
+    cache.finish(url.clone(), 1, Loaded::failed());
     assert_eq!(cache.pending, 1);
     assert!(matches!(cache.current[&url], State::Pending(2)));
-    cache.finish(url.clone(), 2, Loaded::Failed);
+    cache.finish(url.clone(), 2, Loaded::failed());
     assert_eq!(cache.pending, 0);
-    assert!(matches!(cache.current[&url], State::Failed));
+    assert!(matches!(cache.current[&url], State::Failed(_)));
 }
 
 #[cfg(feature = "commands")]
@@ -820,7 +822,7 @@ fn seeded_photo_that_the_person_picked_reaches_the_computers_decoder() {
     let photo = include_bytes!("../photos/quarters.heic");
     let preview = forms::files::tests::picked("IMG_1.HEIC", photo);
     cache.imports.previews.insert(url.clone(), preview);
-    cache.start(&(), &url, &mut None);
+    cache.start(&(), &url, (0, 0), &mut None);
     let Ok(Action::Image(source, serial, image)) = events.recv() else {
         panic!("expected a picture")
     };
@@ -829,6 +831,33 @@ fn seeded_photo_that_the_person_picked_reaches_the_computers_decoder() {
         panic!("the photo is shown")
     };
     assert_eq!(image.dimensions(), (64., 128.));
+}
+
+#[cfg(all(feature = "commands", feature = "reads", feature = "wayland-desktop"))]
+#[test]
+fn seeded_picked_photos_keep_to_the_limit_of_their_format() {
+    let mut heic = include_bytes!("../photos/quarters.heic").to_vec();
+    heic.resize((8 << 20) + 1, 0);
+    let jpeg = photos::padded(&photos::jpeg(4000, 3000), 9 << 20);
+    for (bytes, fails) in [(jpeg, None), (heic, Some("8 MiB"))] {
+        let (send, events) = std::sync::mpsc::channel();
+        let codec = heif::Codec::decoding(|_, _| Err("the decoder was asked".into()));
+        let mut cache = Cache::with_codec(api::Images::default(), send, codec);
+        let url = "app:/tmp/picked/test/0".to_string();
+        let preview = forms::files::tests::picked("IMG_1", &bytes);
+        cache.imports.previews.insert(url.clone(), preview);
+        cache.start(&(), &url, (80, 60), &mut None);
+        let Ok(Action::Image(source, serial, image)) = events.recv() else {
+            panic!("expected a picture")
+        };
+        cache.finish(source, serial, image);
+        match (&cache.current[&url], fails) {
+            (State::Ready(image), None) => assert_eq!(image.dimensions(), (4000., 3000.)),
+            (State::Failed(error), Some(limit)) => assert!(error.contains(limit), "{error}"),
+            (State::Failed(error) | State::Undecoded(error), _) => panic!("{error}"),
+            _ => panic!("the photo is shown"),
+        }
+    }
 }
 
 #[cfg(all(feature = "account", feature = "commands"))]
@@ -903,5 +932,286 @@ fn seeded_checked_pngs_expand_opaque_pixels_in_window_order() {
         let expected = [0xff111f59u32, 0x80640032][i].to_ne_bytes();
         assert!(data == expected.repeat(512 * 512));
         assert!(images.take_initial(path).is_none());
+    }
+}
+
+#[cfg(all(feature = "reads", feature = "wayland-desktop"))]
+#[path = "../photos/large.rs"]
+mod photos;
+
+#[cfg(all(feature = "reads", feature = "wayland-desktop"))]
+mod large {
+    use super::*;
+    use photos::{framed, jpeg, near, padded, turned, TURNED};
+
+    const PAGE: &str = r#"type Row = { id: number }
+source rows() -> Row[]:
+  url "https://photos.example/rows"
+component App:
+  state told = ""
+  action loaded:
+    told = `${told}loaded.`
+  action failed(reason: string):
+    told = `${told}${reason}.`
+  view:
+    column align-items="start":
+      image "SOURCE" width=80 height=60 load=loaded error=failed testId="photo"
+      text told testId="told"
+"#;
+
+    /// Answers with each file in turn, and then with none.
+    struct Web(RefCell<Vec<Vec<u8>>>);
+    impl crate::Http for Web {
+        fn image(&self, _: String, answer: Box<dyn FnOnce(Option<Vec<u8>>) + Send>) -> bool {
+            answer(self.0.borrow_mut().pop());
+            true
+        }
+    }
+
+    struct Window {
+        host: crate::Host,
+        cache: Cache,
+        events: mpsc::Receiver<Action>,
+        web: Web,
+        rows: Vec<ImageNodeRow>,
+    }
+
+    impl Window {
+        fn open(source: &str, mut web: Vec<Vec<u8>>, packed: Option<&[u8]>) -> Self {
+            let plan = contract::compile(&PAGE.replace("SOURCE", source)).unwrap();
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir(root.path().join("assets")).unwrap();
+            if let Some(bytes) = packed {
+                std::fs::write(root.path().join(source), bytes).unwrap();
+            }
+            let app = api::describe(root.path(), &plan, false).unwrap();
+            let mut host: crate::Host =
+                crate::Host::boot_product(plan, "/", (), (), (360, 240), api::desktop_links())
+                    .unwrap();
+            host.frame().unwrap();
+            let (send, events) = mpsc::channel();
+            web.reverse();
+            Self {
+                cache: Cache::new(app.images, send),
+                rows: host.engine.image_and_vector_rows().unwrap().0,
+                web: Web(web.into()),
+                host,
+                events,
+            }
+        }
+
+        /// The photo and the natural size that the layout gets.
+        fn resolve(&mut self) -> (Photo, Option<(f32, f32)>) {
+            let scene = self.host.snapshot();
+            let (mut photos, sizes) = self.cache.resolve(&self.web, scene, &self.rows, 16.);
+            let photo = photos.remove(&self.rows[0].node).unwrap();
+            (photo, sizes.first().map(|s| (s.width, s.height)))
+        }
+
+        fn arrive(&mut self) {
+            let limit = std::time::Duration::from_secs(20);
+            let Ok(Action::Image(url, serial, image)) = self.events.recv_timeout(limit) else {
+                panic!("expected a picture")
+            };
+            self.cache.finish(url, serial, image);
+        }
+
+        fn told(&mut self) -> String {
+            let scene = self.host.snapshot();
+            let outcomes = self.cache.outcomes(scene, &self.rows, &HashMap::new());
+            deliver(&mut self.host.engine, outcomes).unwrap();
+            self.host.settle().unwrap();
+            self.host.frame().unwrap();
+            self.host.text("told").unwrap()
+        }
+    }
+
+    /// The corners of the photo on `device` pixels.
+    fn painted(photo: &Photo, sources: &mut Sources, device: (i32, i32)) -> [[u8; 3]; 4] {
+        let ink = rgba(0xff);
+        let mut shown = photo
+            .compose((80, 60), device, sources, false, ink)
+            .unwrap();
+        let (stride, (w, h)) = (shown.stride(), device);
+        let data = shown.data().unwrap();
+        [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)].map(|(x, y)| {
+            let at = (y * stride + x * 4) as usize;
+            let [_, r, g, b] =
+                u32::from_ne_bytes(data[at..at + 4].try_into().unwrap()).to_be_bytes();
+            [r, g, b]
+        })
+    }
+
+    fn width(photo: &Photo) -> u32 {
+        let Some(Asset::Pixels(p)) = &photo.asset else {
+            panic!("no picture")
+        };
+        p.width
+    }
+
+    const URL: &str = "https://photos.example/a.jpg";
+
+    #[test]
+    fn seeded_a_phones_photo_shows_upright_from_the_package_and_the_network() {
+        let photo = jpeg(4000, 3000);
+        for (orientation, corners) in (1..).zip(TURNED) {
+            let bytes = turned(&photo, orientation);
+            let natural = match orientation {
+                1..5 => (4000., 3000.),
+                _ => (3000., 4000.),
+            };
+            let mut web = Window::open(URL, vec![bytes.clone()], None);
+            web.resolve();
+            web.arrive();
+            for mut window in [web, Window::open("assets/a.jpg", vec![], Some(&bytes))] {
+                let (photo, size) = window.resolve();
+                assert_eq!(size, Some(natural), "{orientation}");
+                for (got, corner) in painted(&photo, &mut Sources::default(), (80, 60))
+                    .into_iter()
+                    .zip(corners)
+                {
+                    assert!(near(got, corner), "{orientation}: {got:?} for {corner:?}");
+                }
+                assert_eq!(window.told(), "loaded.");
+            }
+        }
+    }
+
+    #[test]
+    fn seeded_a_photo_gets_more_pixels_when_its_box_grows() {
+        // The window's painter keeps the pixels that it took.
+        let mut sources = Sources::default();
+        // The file is kept, so the second answer is never asked for.
+        let files = vec![jpeg(4000, 3000), vec![]];
+        let mut window = Window::open(URL, files, None);
+        window.resolve();
+        window.arrive();
+        let (small, _) = window.resolve();
+        assert_eq!(width(&small), 500);
+        painted(&small, &mut sources, (500, 375));
+        assert!(window.events.try_recv().is_err(), "it covers this box");
+        let file = |photo: &Photo| match &photo.asset {
+            Some(Asset::Pixels(p)) => p.file().map(Arc::as_ptr),
+            _ => None,
+        };
+        let kept = file(&small).unwrap();
+        painted(&small, &mut sources, (800, 600));
+        window.arrive();
+        window.resolve();
+        window.arrive();
+        let (small, _) = window.resolve();
+        assert_eq!(width(&small), 1000);
+        assert_eq!(file(&small), Some(kept), "the file is copied");
+        // Two frames ask once.
+        painted(&small, &mut sources, (1600, 1200));
+        painted(&small, &mut sources, (1600, 1200));
+        window.arrive();
+        let (waiting, size) = window.resolve();
+        assert_eq!((width(&waiting), size), (1000, Some((4000., 3000.))));
+        window.arrive();
+        let (large, _) = window.resolve();
+        assert_eq!(width(&large), 2000);
+        painted(&large, &mut sources, (3000, 2250));
+        assert!(window.events.try_recv().is_err(), "there is no more to get");
+        assert_eq!(window.web.0.borrow().len(), 1);
+        assert_eq!(window.told(), "loaded.");
+    }
+
+    #[test]
+    fn seeded_a_photo_gets_all_its_pixels_when_object_fit_becomes_none() {
+        let mut sources = Sources::default();
+        let mut window = Window::open(URL, vec![jpeg(4000, 3000)], None);
+        window.resolve();
+        window.arrive();
+        window.resolve();
+        window.rows[0].fit = 4;
+        painted(&window.resolve().0, &mut sources, (80, 60));
+        window.arrive();
+        window.resolve();
+        window.arrive();
+        assert_eq!(width(&window.resolve().0), 2000);
+    }
+
+    #[test]
+    fn seeded_a_growing_photo_is_not_counted_beside_the_one_it_replaces() {
+        const MIB: usize = 1 << 20;
+        let mut sources = Sources::default();
+        // Two copies of this file are above `KEPT`.
+        let files = vec![padded(&jpeg(4000, 3000), 17 * MIB), vec![]];
+        let mut window = Window::open(URL, files, None);
+        // The largest of the three pictures fits beside this one only alone.
+        let pixels = (4096, 3264, vec![0; 51 * MIB]);
+        let other = State::Ready(Asset::Pixels(Decoded::sized(pixels, (8, 8), None)));
+        window.cache.current.insert("other".into(), other);
+        window.cache.displayed.insert((u32::MAX, 0), "other".into());
+        let url = URL.to_owned();
+        window.cache.start(&window.web, &url, (80, 60), &mut None);
+        window.arrive();
+        for (larger, wide) in [((800, 600), 1000), ((1600, 1200), 2000)] {
+            let (shown, _) = window.resolve();
+            painted(&shown, &mut sources, larger);
+            window.arrive();
+            window.resolve();
+            window.arrive();
+            assert_eq!(width(&window.resolve().0), wide);
+        }
+        assert_eq!(window.web.0.borrow().len(), 1, "the file is fetched again");
+    }
+
+    #[test]
+    fn seeded_a_photo_stays_when_its_larger_picture_cannot_load() {
+        // The window's painter keeps the pixels that it took.
+        let mut sources = Sources::default();
+        let mut file = jpeg(4000, 3000);
+        // Too large to keep beside its pixels, so a larger box fetches it again.
+        file.resize(KEPT, 0);
+        let mut window = Window::open(URL, vec![file.clone(), b"gone".to_vec()], None);
+        window.cache.current.insert("other".into(), {
+            let larger = Larger {
+                source: String::new(),
+                serial: 0,
+                file: Some(vec![0].into()),
+                events: window.cache.events.clone(),
+                asked: false.into(),
+            };
+            let pixels = (1, 1, vec![0; 4]);
+            State::Ready(Asset::Pixels(Decoded::sized(pixels, (8, 8), Some(larger))))
+        });
+        window.cache.displayed.insert((u32::MAX, 0), "other".into());
+        let url = URL.to_owned();
+        window.cache.start(&window.web, &url, (80, 60), &mut None);
+        window.arrive();
+        let (small, _) = window.resolve();
+        painted(&small, &mut sources, (1600, 1200));
+        window.arrive();
+        window.resolve();
+        window.arrive();
+        let (still, _) = window.resolve();
+        assert_eq!(width(&still), 500);
+        assert!(
+            window.web.0.borrow().is_empty(),
+            "the file was asked for again"
+        );
+        painted(&still, &mut sources, (1600, 1200));
+        assert!(window.events.try_recv().is_err(), "it asks once");
+        assert_eq!(window.told(), "loaded.");
+    }
+
+    #[test]
+    fn seeded_a_picture_over_the_limit_reports_the_reason_once() {
+        let photo = jpeg(64, 64);
+        for (bytes, limit) in [
+            (framed(&photo, 0xc0, 9000, 9000), "64 megapixels"),
+            (framed(&photo, 0xc2, 4000, 3000), "4 megapixels"),
+        ] {
+            let mut window = Window::open(URL, vec![bytes], None);
+            window.resolve();
+            window.arrive();
+            assert!(window.resolve().0.failed);
+            let told = window.told();
+            assert!(told.contains(limit), "{told}");
+            window.resolve();
+            assert_eq!(window.told(), told);
+        }
     }
 }

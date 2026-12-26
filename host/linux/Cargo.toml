@@ -29,6 +29,7 @@ serde_json = { version = "1", optional = true }
 exact-module-door = { path = "../../modules/door", optional = true }
 exact-module-schema = { path = "../../modules/schema", optional = true }
 ureq = { version = "=3.5.2", default-features = false, optional = true }
+exact-fs = { path = "../../fs", optional = true }
 exact-js-ibex = { path = "../../js/ibex", optional = true }
 exact-js-value = { path = "../../js/value", optional = true }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard", optional = true }
@@ -112,7 +113,7 @@ exact-data-actor-api = { path = "../../data/actor-api" }
 exact-vector = { path = "../../vector" }
 sha2 = "0.10"
 tempfile = "3"
-exact-linux-api = { path = "api", features = ["account","script","query-clock","transfers","tray"] }
+exact-linux-api = { path = "api", features = ["local-photos","account","script","query-clock","transfers","tray"] }
 contract = { path = "../../contract/cli" }
 png = "0.18"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "webp"]}
@@ -193,7 +194,7 @@ facts = ["exact-linux-api/facts"]
 queries = ["facts", "dep:exact-engine-carrier", "exact-linux-api/queries"]
 wall-clock = ["desktop", "facts", "dep:exact-origin-state", "dep:getrandom", "exact-linux-api/wall-clock"]
 query-clock = ["wall-clock", "queries", "exact-linux-api/query-clock"]
-commands = ["context-menus", "exact-linux-api/commands", "dep:tempfile", "dep:exact-markdown", "exact-core-engine/form-controls"]
+commands = ["context-menus", "exact-linux-api/commands", "exact-linux-api/local-photos", "dep:tempfile", "dep:exact-markdown", "exact-core-engine/form-controls"]
 showcase = ["desktop", "dep:exact-core", "dep:exact-sdui-host", "dep:exact-sdui-server", "dep:exact-sdui-wire"]
 region-provider = ["showcase", "dep:sha2", "dep:serde_json"]
 drag-source = ["exact-core-engine/typed-drag"]
@@ -210,7 +211,7 @@ swarm-trial = ["world-trial"]
 plant-trial = ["world-trial"]
 script-worker = ["dep:exact-js-ibex"]
 # Send what app.ts asks of `exact:http` (LLP 1209.001 D1).
-app-http = ["script-worker", "http-tls"]
+app-http = ["script-worker", "http-tls", "dep:exact-fs"]
 script = ["commands", "exact-linux-api/script", "script-worker"]
 script-http = ["script", "app-http"]
 documents = ["script", "dep:sha2"]
@@ -230,7 +231,7 @@ place = ["dep:exact-origin-state"]
 loopback-post = ["loopback"]
 post-attention = ["loopback-post"]
 loopback-stream = ["loopback-post", "dep:serde_json"]
-reads = ["desktop", "http-tls"]
+reads = ["desktop", "http-tls", "exact-linux-api/local-photos"]
 sends = ["reads", "dep:exact-store-sqlite", "dep:exact-store-api", "dep:serde_json"]
 local = ["desktop", "dep:exact-store-sqlite", "dep:exact-store-api", "dep:serde_json"]
 gtk4 = ["dep:gtk4", "dep:futures-channel", "dep:futures-util"]

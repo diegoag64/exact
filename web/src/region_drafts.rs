@@ -73,7 +73,7 @@ pub(super) fn split_drafts(
             // Preserve the delivered request template addresses.
             template_selection(plan, selected.clone())
         };
-        selected_plan.facts.route_arms = Some(template_arms);
+        selected_plan.facts.route_arms = Some(template_arms).into();
         // Continuation templates need a target for every declared route-frame marker.
         if selected_plan.nodes.iter().any(|node| {
             crate::routes::entry_frame(&selected_plan, &node)
@@ -215,7 +215,7 @@ pub(super) fn split_drafts(
         };
         let mut selected_plan = plan.route_selection(false);
         crate::control::admission::hand(plan, &selected_plan);
-        selected_plan.facts.route_arms = Some(selections[&name].clone());
+        selected_plan.facts.route_arms = Some(selections[&name].clone()).into();
         let dynamic_url = document.pattern_shell;
         let selected_timers;
         let timers = match &document.draft {

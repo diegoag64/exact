@@ -166,6 +166,7 @@ storage="$root/target/android"
 mkdir -p "$storage" unstripped
 has_native_views=0
 has_local_calls=0
+has_app_http=0
 {flags}
 set -u
 android_lock="$storage/android.lock"
@@ -966,6 +967,36 @@ fn only_a_fixed_build_without_a_latest_value_stream_omits_the_sharing_of_its_cal
             omits,
             "{sample} {profile}"
         );
+    }
+}
+
+/// Requests of `app.ts` use the queue of module calls, and the bridge only when a module does.
+#[cfg(unix)]
+#[test]
+fn an_app_that_sends_requests_has_no_bridge_for_module_calls() {
+    let script = include_str!("../build.sh");
+    let block = &script[script
+        .find("if [ \"$has_local_calls$has_app_http\" != 00 ]")
+        .unwrap()..];
+    let block = &block[..block.find("if [ \"$profile\" = host-dev ]").unwrap()];
+    let probe = format!("set -eu\nrustflags=\n{block}echo $rustflags\n");
+    for (calls, http, flags) in [
+        ("0", "0", ""),
+        ("1", "0", "--cfg exact_local_calls"),
+        (
+            "0",
+            "1",
+            "--cfg exact_app_http --cfg exact_no_module_calls --cfg exact_local_calls",
+        ),
+        ("1", "1", "--cfg exact_app_http --cfg exact_local_calls"),
+    ] {
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &probe])
+            .envs([("has_local_calls", calls), ("has_app_http", http)])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), flags);
     }
 }
 

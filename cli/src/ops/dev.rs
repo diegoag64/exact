@@ -31,7 +31,6 @@ use terminal::TerminalGuard;
 use watch::{InputWatch, SourceTarget};
 
 const DEV_SESSION: &str = "dev-interactive";
-const DEFAULT_IOS_URL: &str = "exact3:///";
 
 pub fn run(request: &Request) -> Outcome {
     let app = request.cwd.clone();
@@ -491,18 +490,16 @@ impl IosRunner {
             InteractiveHost::Resident => {
                 let publication = Resident::launch_live(DEV_SESSION, &gen_dir, &self.app)?;
                 interactive::boot_and_raise(&sim)?;
-                let pid = interactive::launch_interactive(&sim, &publication, DEFAULT_IOS_URL)?;
+                let url = interactive::first_url(&self.app, &publication.bundle)?;
+                let pid = interactive::launch_interactive(&sim, &publication, &url)?;
                 (publication.identifier.clone(), Some(publication), pid)
             }
             InteractiveHost::Modules => {
                 let product = self.modules.build(&self.app, &gen_dir)?;
                 interactive::boot_and_raise(&sim)?;
-                let pid = interactive::launch_bundle(
-                    &sim,
-                    &product.bundle,
-                    &product.identifier,
-                    DEFAULT_IOS_URL,
-                )?;
+                let url = interactive::first_url(&self.app, &product.bundle)?;
+                let pid =
+                    interactive::launch_bundle(&sim, &product.bundle, &product.identifier, &url)?;
                 (product.identifier, None, pid)
             }
         };

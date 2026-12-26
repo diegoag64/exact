@@ -174,7 +174,7 @@ pub(super) fn infer_call(
                     args.len(),
                     f.params().iter().enumerate().map(|(i, spec)| {
                         let optional = if i >= f.min_arity() { "?" } else { "" };
-                        format!("{}{optional}", checks::roster_spelling(f, spec))
+                        format!("{}{optional}", checks::roster_spelling(f, i, spec))
                     }),
                 ),
                 span,
@@ -229,20 +229,25 @@ pub(super) fn infer_call(
                 continue;
             }
             let t = infer(arg, scope, shapes)?;
-            if !checks::roster_accepts(f, spec, &t) {
-                if f == Stdlib::FormatDate && i == 1 && t.is_string() {
-                    return err(
-                        "type-format-style",
-                        format!(
-                            "argument 2 of `formatDate` is the offset in minutes. The app supplies the language. Use `formatDate(key, 0, \"month\")` for a day key. Choose {} for argument 3.",
-                            f.params()[2]
-                        ),
-                        arg.span(),
-                    );
-                }
+            let offset = checks::offset_param(f) == Some(i);
+            if offset && checks::names_a_language(arg) {
+                return err(
+                    "type-format-style",
+                    format!(
+                        "{} is the offset in minutes (0 for a day key) or a time zone such as `\"America/New_York\"`. The app supplies the language. Choose {} for argument {}.",
+                        contract_syntax::idioms::argument(name, i),
+                        f.params()[i + 1],
+                        i + 2
+                    ),
+                    arg.span(),
+                );
+            }
+            if !checks::roster_accepts(f, spec, &t) && !(offset && t.is_string()) {
                 // @ref LLP 1116.016 D5 — the web's `String.prototype.at`.
                 let text = if f == Stdlib::At && i == 0 && t.is_string() {
                     ": for text, `s.slice(i, i + 1)`, `\"\"` past the end"
+                } else if offset {
+                    ": pass minutes east of UTC, or a `string` that names a time zone"
                 } else {
                     ""
                 };
@@ -252,7 +257,7 @@ pub(super) fn infer_call(
                     format!(
                         "{} expects `{}`, given `{t}`{text}",
                         contract_syntax::idioms::argument(name, i),
-                        checks::roster_spelling(f, spec)
+                        checks::roster_spelling(f, i, spec)
                     ),
                     arg.span(),
                 );

@@ -64,6 +64,7 @@ fn encode(plan: &Plan, now: f64, shift: f64, ops: Vec<Op>) -> Turn {
     const PLAY: u64 = 1;
     const SET: u64 = 2;
     const END: u64 = 3;
+    const LOOP: u64 = 4;
     let mut turn = Turn::default();
     for op in ops {
         let (kind, id, values) = match op {
@@ -74,6 +75,7 @@ fn encode(plan: &Plan, now: f64, shift: f64, ops: Vec<Op>) -> Turn {
                 gain,
                 rate,
                 pan,
+                looped,
             } => {
                 let row = plan.sounds.iter().position(|row| plan.str(row.src) == src);
                 let clip = row.expect("the engine plays declared sounds") as u64;
@@ -83,7 +85,8 @@ fn encode(plan: &Plan, now: f64, shift: f64, ops: Vec<Op>) -> Turn {
                 } else {
                     f64::NEG_INFINITY
                 };
-                (PLAY | clip << 8, id, [at, gain, rate, pan, 0.])
+                let kind = if looped { LOOP } else { PLAY };
+                (kind | clip << 8, id, [at, gain, rate, pan, 0.])
             }
             Op::Set {
                 id,

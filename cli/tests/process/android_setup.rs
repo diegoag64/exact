@@ -1,0 +1,241 @@
+//! Setup names what an Android build misses, and the build refuses for the same reason.
+use super::*;
+
+#[test]
+fn android_setup_and_build_use_the_selected_sdk_platform() {
+    let scratch = tempfile::tempdir().unwrap();
+    let sdk = scratch.path().join("Android SDK");
+    std::fs::create_dir(&sdk).unwrap();
+    let command = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_exact"));
+        command
+            .current_dir(scratch.path())
+            .env_remove("EXACT_TOOLCHAIN_ROOT")
+            .env("ANDROID_HOME", &sdk)
+            .env("KOTLIN_HOME", scratch.path().join("kotlinc"))
+            .args(args);
+        android::configure(&mut command, scratch.path());
+        command
+    };
+    let run = |args: &[&str]| {
+        let output = command(args).arg("--json").output().unwrap();
+        (
+            output.status.code().unwrap(),
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        )
+    };
+    let (status, setup) = run(&["setup", "--check"]);
+    assert_eq!(status, 0);
+    assert_eq!(setup["result"]["targets"]["android"]["ready"], false);
+    let terminal = || {
+        let output = command(&["setup", "--check"]).output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let missing = terminal();
+    for (name, status) in setup["result"]["targets"].as_object().unwrap() {
+        let detail = if let Some(remedy) = status["remedy"].as_str() {
+            format!("{name} unavailable — {remedy}")
+        } else {
+            format!("{name} ready ({})", status["mode"].as_str().unwrap())
+        };
+        assert!(
+            missing.lines().any(|line| line.trim() == detail),
+            "{detail} missing from {missing}"
+        );
+    }
+    let (status, build) = run(&["build", "android", "--release"]);
+    assert_eq!(status, 3);
+    assert_eq!(build["findings"][0]["actual"], "setup.missing-android-sdk");
+    assert_eq!(
+        build["findings"][0]["fixes"][0]["action"]["argv"],
+        serde_json::json!(["exact", "setup", "--check", "--json"])
+    );
+
+    std::fs::write(
+        scratch.path().join("app.contract"),
+        "component App:\n  view:\n    text \"Hi\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        scratch.path().join("app.json"),
+        r#"{"name":"Test","app":{"id":"com.exact.test","name":"Test"}}"#,
+    )
+    .unwrap();
+    let (status, build) = run(&["build", "android", "--release"]);
+    assert_eq!(status, 3);
+    assert_eq!(build["findings"][0]["id"], "build.host-unavailable");
+    let platform = sdk.join("platforms/android-36");
+    std::fs::create_dir_all(&platform).unwrap();
+    std::fs::write(platform.join("android.jar"), []).unwrap();
+    let tools = android::install(scratch.path(), &sdk);
+    let installed = |bin: &str| {
+        let output = command(&["setup", "--check", "--json"])
+            .env("EXACT_TOOLCHAIN_ROOT", scratch.path())
+            .env("PATH", scratch.path().join(bin))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let mut setup: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        setup["result"]["targets"]["android"].take()
+    };
+    let empty_path = installed("empty");
+    android_builder_prerequisites(scratch.path(), &tools, &run);
+    assert_eq!(empty_path["ready"], false);
+    let remedy = empty_path["remedy"].as_str().unwrap();
+    if cfg!(windows) {
+        assert!(remedy.contains("android-builder"), "{remedy}");
+        assert_eq!(installed("bin"), empty_path);
+        android_host_pack::check_source_build(scratch.path(), &sdk, &run);
+        let (status, plan) = run(&["build", "android", "--host-pack", "missing", "--plan"]);
+        assert_eq!(status, 0, "{plan}");
+        assert_eq!(plan["result"]["state"], "blocked");
+        assert!(plan["result"]["blockers"][0]
+            .as_str()
+            .unwrap()
+            .contains("unsigned.apk"));
+        assert!(!scratch.path().join("jdk/invoked").exists());
+        return;
+    }
+    assert!(remedy.contains("install zip"), "{remedy}");
+    assert_eq!(installed("bin")["ready"], true);
+    assert_eq!(
+        run(&["setup", "--check"]).1["result"]["targets"]["android"]["ready"],
+        true
+    );
+    assert!(terminal()
+        .lines()
+        .any(|line| line.trim() == "android ready (local-android-sdk)"));
+    let prepared = || {
+        let (status, build) = run(&["build", "android", "--plan"]);
+        assert_eq!(status, 0);
+        assert_eq!(build["result"]["build_mode"], "local-android-sdk");
+        assert_eq!(build["result"]["state"], "prepared");
+        build
+    };
+    prepared();
+    std::fs::rename(platform, sdk.join("platforms/android-37")).unwrap();
+    assert_eq!(prepared()["findings"], serde_json::json!([]));
+    // A newer NDK serves in place of the one that setup names. An older one does not.
+    let ndk = sdk.join("ndk");
+    let (newer, older) = (ndk.join("28.2.13676358"), ndk.join("26.3.11579264"));
+    std::fs::rename(ndk.join("27.1.12297006"), &older).unwrap();
+    let setup = run(&["setup", "--check"]).1;
+    let remedy = &setup["result"]["targets"]["android"]["remedy"];
+    assert!(remedy.to_string().contains("ndk;27.1.12297006"), "{setup}");
+    std::fs::rename(older, newer).unwrap();
+    assert_eq!(prepared()["findings"], serde_json::json!([]));
+    #[cfg(unix)]
+    assert!(direct_build_warnings(scratch.path()).is_empty());
+
+    android_updates::left_out(scratch.path(), &command, &prepared);
+}
+
+#[cfg(unix)]
+pub(super) fn direct_build_warnings(app: &std::path::Path) -> Vec<String> {
+    // Use a file as the output directory to stop before any compiler runs.
+    let direct = Command::new("sh")
+        .arg("../android/hybrid/build.sh")
+        .arg(app)
+        .args(["--pkg", "com.exact.test", "--name", "Test"])
+        .arg("--out")
+        .arg(app.join("app.contract/probe.apk"))
+        .output()
+        .unwrap();
+    assert!(!direct.status.success());
+    String::from_utf8(direct.stderr)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.strip_prefix("warning: "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Lays out what the Android builder resolves, as executables that fail if run.
+/// With one piece missing at a time, setup names it with its fix, and a build
+/// refuses before it compiles anything.
+fn android_builder_prerequisites(
+    root: &std::path::Path,
+    tools: &[(std::path::PathBuf, &str)],
+    run: &dyn Fn(&[&str]) -> (i32, serde_json::Value),
+) {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    let pin: toml::Value = toml::from_str(include_str!("../../../rust-toolchain.toml")).unwrap();
+    let channel = pin["toolchain"]["channel"].as_str().unwrap();
+    let arch = std::env::consts::ARCH;
+    let host = if cfg!(windows) {
+        "pc-windows-msvc"
+    } else if cfg!(target_os = "macos") {
+        "apple-darwin"
+    } else {
+        "unknown-linux-gnu"
+    };
+    let toolchain = root.join(format!("rustup/toolchains/{channel}-{arch}-{host}"));
+    for name in ["cargo", "rustc"] {
+        android::executable(&toolchain.join("bin").join(name));
+    }
+    let remedy = || {
+        let (status, setup) = run(&["setup", "--check"]);
+        assert_eq!(status, 0);
+        let android = &setup["result"]["targets"]["android"];
+        assert_eq!(android["ready"], false, "{android}");
+        android["remedy"].as_str().unwrap().to_owned()
+    };
+    let cargo = remedy();
+    assert!(cargo.contains("install cargo"), "{cargo}");
+    android::executable(&root.join("bin/cargo"));
+    let target = format!("rustup target add --toolchain {channel} aarch64-linux-android");
+    let missing = remedy();
+    assert!(missing.contains(&target), "{missing}");
+    assert_android_blocked(run, &missing);
+    assert!(!root.join(".exact").exists());
+    let android_std = toolchain.join("lib/rustlib/aarch64-linux-android/lib/libstd-x.rlib");
+    std::fs::create_dir_all(android_std.parent().unwrap()).unwrap();
+    std::fs::write(android_std, "").unwrap();
+    for (path, fix) in tools {
+        #[cfg(windows)]
+        std::fs::rename(path, path.with_extension("off")).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let remedy = remedy();
+        assert!(remedy.contains(*fix), "{remedy}");
+        #[cfg(windows)]
+        std::fs::rename(path.with_extension("off"), path).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(unix)]
+    for (file, fix) in [
+        ("kotlin/bin/kotlinc", "put kotlinc on PATH"),
+        (
+            "kotlin/lib/kotlin-stdlib.jar",
+            "set KOTLINC and KOTLIN_STDLIB",
+        ),
+        ("bin/python3", "install python3"),
+    ] {
+        let path = root.join(file);
+        std::fs::rename(&path, path.with_extension("off")).unwrap();
+        let missing = remedy();
+        assert!(missing.contains(fix), "{missing}");
+        assert_android_blocked(run, &missing);
+        std::fs::rename(path.with_extension("off"), path).unwrap();
+    }
+}
+
+pub(super) fn assert_android_blocked(
+    run: &dyn Fn(&[&str]) -> (i32, serde_json::Value),
+    missing: &str,
+) {
+    let (status, plan) = run(&["build", "android", "--plan"]);
+    assert_eq!(status, 0);
+    assert_eq!(plan["result"]["state"], "blocked");
+    assert_eq!(plan["result"]["build_mode"], serde_json::Value::Null);
+    assert_eq!(plan["result"]["blockers"], serde_json::json!([missing]));
+    let (status, build) = run(&["build", "android", "--profile", "app-drop"]);
+    assert_eq!(status, 3);
+    let finding = &build["findings"][0];
+    assert_eq!(finding["id"], "build.host-unavailable");
+    assert_eq!(finding["actual"], "setup.missing-android-prerequisite");
+    assert_eq!(finding["message"], missing);
+}

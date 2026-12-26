@@ -3,7 +3,8 @@
 //! never reads `next` stops at the end of the first page, and nothing on the screen says so.
 //! One warning names every such resource of the app.
 //!
-//! A page of fewer than [`LONG`] rows is quiet. Its limit is mostly the length that was wanted,
+//! The compiler knows the length of a page only from the maximum in its type. A page of fewer
+//! than [`LONG`] rows is quiet. Its limit is mostly the length that was wanted,
 //! as for the five latest. An answer handed on whole, to a component, a function or a `match`,
 //! is quiet too: what takes it may read `next`. So is a resource that asks with the `next` of
 //! another, because the app loads the pages itself.
@@ -48,7 +49,7 @@ pub(super) fn check(checked: &Checked<'_>, out: &mut Vec<LowerError>) {
     out.push(LowerError {
         id: "lower-first-page-only",
         message: format!(
-            "only the first page is loaded of `{all}`, and nothing reads `next` there. When there are more rows, they are not shown and nothing says so. In a list sorted from old to new, the newest rows are the missing ones. Load them with `pages`, or show that there are more when `{one}.next != none`"
+            "only the first page is loaded of `{all}`, and nothing reads `next` there. When there are more rows, they are not shown and nothing says so. In a list sorted from old to new, the newest rows are the missing ones. Load them with `pages`, or show that there are more when `{one}.next != none`. If an answer can hold only a few rows, give its list a maximum below {LONG}, as in `Row[10]`"
         ),
         span,
     });

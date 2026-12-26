@@ -68,22 +68,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.log.action_refusal(turn)
     }
 
-    /// The last recorded turn's inset repair, when the host links it.
-    pub fn inset_error(&self) -> Option<String> {
-        let CoreFault::LayoutRefused(insets) = LayoutRefusalKey::UNSTABLE_INSETS else {
-            return None;
-        };
-        let key = self.refusal(self.recorded().checked_sub(1)?)?;
-        (key == insets.key()).then(|| {
-            let error = format!("turn CommitRefused ({key}). {}", insets.fix());
-            exact_core::layout_diagnostics! {
-                let mut error = error;
-                if let Some(session) = &self.session {
-                    describe_insets(&mut error, session);
-                }
-            }
-            error
-        })
+    /// Why layout refused the last recorded turn.
+    pub fn layout_error(&self) -> Option<String> {
+        let key = LayoutRefusalKey::named(self.refusal(self.recorded().checked_sub(1)?)?)?;
+        let session = self.session.as_ref()?;
+        let error = format!("turn CommitRefused. {}", session.layout_refusal(key));
+        exact_core::layout_diagnostics! {
+            let mut error = error;
+            describe_insets(&mut error, session);
+        }
+        Some(error)
     }
 
     /// Why the last turn refused the payload of a module's view event.
@@ -102,7 +96,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         let styles = SELECT & (exact_core_plan::MOUNTED_STYLE | exact_core_plan::BOUND_STYLE) != 0;
         if verdict == Verdict::CommitRefused {
-            if let Some(error) = self.inset_error() {
+            if let Some(error) = self.layout_error() {
                 return error;
             }
         }

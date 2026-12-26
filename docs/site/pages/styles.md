@@ -9,7 +9,7 @@ A `style` block names a set of attribute rows, written as on an element. A line 
 - `style Raised = Card with:` starts from `Card`'s rows and adds its own.
 - `style Badge(urgent: bool):` takes parameters, and a row can compute from them.
 - `style=[Card, Badge(true)]` applies several styles, with arguments for a parameterized one. A later style wins over an earlier one, and the element's own attributes win over every style.
-- `use Card from "./styles.contract"` brings in a style that another file declares.
+- `use Card from "./styles.contract"` brings in a style that another file declares. With `by platform` at the end of the line, a platform can have [rows of its own](#give-a-platform-its-own-styles).
 - `with style(...)` gives the elements inside it attributes that children inherit: `color`, `font-size`, `font-weight`, `font-family`, `font-style`, `line-height`, `letter-spacing`, `text-align`, `color-scheme`, `direction` and `accent-color`. As in a browser, an `input` or `textarea` does not inherit `letter-spacing`. Set it on the field itself. On the web, a `textarea` takes the font family around it but not the size. An `input`, a `select` and a button with the browser's look keep the browser's font. Give any of them `font-family` and `font-size` to change it.
 
 ```contract
@@ -256,6 +256,34 @@ component App:
       else:
         view height=160 background-image="radial-gradient(circle at 25% 50%, #ffffff66, transparent 70%), linear-gradient(45deg, navy, teal)"
 ```
+
+## Give a platform its own styles
+
+Declare the style for every platform in one file, and again in a file beside it that is named after the platform:
+
+```text styles.contract
+style Surface:
+  background-color="-exact-secondary-background"
+```
+
+```text styles.ios.contract
+style Surface:
+  backgroundMaterial="glass"
+  background-color="transparent"
+```
+
+A `use` line with `by platform` loads the platform's file when there is one:
+
+```contract
+use { Surface } from "./styles.contract" by platform
+
+component App:
+  view:
+    column class=Surface padding=16:
+      text "Hello"
+```
+
+An iOS build reads `styles.ios.contract`, and every other build reads `styles.contract`. The suffix is `ios`, `macos`, `tvos`, `android`, `web`, `linux` or `windows`. Both files must declare each name in the line, and a style takes the same parameters in both. Any declaration that a `use` line can name works in the same way: a component, a `fn`, a `type`, an `enum`, `data` or `keyframes`. A `fn` can have another body, and `data` other content.
 
 ## Publish a value to a web stylesheet
 

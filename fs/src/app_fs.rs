@@ -16,6 +16,26 @@ pub(crate) use implementation::{
     create_below, remove_native, run_below, with_cstr_bytes, Below, BelowParts, RootFd,
 };
 
+#[cfg(any(unix, windows))]
+use crate::FsError;
+
+/// Open the regular file that `app:/data/<path>` names below `folder`, by its exact path.
+#[cfg(any(unix, windows))]
+pub fn open_data_file(folder: &std::path::Path, name: &str) -> Result<std::fs::File, FsError> {
+    let mut parts = name.strip_prefix("app:/data/").unwrap_or("").split('/');
+    if parts.any(|part| matches!(part, "" | "." | "..") || part.contains(['\\', '%'])) {
+        return Err(FsError::InvalidArgument(
+            "name the file by its exact path below app:/data/, without `..`, `%` or `\\`.".into(),
+        ));
+    }
+    // The system can keep the app's folder behind a link. Below it, this opens each folder
+    // from the one before it, and no link, device or stream.
+    let canonical = folder.canonicalize();
+    let folder = canonical.map_err(|e| FsError::from_io("the app's folder", e))?;
+    let grant = exact_grants::GrantSet::parse("fs.read app:/data").map_err(FsError::failed)?;
+    AppDirectories::snapshot(&folder, &folder, &folder)?.open_file(&grant, name)
+}
+
 #[cfg(not(any(unix, windows)))]
 mod implementation {
     use crate::fs::{FsOp, FsResult};

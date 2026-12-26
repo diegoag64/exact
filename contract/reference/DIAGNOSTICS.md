@@ -2104,7 +2104,7 @@ component A:
 ```
 
 ```text
-3:10 [type-arity] `formatTime` takes 3 argument(s), given 2; expected `formatTime(number, number, "short" | "2-digit")`
+3:10 [type-arity] `formatTime` takes 3 argument(s), given 2; expected `formatTime(number, number | string, "short" | "2-digit")`
 ```
 
 ### `type-arrow-parameters`
@@ -3391,8 +3391,20 @@ component App:
 
 ### `type-parallel-then`
 
+```contract
+component App:
+  state note = ""
+  mutation saved as shape number parallel then landed
+  action save:
+    send saved = store()
+  action landed:
+    note = "Saved"
+  view:
+    button note press=save
+```
+
 ```text
-`…` is `parallel`, which takes no `then`: its replies land in any order. Show a write through `refreshes`, or declare it `queue` to handle each reply in order
+3:43 [type-parallel-then] `saved` is `parallel`, so it can skip a reply that another overtakes. Declare `action landed(reply)` to run once with each reply, or `action landed(reply, key)` when each send has `key=`
 ```
 
 ### `type-pending-argument`
@@ -4166,10 +4178,12 @@ component App:
 
 ```text
 Declare `…` as `parallel` or remove `key=` from this send.
+Remove `…` or supply `key=` on every send to `…`.
 Supply `key=` on every send to `…`.
 Use `on failed(e)` or supply `key=` on every parallel send to `…`.
 Use a `…` key for `…` here as on its other sends. This key has type `…`.
 Use a string, number or bool as the key for `…`. This expression has type `…`.
+`…` receives the key of each send to `…`, of type `…`. This parameter has type `…`.
 ```
 
 ### `type-send-midi`
@@ -6542,6 +6556,22 @@ component App:
 3:17 warning [lower-colour-one-scheme] `red` on `accent-color` stays the same in dark mode while the platform's text and controls change: name a role (`-exact-system-teal`) or write one `light-dark(light, dark)` pair. Leave the accent unsaid (the platform's; a brand is an `app.forma`), or write it as a role or one `light-dark(light, dark)` pair on `accent-color`. A forced `color-scheme` is no repair: the app then has no dark mode (docs/contract-for-agents.md, "Colours: say a role, not a value")
 ```
 
+### `lower-command-id`
+
+```contract
+component App:
+  action show:
+    scrollIntoView("save")
+  view:
+    column:
+      button "Show" press=show
+      button "Save" testId="save"
+```
+
+```text
+3:20 warning [lower-command-id] `scrollIntoView("save")` names no element: nothing in the view has `id="save"`, so the command does nothing, except that Linux and Windows accept a `testId` too; `testId="save"` names an element for tests and the agent: give that element `id="save"` as well
+```
+
 ### `lower-component-key`
 
 ```contract
@@ -6829,7 +6859,7 @@ component App:
 ```
 
 ```text
-8:3 warning [lower-first-page-only] only the first page is loaded of `terms`, and nothing reads `next` there. When there are more rows, they are not shown and nothing says so. In a list sorted from old to new, the newest rows are the missing ones. Load them with `pages`, or show that there are more when `terms.next != none`
+8:3 warning [lower-first-page-only] only the first page is loaded of `terms`, and nothing reads `next` there. When there are more rows, they are not shown and nothing says so. In a list sorted from old to new, the newest rows are the missing ones. Load them with `pages`, or show that there are more when `terms.next != none`. If an answer can hold only a few rows, give its list a maximum below 50, as in `Row[10]`
 ```
 
 ### `lower-flex-basis`
@@ -7003,7 +7033,7 @@ component App:
 ```
 
 ```text
-4:15 warning [lower-geometry-id] `frame("bya")` names no element: nothing in the view has `id="bya"`, so the read answers `unavailable` on every host, as it does before the first layout; did you mean `frame("bay")`? Otherwise give the element to read `id="bya"`
+4:15 warning [lower-geometry-id] `frame("bya")` names no element: nothing in the view has `id="bya"`, so the read answers `unavailable` on every host (`none` from `scrollMetrics`), as it does before the first layout; did you mean `frame("bay")`? Otherwise give the element `id="bya"`
 ```
 
 ### `lower-gesture-handler`
@@ -9470,7 +9500,6 @@ Read the full message for this ID in the compiler output for your program.
 ### `contract-module-target-unsupported`
 
 ```text
-Android cannot load `exact:http`. Use a Contract HTTP source instead.
 Cannot collect frame_health on … with this manifest. Set frame_health.mode to "off" or build for iOS with host.ios.minimumOS of 18.0 or later.
 On …, `writeText` from `@exact/clipboard` runs only as a Contract statement. Remove it from the TypeScript import and call it in an action.
 On …, `…` from `@exact/notifications` runs only from Contract. Remove it from the TypeScript import and call it in an action.
@@ -9708,8 +9737,10 @@ saved entry `…` is no longer declared; rebuild the bake
 ### `contract-use-interface`
 
 ```text
-`by platform` chooses components, and `…` declares no component `…`: declare it there, or name it in a `use` line of its own without `by platform`
+`by platform` needs `…` to declare every name of the line, and it declares no `…`: declare it there, or `use` it from the file that does
+`…` declares `…`, and `…` declares `…`: both need the same parameters, result, fields or values
 `…` declares no component `…`, which `…` does: declare it with the same props and slot
+`…` declares no … `…`, which `…` does: declare it in both files
 `…` in `…` …: match the props, callbacks and slot that `…` declares
 …: the file does not parse…
 ```
@@ -10271,6 +10302,7 @@ Write a nonempty usage description for `…`.
 ```text
 Add the required array entries.
 Choose one of … instead of ….
+Remove `…`. `…` opens the system's picker, which gives the app only the contacts that a person chooses and needs no permission.
 Remove the excess object members.
 Set `…` to a ….
 Use a number within the manifest schema's range.

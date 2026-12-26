@@ -492,9 +492,9 @@ pub(crate) struct Failures {
 // Initial requests and later pages have independent observers.
 pub(crate) fn failures<'a>(plan: &'a Plan) -> &'a Failures {
     use exact_plan::Opcode::*;
-    plan.facts.failures.get_or_init(|| {
+    plan.facts.view.failures.get_or_init(|| {
         let mut readers = Failures {
-            payload: !plan.mutation_failures.is_empty() || plan.reads_local_failure(),
+            payload: plan.handles_failures() || plan.reads_local_failure(),
             ..Default::default()
         };
         plan.each_code(&mut |body| {

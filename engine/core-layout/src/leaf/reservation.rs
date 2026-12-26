@@ -8,6 +8,7 @@ pub(super) struct LeafExtras {
     pub(super) natural: Option<(f32, f32)>,
     pub(super) button_chrome: Option<ButtonChrome>,
     pub(super) authored_ratio: Option<f64>,
+    pub(super) subtitle: Option<super::subtitle::Subtitle>,
 }
 
 /// The ratio a replaced box falls back to while it has no natural one.

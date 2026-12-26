@@ -1113,6 +1113,28 @@ component App:
 }
 
 #[test]
+fn a_development_launch_opens_the_start_url_of_an_app_with_routes() {
+    let app = tempfile::tempdir().unwrap();
+    let routes = "routes nav\n  home \"/\"\n  log \"/log\"\n";
+    for (routes, start, url) in [
+        (routes, "/log", "/log"),
+        (routes, "/", "exact3:///"),
+        ("", "/log", "exact3:///"),
+    ] {
+        let source = format!("{routes}component App\n  view\n    text \"Trips\"\n");
+        let plan = contract::compile(&source).unwrap();
+        fs::write(app.path().join("hello.plan"), plan.encode()).unwrap();
+        let manifest =
+            serde_json::json!({"app":{"id":"org.example.log","name":"Log"}, "start_url":start});
+        fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+        assert_eq!(
+            crate::interactive::first_url(app.path(), app.path()).unwrap(),
+            url
+        );
+    }
+}
+
+#[test]
 fn uikit_admits_popover_panels_alongside_disjoint_dynamic_template_ids_and_refuses_collisions() {
     // Disjoint template ids (tab panels, per-visit dialogs) cannot shadow constant popover or source ids
     let disjoint = r#"component App:

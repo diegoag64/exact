@@ -64,6 +64,8 @@ pub const MAX_LAYOUT_DEPTH: u16 = 256;
 /// Whether a native button's text reservation, the titles named by `-exact-sizing-titles`,
 /// takes part in its size.
 pub const SIZING_TITLES: bool = cfg!(any(not(exact_core_product), exact_sizing_titles));
+/// Whether the second of two texts in a native button's column takes a line of its own.
+pub const BUTTON_SUBTITLES: bool = cfg!(any(not(exact_core_product), exact_button_subtitles));
 /// The grid solver's limit on the tracks of one axis (LLP 1186): a bare grid takes a
 /// row for each in-flow child.
 pub const GRID_TRACK_LIMIT: usize = 4096;

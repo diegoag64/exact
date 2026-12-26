@@ -12,6 +12,7 @@ mod anatomy_slot;
 mod ancestor_row_state;
 mod app_json;
 mod aria;
+mod aria_actions;
 mod asset_paths;
 mod assignment_diagnostics;
 mod at;

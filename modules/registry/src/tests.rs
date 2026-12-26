@@ -47,7 +47,7 @@ fn standard_package_roster_validates_generates_and_builds_pure_host_support_tabl
             .iter()
             .filter(|p| p.tier == RosterTier::Tier1B)
             .count(),
-        2
+        3
     );
     assert_eq!(
         roster
@@ -61,7 +61,7 @@ fn standard_package_roster_validates_generates_and_builds_pure_host_support_tabl
             .iter()
             .filter(|p| p.wave == RolloutWave::Wave2)
             .count(),
-        6
+        7
     );
 
     // Unique IDs, clean validation, all-7-target coverage, and multi-target codegen.

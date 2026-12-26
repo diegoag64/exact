@@ -7,6 +7,7 @@ gate = true
 package = "exact-windows-app"
 paths = [
     "host/windows",
+    "host/linux/tests/photos/large.rs",
     "apps/apple-alerts",
     "apps/apple-appearance",
     "apps/apple-fields",

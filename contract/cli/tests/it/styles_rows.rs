@@ -1437,7 +1437,7 @@ fn position_anchor_checks_a_literal_name_against_the_expanded_tree() {
             Some(host),
         )
     };
-    for host in ["web", "ios", "macos", "linux"] {
+    for host in ["web", "ios", "macos", "linux", "android"] {
         assert!(check(source, host).ok, "{host}");
     }
     for (from, to, remedy) in [
@@ -1454,13 +1454,24 @@ fn position_anchor_checks_a_literal_name_against_the_expanded_tree() {
             "{from}"
         );
     }
-    for host in ["windows", "android"] {
+    let refuses = |source: &str, host: &str, why: &str| {
+        let report = check(source, host);
         assert!(
-            check(source, host)
+            report
                 .diagnostics
                 .iter()
-                .any(|d| d.error.message.contains("anchor-name")),
-            "{host}"
+                .any(|d| d.error.message.contains(why)),
+            "{host}: {source}"
         );
+    };
+    refuses(source, "windows", "anchor-name");
+    let popover = "popover=\"auto\"";
+    for (more, why) in [
+        ("position-area=(up ? \"top\" : \"bottom\")", "one literal"),
+        ("role=\"alertdialog\"", "system alert"),
+    ] {
+        let source = source.replacen("  view:", "  state up = true\n  view:", 1);
+        let source = source.replacen(popover, &format!("{popover} {more}"), 1);
+        refuses(&source, "android", why);
     }
 }

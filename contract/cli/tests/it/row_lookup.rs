@@ -86,6 +86,49 @@ fn a_row_s_own_lists_grouping_by_strings_and_lists_of_ids_are_not_named() {
 }
 
 #[test]
+fn lists_with_a_maximum_are_named_by_the_steps_they_allow() {
+    let app = |rows: &str, items: &str, view: &str| {
+        format!(
+            r#"type Row = {{ id: string, week: string }}
+type Week = {{ id: string, tide: string }}
+source load() -> Row[{rows}]:
+  url "https://a.example/rows"
+source tides() -> Week[{items}]:
+  url "https://a.example/tides"
+component App:
+  resource rows = load() as shape Row[{rows}] else empty()
+  resource weeks = tides() as shape Week[{items}] else empty()
+  view:
+    column:
+{view}"#
+        )
+    };
+    let search = "      for r in rows key=r.id:\n        text `${weeks.filter(w => w.id == r.week).length}`\n";
+    let nested =
+        "      for r in rows key=r.id:\n        for w in weeks key=w.id:\n          text w.tide\n";
+    let deep = "      for a in rows key=a.id:\n        for r in rows key=r.id:\n          text `${weeks.filter(w => w.id == r.week).length}`\n";
+    for view in [search, nested] {
+        assert_eq!(lookups(&app("8", "54", view)), Vec::<u32>::new());
+        assert_eq!(lookups(&app("8", "", view)).len(), 1);
+        assert_eq!(lookups(&app("", "54", view)).len(), 1);
+        let long = app("2000", "54", view);
+        assert_eq!(lookups(&long).len(), 1);
+        let (_, warnings) = contract::compile_warned(&long);
+        let warned = warnings.iter().find(|w| w.id == ROW_LOOKUP).unwrap();
+        assert!(
+            warned
+                .message
+                .contains("(up to 108000 steps here, 1,000 × 1,000"),
+            "{}",
+            warned.message
+        );
+    }
+    // Every enclosing `for` repeats the search.
+    assert_eq!(lookups(&app("40", "54", search)), Vec::<u32>::new());
+    assert_eq!(lookups(&app("40", "54", deep)).len(), 1);
+}
+
+#[test]
 fn a_router_s_tabs_are_screens_not_rows() {
     let src = "type User = {\n  id: string,\n}\nroutes nav:\n  tab feed \"/\"\n  tab me \"/me\"\ncomponent App:\n  state users = [User(id=\"u\")]\n  view:\n    main:\n      for t in nav.tabs key=t.name:\n        text `${users.filter(u => u.id == t.name).length}`\n";
     assert_eq!(lookups(src), Vec::<u32>::new());

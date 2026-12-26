@@ -176,6 +176,7 @@ fn seeded_map_registration_requires_a_placed_view_and_its_schema() {
             exact_pkg_media::schema,
             exact_pkg_notifications::schema,
             exact_pkg_in_app_browser::schema,
+            exact_pkg_contacts::schema,
             exact_pkg_device::schema,
             exact_pkg_local_auth::schema,
             exact_pkg_location::schema,
@@ -273,4 +274,15 @@ fn a_mounted_view_can_animate_a_changed_prop() -> exact_apple_tool::Result<()> {
         include_str!("UpdateAnimation.swift"),
     )?;
     super::run_native_panel(&source, "animation")
+}
+
+#[test]
+#[ignore = "taps the system's contact picker on an owned simulator"]
+fn a_person_chooses_contacts_in_the_system_picker() -> exact_apple_tool::Result<()> {
+    super::check_native_fixture(
+        "invite",
+        "../../../modules/packages/contacts/tests/invite/app.contract",
+        "testChoose",
+        include_str!("../../../../modules/packages/contacts/tests/Choose.swift"),
+    )
 }

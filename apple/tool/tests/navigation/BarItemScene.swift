@@ -576,6 +576,17 @@ struct ChromeBarItemsMain {
       detailVC.navigationItem.rightBarButtonItems?[1].title == "Restoring",
       "scoped itemRoutes update must update Restore title to Restoring"
     )
+    // Swift calls these two equal. The fonts draw them differently.
+    let restoreText = (UInt64(SceneTable.chromeitem.rawValue) << 32) | 23
+    for title in ["\u{585A}", "\u{FA10}"] {
+      snap.store.texts[restoreText] = "3:\(title)0:0:"
+      session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
+    }
+    check(
+      detailVC.navigationItem.rightBarButtonItems?[1].title?.unicodeScalars.first?.value == 0xFA10,
+      "a bar title of other code points was taken for the old one")
+    snap.store.texts[restoreText] = "9:Restoring0:0:"
+    session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
 
     pendingSettings?.performWithSender(nil, target: nil)
     check(

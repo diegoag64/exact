@@ -510,7 +510,7 @@ fn encode_result(w: &mut Writer, result: Result<Answer, DataError>) {
         Ok(Answer::Later(r)) if r.body_from.is_some() => encode_result(
             w,
             Err(DataError::Unavailable(
-                "exactBodyFrom cannot cross the Rust module seam. Send the file with `fetch` from `exact:http` in app.ts, on iOS and macOS".into(),
+                "exactBodyFrom cannot cross the Rust module seam. Send the file with `fetch` from `exact:http` in app.ts".into(),
             )),
         ),
         // Nor a body written to a file: refused, never read into memory instead.

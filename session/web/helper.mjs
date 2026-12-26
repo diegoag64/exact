@@ -12,7 +12,7 @@ const profile='profile-'+process.pid;
 let browser,cdp,exited,server,context,page,documentId,stopping=false,closing=false,booted=false,replacement;
 let at={applied:0,presented:0},generation=1;
 let launched,launchScript;
-let awaitingEdit,selectedFrame,launchRevision=initialRevision;
+let awaitingEdit,selectedFrame,launchRevision=initialRevision,gesture;
 let parkedDecisions=new Map(),restoring=Promise.resolve(),recoveryDocument;
 const session=randomBytes(6).readUIntBE(0,6),emit=value=>process.stdout.write(JSON.stringify(value)+'\n');
 const call=(method,params={})=>cdp.send(method,params,page);
@@ -163,7 +163,7 @@ async function fresh(){
   const held=!!process.env.EXACT_SESSION_HOLD_PRESENTATION;
   await call('Page.addScriptToEvaluateOnNewDocument',{source:`(${coldDocument})(${held},${authored})`+
     (authored?`;(${holdRequests})()`:'')});
-  booted=false;documentId=undefined;at={applied:0,presented:0};
+  booted=false;documentId=undefined;at={applied:0,presented:0};gesture=undefined;
   awaitingEdit=undefined;selectedFrame=undefined;parkedDecisions=new Map();recoveryDocument=undefined;
 }
 // This script runs before the first initializer in the case's private origin.
@@ -259,6 +259,8 @@ async function configure(launch){
   const userAgent=await evaluate('navigator.userAgent');
   await call('Emulation.setUserAgentOverride',{userAgent,acceptLanguage:locale});
   if(media.length)await call('Emulation.setEmulatedMedia',{features:media});
+  // A browser lets the page in front write to the clipboard. A headless one refuses.
+  await cdp.send('Browser.setPermission',{browserContextId:context,permission:{name:'clipboard-write'},setting:'granted'});
   await install(launch);
 }
 async function install(launch){
@@ -598,6 +600,11 @@ async function typeText(text){
   }
   return secure;
 }
+async function runGesture(step){
+  gesture??=(await import('./gestures.mjs')).gestures(
+    {cdp,call,evaluate,surface,observe,traverse,inputBox,requireFocus,typeText,InputRefusal});
+  return gesture(step);
+}
 async function beginReplacement(name,edit,revision){
   if(replacement||awaitingEdit)throw Error('Settle the previous offer before reopening');
   if(name!=='reopen-a'&&name!=='reopen-b')throw Error('The replacement publication has no slot');
@@ -838,6 +845,23 @@ async function settleTraversal(destination){
   }
   throw Error('The destination has no development session surface; reopen the page');
 }
+// `false` if the app has no entry so far from the current one.
+async function traverse(by){
+  const history=await call('Page.getNavigationHistory');
+  const entry=history.entries[history.currentIndex+by];
+  if(!entry?.url.startsWith(`http://127.0.0.1:${server.address().port}/`))return false;
+  await call('Page.navigateToHistoryEntry',{entryId:entry.id});
+  const arrived=await settleTraversal(entry.url);
+  if(authored){
+    documentId=arrived;
+    const url=new URL(entry.url);
+    const now=await call('Page.getNavigationHistory');
+    if(now.entries[now.currentIndex]?.id!==entry.id)
+      throw Error('The browser did not reach history entry '+entry.url);
+    await observe('back',url.pathname+url.search+url.hash);
+  }
+  return true;
+}
 async function selectNode(candidate){
   if(!booted)return {at,result:{Ok:{selection_read:{Err:'not_mounted'}}}};
   selectedFrame=undefined;
@@ -996,6 +1020,12 @@ async function act(record,receipt){
       throw Error('The screenshot region changed during capture. Wait for a stable frame.');
     return {screenshot:data};
   }
+  if(['press','type','enter'].includes(op))await gesture?.withdraw();
+  // Without a form to submit, Enter is a key like any other.
+  if(authored&&op==='enter'&&await evaluate(`(node=>!!node&&!(node.matches('input[data-submit]')&&node.form))(${surface}.node(${JSON.stringify(value)}))`)){
+    await runGesture({form:'key',target:value,key:'Enter'});
+    return {input:{verdict:(await evaluate(surface+'.frame()')).verdict,through:'platform'}};
+  }
   if(authored&&op==='enter'){
     await inputBox(op,value);
     await requireFocus(op,value);
@@ -1027,19 +1057,7 @@ async function act(record,receipt){
       break;
     }
     case 'back': {
-      const history=await call('Page.getNavigationHistory');
-      const previous=history.entries[history.currentIndex-1];
-      if(!previous?.url.startsWith(`http://127.0.0.1:${server.address().port}/`))return {input:{verdict:'Accepted',through:{engine:'No previous app entry exists in browser history; no input was dispatched'}}};
-      await call('Page.navigateToHistoryEntry',{entryId:previous.id});
-      const arrived=await settleTraversal(previous.url);
-      if(authored){
-        documentId=arrived;
-        const url=new URL(previous.url);
-        const now=await call('Page.getNavigationHistory');
-        if(now.entries[now.currentIndex]?.id!==previous.id)
-          throw Error('Back did not reach the previous browser history entry');
-        await observe(op,url.pathname+url.search+url.hash);
-      }
+      if(!await traverse(-1))return {input:{verdict:'Accepted',through:{engine:'No previous app entry exists in browser history; no input was dispatched'}}};
       break;
     }
     case 'selected': return evaluate(`(${readSelected})(${surface},${JSON.stringify(value)},
@@ -1195,8 +1213,10 @@ async function recoverRefusal(lines){
 async function startBrowser(){
   const {executable,unavailable}=chromium();if(unavailable)throw Error(unavailable);
   // Fix rasterization before layout. Rescaling a screenshot can change text edges.
-  const scale=authored?['--force-device-scale-factor=1']:[];
-  browser=spawn(executable,['--headless=new',...scale,'--remote-debugging-pipe',`--user-data-dir=${join(dir,profile)}`,'--no-sandbox','--no-first-run','--disable-background-networking','--disable-renderer-backgrounding','--disable-background-timer-throttling','about:blank'],{stdio:['ignore','ignore','ignore','pipe','pipe']});
+  // Every machine has a mouse that can hover, and a wheel step scrolls at once.
+  const steady=authored?['--force-device-scale-factor=1','--disable-smooth-scrolling',
+    '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4']:[];
+  browser=spawn(executable,['--headless=new',...steady,'--remote-debugging-pipe',`--user-data-dir=${join(dir,profile)}`,'--no-sandbox','--no-first-run','--disable-background-networking','--disable-renderer-backgrounding','--disable-background-timer-throttling','about:blank'],{stdio:['ignore','ignore','ignore','pipe','pipe']});
   exited=new Promise((resolve,reject)=>{browser.once('exit',resolve);browser.once('error',reject);});
   cdp=new Cdp(browser.stdio[3],browser.stdio[4]);
   cdp.listeners.push(restoreEdit);
@@ -1229,6 +1249,10 @@ try{
         continue;
       }
       if(authored&&record.check){emit(await check(record.check));continue;}
+      if(authored&&record.gesture){
+        emit({done:true,clock:await runGesture(record.gesture)});
+        continue;
+      }
       if(authored&&record.clock){
         const {clock}=record;
         emit(await evaluate(typeof clock==='string'?`exactCase.${clock}()`:`exactCase.advance(${JSON.stringify(clock)})`));

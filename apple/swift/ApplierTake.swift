@@ -2,6 +2,7 @@ import UIKit
 
 private func finishSelectPicks(_: some UIView) {}
 private func offerDefaultFocus(_: some UIView) {}
+private func refreshAccessActions(_: some UIView, _: Revision) {}
 private func flushOwnerLayout(_: some UIView, _: Revision) -> Bool { false }
 private func refreshUnpublishedPadding(_: some UIView) {}
 
@@ -255,8 +256,10 @@ extension SessionView {
     observeLaunchCommit(self, revision.header.revision)
     markDeliveryFirstPixel(self)
     syncTestIdentifiers(session)
+    refreshAccessActions(self, revision)
     guard hatchSessionAlive(self, session) else { return }
     renewNearbyImagesHook(self)
+    takeLaterRowsHook(self, revision)
     captureViewportFrame(revision.header.revision)
     // The acknowledgement is after this turn's layout and before another input turn.
     // Back waits for the outgoing bar items to disappear, even after didShow.
@@ -563,6 +566,7 @@ private func pumpIbexCarrier(_: some UIView) -> Bool { false }
 private func drainDeliveryChecks(_: some UIView) {}
 private func drainHapticCommands(_: some UIView) {}
 @MainActor private func resumeImageLoadHost(_: some UIView) {}
+@MainActor private func takeLaterRowsHook(_: some UIView, _: Revision) {}
 @MainActor private func beginRefreshPostedTurnHook(_: some UIView) -> UInt64 { 0 }
 @MainActor private func reconcileRefreshHost(_: some UIView, _: UInt64) {}
 private struct NoIntersections {

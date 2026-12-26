@@ -46,3 +46,18 @@ pub fn resolve(
     });
     beside.collect()
 }
+
+/// `position-area` as a number for a host that places its own window: the physical side of the
+/// box, 1 to 4 for top, bottom, left and right, or 0 to lie over it. The next three bits hold the
+/// side toward which the popover extends from the opposite edge, or that side plus 4 in a corner.
+#[cfg(all(exact_android_canvas, exact_popover_anchor))]
+pub fn area(words: &str, rtl: bool) -> u32 {
+    use exact_core_plan::paint::{physical_side, popover_side};
+    let side = |word: &str| physical_side(popover_side(word).unwrap_or_default(), rtl);
+    let (first, cross) = words.split_once(' ').unwrap_or((words, "span-all"));
+    let cross = match cross.strip_prefix("span-") {
+        Some(toward) => side(toward),
+        None => 4 + side(cross),
+    };
+    side(first) | cross << 3
+}

@@ -8,7 +8,7 @@ use crate::{
 use display::{host::Editor, Rect};
 use exact_windows_editor::{
     draft::{Ledger, Published, Sent},
-    Field,
+    Field, Top,
 };
 use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
@@ -24,7 +24,10 @@ pub struct Style {
     pub italic: bool,
     pub spacing: f32,
     pub tabular: bool,
+    pub rtl: bool,
     pub line_height: Option<f32>,
+    /// The width at which a field of several lines breaks them.
+    pub wrap: Option<f32>,
 }
 
 /// What the window needs to edit the focused field in the frame just shown.
@@ -53,6 +56,18 @@ pub struct Shown {
 struct Form {
     field: Field,
     ledger: Ledger,
+    top: Top,
+}
+
+impl Form {
+    /// Text that the app or a tool wrote is shown from its start.
+    fn written(&mut self, write: impl FnOnce(&mut Ledger)) {
+        let serial = self.ledger.serial();
+        write(&mut self.ledger);
+        if self.ledger.serial() != serial {
+            self.top = Top::default();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -117,14 +132,15 @@ impl Forms {
                 node,
             };
             mounted.push(field);
-            // An input holds one line, so it drops line breaks as HTML does.
-            let line = host.given_value(node).map(one_line);
-            let given = line.as_deref();
+            let several = multiline(host, node);
+            let held = host.given_value(node).map(|text| fit(text, several));
+            let given = held.as_deref();
             match self.fields.get_mut(&node).filter(|f| f.field == field) {
-                Some(form) => form.ledger.observe(given),
+                Some(form) => form.written(|ledger| ledger.observe(given)),
                 None => {
                     let ledger = Ledger::new(given);
-                    self.fields.insert(node, Form { field, ledger });
+                    let top = Top::default();
+                    self.fields.insert(node, Form { field, ledger, top });
                     let meta = host.companion().nodes.get(&node);
                     let wants = meta.and_then(|m| m.preferences.as_ref());
                     if wants.is_some_and(|p| p.autofocus) {
@@ -156,6 +172,18 @@ impl Forms {
         };
         match event {
             Event::Draft(sent) => self.edit(host, sent)?,
+            // The editor covers the text, so the next frame is soon enough.
+            Event::Scroll(field, serial, top, caret) => {
+                let form = self.fields.get_mut(&field.node);
+                if let Some(form) = form.filter(|f| f.field == field && f.ledger.serial() == serial)
+                {
+                    form.top = top;
+                    if let Some(caret) = caret.filter(|_| host.focused_field() == Some(field.node))
+                    {
+                        host.reveal_field_caret(field.node, caret);
+                    }
+                }
+            }
             Event::Submit(field, _, revision) => {
                 let current = form(field).is_some_and(|f| f.ledger.applied() == revision);
                 if current && host.focused_field() == Some(field.node) {
@@ -186,7 +214,12 @@ impl Forms {
         let Some(form) = self.fields.get_mut(&node) else {
             return Ok(());
         };
-        if text.contains(['\0', '\r', '\n']) || text.encode_utf16().count() > limit {
+        let several = multiline(host, node);
+        let text = match several {
+            true => fit(&text, several).into_owned(),
+            false => text,
+        };
+        if !fits(&text, several) || text.encode_utf16().count() > limit {
             return Ok(());
         }
         let meta = host.companion().nodes.get(&node);
@@ -194,7 +227,7 @@ impl Forms {
         if prefs.is_some_and(|p| p.read_only) {
             return Ok(());
         }
-        form.ledger.replace(&text);
+        form.written(|ledger| ledger.replace(&text));
         host.enter(node, text)?;
         self.read(host);
         Ok(())
@@ -217,14 +250,25 @@ impl Forms {
             return Ok(());
         };
         // The editor keeps the author's limit, which can change before this arrives.
-        if sent.text.contains(['\0', '\r', '\n']) || sent.text.encode_utf16().count() > MOST {
+        let several = multiline(host, node);
+        if !fits(&sent.text, several) || sent.text.encode_utf16().count() > MOST {
             return Err("invalid text field edit".into());
         }
         form.ledger.take(&sent);
         host.enter(node, sent.text)?;
-        host.reveal_field(node);
+        if !several {
+            host.reveal_field(node);
+        }
         self.read(host);
         Ok(())
+    }
+
+    /// Where each scrolled field's text starts, for the painter.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn tops(&self, tops: &mut HashMap<u32, Top>) {
+        tops.clear();
+        let scrolled = self.fields.iter().filter(|(_, f)| f.top != Top::default());
+        tops.extend(scrolled.map(|(&node, form)| (node, form.top)));
     }
 
     /// Describe the editor for the frame that `host` has just presented.
@@ -243,11 +287,12 @@ impl Forms {
         let grid = display::frame::Grid::new(host.size(), shown);
         let controls = &host.presented()?.controls;
         let outer = controls.iter().find(|c| c.node == node)?;
+        let wrap = multiline(host, node).then_some(area.w.max(1) as f32);
         let area = grid.rect(area);
-        // The focus mark is inside the field's edge, over any padding too thin for it.
-        let mark = grid
-            .rect(outer.rect)
-            .inset([(3. * grid.scale().1).ceil() as i32; 4]);
+        // At either end of a wrapped line the caret needs the full content width.
+        let edge = (3. * grid.scale().1).ceil() as i32;
+        let side = if wrap.is_some() { 0 } else { edge };
+        let mark = grid.rect(outer.rect).inset([edge, side, edge, side]);
         let clip = grid.rect(clip).intersect(area).intersect(mark);
         let meta = host.companion().nodes.get(&node)?;
         let published = form.ledger.publish();
@@ -275,7 +320,9 @@ impl Forms {
                 italic: meta.font_slant != 0,
                 spacing: facts.spacing,
                 tabular: facts.numeric != 0,
-                line_height: facts.line_height,
+                rtl: wrap.is_some() && facts.rtl.unwrap_or(false),
+                line_height: facts.line_height.filter(|&h| h > 0.),
+                wrap,
             },
             published,
             outer: grid.rect(outer.rect.intersect(outer.clip)),
@@ -287,12 +334,28 @@ impl Forms {
     }
 }
 
-fn one_line(text: &str) -> Cow<'_, str> {
-    const BREAKS: [char; 3] = ['\0', '\r', '\n'];
-    match text.contains(BREAKS) {
-        true => text.replace(BREAKS, "").into(),
-        false => text.into(),
+fn multiline<C: Sources>(host: &Host<C>, node: u32) -> bool {
+    let item = host.snapshot().item(node);
+    item.is_some_and(|i| i.node.flags & exact_scene::flag::FIELDMULTILINE != 0)
+}
+
+fn fits(text: &str, multiline: bool) -> bool {
+    !text.contains(|c| matches!(c, '\0' | '\r') || c == '\n' && !multiline)
+}
+
+/// An input drops line breaks and a textarea makes each a line feed, as HTML does.
+fn fit(text: &str, multiline: bool) -> Cow<'_, str> {
+    if fits(text, multiline) {
+        return text.into();
     }
+    match multiline {
+        true => text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\0', ""),
+        false => text.replace(['\0', '\r', '\n'], ""),
+    }
+    .into()
 }
 
 fn limit<C: Sources>(host: &Host<C>, node: u32) -> usize {
@@ -308,6 +371,18 @@ impl Targets {
     pub fn draft(&self, sent: Sent) -> crate::Message {
         let mut message = self.capture(Input::Tick);
         message.field = Some(Event::Draft(sent));
+        message
+    }
+
+    pub fn field_scroll(
+        &self,
+        field: Field,
+        serial: u64,
+        top: Top,
+        caret: Option<[f32; 3]>,
+    ) -> crate::Message {
+        let mut message = self.capture(Input::Tick);
+        message.field = Some(Event::Scroll(field, serial, top, caret));
         message
     }
 

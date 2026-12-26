@@ -208,7 +208,7 @@ fn seeded_tx_single_session_splitting_derive_pruning_tab_keys_and_guards() {
         let compiled_ml = contract::compile(mut_life_src).unwrap();
         let mut plan_ml = crate::plan::Plan::new(&compiled_ml);
         let runner_ml = plan_ml.boot("/").unwrap();
-        plan_ml.facts.route_arms = Some(crate::regions::selection(&plan_ml, &runner_ml));
+        plan_ml.facts.route_arms = Some(crate::regions::selection(&plan_ml, &runner_ml)).into();
         plan_ml.facts.tx_split = true;
         let check_id = plan_ml
             .derives
@@ -900,11 +900,16 @@ source fetchItem(id: string) -> Item:
     let page = std::fs::read_to_string(dir.path().join("out/second/index.html")).unwrap();
     assert!(page.contains("Loading") && !page.contains("Not asked yet"));
 
-    // With no sample for one route, the build cannot rule out the missing sites.
+    // A route with no sample cannot show the view of a route with another name.
     let incomplete = source.replace(
         "component App:",
         "  empty \"/empty/:slug\" render=build pages=[]\ncomponent App:",
     );
+    let (_, built) = crate::tests::build_app(manifest, &incomplete, false);
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+
+    // It might pass another condition, so the build cannot rule out the missing sites.
+    let incomplete = incomplete.replace("if page == \"second\"", "if page != \"home\"");
     let (_, refused) = crate::tests::build_app(manifest, &incomplete, false);
     assert_ne!(refused.exit_code, 0);
     let reason = &refused.findings[0].message;

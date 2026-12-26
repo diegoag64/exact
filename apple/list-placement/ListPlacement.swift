@@ -157,7 +157,7 @@ extension SessionView {
     let state = ListPlacementHost.on(snapshot).state(id, node.generation)
     let earlier: ListPlacementRow? = snapshot.row(id, .scrollplacement)
     guard row.sequence > state.sequence, row.sequence != earlier?.sequence,
-      !state.placesEnd(row)
+      state.asksWrappers(row)
     else { return }
     state.incoming = row.sequence
     state.origin = scroll.contentOffset.y

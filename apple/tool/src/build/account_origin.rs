@@ -93,6 +93,7 @@ fn unsupported(plan: &exact_plan::Plan, ios: bool) -> Vec<&'static str> {
             ios && selection::composition_end(plan),
             "a field's `compositionend` handler",
         ),
+        (ios && selection::paste(plan), "a field's `paste` handler"),
         (selection::field_submit(plan), "a field's `submit` handler"),
         (
             selection::separator_keys(plan),

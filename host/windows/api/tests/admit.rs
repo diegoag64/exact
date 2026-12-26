@@ -31,6 +31,12 @@ fn hello() -> (exact_windows_api::App, Plan) {
 }
 
 #[test]
+fn seeded_a_textarea_accepts_rows() {
+    let plan = view(r#"textarea rows=4 aria-label="Note""#);
+    assert_eq!(admit(&plan, &App::default()).unwrap(), Runner::Standard);
+}
+
+#[test]
 fn a_text_app_uses_the_smallest_program() {
     assert_eq!(admit(&hello().1, &hello().0).unwrap(), Runner::Plain);
 }
@@ -146,7 +152,6 @@ fn seeded_what_the_window_does_not_perform_is_refused() {
         ("text \"a\" font-family=\"Inter, serif\"", "generic font"),
         ("column overflow-y=\"auto\"", "`scroll` or a list"),
         ("input type=\"date\" aria-label=\"Day\"", "`date`"),
-        ("textarea aria-label=\"Letter\"", "`textarea`"),
         ("input type=\"radio\" aria-label=\"Yes\"", "`radio`"),
         ("column transition=\"opacity 1s\"", "`transition"),
     ] {

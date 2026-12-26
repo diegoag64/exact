@@ -523,7 +523,7 @@ impl<'a, const SELECT: u32> PendingInput<'a, SELECT> {
             PendingItem::Removed(id) => {
                 let node = self.independent(id)?;
                 #[cfg(exact_native)]
-                if let Some(nav) = &self.last.nav {
+                if let Some(nav) = crate::native::with_bar::<SELECT, _>(self.last.nav.as_ref()) {
                     let name = nav.nodes.get(&node)?.props.name.as_deref();
                     if name.is_some_and(|s| nav.watched_names.contains(s))
                         || self
@@ -578,7 +578,7 @@ impl<'a, const SELECT: u32> PendingInput<'a, SELECT> {
         if created {
             // The parent splice checks where the new subtree attaches.
             #[cfg(exact_native)]
-            if let Some(nav) = &self.last.nav {
+            if let Some(nav) = crate::native::with_bar::<SELECT, _>(self.last.nav.as_ref()) {
                 if p.string(Sp::NavigationBar).is_some()
                     || p.string(Sp::NavigationScroll).is_some()
                     || p.string(Sp::SemanticTag).is_some_and(|s| s == "header")
@@ -630,7 +630,7 @@ impl<'a, const SELECT: u32> PendingInput<'a, SELECT> {
             if !same_href || interactive != effect.is_none_or(|(r, _)| r.interactive != 0) {
                 return None;
             }
-            if let Some(nav) = &self.last.nav {
+            if let Some(nav) = crate::native::with_bar::<SELECT, _>(self.last.nav.as_ref()) {
                 let update =
                     crate::native::Navigation::extract(node, row, site, &sites.plan, None).ok()?;
                 if update.route.is_some() || nav.nodes.get(&node)?.props != update.props {

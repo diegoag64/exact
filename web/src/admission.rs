@@ -136,7 +136,7 @@ pub(crate) fn snapshot_data(
     use crate::projection::props;
 
     let mut selected = Plan::new(plan);
-    selected.facts.route_arms = Some(crate::regions::selection(plan, runner));
+    selected.facts.route_arms = Some(crate::regions::selection(plan, runner)).into();
     for (site, node) in plan.nodes.iter().enumerate() {
         if !crate::regions::included(&selected, node.parent, node.arm) {
             continue;

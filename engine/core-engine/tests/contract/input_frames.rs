@@ -133,21 +133,27 @@ fn seeded_mouse_press_replays_only_the_shown_target_and_retains_the_release() {
     }
     #[cfg(all(exact_native, exact_press_detail, not(exact_core_no_std)))]
     {
-        // Account views post the displayed revision and generation around the native action.
+        use exact_engine_api::ShownInputs;
+        // An account's view posts native actions with the identity of the session that it shows.
         let (mut account, _) = boot();
+        let identity = account.shown_identity();
+        let revision = scene.header.revision;
         let tap = Event::Native {
-            target: Target::new(scene.header.revision, node, generation),
+            target: Target::new(revision, node, generation),
             kind: NativeEvent::Activate,
             request: 0,
             value: "12.5,18,1,1,6,9".into(),
         };
-        assert_eq!(
-            account.post(shown(generation + 1, tap.clone())),
-            Verdict::Queued
-        );
-        assert_eq!(account.run(), Verdict::Dropped);
-        assert_eq!(account.post(shown(generation, tap)), Verdict::Queued);
-        assert_eq!(account.run(), Verdict::Accepted);
+        for (generation, verdict) in [
+            (generation + 1, Verdict::Dropped),
+            (generation, Verdict::Accepted),
+        ] {
+            assert_eq!(
+                account.post_shown(identity, revision, generation, tap.clone()),
+                Verdict::Queued
+            );
+            assert_eq!(account.run(), verdict);
+        }
         assert!(!account.turns(1)[0].writes.is_empty());
     }
     let event = mouse(12.5, 18., 1);

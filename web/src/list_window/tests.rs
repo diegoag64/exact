@@ -298,7 +298,7 @@ fn kept_ports_follows_the_published_measured_lists() {
                 .iter()
                 .position(|id| id != arm)
                 .unwrap();
-            plan.facts.route_arms = Some(BTreeMap::from([(region.0, other)]));
+            plan.facts.route_arms = Some(BTreeMap::from([(region.0, other)])).into();
         }
         assert_eq!(kept_ports(&plan, false), Some(ports), "{name}");
     }

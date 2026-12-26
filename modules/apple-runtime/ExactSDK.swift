@@ -104,6 +104,9 @@ public final class ExactSDKHost {
       objc_setAssociatedObject(window, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
   }
+  #if os(macOS)
+    fileprivate var window: NSWindow? { anchor?.window }
+  #endif
   private var requests: [UInt64: Request] = [:]
   private var slots: [String: Slot] = [:]
   private var closed = false
@@ -270,6 +273,19 @@ extension ExactModuleContext {
     }
   }
 }
+
+#if os(macOS)
+  extension ExactModuleContext {
+    /// The app's own window that shows the calling page, while the call is live. No press has to
+    /// precede it, so do not activate the app or bring the window forward.
+    public func window(_ call: CallContext) throws -> NSWindow {
+      guard let window = try sdk(call).window else {
+        throw ModuleCallError.declaredRefusal(reason: "The page has no window.")
+      }
+      return window
+    }
+  }
+#endif
 
 // The file provider supplies the concrete overload only for apps with a temporary file grant.
 private func closePickedFiles(_: some AnyObject) {}

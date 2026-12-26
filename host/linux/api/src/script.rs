@@ -90,7 +90,8 @@ pub fn decode_window<const MOTION: bool>(
     presenter: Provider,
 ) -> Result<(App, Plan), String> {
     let (mut header, payload) = unpack(bytes)?;
-    if header.protocol != presenter.protocol()
+    // `validate_header` compares what `package_protocol` adds with the plan.
+    if !header.protocol.starts_with(&presenter.protocol())
         || MOTION != matches!(presenter, Provider::MotionWindow(_))
     {
         return Err("Wrong Linux presenter for these calls".into());

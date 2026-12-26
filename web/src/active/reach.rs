@@ -18,7 +18,29 @@ pub(crate) struct Reached {
 }
 
 pub(crate) fn reached<'a>(plan: &'a Plan) -> &'a Reached {
-    plan.facts.reached.get_or_init(|| reach(plan))
+    plan.facts.reached.get_or_init(|| {
+        // On routed pages only validators and test hooks can evaluate a derive that has no
+        // readers.
+        let unread = plan.derives.iter().enumerate().filter(|(id, d)| {
+            d.owner.is_none()
+                && (plan.router.is_none()
+                    || plan.facts.test_hooks
+                    || crate::derive::validates(plan, *id as u32))
+        });
+        let unread: Vec<_> = unread.map(|(_, d)| d.body).collect();
+        // The rest reads the plan alone, so the routes share it. A page can leave its drawings or
+        // timers out, and the slots that a test reads are known only to a projected page.
+        let shared = plan.router.is_some()
+            && !plan.facts.test_hooks
+            && unread.is_empty()
+            && !plan.facts.drawings.enabled()
+            && plan.timers.is_whole();
+        if shared {
+            let reached = &plan.facts.view.reached;
+            return reached.get_or_init(|| reach(plan, unread).into()).clone();
+        }
+        reach(plan, unread).into()
+    })
 }
 
 impl Reached {
@@ -74,7 +96,10 @@ impl Reached {
     }
 }
 
-fn reach(plan: &Plan) -> Reached {
+/// `unread` holds the bodies of the derives that run without a reader.
+fn reach(plan: &Plan, unread: Vec<Code>) -> Reached {
+    #[cfg(test)]
+    crate::census::record_visit(&plan.facts.publication_work.reach_walks);
     let mut result = Reached::default();
     let mut slots = writable(plan).clone();
     if plan.facts.test_hooks {
@@ -88,19 +113,22 @@ fn reach(plan: &Plan) -> Reached {
     slots.extend(plan.mutations.iter().map(|m| m.slot.0));
     // Route selection itself can depend on reachability. Only inspect literal
     // guards here, without evaluating expressions or asking for route frames.
-    let visible = |arm| {
-        plan.router.is_none()
-            || plan.arm_path(arm).all(|(id, region)| {
-                let r = plan.region(region);
-                if r.kind == exact_plan::RegionKind::When {
-                    if let Some(exact_plan::Value::Bool(test)) =
-                        crate::plan::scalar_literal(plan, r.subject)
-                    {
-                        return r.arms.iter().nth(usize::from(!test)) == Some(id);
-                    }
+    let shown = plan.router.map(|_| {
+        plan.arms_where(|id, region| {
+            let r = plan.region(region);
+            if r.kind == exact_plan::RegionKind::When {
+                if let Some(exact_plan::Value::Bool(test)) =
+                    crate::plan::scalar_literal(plan, r.subject)
+                {
+                    return r.arms.iter().nth(usize::from(!test)) == Some(id);
                 }
-                true
-            })
+            }
+            true
+        })
+    });
+    let visible = |arm: Option<ArmsId>| match (&shown, arm) {
+        (Some(shown), Some(arm)) => shown[arm.0 as usize],
+        _ => true,
     };
     let mut codes = Vec::new();
     for (_, node) in plan.view_nodes().filter(|(_, n)| visible(n.arm)) {
@@ -149,17 +177,8 @@ fn reach(plan: &Plan) -> Reached {
                 .map(|id| plan.derive(id).body),
         );
     }
-    // The walk follows LoadDerive. On routed pages only validators and
-    // test hooks can evaluate a derive that has no readers.
-    for (id, d) in plan.derives.iter().enumerate() {
-        if d.owner.is_none()
-            && (plan.router.is_none()
-                || plan.facts.test_hooks
-                || crate::derive::validates(plan, id as u32))
-        {
-            codes.push(d.body);
-        }
-    }
+    // The walk follows LoadDerive.
+    codes.extend(unread);
     extend_async_inputs(plan, &mut codes);
     codes.extend(plan.route_guards.iter().map(|g| g.predicate));
     // Follow initializers only for reached slots. A slot already seeded by a

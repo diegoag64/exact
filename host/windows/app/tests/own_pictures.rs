@@ -1,5 +1,7 @@
 //! Pictures that an app's own module saved, in the painted window (LLP 1271.003 D1).
 #![cfg(feature = "modules")]
+#[path = "../../../linux/tests/photos/large.rs"]
+mod large;
 mod support;
 use exact_linux_api::Raster;
 use exact_windows::{Codec, Decode, Display};
@@ -7,8 +9,6 @@ use exact_windows_api::{admit, describe, encode, App, Art};
 use exact_windows_app::{check_linked, modules::link};
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
-    net::TcpListener,
     path::Path,
     sync::{
         atomic::{AtomicUsize, Ordering::SeqCst},
@@ -205,23 +205,6 @@ fn decodes(_bytes: &[u8]) -> bool {
     false
 }
 
-/// Answer every request with `body`.
-fn serve(body: Vec<u8>) -> String {
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}/photo", server.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for stream in server.incoming() {
-            let mut stream = stream.unwrap();
-            let lines = BufReader::new(&stream).lines();
-            lines.map_while(Result::ok).find(|line| line.is_empty());
-            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n", body.len());
-            let _ = write!(stream, "{head}Connection: close\r\n\r\n");
-            let _ = stream.write_all(&body);
-        }
-    });
-    address
-}
-
 /// A codec's answer: a photo of 2000 by 1000 pixels, reduced as asked. It is red, and pink
 /// where a picture from the web is to be reduced.
 fn red(_: &[u8], limit: u16) -> Result<(Raster, u32, u32), String> {
@@ -413,4 +396,55 @@ fn seeded_only_an_app_with_modules_can_name_its_own_picture() {
     assert!(packed.contains("PNG, JPEG or WebP"), "{packed}");
     let cache = shows("app:/cache/a.png");
     assert!(refused(uses, &format!("{calls}{cache}")).contains(named));
+}
+
+#[test]
+fn seeded_a_large_jpeg_of_a_module_follows_its_box() {
+    let data = tempfile::tempdir().unwrap();
+    // More than the 16 megapixels that a whole picture can have.
+    write(data.path(), "photo.jpg", &large::jpeg(6000, 4000));
+    let source = page("app:/data/photo.jpg").replace("alt=", "width=300 height=200 alt=");
+    let mut page = open(&source, data.path(), SIZE);
+    page.says("1 loaded, 0 failed");
+    show(&mut page.display);
+    for ((x, y), corner) in [(0, 0), (299, 0), (0, 199), (299, 199)]
+        .into_iter()
+        .zip(large::TURNED[0])
+    {
+        let [_, r, g, b] = pixel(&page.display, x, y).to_be_bytes();
+        assert!(large::near([r, g, b], corner), "{x},{y}: {r},{g},{b}");
+    }
+}
+
+#[test]
+fn seeded_a_large_jpeg_of_a_module_sharpens_when_its_box_grows() {
+    let data = tempfile::tempdir().unwrap();
+    write(data.path(), "photo.jpg", &large::striped(4000, 3000));
+    let source = page("app:/data/photo.jpg")
+        .replace("there", "small")
+        .replace("if small:", "column:")
+        .replace(
+            "alt=",
+            "width=(small ? 80 : 2000) height=(small ? 60 : 1500) alt=",
+        )
+        .replace("testId=\"shot\"", "testId=\"photo\"");
+    let mut page = open(&source, data.path(), SIZE);
+    page.says("1 loaded, 0 failed");
+    click(&mut page.display, "turn");
+    sharpens(&mut page, "app:/data/photo.jpg");
+    page.says("1 loaded, 0 failed");
+}
+
+#[test]
+fn seeded_only_the_apps_own_heic_can_have_more_than_8_mib() {
+    let mut photo = include_bytes!("../../tests/files/red.heic").to_vec();
+    photo.resize((8 << 20) + 1, 0);
+    let data = tempfile::tempdir().unwrap();
+    write(data.path(), "red.heic", &photo);
+    for (address, told) in [
+        ("app:/data/red.heic".into(), "1 loaded, 0 failed"),
+        (serve(photo), "0 loaded, 1 failed"),
+    ] {
+        open_with(&page(&address), data.path(), SIZE, Some(red)).says(told);
+    }
 }

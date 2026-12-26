@@ -204,7 +204,7 @@ pub(crate) fn settled(plan: &Plan, code: Code, arm: Option<ArmsId>) -> bool {
                     None => pending.push((plan.derives[id].body, plan.derives[id].owner, start)),
                 },
                 LoadItem | LoadIndex | LoadBound => {
-                    let Some(&(_, region)) = plan.lexical_arms(arm).get(id) else {
+                    let Some((_, region)) = plan.lexical_arm(arm, id) else {
                         return false;
                     };
                     let region = plan.region(region);

@@ -211,3 +211,38 @@ fn seeded_text_commands_require_the_command_presenter() {
         assert_eq!(app.provider(&loaded), expected, "{command}");
     }
 }
+
+/// A native editor reads `maxlength` from the companion, applies it and supplies the result.
+#[test]
+fn seeded_maxlength_reaches_the_native_editor() {
+    let plan = contract::compile(
+        r#"component App
+  state limit = 5
+  action widen
+    limit = 9
+  view
+    column
+      input maxlength=limit aria-label="Title" testId="field"
+      textarea maxlength=3 aria-label="Body" testId="area"
+      input type="number" maxlength=3 aria-label="Count" testId="count"
+      button press=widen testId="widen"
+        text "Widen"
+"#,
+    )
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    exact_linux_api::describe(root.path(), &plan, false).unwrap();
+    let links = exact_linux_api::desktop_links();
+    let mut host: Host = Host::boot_product(plan, "/", (), (), (440, 520), links).unwrap();
+    host.frame().unwrap();
+    let limit = |host: &Host, id: &str| {
+        let node = host.find(id).unwrap();
+        host.companion().nodes[&node].maxlength()
+    };
+    assert_eq!(limit(&host, "field"), Some(5));
+    assert_eq!(limit(&host, "area"), Some(3));
+    assert_eq!(limit(&host, "count"), None);
+    host.press(host.find("widen").unwrap()).unwrap();
+    host.frame().unwrap();
+    assert_eq!(limit(&host, "field"), Some(9));
+}

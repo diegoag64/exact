@@ -945,6 +945,69 @@ fn interestfor_keeps_the_component_and_branch_of_the_button() {
 }
 
 #[test]
+#[cfg(exact_invokers)]
+fn element_actions_follow_the_buttons_that_are_mounted() {
+    use exact_scene::AccessActions;
+    let mut host = presented(
+        r#"component App:
+  state step = 0
+  action next:
+    step = step + 1
+  view:
+    column:
+      Row(name="first", step=step)
+      Row(name="second", step=step)
+      for name in ["third", "fourth"] key=name:
+        Row(name=name, step=(name == "third" ? 0 : step))
+      button "Next" press=next testId="next"
+component Row(name: string, step: number):
+  state plays = 0
+  action play:
+    plays = plays + 1
+  view:
+    column:
+      text name width="100%" aria-actions="listen share" testId=name
+      if step == 0:
+        button "Listen" id="listen" press=play testId=`listen-${name}`
+      elif step == 2:
+        button "Listen" id="listen" press=play testId=`again-${name}`
+      button "Share" id="share" press=play testId=`share-${name}`
+"#,
+    );
+    let mut heard = BTreeSet::new();
+    for (listen, width) in [(Some("listen"), 460.), (None, 440.), (Some("again"), 420.)] {
+        // A layout change alone keeps the rows.
+        host.apply(&Op::Resize(width));
+        assert!(host.apply(&Op::Present).starts_with("taken"));
+        for name in ["first", "second", "third", "fourth"] {
+            // The third row keeps the button that the fourth loses.
+            let listen = if name == "third" {
+                Some("listen")
+            } else {
+                listen
+            };
+            let owner = host.node(name);
+            let share = host.node(&format!("share-{name}"));
+            let button = listen.map(|listen| host.node(&format!("{listen}-{name}")));
+            let expected = button
+                .into_iter()
+                .chain([share])
+                .map(|node| node.to_string());
+            let (_, targets) = host.scene.row::<AccessActions>(owner).unwrap();
+            assert_eq!(
+                *targets,
+                expected.collect::<Vec<_>>().join(" "),
+                "{name} {listen:?}"
+            );
+            heard.extend(button);
+        }
+        host.apply(&Op::Press("next"));
+        host.apply(&Op::Present);
+    }
+    assert_eq!(heard.len(), 7, "a remounted button is another node");
+}
+
+#[test]
 fn only_modal_dialogs_interrupt_inert_inheritance() {
     use exact_engine_api::DialogCommands;
     let mut host = presented(

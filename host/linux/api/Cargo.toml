@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [features]
+# Reduce a large JPEG while it decodes. Only a program that reads photos links it.
 local-photos = ["dep:jpeg-decoder"]
 commands = []
 tray = ["commands", "exact-core-plan/kept-window"]
@@ -51,3 +52,6 @@ png = "0.18"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "webp"]}
 jpeg-decoder = { version = "0.3.2", default-features = false, optional = true }
 sha2 = "0.10"
+
+[dev-dependencies]
+exact-linux-api = { path = ".", features = ["local-photos"] }

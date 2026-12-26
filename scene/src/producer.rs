@@ -49,6 +49,8 @@ pub struct Producer {
     pub(crate) out: Option<(u64, Option<Tables>, Option<Revision>)>,
     /// The newest walk while a revision is in flight.
     pub(crate) pending: Option<Tables>,
+    #[cfg(any(test, exact_later_rows))]
+    pub(crate) later: crate::later::Later,
 }
 
 impl Producer {
@@ -66,6 +68,8 @@ impl Producer {
             out,
             pending,
             walked: Snapshot::default(),
+            #[cfg(any(test, exact_later_rows))]
+            later: Default::default(),
         })
     }
 
@@ -103,6 +107,8 @@ impl Producer {
     ) -> Refused<Option<Revision>> {
         self.offer_from(projection, tables)?;
         if let Some((_, _, Some(r))) = &self.out {
+            #[cfg(any(test, exact_later_rows))]
+            self.later.opens(&self.walked, r);
             self.walked.apply(r)?;
         }
         Ok(self.take())
@@ -189,6 +195,8 @@ impl Producer {
             return Ok(None);
         };
         attach_replaces(projection, &mut made);
+        #[cfg(any(test, exact_later_rows))]
+        self.later.opens(&self.walked, &made);
         self.walked.apply(&made)?;
         install(projection, staged, rows, &made.removals)?;
         Ok(self.commit_delta(made, None))

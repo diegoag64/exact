@@ -1009,10 +1009,12 @@ fn check_scroll_entry(
     // These symbols come from the linked executable before the build strips it.
     let path = product.bundle.parent().unwrap().join("symbols.txt");
     let symbols = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    // A release link keeps these functions local.
     let defines = |name| {
-        symbols
-            .lines()
-            .any(|line| line.split_whitespace().next_back() == Some(name) && line.contains(" T "))
+        symbols.lines().any(|line| {
+            line.split_whitespace().next_back() == Some(name)
+                && [" T ", " t "].iter().any(|kind| line.contains(kind))
+        })
     };
     let image = defines("_exact_images_clock_shown_scrolled");
     let core = defines("_exact_clock_shown_scrolled");

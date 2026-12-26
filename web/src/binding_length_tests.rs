@@ -830,7 +830,7 @@ fn each_route_counts_only_the_component_calls_left_after_baking() {
     for (url, handlers) in [("/", 0), ("/other", 2)] {
         let mut selected = plan.selection();
         selected.facts.route_arms =
-            Some(crate::regions::selection(&plan, &plan.boot(url).unwrap()));
+            Some(crate::regions::selection(&plan, &plan.boot(url).unwrap())).into();
         assert_eq!(crate::regions::handler_count(&selected), handlers, "{url}");
     }
 }

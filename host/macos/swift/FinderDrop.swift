@@ -109,7 +109,7 @@ final class MacFileDrops {
         item.end()?.finish()
         return
       }
-      imports.hand(files, urls.count, to: host) {
+      imports.hand(files, to: host) {
         item.commit(path, on: host, scene: scene, files: files.payload)
       }
     }

@@ -218,6 +218,52 @@ test "module failure":
   expect text "status" == "failed"
   expect text "status" == "closed" // wrong
 "#;
+    let links = r#"use openBrowser, BrowserResult from "@exact/in-app-browser"
+routes nav:
+  home "/"
+    more "/more"
+component App:
+  action go:
+    nav = push(nav, path("more"))
+  action leave:
+    nav = back(nav)
+  view:
+    main:
+      button "More" press=go testId="go"
+      button "Back" press=leave testId="leave"
+      for e in stack(nav) key=e.id:
+        for page in ["privacy", "terms"] key=page:
+          ExternalLink(page=page, id=`${e.name}-${page}`)
+component ExternalLink(page: string, id: string):
+  mutation opened as shape BrowserResult
+  action open:
+    send opened = openBrowser(url=`https://example.org/${page}`)
+  view:
+    button page press=open testId=id
+    text (pending(opened) ? "open" : match opened { case some(r) => "closed", case none => "ready" }) testId=`${id}-status`
+"#;
+    let opening = r#"answer call "openBrowser" with {"dismissed":true}
+test "a link keeps its own answer":
+  defer call "openBrowser"
+  tap "home-terms"
+  tap "go"
+  expect text "home-terms-status" == "open"
+  expect text "home-privacy-status" == "ready"
+  expect text "more-terms-status" == "ready"
+  release call "openBrowser"
+  expect text "home-terms-status" == "closed"
+  expect text "more-terms-status" == "ready"
+  expect text "home-privacy-status" == "closed" // wrong
+test "a link that left gets no answer":
+  tap "go"
+  defer call "openBrowser"
+  tap "more-terms"
+  tap "leave"
+  tap "go"
+  release call "openBrowser"
+  expect text "more-terms-status" == "ready"
+  expect text "more-terms-status" == "closed" // wrong
+"#;
     let packages = r#""packages":["@exact/in-app-browser"]"#;
     let near = r#"import { getCurrentPosition } from "@exact/location";
 export async function near(label: string): Promise<{ text: string }> {
@@ -263,6 +309,7 @@ test "the function runs while its reply waits":
         (&format!("{grants},{streams}"), feed, "", listening),
         (grants, caller, functions, calls),
         (packages, reader, "", reading),
+        (packages, links, "", opening),
         (located, finder, near, finding),
     ] {
         only_the_wrong_lines_fail(&app_json(manifest), app, functions, suite);

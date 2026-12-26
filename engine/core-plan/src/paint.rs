@@ -1214,6 +1214,10 @@ impl<'a> Reader<'a> {
     pub fn list_request(&self, id: SlotId) -> Option<crate::PlacementRequest> {
         self.windows?.request(id)
     }
+    /// Whether the host takes that request's total as it is.
+    pub fn list_counts(&self, id: SlotId) -> bool {
+        self.windows.is_some_and(|lists| lists.counts(id))
+    }
     pub fn section_reorder(&self, declaration: u32) -> bool {
         let id = NodesId(declaration);
         crate::handles(

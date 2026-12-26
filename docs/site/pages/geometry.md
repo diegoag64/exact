@@ -52,7 +52,7 @@ This app passes `exact check` on the web, iOS, macOS, Android and Linux.
 
 - **Actions only.** In a view, a `derive` or a `fn`, the compiler reports `type-geometry-outside-action`. To keep a measurement, store it in state.
 - **A read sees the layout from before the action.** If an action makes a box taller and then calls `frame`, it gets the old height. Read first, then write.
-- **A missing `id` does not fail.** All four numbers are 0 and `unavailable` is `true`. The compiler warns `lower-geometry-id` when nothing has a literal `id`, but not in an app that computes any of its `id`s.
+- **A missing `id` does not fail.** All four numbers are 0 and `unavailable` is `true`. The compiler warns `lower-geometry-id` when no element can have the `id`. It cannot tell when an element's whole `id` is computed.
 
 ## Natural height
 

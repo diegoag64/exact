@@ -3,10 +3,11 @@
 //! outside `exact_core_no_std` and `exact_core_product` builds, so no product links any
 //! compiler or runner development symbols.
 use super::*;
+pub use contract::Declaration;
 use contract::{ComponentLocations, DevelopmentTable, SourceMap};
 use exact_core::scene_delta::{StringProperty, TextNode};
 use exact_core::SlotId;
-use exact_core_plan::paint::Reader;
+use exact_core_plan::{paint::Reader, ActionError, ReadSite, Trap};
 use exact_plan::{ComponentUsesId, EventKind, Plan, SlotsId};
 use exact_plan_observe as persist;
 use serde_json::Value as Json;
@@ -61,13 +62,6 @@ impl Detail {
 }
 
 /// A declaration's kind, as the source map lists them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Declaration {
-    Slot,
-    Resource,
-    Action,
-}
-
 /// One-based `file:line:col`, using the source's public identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
@@ -104,8 +98,6 @@ pub struct Exclusion {
     /// The state paths the subject reads, through derives and the lists it is inside.
     pub reads: Vec<String>,
 }
-
-type Declarations = BTreeMap<(Declaration, String), Place>;
 
 struct Locations {
     table: DevelopmentTable,
@@ -231,10 +223,14 @@ impl Compiled {
         directory: D,
     ) -> Result<Self, String> {
         let bytes = plan.encode();
-        let declarations = parse_declarations(&map.declarations_json()?);
+        let places = map.declaration_places()?;
+        let declarations = places.into_iter().map(|(kind, name, file, at)| {
+            let (file, line, col) = (file.into(), at.line, at.col);
+            ((kind, name.into()), Place { file, line, col })
+        });
         let mut dev = DevState::new(Locations::read(map, &bytes)?, DEFAULT_VIEWPORT);
         dev.directory = directory.into();
-        dev.declarations = declarations.into();
+        dev.declarations = Rc::new(declarations.collect());
         let manifest = map.compiled_app_root().join("app.json");
         let view_map = views::packages(&plan).next().map(|_| Box::new(map.clone()));
         Ok(Self {
@@ -258,7 +254,7 @@ pub(super) struct DevState {
     pub(super) open_menu: Option<(exact_core::SlotId, u32)>,
     directory: PathBuf,
     locations: Rc<Locations>,
-    declarations: Rc<Declarations>,
+    declarations: Rc<BTreeMap<(Declaration, String), Place>>,
     files: Vec<PathBuf>,
     details: BTreeMap<u64, Detail>,
     pub(super) viewport: Viewport,
@@ -350,35 +346,6 @@ fn intern_location(path: &Path, [start, end]: [u32; 2], files: &mut Vec<PathBuf>
         start,
         end,
     }
-}
-
-fn parse_declarations(json: &str) -> Declarations {
-    let Ok(map) = serde_json::from_str::<Json>(json) else {
-        return Declarations::new();
-    };
-    let kinds = [
-        ("slots", Declaration::Slot),
-        ("resources", Declaration::Resource),
-        ("actions", Declaration::Action),
-    ];
-    let mut out = Declarations::new();
-    for (key, kind) in kinds {
-        for (name, at) in map[key].as_object().into_iter().flatten() {
-            let Some(file) = at["file"].as_str() else {
-                continue;
-            };
-            let number = |k: &str| at[k].as_u64().unwrap_or_default() as u32;
-            out.insert(
-                (kind, name.clone()),
-                Place {
-                    file: file.into(),
-                    line: number("line"),
-                    col: number("col"),
-                },
-            );
-        }
-    }
-    out
 }
 
 /// Monospace platform adapter matching `exact_kernel_style::mono_text::Monospace::default()`.
@@ -901,21 +868,38 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     }
 
     pub(super) fn record_dev_detail(&mut self) {
-        let Some(dev) = &mut self.inspect.dev else {
-            return;
-        };
         let turn = self.log.turns.last().expect("recorded turn");
         let refusal = self.log.reason(turn.index).map(|reason| match reason {
             refusal::Reason::Named(key) => (*key).to_string(),
             refusal::Reason::Message(msg) => msg.clone(),
-            refusal::Reason::Action(action) => action.message(&self.plan),
+            refusal::Reason::Action(action) => match self.refused_at(&action.error) {
+                Some(at) => format!("{} ({at})", action.message(&self.plan)),
+                None => action.message(&self.plan),
+            },
         });
         let detail = Detail {
             old: vec![None; turn.writes.len()],
             refusal,
             ..Detail::default()
         };
-        dev.details.insert(turn.index, detail);
+        if let Some(dev) = &mut self.inspect.dev {
+            dev.details.insert(turn.index, detail);
+        }
+    }
+
+    /// Where the derive or region that could not be evaluated is written.
+    fn refused_at(&self, error: &ActionError) -> Option<Place> {
+        let ActionError::Trap(Trap::Reader { site, .. }) = error else {
+            return None;
+        };
+        match *site {
+            ReadSite::Derive(id) => self.declared(
+                Declaration::Derive,
+                self.plan.str(self.plan.derive(id).name),
+            ),
+            ReadSite::Region(id) => self.located(2, id as u64),
+            _ => None,
+        }
     }
 
     pub(super) fn describe_last_turn(
@@ -1067,7 +1051,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.inspect.dev.as_ref()?.details.get(&turn)
     }
 
-    /// Where the slot, resource or action `name` was declared.
+    /// Where the slot, derive, resource or action `name` was declared.
     pub fn declared(&self, kind: Declaration, name: &str) -> Option<Place> {
         self.inspect
             .dev

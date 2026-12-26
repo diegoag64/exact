@@ -396,7 +396,7 @@ component App:
 
 ## Read the HTML of a paste
 
-On macOS and the web, a `paste=` handler can read the HTML that the reader copied beside
+On iOS, macOS and the web, a `paste=` handler can read the HTML that the reader copied beside
 its text, such as the address of a link. `e.html` is `none` for a copy
 without HTML, for one over 1 MiB, and for Paste and Match Style. The field
 still inserts plain text.

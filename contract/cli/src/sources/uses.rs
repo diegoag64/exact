@@ -127,7 +127,7 @@ impl Loader<'_, '_> {
                 ));
             }
         }
-        // A `by platform` line names components only, and stays as it is.
+        // A name in a `by platform` line must be in each platform's file, so the fix adds none there.
         let plain = |spec: &str| (unit.file.uses.iter()).find(|u| u.path == spec && !u.by_platform);
         let lines: Vec<UseLine> = groups
             .into_iter()

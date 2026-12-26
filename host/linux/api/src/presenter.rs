@@ -278,8 +278,6 @@ impl Provider {
         match self {
             #[cfg(feature = "providers")]
             Self::Providers => return true,
-            #[cfg(feature = "drawing-activities")]
-            Self::DrawingActivities => return true,
             #[cfg(feature = "wall-clock")]
             Self::TimedCommands => return true,
             _ => {}
@@ -298,8 +296,6 @@ impl Provider {
         match self {
             #[cfg(feature = "providers")]
             Self::Providers => false,
-            #[cfg(feature = "drawing-activities")]
-            Self::DrawingActivities => false,
             _ => self.context_menus(),
         }
     }
@@ -386,7 +382,7 @@ impl Provider {
             Self::SendsCommands => "sends-commands-v5",
         };
         format!(
-            "linux-x86_64/gtk4-v14/{}/{:016x}/{:016x}/{flavor}",
+            "linux-x86_64/gtk4-v15/{}/{:016x}/{:016x}/{flavor}",
             env!("CARGO_PKG_VERSION"),
             exact_plan::FORMAT_DIGEST,
             exact_schema::SCHEMA_DIGEST

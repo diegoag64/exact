@@ -86,7 +86,9 @@ object ListPlacementTest {
     }
 
     private fun checkDelivery() {
-        fun sample(spacerId: Int, shifts: List<Float>, repeat: Boolean = false, moved: Boolean = false): Float {
+        fun sample(
+            spacerId: Int, shifts: List<Float>, repeat: Boolean = false, moved: Boolean = false, kind: Int = 1,
+        ): Float {
             val t = Trace()
             with(t) {
                 extent = 8000f
@@ -100,7 +102,7 @@ object ListPlacementTest {
                 node.scrollY = 400f
                 begin(Any())
                 wrappers = rows(shifts)
-                publish(1, 1, 100f, incremental = true)
+                publish(1, 1, 100f, incremental = true, kind = kind)
                 if (repeat) publish(2, 1, 100f, requestsOnly = true)
                 return scene.shownScrollY(node)
             }
@@ -111,8 +113,10 @@ object ListPlacementTest {
             sample(0, listOf(80f, 80f), moved = true),
             sample(0, listOf(4000f, 1600f, 1600.0002f)),
             sample(0, listOf(0f, 0f, 0f, 0f, 0f, 0f, 20f)),
+            // Rows moved inside a section, whose wrapper stands.
+            sample(0, listOf(0f), kind = 2),
         )
-        check(samples == listOf(480f, 480f, 480f, 2000f, 400f)) { "delivery samples $samples" }
+        check(samples == listOf(480f, 480f, 480f, 2000f, 400f, 500f)) { "delivery samples $samples" }
     }
 
     // The Java fixture supplies Android's framework boundary and sends MotionEvents.

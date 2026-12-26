@@ -164,6 +164,115 @@ component App:
         .is_subset(&candidate.delivery_capabilities()));
 }
 
+/// What a build fixes in the app beside its modules. An update may keep or drop it.
+#[test]
+fn seeded_an_update_cannot_change_what_the_build_fixed() {
+    use super::signed::{Fixture, SCHEMA};
+    use exact_module_schema::{local::Release, Target};
+    use native_views::local;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let config = bootstrap(&signed_root()).to_string();
+    fs::write(app.join("delivery.json"), config).unwrap();
+    for host in ["ios", "macos"] {
+        let module = app.join("modules/pace").join(host);
+        fs::create_dir_all(&module).unwrap();
+        fs::write(module.join("Pace.swift"), "").unwrap();
+    }
+    let schema = "module:\n  async steps() -> string\n";
+    fs::write(app.join("modules/pace/module.contract"), schema).unwrap();
+    let entry = app.join("app.contract");
+    let routes = "routes nav:\n  home \"/\"\n  first \"/p\" ?source: string = \"\"\n  second \"/q\" ?source: string = \"\"\n";
+    let media = "video src=\"https://example.com/a.mp4\" controls=true audiovisualBackgroundPlaybackPolicy=\"continuesIfPossible\"";
+    let plain = format!("{routes}component App:\n  view:\n    {media}\n");
+    let linked = format!(
+        "use steps from \"local/pace\"\n{routes}component App:\n  mutation count as shape string\n  \
+         action read:\n    send count = steps()\n  view:\n    column:\n      {media}\n      \
+         button \"Count\" press=read\n"
+    );
+    let route = |to| json!({"protocol_handlers":[{"protocol":"sample","url":to}]});
+    for (host, target, select) in [
+        ("ios", Target::Ios, local::ios as fn(&_, &_) -> _),
+        ("macos", Target::Macos, local::macos),
+    ] {
+        let set = |name: &str, value: serde_json::Value| json!({"host":{(host):{(name):value}}});
+        let mut settings = vec![
+            [
+                set("infoPlist", json!({"SdkAppId":"a1"})),
+                set("infoPlist", json!({"SdkAppId":"a2"})),
+            ],
+            [route("/p?source=%s"), route("/q?source=%s")],
+        ];
+        if target == Target::Ios {
+            let audio = set("backgroundModes", json!(["audio"]));
+            settings.push([audio.clone(), audio]);
+        }
+        for (source, module) in [(&plain, false), (&linked, true)] {
+            fs::write(&entry, source).unwrap();
+            let plan = contract::compile_path(&entry).unwrap();
+            // The module entries of the bundled delivery.json. A publisher takes the list
+            // of an update from there or from `exact module inspect`.
+            let built = |setting: &serde_json::Value| {
+                let mut doc = json!({
+                    "app":{"id":"test.keys","name":"Keys"},"packages":["local/pace"]
+                });
+                doc.as_object_mut()
+                    .unwrap()
+                    .extend(setting.as_object().unwrap().clone());
+                fs::write(app.join("app.json"), doc.to_string()).unwrap();
+                let packages = select(&plan, app).unwrap();
+                let bytes = prepare(app, &mut String::new(), &mut vec![], &packages);
+                let cfg: exact_delivery::DeliveryBootstrap =
+                    serde_json::from_slice(&bytes.unwrap().unwrap()).unwrap();
+                let mut list = cfg.linked_capabilities;
+                list.retain(|name| name.starts_with(Release::CAPABILITY_PREFIX));
+                let inspected = local::inspect(app, &plan, target).unwrap();
+                assert_eq!(list, inspected.delivery_capabilities(), "{host} {setting}");
+                if !module {
+                    // This only writes the file that `exact push --check` reads.
+                    let out = tempfile::tempdir().unwrap();
+                    let ctx = local::Build {
+                        out: out.path(),
+                        cache: out.path(),
+                        resources: out.path(),
+                        sdk: "",
+                        sdk_name: "",
+                        triple: "",
+                        has_exact_modules: false,
+                    };
+                    packages.attach(&ctx, &mut vec![]).unwrap();
+                    let record = fs::read(out.path().join("ExactModules.json")).ok();
+                    assert_eq!(record, packages.receipt);
+                    assert_eq!(record.is_none(), list.is_empty());
+                }
+                list
+            };
+            let none = json!({});
+            for [first, second] in &settings {
+                for installed in [&none, first] {
+                    let mut fixture = Fixture::new();
+                    fixture.envelope.plan_format = exact_plan::FORMAT_VERSION;
+                    fixture.envelope.linked_capabilities = built(installed);
+                    for (sequence, update) in (1..).zip([&none, first, second]) {
+                        let mut manifest = fixture.manifest(&[("hello.plan", &plan.encode())]);
+                        manifest.linked_capabilities = built(update);
+                        let signed = fixture.signed(sequence, &manifest);
+                        let staged = fixture.open().stage_update(signed.input(), SCHEMA);
+                        let accepted = update == &none || update == installed;
+                        assert_eq!(
+                            staged.is_ok(),
+                            accepted,
+                            "{host}, module {module}: {installed} to {update}: {staged:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn check_signed_update(
     app: &Path,
     unlinked: &exact_plan::Plan,

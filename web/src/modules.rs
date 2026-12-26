@@ -38,6 +38,7 @@ const BETA: &[(&str, &[Adapter])] = &[
     package!("auth-session"),
     package!("background"),
     package!("clipboard"),
+    package!("contacts"),
     package!("device"),
     package!("keyboard"),
     package!("local-auth"),
@@ -448,7 +449,7 @@ impl Modules {
         }
         runtime = select_template(&runtime, "files", files);
         // The packages of this app whose calls wait for a person.
-        let waits: Vec<_> = ["location", "passkeys"]
+        let waits: Vec<_> = ["contacts", "location", "passkeys"]
             .into_iter()
             .filter(|name| {
                 let standard = format!("exact-pkg/{name}/");
@@ -578,6 +579,7 @@ impl Modules {
             let package = plan.str(row.package);
             package.starts_with("local/")
                 || package == exact_module_schema::local::browser::PACKAGE_ID
+                || package == exact_module_schema::local::contacts::PACKAGE_ID
                 || package == exact_module_schema::local::location::PACKAGE_ID
                 || package == exact_module_schema::local::passkeys::PACKAGE_ID
                 || row.live && STREAMS.contains(&package)

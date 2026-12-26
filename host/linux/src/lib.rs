@@ -27,7 +27,9 @@ macro_rules! desktop_main {
 mod address;
 pub mod answer;
 #[cfg(feature = "app-http")]
-mod app_http;
+pub mod app_files;
+#[cfg(feature = "app-http")]
+pub mod app_http;
 #[cfg(feature = "pointing")]
 pub mod bars;
 #[cfg(all(target_os = "linux", feature = "desktop"))]

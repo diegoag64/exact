@@ -77,7 +77,7 @@ The canvas draws switches, checkboxes, sliders, progress bars and spinners in th
 
 ### Popovers and menus
 
-Android centers a popover in its own window and leaves the page undimmed. A tap outside reaches the control under your finger. For `popover="auto"` and `popover="hint"`, that tap or Back also requests dismissal. Android receives the outside touch as soon as your finger goes down. A button that targets the open popover runs its own command on release.
+Android centers a popover in its own window and leaves the page undimmed. With a [`position-anchor`](../interactions.md#popovers) the popover opens beside the box you name and follows it as the page scrolls. A tap outside reaches the control under your finger. For `popover="auto"` and `popover="hint"`, that tap or Back also requests dismissal. Android receives the outside touch as soon as your finger goes down. A button that targets the open popover runs its own command on release.
 
 A `manual` popover stays open on an outside tap or Back. Give it a button with `popovertarget` and `popovertargetaction="hide"`. An explicit `closedby` overrides these defaults. Use `any` for both ways to dismiss, `closerequest` for Back alone or `none` for neither.
 

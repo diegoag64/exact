@@ -480,15 +480,15 @@ struct ButtonFaceSizeMain {
 "##;
 
 fn extract_production_button_hooks(root: &Path) -> String {
-    let hooks_src = fs::read_to_string(root.join("apple/tool/src/build/swift_hooks.rs")).unwrap();
+    let hooks_src = fs::read_to_string(root.join("apple/tool/src/build/host_hooks.rs")).unwrap();
     let needle = "@MainActor @inline(__always) func buttonSymbolIdentityHook(";
     let start = hooks_src
         .find(needle)
-        .expect("buttonSymbolIdentityHook in swift_hooks.rs");
+        .expect("buttonSymbolIdentityHook in host_hooks.rs");
     let rest = &hooks_src[start..];
     let end = rest
         .find("\"\n            ];")
-        .expect("end of button hooks literal in swift_hooks.rs");
+        .expect("end of button hooks literal in host_hooks.rs");
     rest[..end]
         .replace("\\n\\\n                 ", "\n")
         .replace("\\n", "\n")

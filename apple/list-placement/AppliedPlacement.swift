@@ -28,6 +28,10 @@
     row.kind == 0 && (row.run == 0 || row.input_epoch >= epoch)
   }
 
+  /// Whether the wrappers on screen tell how far to move. A section can stand while its rows
+  /// move, and Core has counted those.
+  func asksWrappers(_ row: ListPlacementRow) -> Bool { row.kind != 2 && !placesEnd(row) }
+
   func remainder(_ row: ListPlacementRow) -> Double {
     Double(row.total) - (run == row.run ? total : 0)
   }

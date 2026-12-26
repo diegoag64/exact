@@ -154,6 +154,8 @@ impl DialogHostState {
                 open: true,
                 #[cfg(any(exact_popovers, not(exact_core_product)))]
                 popover: false,
+                #[cfg(exact_popover_anchor)]
+                place: None,
                 grabber: 0,
                 #[cfg(any(exact_route_sheets, not(exact_core_product)))]
                 root: sheet.root,

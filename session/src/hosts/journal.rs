@@ -141,6 +141,10 @@ impl TestJournal {
         let by_ms = Some(by_ms);
         self.digest = Sent::Record(Record::Clock { by_ms }).digest(self.digest);
     }
+    pub fn gestured(&mut self, gesture: &str) {
+        self.count += 1;
+        self.digest = crate::digest_fmt(self.digest, format_args!("gesture {gesture}"));
+    }
     pub fn checkpoint(&self) -> String {
         crate::api::checkpoint(self.count, self.digest)
     }

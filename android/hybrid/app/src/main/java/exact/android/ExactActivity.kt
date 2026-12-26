@@ -202,7 +202,7 @@ open class ExactActivity : AudioActivity() {
                 owner.execute {
                     val h = sessionHandle
                     if (h != 0L) {
-                        val changed = if (RUST_SOURCES) wake(h, nowMs()) else Native.syncAuthFence(h)
+                        val changed = wakeSession(h)
                         if (changed || APP_SCHEME) drainOwner()
                     }
                 }
@@ -275,6 +275,7 @@ open class ExactActivity : AudioActivity() {
                     }
                 }
                 sessionHandle = h
+                if (APP_HTTP) installAppHttp(h, waker)
                 run { reserved.join() }
                 drainOwner()
                 preloadCache.finishLaunch()
@@ -336,7 +337,10 @@ open class ExactActivity : AudioActivity() {
         }
         scene.layoutMotion.onFrame {
             canvasView.layoutFrame()
-            if (::dialogHost.isInitialized) dialogHost.layoutFrame()
+            if (::dialogHost.isInitialized) {
+                dialogHost.layoutFrame()
+                if (POPOVER_ANCHORS) dialogHost.placePopovers(windowInsets)
+            }
         }
         scene.keyboardMotion.attach(rootLayout) {
             if (activityDestroyed) return@attach
@@ -442,7 +446,10 @@ open class ExactActivity : AudioActivity() {
             } else {
                 null
             },
-            onSheetLocalScroll = { syncSceneImages() },
+            onSheetLocalScroll = {
+                syncSceneImages()
+                if (POPOVER_ANCHORS) dialogHost.placePopovers(windowInsets)
+            },
             onCaptureHostFieldFocus = { if (::fieldHost.isInitialized) fieldHost.focusedField() else null },
             hostCanvas = { canvasView },
             onRestoreHostFocus = { savedField, savedAx ->
@@ -752,12 +759,18 @@ open class ExactActivity : AudioActivity() {
         }
     }
 
+    /** Take the answers of workers and the sign-in state of other windows. */
+    private fun wakeSession(h: Long): Boolean {
+        val answered = APP_HTTP && wakeAppHttp(h, nowMs())
+        return (if (RUST_SOURCES) wake(h, nowMs()) else Native.syncAuthFence(h)) || answered
+    }
+
     private fun syncAuthFenceAsync() {
         owner.execute {
             val h = sessionHandle
             if (h != 0L) {
                 try {
-                    val changed = if (RUST_SOURCES) wake(h, nowMs()) else Native.syncAuthFence(h)
+                    val changed = wakeSession(h)
                     if (changed) drainOwner()
                 } catch (_: UnsatisfiedLinkError) {
                 }
@@ -947,6 +960,7 @@ open class ExactActivity : AudioActivity() {
     }
 
     private fun resizeWindow(sample: WindowSample) {
+        if (POPOVER_ANCHORS && ::dialogHost.isInitialized) dialogHost.placePopovers(windowInsets)
         owner.execute {
             sized = sample
             val h = sessionHandle
@@ -1178,7 +1192,10 @@ open class ExactActivity : AudioActivity() {
                         },
                         updateCanvas = {
                             canvasView.onSceneUpdated()
-                            if (::dialogHost.isInitialized) dialogHost.onSceneUpdated()
+                            if (::dialogHost.isInitialized) {
+                                dialogHost.onSceneUpdated()
+                                if (POPOVER_ANCHORS) dialogHost.placePopovers(windowInsets)
+                            }
                         },
                         finishAndAcknowledge = {
                             if (!isPosOnly && ExactPredictiveBack.ENABLED) {
@@ -1312,6 +1329,7 @@ open class ExactActivity : AudioActivity() {
         syncSceneImages()
         syncMedia()
         if (EXACT_NATIVE_VIEWS_ENABLED) nativeViewHost?.syncNativeViewHost()
+        if (POPOVER_ANCHORS && ::dialogHost.isInitialized) dialogHost.placePopovers(windowInsets)
     }
 
     private fun syncMedia() {

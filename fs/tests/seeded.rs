@@ -1,9 +1,10 @@
 //! Seeded W1 tests for `exact-fs` (LLP 1198 D2; LLP 1172 P12).
 
 use exact_fs::{
-    resolve_sqlite, run, run_document, run_with_context, run_with_documents, run_with_limits,
-    AppDirectories, DocumentAccess, DocumentError, DocumentErrorKind, DocumentLease, FsContext,
-    FsError, FsOp, FsResult, FsRoots, LockTable, ResultLimits, RESULT_LIMIT,
+    open_data_file, resolve_sqlite, run, run_document, run_with_context, run_with_documents,
+    run_with_limits, AppDirectories, DocumentAccess, DocumentError, DocumentErrorKind,
+    DocumentLease, FsContext, FsError, FsOp, FsResult, FsRoots, LockTable, ResultLimits,
+    RESULT_LIMIT,
 };
 use exact_grants::GrantSet;
 use std::fs::File;
@@ -63,6 +64,44 @@ fn make_app_dirs() -> (tempfile::TempDir, AppDirectories) {
     )
     .unwrap();
     (dir, dirs)
+}
+
+#[test]
+fn seeded_a_data_file_is_a_regular_file_below_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("app");
+    std::fs::create_dir_all(folder.join("clips")).unwrap();
+    std::fs::write(folder.join("clips/one"), "one").unwrap();
+    std::fs::write(dir.path().join("secret"), "secret").unwrap();
+    let open = |name: &str| open_data_file(&folder, name);
+    let one = open("app:/data/clips/one").unwrap();
+    assert_eq!(std::io::read_to_string(one).unwrap(), "one");
+    assert!(matches!(open("app:/data/two"), Err(FsError::NotFound(_))) || cfg!(windows));
+    for name in [
+        "app:/data/two",
+        "app:/data",
+        "app:/data/",
+        "app:/data/clips",
+        "app:/data/clips//one",
+        "app:/data/../secret",
+        "app:/data/clips%2Fone",
+        "app:/data/clips\\one",
+        "app:/cache/clips/one",
+        "/clips/one",
+    ] {
+        assert!(open(name).is_err(), "{name}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(dir.path(), folder.join("out")).unwrap();
+        symlink(dir.path().join("secret"), folder.join("link")).unwrap();
+        assert!(open("app:/data/out/secret").is_err());
+        assert!(open("app:/data/link").is_err());
+        let moved = dir.path().join("moved");
+        symlink(&folder, &moved).unwrap();
+        assert!(open_data_file(&moved, "app:/data/clips/one").is_ok());
+    }
 }
 
 #[cfg(unix)]

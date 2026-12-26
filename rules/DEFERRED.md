@@ -145,7 +145,7 @@ than the beta still needs that reason answered.
 ## Packages
 
 - **Push registration events for app-owned modules** are deferred to 1.0. Until then, iOS, macOS and Android refuse `requires notifications.push` on selected app-owned modules (LLP 1209.003 D2).
-- **More than the beta's packages.** The beta ships the locked 15 consumer-derived packages
+- **More than the beta's packages.** The beta ships the locked 16 consumer-derived packages
   ([LLP 1209.003](../llp/1209.003-beta-packages-lifecycle-and-external-distribution.rfc.md) D1,
   amending LLP 1207 D5), each qualified on the web, iOS and Android on a device (or an explicit
   schema-declared refusal on the web). Any additional beta package requires a recorded trade or
@@ -154,7 +154,9 @@ than the beta still needs that reason answered.
   the food log's source links. The owner waiver of 2026-12-24 admits
   `@exact/location` for a transit app that lists the stations near you. It
   reads the position once while the app is open; following movement, regions
-  and background location stay deferred. Last commit holding the 49 retired schema-only stub package directories: `700ac3ab9`.
+  and background location stay deferred. The owner waiver of 2026-12-23 for requested improvements
+  admits `@exact/contacts` for invites and transfers in a wallet app; reading or writing the address
+  book stays deferred. Last commit holding the 49 retired schema-only stub package directories: `700ac3ab9`.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-23)
 
@@ -180,9 +182,10 @@ than the beta still needs that reason answered.
   interactive sessions only.
 
 - **Authored web tests** (LLP 1172.025.000 §1.1). The owner waiver of
-  2026-12-23 covers browser tests with launch settings, stored values, replies
-  to HTTP requests and calls, the clock, reloads and checks of the app's state
-  on one development publication per file.
+  2026-12-23 covers browser tests with launch settings, stored values, pointer,
+  key, clipboard, file and drag input, replies to HTTP requests and calls, the
+  clock, reloads and checks of the app's state on one development publication
+  per file.
 
 - **Declared HTTP refusal codes** (LLP 1172.000 E16). The panel granted
   this beta waiver and renewed it on 2026-12-20, pending owner ratification.
@@ -202,8 +205,9 @@ than the beta still needs that reason answered.
   on iOS and the web. Other sections stay fixed.
 
 - **HTTP from a stateless TypeScript mutation** (LLP 1209.001 D1).
-  The owner waiver of 2026-12-23 covers text, headers, binary bodies and
-  bodies read from an app file (LLP 1185.002 D4) on iOS and macOS.
+  The owner waiver of 2026-12-23 covers text, headers and binary bodies on
+  iOS, macOS, Android, Linux and Windows, and bodies read from an app file
+  (LLP 1185.002 D4) on iOS, macOS, Linux and Windows.
   A Contract action may `send` a
   non-durable mutation whose TypeScript source uses `exact:http` only
   for origins in the app's `net.fetch` grants. The engine never retries
@@ -265,7 +269,8 @@ than the beta still needs that reason answered.
 - **Mutation failure handlers** (LLP 1217.000 D4, LLP 1172.013 E11), granted 2026-12-18 under the owner's delegation, pending ratification.
   The waiver covers `on failed(e)` on mutations. Answers keep `then`.
   The owner waiver of 2026-12-23 also releases `key=` on parallel sends,
-  `pending(m, key)` and the optional second parameter in `on failed(e, key)`.
+  `pending(m, key)`, the optional second parameter in `on failed(e, key)` and
+  `then` on parallel mutations, whose action takes the reply and that key.
   Cancellation arms and sending the same mutation from its handler remain deferred.
 
 - **Standalone calendar labels** (LLP 1172.011 E1). The owner waiver of
@@ -413,7 +418,7 @@ than the beta still needs that reason answered.
 - **Declared web SSE and selected Markdown replies** (2026-12-13, LLP 1016.000 and
   LLP 1264.002 D4). The project owner pulled declared streaming HTTP into beta.
   The owner waiver of 2026-12-23 also covers declared web WebSocket streams, and
-  arguments, `with` values and `pointer` on both kinds.
+  arguments, `with` values, `pointer` and `reconnect` on both kinds.
   Keep ordinary app output unchanged. General actor streaming, CRDTs and
   rich-text editing keep their prior milestones.
 

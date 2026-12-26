@@ -680,10 +680,10 @@ fn notes_checked(seed: Seed) -> (usize, Vec<String>) {
 
 /// A grid holding a repeated row is admitted; a delivery of 4,097 rows needs 4,097
 /// implicit rows, past the grid solver's 4,096 tracks. The delivery is refused, and its
-/// turn keeps the solver's name for the author.
+/// turn keeps the solver's name for the author. The failure of the resource names the grid.
 #[test]
 fn a_delivery_a_solver_refuses_keeps_the_refusals_name() {
-    let source = "type Row = {\n  id: number,\n}\n\nsource rows() -> Row[]:\n  url \"https://grid.example/rows\"\n\ncomponent Grid:\n  resource list = rows() as shape Row[] else empty()\n  view:\n    view display=\"grid\" width=101:\n      for r in list key=r.id:\n        view height=1\n";
+    let source = "type Row = {\n  id: number,\n}\n\nsource rows() -> Row[]:\n  url \"https://grid.example/rows\"\n\ncomponent Grid:\n  resource list = rows() as shape Row[] else empty()\n  derive why = match failure(list) { case some(f) => f.message, case none => \"\" }\n  view:\n    column:\n      text why\n      view display=\"grid\" width=101 testId=\"grid\":\n        for r in list key=r.id:\n          view height=1\n";
     let plan = contract::compile(source).unwrap();
     let mut host = booted(&plan);
     let work = host.engine.take_work();
@@ -700,6 +700,17 @@ fn a_delivery_a_solver_refuses_keeps_the_refusals_name() {
     );
     let turn = host.engine.next_turn_index() - 1;
     assert_eq!(host.engine.refusal(turn), Some("layout.grid-track-limit"));
+    assert_eq!(
+        host.engine.layout_error().unwrap(),
+        "turn CommitRefused. layout.grid-track-limit on testId \"grid\": limit the grid to \
+         4,096 tracks per axis"
+    );
+    settle(&mut host).unwrap();
+    let shown = seen(&mut host).concat();
+    assert!(
+        shown.contains("layout.grid-track-limit on testId"),
+        "{shown}"
+    );
 }
 
 /// A pressed action that grows the same grid past 4,096 rows is refused, and its turn keeps

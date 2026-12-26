@@ -928,23 +928,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             } => (revision == target.revision && generation == target.generation)
                 .then_some(*input)
                 .ok_or(Verdict::Dropped),
-            // Account origins post counted activations and list edits with the displayed target.
             #[cfg(exact_native)]
             Event::Native {
                 target,
                 ref mut kind,
-                ref value,
                 request: _request,
                 ..
-            } if captured
-                || cfg!(exact_list_selection)
-                    && *kind == NativeEvent::ControlChange
-                    && _request == 0
-                    && matches!(value.as_str(), "true" | "false")
-                || cfg!(exact_press_detail)
-                    && *kind == NativeEvent::Activate
-                    && !value.is_empty() =>
-            {
+            } if captured => {
                 if !self.native_receiver(*kind) {
                     return Err(Verdict::AppRefused);
                 }
@@ -957,17 +947,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 if matches!(*kind, NativeEvent::IntrinsicSize | NativeEvent::RevealEnd) {
                     return Ok(*input);
                 }
-                if let Some(_id) = self.navigable(target, *kind) {
-                    #[cfg(exact_list_selection)]
-                    if !captured
-                        && *kind == NativeEvent::ControlChange
-                        && !self
-                            .view
-                            .sites
-                            .selection_row(self.session.as_ref().unwrap().core(), _id)
-                    {
-                        return Err(Verdict::Dropped);
-                    }
+                if self.navigable(target, *kind).is_some() {
                     return Ok(*input);
                 }
                 #[cfg(exact_canvas_pans)]

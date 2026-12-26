@@ -9,6 +9,7 @@ use ibex_vm::object::get_prop_result;
 use ibex_vm::Vm;
 use std::borrow::Cow;
 use std::fs::File;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 
@@ -59,6 +60,16 @@ pub struct FilePart {
     /// Never zero: a transport sends an empty part as an empty body.
     pub len: u64,
     pub progress: Arc<Progress>,
+}
+
+/// An open file and the bytes of it that an `app:/` path names. A host can keep several app files
+/// in one.
+pub type AppFile = (File, Range<u64>);
+
+/// All of `file`.
+pub fn whole(file: File) -> Result<AppFile, String> {
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    Ok((file, 0..size))
 }
 
 /// How much of a file part has gone out. The transport records it, any thread reads it.

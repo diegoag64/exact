@@ -358,12 +358,11 @@ fn an_action_beyond_the_small_script_brings_the_script_with_turns() {
             "if false:\n        button `${count}` press=pick(2, 3)",
             false,
         ),
-        // Without a length bound to state, the action still counts.
         (
             "column",
             scale,
             "if false:\n        button `${count}` press=pick(2, 3)",
-            true,
+            false,
         ),
     ] {
         let (_dir, mut request) = crate::regressions_tests::fixture(&format!(

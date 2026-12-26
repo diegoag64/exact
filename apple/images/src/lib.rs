@@ -225,7 +225,7 @@ impl ImageSession {
             | Verdict::StaleGeneration => Ok(verdict),
             v => {
                 if recorded && v == Verdict::CommitRefused {
-                    if let Some(error) = self.base.engine()?.engine.inset_error() {
+                    if let Some(error) = self.base.engine()?.engine.layout_error() {
                         return Err(error);
                     }
                 }

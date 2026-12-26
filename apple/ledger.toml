@@ -106,7 +106,7 @@ bundle_bytes = 4481024
 "rust:exact_core_route" = 28672
 "rust:exact_engine_api" = 2048
 "rust:exact_js_value" = 7168
-"rust:exact_layout" = 438272
+"rust:exact_layout" = 442368
 "rust:exact_layout_block" = 135168
 "rust:exact_layout_flex" = 212992
 "rust:exact_layout_grid" = 1024
@@ -201,10 +201,10 @@ bundle_bytes = 5230592
 "system-imports" = 7168
 
 [list]
-# The store recipe (LLP 1047.001.002 D1): 5,218,832 B on 2026-12-25. The default recipe had 6,045,696 here.
+# The store recipe (LLP 1047.001.002 D1): 5,153,296 B on 2026-12-25. The default recipe had 6,045,696 here.
 # The default build grew from 6,182,096 B on 2026-12-16 to 7,381,752. That growth is not accepted as the goal.
-executable_bytes = 5226496
-bundle_bytes = 5226496
+executable_bytes = 5160960
+bundle_bytes = 5160960
 "build-source-paths" = 1024
 "headers-alignment-and-linkedit" = 167936
 "linker-synthesized" = 65536
@@ -221,7 +221,7 @@ bundle_bytes = 5226496
 "rust:exact_apple_session" = 14336
 "rust:exact_core" = 446464
 "rust:exact_core_data" = 73728
-"rust:exact_core_engine" = 282624
+"rust:exact_core_engine" = 245760
 "rust:exact_core_eval" = 36864
 "rust:exact_core_fetch" = 15360
 "rust:exact_core_http" = 3072
@@ -230,7 +230,7 @@ bundle_bytes = 5226496
 "rust:exact_core_regions" = 94208
 "rust:exact_engine_api" = 2048
 "rust:exact_js_value" = 6144
-"rust:exact_layout" = 438272
+"rust:exact_layout" = 442368
 "rust:exact_layout_block" = 131072
 "rust:exact_layout_flex" = 212992
 "rust:exact_layout_grid" = 1024
@@ -258,9 +258,9 @@ bundle_bytes = 5226496
 "system-imports" = 13312
 
 [images]
-# The store recipe (LLP 1047.001.002 D1): 4,754,480 B on 2026-12-25. The default recipe had 6,406,144 here.
-executable_bytes = 4767744
-bundle_bytes = 4763648
+# The store recipe (LLP 1047.001.002 D1): 4,705,328 B on 2026-12-25. The default recipe had 6,406,144 here.
+executable_bytes = 4718592
+bundle_bytes = 4714496
 "build-source-paths" = 1024
 "headers-alignment-and-linkedit" = 159744
 "linker-synthesized" = 61440
@@ -278,7 +278,7 @@ bundle_bytes = 4763648
 "rust:exact_apple_shown" = 1024
 "rust:exact_core" = 421888
 "rust:exact_core_data" = 57344
-"rust:exact_core_engine" = 274432
+"rust:exact_core_engine" = 237568
 "rust:exact_core_eval" = 28672
 "rust:exact_core_fetch" = 15360
 "rust:exact_core_http" = 3072
@@ -287,7 +287,7 @@ bundle_bytes = 4763648
 "rust:exact_core_regions" = 94208
 "rust:exact_engine_api" = 2048
 "rust:exact_js_value" = 6144
-"rust:exact_layout" = 438272
+"rust:exact_layout" = 442368
 "rust:exact_layout_block" = 131072
 "rust:exact_layout_flex" = 212992
 "rust:exact_layout_grid" = 1024
@@ -341,7 +341,7 @@ bundle_bytes = 3743744
 "rust:exact_core_regions" = 90112
 "rust:exact_engine_api" = 2048
 "rust:exact_js_value" = 6144
-"rust:exact_layout" = 438272
+"rust:exact_layout" = 442368
 "rust:exact_layout_block" = 131072
 "rust:exact_layout_flex" = 212992
 "rust:exact_layout_grid" = 1024
@@ -442,7 +442,7 @@ bundle_bytes = 5201920
 "rust:exact_core_regions" = 94208
 "rust:exact_core_route" = 28672
 "rust:exact_engine_api" = 1024
-"rust:exact_layout" = 450560
+"rust:exact_layout" = 454656
 "rust:exact_layout_block" = 131072
 "rust:exact_layout_flex" = 212992
 "rust:exact_layout_grid" = 1024

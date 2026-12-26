@@ -188,7 +188,7 @@ pub struct Control {
     private: Option<Private>,
     access: Option<access::Access>,
     store: RefCell<ComObject<Store>>,
-    multiline: bool,
+    pub multiline: bool,
     submit: bool,
     spellcheck: bool,
     pending: Cell<Option<Pending>>,

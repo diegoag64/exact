@@ -69,10 +69,10 @@ pub(super) struct FieldEdit {
     pub(super) focus_serial: Cell<u64>,
     pub(super) advance: Cell<bool>,
     pub(super) sent: Cell<u64>,
+    pub(super) limit: Cell<Option<u32>>,
     pub(super) marked: Cell<bool>,
     pub(super) settling: Cell<bool>,
     deferred: Cell<bool>,
-    #[cfg(feature = "commands")]
     pub(super) selection: Cell<u64>,
 }
 
@@ -85,10 +85,10 @@ impl FieldEdit {
             focus_serial: Cell::default(),
             advance: Cell::default(),
             sent: Cell::default(),
+            limit: Cell::default(),
             marked: Cell::default(),
             settling: Cell::default(),
             deferred: Cell::default(),
-            #[cfg(feature = "commands")]
             selection: Cell::default(),
         })
     }
@@ -105,7 +105,6 @@ impl FieldEdit {
         move |text| {
             let Some(edit) = weak.upgrade() else { return };
             preedit(!text.is_empty());
-            #[cfg(feature = "commands")]
             history::invalidate(&edit);
             let active = !text.is_empty();
             if edit.marked.replace(active) == active {
@@ -149,6 +148,19 @@ impl FieldEdit {
         }
     }
 
+    /// The start of `text` to insert instead when `maxlength` has no room for all of it.
+    /// `applying` marks a write by the app and a step of the history, which stay whole.
+    pub(super) fn cut(
+        &self,
+        value: impl FnOnce() -> glib::GString,
+        text: &str,
+        applying: &Cell<bool>,
+    ) -> Option<usize> {
+        let limit = self.limit.get().filter(|_| !applying.get())?;
+        let fits = exact_core_engine::fit_field(Some(limit), [&value(), ""], text).len();
+        (fits < text.len()).then_some(fits)
+    }
+
     pub(super) fn publish(&self, text: String) {
         let n = self.serial.get() + 1;
         self.serial.set(n);
@@ -181,7 +193,6 @@ pub(in crate::desktop) struct Editors {
 impl Editors {
     pub fn register(&self, native: &Native) {
         if let Some(edit) = &native.edit {
-            #[cfg(feature = "commands")]
             history::watch(native, edit);
             self.fields
                 .borrow_mut()

@@ -367,6 +367,10 @@ pub unsafe fn deliver_host_commands(
         Some(ack) => engine.take_acknowledged_host_commands(ack),
         None => engine.take_host_commands(),
     };
+    #[cfg(all(target_vendor = "apple", exact_core_dynamic))]
+    if let Some(id) = engine.take_missed_reveal() {
+        crate::settings::log(&format!("scrollIntoView({id:?}): no such id on screen."));
+    }
     let count = commands.len() as u32;
     if let Some(cb) = receive {
         for (kind, arg) in commands.into_iter().flat_map(host_command_wire) {

@@ -357,6 +357,44 @@ pub fn is_grouped(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     )
 }
 
+/// Whether the list declares a style, so that its rows can be sections.
+pub(crate) fn has_style(p: &Plan, list: NodesId) -> bool {
+    matches!(
+        crate::sites::literal_text(p, &p.node(list), PropId::ListStyle),
+        Some("plain" | "grouped" | "inset-grouped")
+    )
+}
+
+/// The region of the list and the card around `region`, when it repeats the rows of a section.
+pub(crate) fn section_rows(p: &Plan, region: u32) -> Option<(u32, u32)> {
+    let region = &p.regions[region as usize];
+    let card = region.parent.filter(|_| region.kind == RegionKind::Each)?;
+    let root = p.node(p.node(card).parent?);
+    let arm = root.arm.filter(|_| root.parent.is_none())?;
+    Some((p.arm(arm).region.0, card.0))
+}
+
+/// Whether a list of the plan windows the rows inside its sections.
+pub fn windows_sections(p: &Plan) -> bool {
+    (0..p.regions.len() as u32)
+        .filter_map(|region| p.regions[section_rows(p, region)?.0 as usize].parent)
+        .any(|list| enabled(p, list) && has_style(p, list))
+}
+
+/// Whether a page of the plan has a scroller that builds every row of a loop.
+#[cfg(not(exact_core_no_std))]
+pub fn opens_long_pages(p: &Plan) -> bool {
+    let whole = |id| {
+        let node = p.node(id);
+        node.node_type == NodeType::List as u8 && !enabled(p, id)
+            || node.node_type == NodeType::ScrollView as u8
+            || crate::sites::authored_scroller(p, &node)
+    };
+    let loops = p.regions.iter().filter(|r| r.kind == RegionKind::Each);
+    let mut parents = loops.filter_map(|r| crate::sites::enclosing_site(p, r.parent, r.arm));
+    !p.routes.is_empty() && parents.any(|id| whole(id) || ancestors(p, id).any(whole))
+}
+
 /// Whether this node is a list that declares `virtualized=true`.
 pub fn enabled(p: &Plan, id: NodesId) -> bool {
     p.node(id).node_type == NodeType::List as u8

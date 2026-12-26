@@ -267,20 +267,31 @@ pub(crate) fn field_completion(plan: &Plan) -> bool {
 }
 
 fn in_alert(plan: &Plan, selected: impl Fn(&NodesRow) -> bool) -> bool {
+    !alert_nodes(plan, selected).is_empty()
+}
+
+/// The selected nodes that an alert can present.
+pub(crate) fn alert_nodes(plan: &Plan, selected: impl Fn(&NodesRow) -> bool) -> Vec<NodesId> {
     let mut cache = ComponentCache::default();
     let mounts = Mounts::new(plan, &mut cache);
 
-    plan.nodes.iter().enumerate().any(|(index, field)| {
-        selected(&field)
-            && std::iter::once(NodesId(index as u32))
-                .chain(mounts.ancestors(&field))
-                .any(|id| {
-                    node_props(plan, &plan.node(id)).any(|row| {
-                        row.id == PropId::AccessibilityRole as u16
-                            && names_role(plan, row.expr, &["alertdialog"])
-                    })
-                })
-    })
+    let alert = |id: NodesId| {
+        node_props(plan, &plan.node(id)).any(|row| {
+            row.id == PropId::AccessibilityRole as u16
+                && names_role(plan, row.expr, &["alertdialog"])
+        })
+    };
+    (0..)
+        .map(NodesId)
+        .zip(plan.nodes.iter())
+        .filter(|(id, field)| {
+            selected(field)
+                && std::iter::once(*id)
+                    .chain(mounts.ancestors(field))
+                    .any(alert)
+        })
+        .map(|(id, _)| id)
+        .collect()
 }
 
 pub fn prompt_fields(plan: &Plan) -> bool {

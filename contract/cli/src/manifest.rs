@@ -96,6 +96,9 @@ pub struct EventStream {
     pub on_end: Option<String>,
     /// Maximum interval between incoming bytes.
     pub idle_ms: Option<u64>,
+    /// Open another connection when one drops, after a growing delay.
+    #[serde(default)]
+    pub reconnect: bool,
 }
 
 /// A stream bound to the plan that issues the request.
@@ -113,6 +116,8 @@ pub struct ResolvedStream {
     pub on_end: Option<exact_plan::ActionsId>,
     /// Transport idle deadline in milliseconds.
     pub idle: u64,
+    /// Whether a dropped connection opens again.
+    pub reconnect: bool,
 }
 
 impl EventStream {
@@ -185,6 +190,7 @@ impl EventStream {
             on_open: self.on_open.as_deref().map(callback).transpose()?,
             on_end: self.on_end.as_deref().map(callback).transpose()?,
             idle,
+            reconnect: self.reconnect,
         })
     }
 }

@@ -15,7 +15,7 @@ const recipients=`
   state faces: AtomFace[] = ${mentionFaces}`;
 
 // Hold the activation script so the browser can edit the original textarea.
-async function atomPage(source,run,{kind='mention prefix="@"',routes='',onEdit='',cold=false,reload=false}={}){
+async function atomPage(source,run,{kind='mention prefix="@"',routes='',onEdit='',cold=false,reload=false,fault}={}){
   const app=mkdtempSync(join(tmpdir(),'exact-atom-start-')),out=join(app,'site');
   let browser,server;
   try{
@@ -27,7 +27,7 @@ component Tokens:
 ${source}`);
     const built=Bun.spawnSync([cli,'--static-web','build',app,'--out',out,'--json',...(cold?['--dev']:[])]);
     expect(built.exitCode,built.stdout.toString().slice(0,1200)).toBe(0);
-    server=site(out,reload?'back':'script');
+    server=site(out,reload?'back':'script',fault);
     browser=await suiteBrowser();
     const page=await browser.newPage(),errors=[];
     page.setDefaultTimeout(4000);
@@ -158,6 +158,96 @@ test('a link atom keeps only the formats common to its label',()=>atomPage(`
   }))).toEqual([['PDF','normal','400'],['Bold','normal','700'],['Ada','normal','700']]);
   expect(await field.textContent()).toBe('word PDF Bold @ada \nAda now');
 },{kind:'file link="relative" role="link"\natom mention prefix="@"'}),15000);
+
+for(const [markdown,seeded] of [[false],[true],[true,true]])test('a press on a pill runs its action and moves nothing, markdown='+markdown+(seeded?', seeded':''),async()=>{
+  let faults=0;
+  const fault=code=>code.replace("if(e.type==='mousedown')return e.preventDefault()",()=>{faults++;return '';});
+  const sam=markdown?'[Sam](who:1)':'@sam',tag=markdown?'[new](tag:n)':'#new';
+  const draft=`Ask ${sam} about ${tag} now`,at=draft.indexOf(sam);
+  await atomPage(`
+  state draft = ${JSON.stringify(draft)}
+  state quiet = ${JSON.stringify(draft)}
+  state faces: AtomFace[] = [${face(sam,'Sam Lee')}, ${face(tag,'new')}]
+  state said = ""
+  state presses = 0
+  action pressed(e: AtomEvent):
+    said = [e.kind, e.source, e.href, e.start.toString(), e.end.toString(), e.shiftKey ? "shift" : "bare", e.altKey ? "alt" : "bare"].join(" ")
+    presses = presses + 1
+  view:
+    column:
+      textarea aria-label="Draft"${markdown?' markup="markdown"':''} atoms="who tag" atomFaces=faces input=edit value=draft atompress=pressed
+      textarea aria-label="Quiet"${markdown?' markup="markdown"':''} atoms="who tag" atomFaces=faces bind=quiet
+      input aria-label="Other" value="here"
+      text said testId="said"
+      text presses testId="presses"
+`,async(page,field,activate)=>{
+    await activate();
+    const said=words=>page.getByTestId('said').filter({hasText:words}).waitFor();
+    const live=()=>field.evaluate(n=>[n.selectionStart,n.selectionEnd,document.activeElement===n]);
+    const pill=field.getByRole('button',{name:'Sam Lee'}),href=markdown?'who:1':'';
+    await pill.waitFor();
+    await field.evaluate(n=>{
+      globalThis.around=0;
+      n.parentElement.addEventListener('click',()=>around++);
+    });
+    await page.getByLabel('Other').focus();
+    await pill.click();
+    await said(`who ${sam} ${href} ${at} ${at+sam.length} bare bare`);
+    expect(await page.evaluate(()=>document.activeElement.ariaLabel)).toBe(seeded?'Draft':'Other');
+    if(seeded)return;
+    await field.focus();
+    await field.evaluate(n=>n.setSelectionRange(1,3));
+    await pill.click({modifiers:['Shift']});
+    await said(`${at+sam.length} shift bare`);
+    expect(await live()).toEqual([1,3,true]);
+    // The place follows an edit in front of the pill.
+    await field.evaluate(n=>n.setSelectionRange(0,0));
+    await page.keyboard.insertText('Oh ');
+    await pill.click();
+    await said(`${at+3} ${at+3+sam.length} bare bare`);
+    expect(await live()).toEqual([3,3,true]);
+    // An arrow key passes a pill, and a pill without a role only takes the selection.
+    await field.evaluate((n,at)=>n.setSelectionRange(at,at),at+3);
+    await field.press('Shift+ArrowRight');
+    expect(await field.evaluate(n=>n.selectionEnd)).toBe(at+3+sam.length);
+    await field.locator('[data-exact-atom=tag]').click();
+    const from=draft.indexOf(tag)+3;
+    expect(await live()).toEqual([from,from+tag.length,true]);
+    // A field without the action selects its pill as before.
+    const quiet=page.getByLabel('Quiet');
+    await quiet.getByRole('button',{name:'Sam Lee'}).click();
+    expect(await quiet.evaluate(n=>[n.selectionStart,n.selectionEnd])).toEqual([at,at+sam.length]);
+    expect(await page.getByTestId('presses').textContent()).toBe('3');
+    // No pill hears a press while text in front of it is composed.
+    await field.focus();
+    await field.evaluate(n=>n.setSelectionRange(0,0));
+    const cdp=await page.context().newCDPSession(page);
+    await cdp.send('Input.imeSetComposition',{text:'に',selectionStart:1,selectionEnd:1});
+    const ended=field.evaluate(n=>new Promise(end=>n.addEventListener('compositionend',e=>end(e.data),{once:true})));
+    await pill.click();
+    await pill.evaluate(n=>n.click());
+    await cdp.send('Input.insertText',{text:'日本'});
+    // The composition went on through the press.
+    expect(await ended).toBe('日本');
+    await cdp.detach();
+    expect(await page.getByTestId('presses').textContent()).toBe('3');
+    await pill.click();
+    await said(`${at+5} ${at+5+sam.length} bare bare`);
+    // The column heard only the pill without a role and the field without the action.
+    expect(await page.evaluate(()=>around)).toBe(2);
+    // A disabled field hears none either, and a read-only one does.
+    const mark=(name,on)=>field.evaluate((n,[name,on])=>n.toggleAttribute(name,on),[name,on]);
+    await mark('disabled',true);
+    await pill.click({force:true});
+    expect(await page.getByTestId('presses').textContent()).toBe('4');
+    await mark('disabled',false);
+    await mark('readonly',true);
+    await pill.click({modifiers:['Alt']});
+    await said('bare alt');
+  },{fault:seeded&&fault,
+    kind:markdown?'who link="who:"\natom tag link="tag:" role="none"':'who prefix="@"\natom tag prefix="#" role="none"'});
+  expect(faults).toBe(Number(!!seeded));
+},30000);
 
 for(const early of [false,true])test('an atom label appears before focus, early edit='+early,()=>atomPage(`${recipients}
   view:

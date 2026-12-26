@@ -311,6 +311,8 @@ ${calls.join('\n')}
       text formatDateRange("2026-02-29", "2026-03-01", "medium") testId="invalid-range"
       text formatDate("2026-12-24", 0, "iso") testId="key"
       text formatTime(0, -0.00001, "2-digit") testId="before-midnight"
+      text formatDay(1772944200000, 1772955000000, "America/New_York", "day-time") testId="zone"
+      text formatDay(1772926200000, 1772940600000, 0, "day-time") testId="wall"
 `, Object.fromEntries(tags.map(tag => [tag, {}])));
   const server = publish(app, name + '-site');
   try {
@@ -322,6 +324,8 @@ ${calls.join('\n')}
           await page.evaluate(speak, tag);
           await page.waitForFunction(t => document.documentElement.lang === t, tag);
           const shown = await texts(page);
+          const [zone, wall] = shown.splice(-2);
+          expect(zone, tag).toBe(wall);
           expect(shown.splice(columns.length), tag).toEqual(['', '', '', '2026-12-24', expect.stringContaining(new Intl.NumberFormat(tag).format(59))]);
           // Some languages have fewer rows.
           const known = rows.filter(([l]) => l === tag).map(([, ...row]) => JSON.stringify(row));

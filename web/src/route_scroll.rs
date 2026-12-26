@@ -77,7 +77,7 @@ fn visit_frame(
 
 pub(super) fn tab_source(plan: &Plan, subject: Code, arm: Option<ArmsId>) -> Option<TabFrame> {
     let tab = projection(plan, subject, Opcode::Field, 1).filter(|i| i.op == Opcode::LoadItem)?;
-    let &(_, tabs_id) = plan.lexical_arms(arm).get(tab.args[0] as usize)?;
+    let (_, tabs_id) = plan.lexical_arm(arm, tab.args[0] as usize)?;
     Some((tabs_id, tab.args[0]))
 }
 

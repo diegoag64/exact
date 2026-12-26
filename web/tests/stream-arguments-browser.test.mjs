@@ -1,4 +1,4 @@
-// A stream follows its arguments (LLP 1016.000 D7).
+// A stream follows its arguments (LLP 1016.000 D7) and reopens a dropped connection (D8).
 import {expect, test} from 'bun:test';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -72,9 +72,9 @@ function write(root,source,manifest={}){
 }
 
 /** Publish `source`, serve it with event streams under `/rooms/`, and drive the page. */
-async function rooms(source,drive,{dev=false,socket=false,script,streams}={}){
+async function rooms(source,drive,{dev=false,socket=false,script,streams,init,status=()=>200}={}){
   const root=mkdtempSync(join(tmpdir(),'exact-rooms-')),out=join(root,'site');
-  const calls=[],errors=[];
+  const calls=[],refused=[],errors=[];
   let browser,serve;
   const server=Bun.serve({hostname:'127.0.0.1',port:0,idleTimeout:0,
     async fetch(req,srv){
@@ -84,6 +84,8 @@ async function rooms(source,drive,{dev=false,socket=false,script,streams}={}){
       if(pathname.startsWith('/title/'))return Response.json('title '+pathname.slice(7));
       if(pathname.startsWith('/rooms/')){
         const call={room:decodeURIComponent(pathname.split('/')[2]),token:req.headers.get('x-token')??searchParams.get('token'),closed:false};
+        const code=status(refused.length+calls.length);
+        if(code!==200){refused.push(code);return new Response(null,{status:code});}
         if(socket)return srv.upgrade(req,{data:call})?undefined:new Response(null,{status:400});
         const body=new ReadableStream({start(c){call.send=text=>c.enqueue(new TextEncoder().encode(text));call.end=()=>c.close();}});
         req.signal.addEventListener('abort',()=>call.closed=true);
@@ -96,7 +98,7 @@ async function rooms(source,drive,{dev=false,socket=false,script,streams}={}){
       return new Response(found.body,{headers:{'Content-Type':pathname==='/'?'text/html':'text/javascript','Content-Security-Policy':found.policy}});
     },
     websocket:{
-      open(ws){ws.data.send=text=>ws.send(text);calls.push(ws.data);},
+      open(ws){ws.data.send=text=>ws.send(text);ws.data.end=code=>ws.close(code);calls.push(ws.data);},
       message(ws,text){(ws.data.heard??=[]).push(text);},
       close(ws,code){ws.data.closed=code;},
     }});
@@ -111,9 +113,10 @@ async function rooms(source,drive,{dev=false,socket=false,script,streams}={}){
     browser=await suiteBrowser();
     const page=await browser.newPage();
     page.on('pageerror',error=>errors.push(error.message));
+    if(init)await page.addInitScript(init);
     await page.goto(server.url.href,{waitUntil:'domcontentloaded'});
     const text=id=>page.getByTestId(id).textContent();
-    await drive({out,page,calls,text,
+    await drive({out,page,calls,refused,text,
       show:(id,value)=>until(async()=>await text(id)===value,id+'='+value),
       press:name=>page.getByRole('button',{name,exact:true}).click(),
       call:async n=>{await until(()=>calls.length>n,'connection '+n);return calls[n];}});
@@ -387,6 +390,164 @@ test('`pointer` picks the value out of each event, and an app can wait longer be
   third.send(frame({data:{message:{text:'a2'}}}));
   await show('log','a1,a2');
   await show('status','ready');
+}),30000);
+
+// Record each wait of a second or more, except the idle deadline, and let it pass quickly. While
+// `heldWait` is set, a wait lasts until the test passes it or the page clears it.
+const quickWaits=()=>{
+  window.waits=[];
+  const schedule=window.setTimeout.bind(window),clear=window.clearTimeout.bind(window);
+  window.clearTimeout=id=>{if(window.held&&id===window.held.id)window.held.cleared=true;clear(id);};
+  window.setTimeout=(run,ms,...rest)=>{
+    if(!(ms>=1000)||ms===60000)return schedule(run,ms,...rest);
+    window.waits.push(ms);
+    if(!window.heldWait)return schedule(run,20);
+    window.held={id:schedule(()=>{},1e8),run};
+    return window.held.id;
+  };
+};
+const again={streams:{event:{on_open:'opened',on_event:'record',on_end:'closed',idle_ms:60000,reconnect:true}},init:quickWaits};
+
+for(const socket of [false,true])for(const [name,options] of [['one stream',{}],['with a read by key',byKey]])
+test(`a dropped connection opens again after a growing delay, ${name}, socket=${socket}`,()=>rooms(roomApp({...options,
+  ...socket&&{source:'  url "ORIGIN/rooms/{id}/socket?token={token}"'}}),async({page,call,calls,text,show,press})=>{
+  const send=(c,value)=>c.send(socket?JSON.stringify(value):frame(value));
+  const waits=()=>page.evaluate(()=>window.waits);
+  const first=await call(0);
+  send(first,{text:'a1'});
+  await show('event','a1');
+  await page.evaluate(()=>window.heldWait=true);
+  first.end(1012);
+  await show('status','waiting');
+  await until(()=>page.evaluate(()=>!!window.held),'the first wait');
+  // The value stays, and the request is still the one that the page asked.
+  expect([await text('event'),await text('current'),await text('opens')]).toEqual(['a1','current','1']);
+  expect(calls.length).toBe(1);
+  await page.evaluate(()=>{window.heldWait=false;window.held.run();});
+  for(let n=1;n<7;n++)(await call(n)).end(1000);
+  const last=await call(7);
+  expect(await waits()).toEqual([1000,2000,4000,8000,16000,30000,30000]);
+  await show('opens','8');
+  send(last,{text:'a2'});
+  await show('log','a1,a2');
+  await show('status','ready');
+  last.end(1000);
+  const next=await call(8);
+  expect((await waits()).at(-1)).toBe(1000);
+  expect(await text('ends')).toBe('0');
+  // Another room does not wait, and the earlier one stays closed.
+  await page.evaluate(()=>{window.held=null;window.heldWait=true;});
+  next.end(1000);
+  await until(()=>page.evaluate(()=>!!window.held),'a wait to retire');
+  await press('B');
+  expect((await call(9)).room).toBe('b');
+  expect(await page.evaluate(()=>window.held.cleared)).toBe(true);
+  send(calls[9],{text:'b1'});
+  await show('log','a1,a2,b1');
+  expect(calls.length).toBe(10);
+  // A message that the app cannot read ends the stream.
+  send(calls[9],{text:1});
+  await show('status','failed');
+  await show('ends','1');
+  await until(()=>calls[9].closed,'the last connection to close');
+  expect(calls.length).toBe(10);
+},{...again,socket}),30000);
+
+test('each new WebSocket gets the opening message, and a send between two of them fails',()=>rooms(roomApp({
+  source:'  url "ORIGIN/rooms/{id}/socket?token={token}"',
+  extra:`source say(text: string) -> bool:
+  socket room
+  body json
+---  mutation said as shape bool queue
+    on failed(e):
+      log = log.concat([e.message])
+  action speak:
+    send said = say("now")`,views:'      button "Speak" press=speak\n',
+}).replace('    opens = opens + 1\n','    opens = opens + 1\n    send said = say("hello")\n'),async({page,call,press,show})=>{
+  const heard=async(c,n)=>{await until(()=>c.heard?.length===n,'message '+n);return JSON.parse(c.heard[n-1]).text;};
+  const first=await call(0);
+  expect(await heard(first,1)).toBe('hello');
+  await page.evaluate(()=>window.heldWait=true);
+  first.end(1012);
+  await until(()=>page.evaluate(()=>!!window.held),'a wait');
+  await press('Speak');
+  await show('log','InvalidStateError');
+  await page.evaluate(()=>window.held.run());
+  const second=await call(1);
+  expect(await heard(second,1)).toBe('hello');
+  await press('Speak');
+  expect(await heard(second,2)).toBe('now');
+  expect(first.heard.length).toBe(1);
+},{...again,socket:true}),30000);
+
+test('a silent connection is replaced, and a closed gate ends the wait',()=>rooms(roomApp(),async({page,call,calls,press,show})=>{
+  const first=await call(0);
+  await until(()=>first.closed,'the silent connection to close');
+  await call(1);
+  await page.evaluate(()=>{window.heldWait=true;});
+  await until(()=>page.evaluate(()=>!!window.held),'a wait');
+  const count=calls.length;
+  await press('Toggle');
+  await show('status','ready');
+  expect(await page.evaluate(()=>window.held.cleared)).toBe(true);
+  await press('Toggle');
+  await call(count);
+  expect(calls.filter(c=>!c.closed).length).toBe(1);
+  await show('ends','0');
+},{...again,streams:{event:{...again.streams.event,idle_ms:300}}}),30000);
+
+test('a connection that lasted 30 seconds starts the delay again',()=>rooms(roomApp(),async({page,call})=>{
+  const lasts=async(n,ms)=>{const c=await call(n);await page.evaluate(ms=>window.later+=ms,ms);c.end();};
+  await page.evaluate(()=>{
+    const now=performance.now.bind(performance);
+    window.later=0;
+    performance.now=()=>now()+window.later;
+  });
+  await lasts(0,0);
+  await lasts(1,30000);
+  await lasts(2,29000);
+  await call(3);
+  expect(await page.evaluate(()=>window.waits)).toEqual([1000,1000,2000]);
+},again),30000);
+
+for(const socket of [false,true])
+test('a server that answers late and refuses is asked less and less often, socket='+socket,()=>rooms(roomApp(
+  socket?{source:'  url "ORIGIN/rooms/{id}/socket?token={token}"'}:{}),async({page,call,refused})=>{
+  await call(0);
+  expect(refused).toEqual([503,503,503]);
+  expect(await page.evaluate(()=>window.waits)).toEqual([1000,2000,4000]);
+},{...again,socket,status:n=>n<3?503:200,
+  // Every reading of the clock is 30 seconds after the one before.
+  init:`(${quickWaits})();let now=performance.now();performance.now=()=>now+=30000;`}),30000);
+
+for(const dev of [false,true])
+test('a page that refuses to wait ends the stream, dev='+dev,()=>rooms(roomApp({
+  extra:'---  derive share = 10 / (pending(event) && current(event) ? 0 : 1)',views:'      text share testId="share"\n',
+}),async({page,call,calls,text,show})=>{
+  const first=await call(0);
+  first.send(frame({text:'a1'}));
+  await show('event','a1');
+  await page.evaluate(()=>window.heldWait=true);
+  first.end();
+  await show('status','failed');
+  expect([await text('event'),await text('ends')]).toEqual(['a1','1']);
+  expect(await page.evaluate(()=>window.held.cleared)).toBe(true);
+  expect(calls.length).toBe(1);
+},{...again,dev}),30000);
+
+test('a busy server is asked again, and a missing address is not',()=>rooms(roomApp(),async({page,refused,calls,show,text})=>{
+  await show('ends','1');
+  expect(await text('status')).toBe('failed');
+  expect([refused,calls.length]).toEqual([[503,429,404],0]);
+  expect(await page.evaluate(()=>window.waits)).toEqual([1000,2000]);
+},{...again,status:n=>[503,429,404][n]??200}),30000);
+
+test('only a page whose stream reconnects has the script for it',()=>rooms(roomApp(),async({out,call,show,calls})=>{
+  const files=[...new Bun.Glob('**/*.{html,js,mjs}').scanSync(out)].map(f=>readFileSync(join(out,f),'utf8'));
+  expect(files.some(text=>text.includes('reopen('))).toBe(false);
+  (await call(0)).end();
+  await show('ends','1');
+  expect(calls.length).toBe(1);
 }),30000);
 
 test('publication refuses a stream that keeps, pages or repeats, and says why',()=>{

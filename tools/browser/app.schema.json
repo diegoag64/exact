@@ -263,9 +263,9 @@
       "x-ios-impact": "native-binary"
     },
     "permissions": {
-      "description": "Shared permission names and their usage descriptions.",
+      "description": "Android permission names and their usage descriptions. iOS and macOS read apple.permissions.",
       "$ref": "#/$defs/packageUsageDescriptions",
-      "x-ios-impact": "native-binary"
+      "x-ios-impact": "metadata-only"
     },
     "config": {
       "description": "Named configuration strings by first-party package id.",
@@ -504,7 +504,8 @@
           "on_event": {"type":"string","minLength":1},
           "on_open": {"type":"string","minLength":1},
           "on_end": {"type":"string","minLength":1},
-          "idle_ms": {"type":"integer","minimum":100,"maximum":3600000}
+          "idle_ms": {"type":"integer","minimum":100,"maximum":3600000},
+          "reconnect": {"type":"boolean"}
         }
       },
       "x-ios-impact": "metadata-only"
@@ -781,9 +782,9 @@
       "x-ios-impact": "metadata-only"
     },
     "start_url": {
-      "description": "The initial path of an installed web app or a fresh routed iOS window. A nonroot path on iOS requires a linked host.",
+      "description": "The initial path of an installed web app or a fresh routed iOS window.",
       "type": "string",
-      "x-ios-impact": "native-binary"
+      "x-ios-impact": "stamp-plist"
     },
     "display": {
       "description": "How an installed web app is framed: `standalone` (its own window, no browser chrome) is the usual choice.",
@@ -2603,7 +2604,7 @@
         "playback-mix"
       ],
       "description": "The audio session the app's sounds, media and canvas audio share (LLP 1096 D8). On iOS and tvOS: ambient (default) mixes with other apps' audio and obeys the ring/silent switch; playback ignores the switch and interrupts other audio; playback-mix ignores the switch and mixes without ducking, for sound played over another app's audio, and is never Now Playing. On the web page initialization sets the Audio Session API's type where the browser has it: playback-mix as ambient, the other values as written, without requiring sound output. An omitted setting keeps the browser's auto. The Mac has no session.",
-      "x-ios-impact": "native-binary"
+      "x-ios-impact": "metadata-only"
     },
     "dev": {
       "type": "object",

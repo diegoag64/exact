@@ -861,6 +861,74 @@ component App:",
 }
 
 #[test]
+fn contacts_answer_on_supported_hosts_without_a_permission() {
+    let entry = include_str!("../../../modules/packages/contacts/tests/invite/app.contract");
+    let manifest = include_str!("../../../modules/packages/contacts/tests/invite/app.json");
+    let tests = include_bytes!("../../../modules/packages/contacts/tests/invite/app.test.contract");
+    let files = [
+        ("app.json", manifest.as_bytes()),
+        ("app.contract", entry.as_bytes()),
+        ("app.test.contract", &tests[..]),
+    ];
+    for op in [
+        "exact check ios",
+        "exact check android",
+        "exact check web",
+        "exact test",
+    ] {
+        let (out, _) = run(op, &files);
+        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+    }
+    for host in ["macos", "linux", "windows"] {
+        let (out, _) = run(&format!("exact check {host}"), &files);
+        let refusal = finding(&out, "[contract-module-target-unsupported]");
+        assert!(refusal.is_some(), "{host}: {:?}", out.findings);
+    }
+    // `exact check` does not take tvOS.
+    let app = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../modules/packages/contacts/tests/invite"
+    );
+    let errors = contract::preflight(std::path::Path::new(app), Some("tvos")).unwrap_err();
+    assert!(
+        errors.iter().any(|e| e.remedy.contains("selectContacts")),
+        "{errors:?}"
+    );
+    let unknown = entry.replace(r#"["email"]"#, r#"["phone"]"#);
+    let (out, _) = run(
+        "exact check ios",
+        &[files[0], ("app.contract", unknown.as_bytes())],
+    );
+    assert!(finding(&out, "[type-argument]").is_some());
+
+    let with = |rest: &str| {
+        let manifest = manifest.replace(r#"["@exact/contacts"]"#, rest);
+        run(
+            "exact check android",
+            &[("app.json", manifest.as_bytes()), files[1]],
+        )
+        .0
+    };
+    let refuses = |out: &exact_op::Envelope| {
+        let mut findings = out.findings.iter();
+        findings.any(|f| format!("{f:?}").contains("needs no permission"))
+    };
+    let reads = r#""permissions": {"android.permission.READ_CONTACTS": "Invites friends."}"#;
+    for asked in [
+        r#""grants": ["contacts.pick"]"#,
+        r#""grants": ["device.contacts"]"#,
+        r#""apple": {"permissions": {"NSContactsUsageDescription": "Invites friends."}}"#,
+        reads,
+    ] {
+        let out = with(&format!(r#"["@exact/contacts"], {asked}"#));
+        assert!(refuses(&out), "{asked}: {:?}", out.findings);
+    }
+    // The app's own module can read the address book.
+    let out = with(&format!(r#"["@exact/contacts", "local/book"], {reads}"#));
+    assert!(!refuses(&out), "{:?}", out.findings);
+}
+
+#[test]
 fn location_answers_on_supported_hosts() {
     let entry = include_bytes!("../../../modules/packages/location/tests/nearby/app.contract");
     let manifest = include_bytes!("../../../modules/packages/location/tests/nearby/app.json");

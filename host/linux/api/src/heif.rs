@@ -39,6 +39,14 @@ pub(super) fn named(source: &str) -> bool {
         .any(|end| source.ends_with(end))
 }
 
+/// Refuse a photo above 8 MiB before a codec gets it.
+pub fn heif_fits(bytes: &[u8]) -> Result<(), String> {
+    match bytes.len() > 8 << 20 {
+        true => Err("the HEIC or AVIF file is larger than 8 MiB".into()),
+        false => Ok(()),
+    }
+}
+
 /// The largest size that the `meta` box declares, without decoding the file. Every
 /// `ispe` box (ISO/IEC 23008-12, 6.5.3) must be within the limits: one describes the
 /// photo and the others its tiles and thumbnails. A damaged file can still decode to

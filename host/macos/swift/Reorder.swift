@@ -44,7 +44,7 @@ extension SessionView {
     if grips.keys != next.enabled.keys { host.keyViewLoopDirty = true }
     for (id, old) in grips where old != next.enabled[id] {
       guard let box = old.view as? SceneBoxView else { continue }
-      box.setAccessibilityCustomActions(nil)
+      setElementActions(.reorder, [], on: box)
       if box.window?.firstResponder === box { box.window?.makeFirstResponder(host.pointerRoot) }
       guard let node = scene.node(id), node.generation == old.owner else { continue }
       applyMacPointerTarget(box, scene, id)
@@ -61,9 +61,10 @@ extension SessionView {
       if box.pointerTarget.cursor == nil { box.pointerTarget.cursor = .openHand }
       if box.axRole == .group { box.setAccessibilityRole(.handle) }
       if box.axLabel.isEmpty { box.setAccessibilityLabel("Reorder \(grip.key)") }
-      box.setAccessibilityCustomActions(
+      setElementActions(
+        .reorder,
         reorderActions(UInt64(id)) { title, kind, _, message in
-          NSAccessibilityCustomAction(name: title) { [weak self] in
+          ElementAction(name: title) { [weak self] in
             guard let self, let host = sessionView, held == nil, grips[id] == grip,
               let box = grip.view as? SceneBoxView, !box.axHidden,
               host.activePointerRoot(in: box.window) != nil, !box.visibleContentBounds.isEmpty,
@@ -74,7 +75,7 @@ extension SessionView {
               userInfo: [.announcement: message])
             return true
           }
-        })
+        }, on: box)
     }
     guard let source, let c = held else { return super.revalidate(host) }
     if !live || scene.node(source.list)?.generation != source.generation { return cancel() }

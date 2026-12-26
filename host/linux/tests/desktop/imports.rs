@@ -143,7 +143,7 @@ fn seeded_file_import_requires_the_original_live_session_even_after_copying() {
         };
         match attempt {
             "reset" => {
-                store.revoke();
+                store.revoke(&host);
                 assert!(cancel.is_cancelled());
                 assert!(store.reading.upgrade().is_some());
             }
@@ -166,12 +166,119 @@ fn seeded_file_import_requires_the_original_live_session_even_after_copying() {
         assert!(api::raster(&preview.read().unwrap()).is_ok());
     }
     let decoding = store.previews.values().next().unwrap().clone();
-    store.revoke();
+    store.revoke(&host);
     assert!(store.previews.is_empty());
     let budget = store.private.as_ref().unwrap();
     assert_eq!(budget.storage.lock().unwrap().files, 1);
     drop(decoding);
     assert_eq!(budget.storage.lock().unwrap().files, 0);
+}
+
+/// The action that receives a picked file sends a part of it through app.ts (LLP 1185.002 D4).
+/// Only that window can send it, until it gives up the file. Each can send what is in the app's
+/// folder.
+#[cfg(feature = "script-http")]
+#[test]
+fn seeded_the_change_action_sends_a_part_of_the_picked_file() {
+    use crate::app_files::AppFiles;
+    use std::io::{BufRead, BufReader};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", server.local_addr().unwrap());
+    let source = format!(
+        r#"import {{ fetch }} from "exact:http";
+function put(path) {{
+    return "" + fetch("{origin}/part", {{ method: "PUT", exactBodyFrom: {{ path, start: 3, end: 8 }} }}).status;
+}}
+export {{ put }};"#
+    );
+    let range = source.rfind("export {").unwrap()..source.len();
+    let names = [("put".to_owned(), "put".to_owned())];
+    let input = exact_js_ibex_compile::BundleInput::admit(&source, range.clone(), &names);
+    let input = input.unwrap().with_http();
+    let module = exact_js_ibex_compile::compile_bundle("app.bundle.mjs", &input, Some(range));
+    let grants = [format!("net.fetch {origin}"), "fs.read app:/tmp".into()];
+    let module = module.unwrap().with_fetch_grants(&grants).bytes;
+    let plan = contract::compile(
+        r#"component Attach:
+  mutation answer as shape string
+  action picked(items: Picked[]):
+    send answer = put(match items.at(1) { case some(f) => f.path, case none => "" })
+  view:
+    column:
+      input type="file" change=picked testId="attach" aria-label="Attachment"
+      text testId="answer" match answer { case some(t) => t, case none => "none" }
+"#,
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("own"), b"own").unwrap();
+    let open = script::opener::<Arc<AppFiles>>(Ok(dir.path().into()), module);
+    let [calls, other] = [(); 2].map(|()| open(&plan).unwrap());
+    for window in [&calls, &other] {
+        assert_eq!(window.files.open("app:/data/own").unwrap().1, 0..3);
+    }
+    let files = calls.files.clone();
+    let mut host = crate::Host::<_, ()>::boot(plan, "/", calls, (), (300, 300)).unwrap();
+    let (tx, woken) = mpsc::channel();
+    host.wake_with(Box::new(move || {
+        let _ = tx.send(());
+    }));
+    host.frame().unwrap();
+    let node = host.find("attach").unwrap();
+    // A second file shares the window's copy with it.
+    let paths = ["other", "file"].map(|name| dir.path().join(name));
+    std::fs::write(&paths[0], b"another").unwrap();
+    std::fs::write(&paths[1], b"0123456789").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut store = Store::default();
+    let (reply, _result) = futures_channel::oneshot::channel();
+    let request = Request {
+        target: Target {
+            visit: 0,
+            node,
+            generation: 0,
+        },
+        field: Arc::new(host.engine.picker(node).unwrap()),
+        step: Step::Read(paths.to_vec()),
+        cancel: gio::Cancellable::new(),
+        reply,
+    };
+    assert!(!store.handle(request, &tx, None, &mut host).unwrap());
+    let limit = std::time::Duration::from_secs(20);
+    let Action::Files(done) = rx.recv_timeout(limit).unwrap() else {
+        panic!("missing selection")
+    };
+    assert!(store.handle(*done, &tx, None, &mut host).unwrap());
+    let (tx, sockets) = mpsc::channel();
+    std::thread::spawn(move || tx.send(server.accept().unwrap().0));
+    let socket = sockets.recv_timeout(limit).unwrap();
+    socket.set_read_timeout(Some(limit)).unwrap();
+    let mut socket = BufReader::new(socket);
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        assert!(socket.read_line(&mut head).unwrap() > 0, "{head}");
+    }
+    let mut body = [0; 5];
+    socket.read_exact(&mut body).unwrap();
+    assert_eq!(&body, b"34567", "{head}");
+    let reply = b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n";
+    socket.get_mut().write_all(reply).unwrap();
+    while host.text("answer").as_deref() != Some("201") {
+        woken.recv_timeout(limit).unwrap();
+        host.settle().unwrap();
+        host.frame().unwrap();
+    }
+
+    // A picture that is still being decoded holds the copy.
+    let decoding = store.previews.clone();
+    for name in decoding.keys() {
+        assert!(files.open(name).is_ok());
+        assert!(other.files.open(name).is_err());
+    }
+    store.revoke(&host);
+    for name in decoding.keys() {
+        assert!(files.open(name).is_err());
+    }
 }
 
 #[cfg(feature = "origin")]

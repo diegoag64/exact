@@ -258,6 +258,8 @@ extension SessionView {
   @inline(__always) func applyFieldInsets(_ field: UITextField, _ id: UInt32) {}
   @inline(__always) func fieldContentInsets(_ id: UInt32) -> UIEdgeInsets { .zero }
 }
+#else
+extension SessionView { typealias PlatformTextField = InsetTextField }
 #endif
 
 final class Keyboard: UITextInputMode {

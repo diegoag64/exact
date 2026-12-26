@@ -14,7 +14,7 @@ rate and channel count. A host decodes each declared file once. Use
 
 ## D2. Scheduling
 
-`playSound(src[, at=, gain=, group=, playbackRate=, pan=])` starts one voice.
+`playSound(src[, at=, gain=, group=, playbackRate=, pan=, loop=])` starts one voice.
 `playSounds(hits)` plays records in list order. Each record has `src`,
 `at`, `gain` and `group` in that order, optionally followed by
 `playbackRate` and then `pan`. Times are milliseconds on the
@@ -38,6 +38,25 @@ group for all voices, and pass an empty one for the voices without a
 group. Hot reload retains the table and playing voices.
 Ending the session stops them all.
 
+## D6. Loops
+
+`playSound(src, loop=true)` repeats the clip. The first frame follows
+the last without a gap at every playback rate, and a glide goes on
+across the seam. A loop ends when `stopSounds` or a new hit of its group
+ends it, when the page that was in front when it started is left, and
+with the session. A page is left when another page covers or replaces
+it, or another tab is selected. A route with a modal presentation, and
+what it pushes, does not leave the page that it opened over, at any
+width. A sound without `loop=` plays to its end on the next page.
+
+A loop never runs out, so it keeps its place among the 32 voices. No
+other sound takes that place: an excess hit is dropped, and so is a loop
+that would take the place of a hit that waits. Each writes one line to
+the log. A loop is never late. It starts as soon as its file and the
+output are ready.
+
+The hits of `playSounds` do not loop.
+
 ## D7. Web output
 
 The document shares one AudioContext. Decode content-addressed WAV
@@ -49,7 +68,9 @@ a file that failed to load, or got an error status, again on the next
 press.
 
 Resume the context on a gesture, one request at a time. Commands sent
-while it opens run in order once it is open. Drop a hit when no gesture
+while it opens run in order once it is open. In a page with a loop,
+decode each file at its own sample rate, because a file resampled as a
+whole does not join at its ends. Drop a hit when no gesture
 has come, or when opening the device or decoding the file leaves it more
 than 100 ms late.
 
@@ -96,7 +117,10 @@ The engine starts with the first voice, half a second before it is due
 when there is notice, and stops 5 seconds after the last one. An
 interruption, a new or lost output device, a media reset or a changed
 engine configuration ends the voices that sound. So does entering the
-background on iOS, unless `UIBackgroundModes` has `audio`. After a
+background on iOS, unless `UIBackgroundModes` has `audio`. A loop then
+starts again as soon as there is an output for it: at once after a
+change of output, and otherwise when the interruption ends or the app
+returns. After a
 change of output a waiting hit starts the engine again. After an
 interruption or in the background it does not, because that could take
 the output back from the app that has it: hits that fall due are
@@ -139,7 +163,7 @@ stream closes 5 s after the last voice.
 
 A changed output device, a lost or refused audio focus, a stream that
 does not start and the background all have one effect: the stream closes,
-and every voice ends, playing or waiting. The engine hears of it before
+and every voice ends, playing, waiting or looping. The engine hears of it before
 the commands of its next turn. Only a new hit opens the stream again,
 once, while the app is in front. After another app took the focus for a
 moment, as a phone call does, a hit is dropped until Android gives the

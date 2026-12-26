@@ -183,6 +183,8 @@ pub(super) fn select_collection(
             && plan.1.compiled_app_root().join("app.ts").is_file();
     } else {
         reject_if!(!qualify => origin.account_required(source));
+        reject_if!(crate::selection::paste(&plan.0) =>
+            refusal(source, origin.range, "The iOS origin qualification archive does not support `paste` handlers.".into()));
         reject_if!(unsupported_dialogs(&plan.0, false) =>
             refusal(source, origin.range,
                 "The iOS origin qualification archive does not support alerts, dialogs or Back guards. \

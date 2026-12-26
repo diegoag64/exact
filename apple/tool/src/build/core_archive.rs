@@ -142,6 +142,8 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         (plan.wall_clock, "exact_wall_clock"),
     ]));
     if product {
+        // An update can bring what the app does not have yet.
+        let fixed = !(plan.delivery_check || plan.development || plan.appkit_host);
         flags.extend(["--cfg", SELECTS]);
         flags.extend(cfgs([
             (plan.text_root, "exact_text_root"),
@@ -152,15 +154,16 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
                     && flags.contains(&"exact_native"),
                 "exact_positions",
             ),
-            (plan.delivery_check, "exact_delivery_check"),
-            // An update can bring Markdown to an app that has none.
             (
-                !(plan.markdown_runs
-                    || plan.delivery_check
-                    || plan.development
-                    || plan.appkit_host),
-                "exact_no_markdown",
+                plan.later_rows
+                    && !plan.appkit_host
+                    && !plan.development
+                    && flags.contains(&"exact_native"),
+                "exact_later_rows",
             ),
+            (plan.delivery_check, "exact_delivery_check"),
+            (fixed && !plan.markdown_runs, "exact_no_markdown"),
+            (fixed && !plan.section_rows, "exact_no_section_rows"),
             (!plan.timer_delays, "exact_literal_timers"),
             (plan.button_metrics, "exact_button_metrics"),
             (plan.sheet_return, "exact_sheet_return"),
@@ -234,6 +237,7 @@ pub(super) fn ios_dynamic_recipe(
         (true, "exact_header_default"),
         (true, "exact_arrangement"),
         (true, "exact_sizing_titles"),
+        (true, "exact_button_subtitles"),
         (true, "exact_date_input"),
         (true, "exact_field_length"),
         (true, "exact_popover_side"),
@@ -260,6 +264,8 @@ pub(super) fn ios_dynamic_recipe(
         (true, "exact_file_cancel"),
         (true, "exact_slider_neutral"),
         (true, "exact_composition"),
+        (true, "exact_paste"),
+        (true, "exact_paste_html"),
         (true, "exact_switch_control"),
         (true, "exact_grouped_rows"),
         (true, "exact_control_label"),
@@ -350,8 +356,8 @@ pub struct CoreArchivePlan {
     pub selection_events: bool,
     pub mac_paragraph_menus: bool,
     pub mac_file_drops: bool,
-    pub mac_paste: bool,
-    pub mac_paste_html: bool,
+    pub paste: bool,
+    pub paste_html: bool,
     pub composition: bool,
     pub field_length: bool,
     pub popover_side: bool,
@@ -371,6 +377,8 @@ pub struct CoreArchivePlan {
     pub host_requires_std: bool,
     pub paint_order: bool,
     pub positions: bool,
+    /// A page of the app can have rows far below its port, which follow its first frame.
+    pub later_rows: bool,
     /// Enable `ibex-carrier` when `app.ibc` ships beside `app.contract` (LLP 1208, P9).
     pub ibex_carrier: bool,
     pub app_http: bool,
@@ -415,6 +423,7 @@ pub struct CoreArchivePlan {
     pub vector_clips: bool,
     pub vector_gradients: bool,
     pub sizing_titles: bool,
+    pub button_subtitles: bool,
     pub date_picker: bool,
     pub control_label: bool,
     pub select_control: bool,
@@ -424,6 +433,8 @@ pub struct CoreArchivePlan {
     pub system_spacing: bool,
     pub grouped_rows: bool,
     pub section_reorder: bool,
+    /// Whether a list windows the rows inside its sections.
+    pub section_rows: bool,
     pub localized: bool,
     pub wall_clock: bool,
     pub bundle_version: bool,
@@ -602,10 +613,11 @@ fn host_cfgs(
         (plan.selection_events, "exact_selection_events"),
         (plan.composition, "exact_composition"),
         (plan.sizing_titles, "exact_sizing_titles"),
+        (plan.button_subtitles, "exact_button_subtitles"),
         (mac && plan.selection_events, "exact_mac_selection"),
         (mac && plan.mac_file_drops, "exact_mac_file_drops"),
-        (mac && plan.mac_paste, "exact_mac_paste"),
-        (mac && plan.mac_paste_html, "exact_mac_paste_html"),
+        (plan.paste, "exact_paste"),
+        (plan.paste_html, "exact_paste_html"),
         (mac && plan.mac_split_resize, "exact_mac_split_resize"),
         (mac && plan.mac_replacements, "exact_mac_replacements"),
         (mac && plan.mac_text_export, "exact_mac_text_export"),

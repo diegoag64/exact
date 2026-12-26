@@ -150,6 +150,29 @@ fn interestfor_tables_and_invoker_selection_follow_the_product() {
 }
 
 #[test]
+#[cfg(exact_invokers)]
+fn element_actions_select_the_invoker_tables() {
+    let plan = contract::compile(
+        r#"component App:
+  state plays = 0
+  action play:
+    plays = plays + 1
+  view:
+    column:
+      text "Sentence" aria-actions="listen"
+      button "Listen" id="listen" press=play
+"#,
+    )
+    .unwrap();
+    let id = exact_schema::PropId::AccessibilityActions as u16;
+    assert!(catalog::name(catalog::PROPS, id).is_some());
+    assert!(support::carried(id).is_some());
+    assert!(crate::native_tables::uses_invokers(&plan));
+    assert!(crate::needs_property_words_for(&plan, true));
+    assert!(crate::access_actions(&plan) && !crate::needs_dialogs(&plan));
+}
+
+#[test]
 fn decoration_json_rejects_a_non_finite_offset_before_encoding() {
     use exact_plan::Value;
     let encode = |start, end| {

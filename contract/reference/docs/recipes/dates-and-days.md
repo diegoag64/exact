@@ -77,6 +77,9 @@ test "an entry made 30 s after midnight, before the tick, is the new day's":
 - `"iso"` is the day key, compared as text. A label is `formatDay(then, shown, offset,
   mode)`, never `day == today ? "Today" : …`: `"day"` is `Today`, `Yesterday`, `Tomorrow` or `Mar 14, 2026`;
   `"day-time"` adds ` at 11:30 PM`; `"list"` is Mail's; `"section"` a chat's separator.
+- Without a `strings/<locale>.json` table, dates and times are as in American English on every
+  device. For British dates on British devices, put `{}` in `strings/en.json` and
+  `strings/en-GB.json`.
 - Label an `input type="date"` value with `formatDate(due, 0, "medium")`.
   A `YYYY-MM-DD` key keeps its day at any valid offset; invalid dates print `""`.
 - For a month menu, map one day key per month with
@@ -114,7 +117,7 @@ test "an entry made 30 s after midnight, before the tick, is the new day's":
   spans two days even when the clocks move forward. Reversing the keys gives
   `some(-2)`. An invalid key gives `none`.
 - `utcOffset` is the current offset. Print the time of a stored entry with
-  `utcOffsetAt(at, time.timeZone) ?? time.utcOffset`, or a time in July reads an hour
+  `formatTime(at, time.timeZone, "short")`, or a time in July reads an hour
   wrong in December. Subtracting 86400000 milliseconds can miss a local day
   when clocks change. Pin `epoch` and `time-zone` in tests. Without them the date is 1970-01-01 UTC.
 
@@ -191,20 +194,15 @@ test "a day around a clock change":
 
 ## Compare days across a clock change
 
-`formatDay` applies one offset to both instants. In New York, a session at
-11:30 PM on March 7, 2026, used UTC−5. By 3:30 AM the next morning the offset
-was UTC−4. Applying the morning offset to the session moves it past midnight
-and gives “Today at 12:30 AM”.
+Pass `time.timeZone` where the format takes an offset. Each instant then gets the
+offset that the zone had at that instant. In New York, a session at 11:30 PM on
+March 7, 2026, used UTC−5. By 3:30 AM the next morning the offset was UTC−4, and
+the session still reads “Yesterday at 11:30 PM”. One offset for both, such as
+`time.utcOffset`, moves the session past midnight and gives “Today at 12:30 AM”.
 
-For imported UTC timestamps, look up each offset in the reader’s current
-zone with `utcOffsetAt(ms, time.timeZone)`. The result is minutes east of UTC.
-The example uses UTC as a fallback (`?? 0`) if the zone is unknown or the
-instant is invalid. If you have the original offsets and want the days where
-the sessions were recorded, use those offsets instead.
-
-Use the earlier offset for the day key. For the label, shift each instant by
-its own offset and pass zero so `formatDay` applies no further shift. Keep
-the original timestamps for sorting and elapsed time.
+A zone is an [IANA name](https://www.iana.org/time-zones). An unknown name prints
+`""`. If you stored the offset of each session and want the day where it was
+recorded, pass that number for the day key instead.
 
 **Targets** Web, iOS, Android, macOS
 
@@ -213,15 +211,10 @@ component History:
   resource time = exactTime()
   state thenMs = 1772944200000
   state nowMs = 1772955000000
-  derive thenOffset = utcOffsetAt(thenMs, time.timeZone) ?? 0
-  derive nowOffset = utcOffsetAt(nowMs, time.timeZone) ?? 0
-  derive key = formatDate(thenMs, thenOffset, "iso")
-  derive localThen = thenMs + thenOffset * 60000
-  derive localNow = nowMs + nowOffset * 60000
   view:
     column:
-      text key testId="key"
-      text formatDay(localThen, localNow, 0, "day-time") testId="label"
+      text formatDate(thenMs, time.timeZone, "iso") testId="key"
+      text formatDay(thenMs, nowMs, time.timeZone, "day-time") testId="label"
 ```
 
 ```contract-test

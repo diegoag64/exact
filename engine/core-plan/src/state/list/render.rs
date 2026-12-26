@@ -7,11 +7,14 @@ struct WindowReads<'a> {
     left: usize,
     region: u32,
     style: Option<RowStyle>,
+    section: Option<section::Slice<'a>>,
 }
 
 impl exact_core_regions::template::Sole for WindowReads<'_> {
-    fn keeps(&self, _: &Plan, _: u32, _: bool) -> bool {
-        false
+    fn keeps(&self, p: &Plan, region: u32, needs_parent: bool) -> bool {
+        !needs_parent
+            && self.section.is_some()
+            && List::section_rows(p, self.region, region).is_some()
     }
 
     fn tracks_owned(&self) -> bool {
@@ -56,13 +59,18 @@ impl exact_core_regions::template::Sole for WindowReads<'_> {
     fn render(
         &mut self,
         _: &exact_core_regions::template::Forest,
-        _: SoleSite,
-        _: &Plan,
-        _: &mut dyn Scope,
-        _: &LocalWrites<Value>,
-        _: &mut Instances<Value>,
+        site: SoleSite,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        writes: &LocalWrites<Value>,
+        live: &mut Instances<Value>,
     ) -> Result<(Vec<Node<Value>>, usize), Trap> {
-        unreachable!("window reads keep no nested region")
+        // A loop inside one of the section's rows is not the section's own.
+        let mut section = self.section.take().expect("section rows");
+        let card = List::section_rows(p, self.region, site.region).expect("section card");
+        let rows = section.render(self, &site, card, p, scope, writes, live);
+        self.section = Some(section);
+        rows
     }
 }
 
@@ -131,6 +139,42 @@ impl List {
         self.following_top.is_some() && (a == 0) != (b == 0)
     }
 
+    /// Read the rows of a section's loop without building one.
+    pub(super) fn read_rows(
+        &self,
+        i: usize,
+        program: &rows::Program<'_>,
+        p: &Plan,
+        scope: &mut dyn Scope,
+    ) -> Result<Option<section::Section>, Trap> {
+        let previous = Instances::default();
+        let Some(mut section) = self.slice(i, program, &previous) else {
+            return Ok(None);
+        };
+        section.keys_only = true;
+        let mut window = WindowReads {
+            row_enclosing: &self.row_enclosing,
+            facts: None,
+            left: MAX_STRING,
+            region: self.site.region,
+            style: None,
+            section: Some(section),
+        };
+        let row = exact_core_regions::template::Occurrence {
+            plan: p,
+            depth: self.site.depth,
+            at: (self.site.region, &self.site.path, &self.site.context),
+            previous: &previous,
+            writes: &LocalWrites::new(),
+            keyed: self.row(i),
+            index: i,
+        };
+        let mut live = Instances::default();
+        let hook = &mut Some(&mut window as &mut dyn exact_core_regions::template::Sole);
+        (program.links.occurrence)(program.program, &row, scope, &mut live, hook)?;
+        Ok(window.section.and_then(|section| section.built))
+    }
+
     pub(super) fn render(
         &self,
         child: Child,
@@ -149,6 +193,10 @@ impl List {
             left,
             region: self.site.region,
             style: None,
+            section: match child {
+                Child::Row(row) => self.slice(row, program, previous),
+                Child::Space(..) => None,
+            },
         };
         let (children, mut reads, bytes) = match child {
             Child::Space(..) => (vec![], Default::default(), 0),
@@ -199,6 +247,7 @@ impl List {
         });
         Ok(RenderedChild {
             node: nodes::view(self, child, children),
+            section: window.section.and_then(|section| section.built),
             facts: RowFacts {
                 style,
                 reads,

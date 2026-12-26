@@ -14,21 +14,25 @@ final class Snapshot {
   var value = "p"
   var options: [UInt32] = [2, 3]
   var disabled: Set<UInt32> = [2]
+  var authoredInert: Set<UInt32> = []
+  var names: [UInt32: String] = [:]
   var values: [UInt32: String] = [2: "l", 3: "p"]
   var titles: [UInt32: String] = [2: "Landscape", 3: "Portrait", 4: "Square"]
   func children(_ id: UInt32) -> [UInt32] { options }
   func text(_ id: UInt32) -> String { id == 1 ? value : titles[id]! }
-  func name(_ id: UInt32) -> String { values[id] ?? "" }
+  func option(_ id: UInt32) -> (value: String, name: String?) {
+    (values[id] ?? titles[id]!, names[id])
+  }
   func font(_ id: UInt32) -> Float? { size }
   func node(_ id: UInt32) -> ExactSceneNode? {
     if id == 1 { return select }
     var option = ExactSceneNode()
     if disabled.contains(id) { option.flags = SceneFlag.disabled }
+    if authoredInert.contains(id) { option.flags |= SceneFlag.authoredInert }
     return option
   }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     if table == .text && bound { return ExactSceneText() as? T }
-    if table == .label && values[id] != nil { return ExactSceneLabel() as? T }
     if table == .fieldinsets { return insets as? T }
     if table == .textstyle { return style as? T }
     return table == .textcolour ? ink as? T : nil
@@ -198,7 +202,9 @@ struct Probe {
     precondition(host.choices == ["p"], "ignore callbacks from the replaced menu")
     let retained = button.menu!.children.first as! UIAction
     precondition(button.configurationUpdateHandler != nil)
+    button.accessibilityValue = "Tall"
     host.resetRecycledSelect(button)
+    precondition(button.accessibilityValue == nil, "a reused select kept the name of an option")
     button.sendAction(retained)
     precondition(button.menu == nil && !button.changesSelectionAsPrimaryAction)
     precondition(
@@ -270,6 +276,38 @@ struct Probe {
     button.sendAction(button.menu!.children[1] as! UIAction)
     precondition(host.choices.last == "l")
     scene.options = [2, 3]
+    scene.disabled = []
+    scene.titles[3] = "Portrait"
+    sync()
+    let available = button.menu!.children[1] as! UIAction
+    precondition(!available.attributes.contains(.disabled))
+    scene.authoredInert = [3]
+    sync()
+    let sent = host.choices.count
+    precondition((button.menu!.children[1] as! UIAction).attributes.contains(.disabled))
+    button.sendAction(available)
+    button.sendAction(button.menu!.children[1] as! UIAction)
+    precondition(host.choices.count == sent, "an inert option delivered a value")
+    scene.authoredInert = []
+
+    scene.titles[3] = "Port."
+    scene.names = [2: "Wide", 3: "Tall"]
+    scene.values[2] = nil
+    sync()
+    let named = button.menu!.children.map { $0 as! UIAction }
+    precondition(named.map(\.title) == ["Landscape", "Port."])
+    precondition(named.map(\.accessibilityLabel) == ["Wide", "Tall"])
+    precondition(button.currentTitle == "Port." && button.accessibilityValue == "Tall")
+    button.sendAction(named[0])
+    precondition(host.choices.last == "Landscape")
+    button.sendAction(button.menu!.children[1] as! UIAction)
+    precondition(host.choices.last == "p")
+    scene.titles[3] = ""
+    sync()
+    precondition((button.menu!.children[1] as! UIAction).title == "Tall")
+    scene.names = [:]
+    sync()
+    precondition(button.accessibilityValue == nil)
 
     let decomposed = "\u{304b}\u{3099}"
     scene.titles[3] = "Portrait"

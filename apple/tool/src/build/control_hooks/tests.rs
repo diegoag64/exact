@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "paste_tests.rs"]
+mod paste;
+
 fn emit(growing_textarea: bool, markdown: bool) -> String {
     let mut hooks = String::new();
     SwiftHooks {

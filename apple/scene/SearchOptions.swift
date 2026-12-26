@@ -5,7 +5,7 @@ extension Snapshot {
   }
 
   private func searchIndex(_ options: [UInt32], _ value: String) -> Int {
-    options.firstIndex { name($0).utf8.elementsEqual(value.utf8) } ?? 0
+    options.firstIndex { option($0).value.utf8.elementsEqual(value.utf8) } ?? 0
   }
 
   // A native selection is a proposal. The app can defer it or publish no change.
@@ -18,7 +18,7 @@ extension Snapshot {
     guard acceptsTarget(id, generation: generation), options.indices.contains(index) else {
       return nil
     }
-    let value = name(options[index])
+    let value = option(options[index]).value
     return current.utf8.elementsEqual(value.utf8) ? nil : value
   }
 }

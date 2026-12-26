@@ -1,9 +1,9 @@
 //! LLP 1096 D9 from an app's actions to the samples. The clip, the hits and the limits are those
 //! of the web output's test, `web/tests/sounds-browser.test.mjs`.
 use exact_android::sounds::{files, Sounds};
-use exact_android_sound::mixer::{mixer, Mixer, Remote, END, PLAY};
+use exact_android_sound::mixer::{mixer, Mixer, Remote, END, LOOP, PLAY, SET};
 use exact_android_sound::speaker::Speaker;
-use exact_android_sound::wav;
+use exact_android_sound::wav::{self, Clip};
 use exact_core_engine::{CoreEngine, HostInputs};
 use exact_core_plan::native_tables::NativeTables;
 use exact_core_plan::{Links, StyleColumn};
@@ -53,12 +53,15 @@ component Pad:
     stopSounds(group="pad")
   action hit:
     playSound("assets/pulse.wav", gain=0.8)
+  action loop:
+    playSound("assets/pulse.wav", gain=0.8, group="pad", loop=true)
   view:
     column:
       button "Hits" press=hits testId="hits"
       button "Slide" press=slide testId="slide"
       button "Quiet" press=quiet testId="quiet"
       button "Hit" press=hit testId="hit"
+      button "Loop" press=loop testId="loop"
 "#;
 
 /// One second at 250 Hz, whose neighbouring samples differ by 0.012 at most.
@@ -210,6 +213,21 @@ fn three_hits_a_glide_and_a_stop_reach_the_samples() {
 }
 
 #[test]
+fn a_loop_of_an_app_outlasts_its_clip() {
+    let mut app = App::open();
+    app.press("loop", true);
+    app.play_until(2500.);
+    app.press("quiet", true);
+    app.play_until(2600.);
+    // A whole number of cycles, so the seam at one second is no larger a step than any other.
+    let steps = range(&app.right, 20, 2490).windows(2);
+    let step = steps.map(|x| (x[1] - x[0]).abs()).fold(0., f32::max);
+    assert!(step < 0.013, "the seam jumps by {step}");
+    assert!(range(&app.right, 2480, 2490).iter().any(|&x| x > 0.18));
+    assert!(range(&app.right, 2505, 2600).iter().all(|&x| x == 0.));
+}
+
+#[test]
 fn a_hit_whose_time_passes_while_the_device_opens_starts_at_once_or_is_dropped() {
     // The hits are due at 100, 225 and 350, and each ends the one before it.
     for (opens, dropped, heard) in [
@@ -232,6 +250,52 @@ fn a_hit_whose_time_passes_while_the_device_opens_starts_at_once_or_is_dropped()
         app.right.clear();
         app.play_until(2004.);
         assert!(app.right[0] > 0.18, "opened at {opens}");
+    }
+}
+
+#[test]
+fn a_loop_joins_its_ends_and_changes_across_the_seam_until_it_is_stopped() {
+    let record = |kind: u64, values: [f64; 5]| {
+        let words = [kind, 1].into_iter().chain(values.map(f64::to_bits));
+        words.flat_map(u64::to_ne_bytes).collect::<Vec<u8>>()
+    };
+    // Its first sample is not the silence that lies beyond a clip.
+    let samples: Vec<f32> = (0..101)
+        .map(|i| ((i * 37 + 50) % 101) as f32 / 101.)
+        .collect();
+    let centre = (PI / 4.).cos();
+    for rate in [1., 1.5] {
+        let (mut remote, mut mixer) = mixer(vec![Clip {
+            samples: samples.clone(),
+            channels: 1,
+            rate: f64::from(RATE),
+        }]);
+        let mut render = |frames: usize, at: f64| {
+            let mut out = vec![0.; frames * 2];
+            mixer.render(&mut out, RATE, at, at);
+            out.into_iter().step_by(2).collect::<Vec<f32>>()
+        };
+        assert!(remote.send(&record(LOOP, [f64::NEG_INFINITY, 1., rate, 0., 0.])));
+        let mut heard = render(480, 0.);
+        // The gain halves over 96 frames, and the clip ends on the way.
+        assert!(remote.send(&record(SET, [0., 0.5, f64::NAN, f64::NAN, 2.])));
+        heard.extend(render(480, 10.));
+        for (i, heard) in heard.into_iter().enumerate() {
+            let at = i as f64 * rate;
+            let sample = |at: f64| f64::from(samples[at as usize % 101]);
+            let clip = sample(at) + (sample(at.floor() + 1.) - sample(at)) * at.fract();
+            let gain = 1. - i.saturating_sub(480).min(96) as f64 / 192.;
+            let due = clip * gain * centre;
+            assert!(
+                (f64::from(heard) - due).abs() < 1e-5,
+                "sample {i} at {rate}: {heard}, not {due}"
+            );
+        }
+        assert!(remote.busy());
+        assert!(remote.send(&record(END, [25., 0., 0., 0., 0.])));
+        let last = render(480, 20.);
+        assert!(last[..240].iter().any(|&x| x > 0.1) && last[240..].iter().all(|&x| x == 0.));
+        assert!(!remote.busy());
     }
 }
 

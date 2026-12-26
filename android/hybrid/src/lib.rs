@@ -15,6 +15,8 @@ use exact_scene::{FieldHints, Gesture, NativeEvent};
 use exact_scene::{Snapshot, Target};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+#[cfg(exact_app_http)]
+pub mod app_http;
 #[cfg(any(exact_app_scheme, not(exact_core_product)))]
 mod app_scheme;
 #[cfg(all(exact_native, exact_audio))]
@@ -271,6 +273,8 @@ pub struct Session {
     pub(crate) ibex: Option<exact_core_engine::ibex_carrier::IbexAppCarrier>,
     #[cfg(exact_local_calls)]
     local_calls: local_calls::LocalCalls,
+    #[cfg(exact_app_http)]
+    app_http: app_http::AppHttp,
     #[cfg(all(exact_native, exact_transforms))]
     pub(crate) live_transforms: BTreeSet<u32>,
     #[cfg(all(exact_native, exact_gradients))]
@@ -595,6 +599,8 @@ impl Session {
             ibex: carrier,
             #[cfg(exact_local_calls)]
             local_calls: Default::default(),
+            #[cfg(exact_app_http)]
+            app_http: Default::default(),
             #[cfg(all(exact_native, exact_transforms))]
             live_transforms: BTreeSet::new(),
             #[cfg(all(exact_native, exact_gradients))]
@@ -736,6 +742,7 @@ impl Session {
         #[cfg(exact_android_diagnostics)]
         for index in std::mem::replace(&mut self.next_report, end)..end {
             log_warning(turn_warning(&self.engine, index));
+            log_warning(self.engine.next_limit());
         }
         self.engine.forget_turns(end);
         #[cfg(exact_rust_sources)]
@@ -1303,14 +1310,16 @@ fn turn_warning(engine: &ActiveEngine, index: u64) -> Option<String> {
     let action = reason
         .and_then(|r| r.action)
         .map_or("action", |id| plan.str(plan.action(id).name));
+    if let (true, Some(error)) = (index + 1 == engine.next_turn_index(), engine.layout_error()) {
+        return Some(format!("{action} refused. {error}"));
+    }
     style_warning(action, key).or_else(|| style_warning(action, &reason?.message(plan)))
 }
 
 #[cfg(any(test, exact_android_diagnostics))]
 fn style_warning(action: &str, reason: &str) -> Option<String> {
-    use exact_core::layout_seam::LayoutRefusalKey::UnstableInsets;
-    let repair = if reason == UnstableInsets.key() {
-        UnstableInsets.fix()
+    let repair = if let Some(key) = exact_core::layout_seam::LayoutRefusalKey::named(reason) {
+        key.fix()
     } else if reason.starts_with("Invalid `animation` binding ")
         || reason.contains("\"animation.unreadable\":")
     {

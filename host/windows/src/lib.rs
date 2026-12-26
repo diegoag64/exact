@@ -20,7 +20,9 @@ pub use display::{Answer, Calls, Frame, Held};
 pub use display::{AudioEvent, AudioTrack};
 /// An off-thread interpreter for packaged TypeScript functions.
 #[cfg(feature = "script")]
-pub type Script<const HTTP: bool = false> = display::worker::Worker<false, HTTP>;
+pub type Script<S = ()> = display::worker::Worker<false, S>;
+#[cfg(feature = "script-http")]
+pub use display::{app_files::AppFiles, worker::Requests};
 use exact_core_plan::{app_source_names, vocab::NodeType, Admitted, IntoPlan, Links, StyleColumn};
 #[cfg(all(windows, feature = "screen-capture"))]
 pub use exact_pkg_screen_capture as screen_capture;
@@ -121,6 +123,8 @@ mod reads;
 mod sources;
 pub use reads::Host;
 pub use sources::Sources;
+#[cfg(feature = "web-pictures")]
+mod detail;
 #[cfg(all(test, feature = "web-pictures"))]
 mod tests;
 mod viewport;
@@ -844,7 +848,8 @@ impl<C: Sources> Display<C> {
         Self::start(&program, calls, pixels, dpi, targets, wake)
     }
 
-    fn start(
+    /// Open a program with the painter that it names.
+    pub fn start(
         program: &Program,
         calls: C,
         pixels: (u32, u32),
@@ -1256,11 +1261,15 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
                 effects,
                 Some(Viewport {
                     labels: Some(labels),
+                    #[cfg(feature = "forms")]
+                    forms,
                     ..
                 }),
             ) => {
                 commands.clear();
                 labels.begin(display::frame::Grid::new(host.size(), dest));
+                #[cfg(feature = "forms")]
+                forms.tops(&mut labels.tops);
                 let painted = host.stage_native_layers::<HARDWARE>(
                     pixels,
                     labels,

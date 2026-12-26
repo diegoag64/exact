@@ -179,6 +179,9 @@ impl<
         } else {
             boundaries.nth(range.len() - 1).unwrap_or(value.len())
         };
+        let kept = [&value[..start], &value[end..]];
+        let limit = self.companion.node(node).and_then(|m| m.maxlength());
+        let replacement = exact_core_engine::fit_field(limit, kept, replacement);
         if start == end && replacement.is_empty() {
             return Ok(());
         }

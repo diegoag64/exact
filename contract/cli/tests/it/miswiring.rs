@@ -702,7 +702,7 @@ fn a_geometry_read_of_an_id_no_element_has_is_named() {
     assert!(messages(&src)[0].contains("did you mean `frame(\"bay\")`?"));
     // Nothing near: the repair alone.
     let src = geometry("frame(\"nowhere\")", "column id=\"bay\"");
-    assert!(messages(&src)[0].ends_with("give the element to read `id=\"nowhere\"`"));
+    assert!(messages(&src)[0].ends_with("give the element `id=\"nowhere\"`"));
 }
 
 /// What the compiler cannot see through is given the benefit of the doubt: a
@@ -743,6 +743,59 @@ fn a_geometry_read_in_a_child_is_checked_against_the_whole_view() {
     let src = app("frame(\"pane\")");
     assert_eq!(warned(&src), [(GEOMETRY.to_string(), 13)]);
     assert!(messages(&src)[0].contains("did you mean `frame(\"panel\")`?"));
+}
+
+const COMMAND: &str = "lower-command-id";
+
+/// A command whose literal id no element has does nothing, whatever its name.
+#[test]
+fn a_command_to_an_id_no_element_has_is_named() {
+    let app = |command: &str, attr: &str| {
+        format!("component App\n  action act\n    {command}\n  view\n    column\n      dialog {attr}\n        text \"Ask\"\n      button press=act\n        text \"Act\"\n")
+    };
+    for command in [
+        "scrollIntoView(\"ask\", block=\"end\", behavior=\"smooth\")",
+        "scrollBy(\"ask\", 0, 40)",
+        "focus(\"ask\")",
+        "showModal(\"ask\")",
+        "close(\"ask\")",
+    ] {
+        let src = app(command, "testId=\"ask\"");
+        assert_eq!(warned(&src), [(COMMAND.to_string(), 3)], "{command}");
+        let m = &messages(&src)[0];
+        assert!(
+            m.contains("so the command does nothing, except that Linux and Windows"),
+            "{m}"
+        );
+        assert!(
+            m.contains("`testId=\"ask\"` names an element for tests"),
+            "{m}"
+        );
+        for there in ["id=\"ask\"", "id=\"ask\" testId=\"other\"", "id=`a${1}`"] {
+            assert_eq!(warned(&app(command, there)), [], "{command} {there}");
+        }
+    }
+    // No element's id: a scroll of the page, a text and a computed name.
+    for command in ["scrollBy(0, 40)", "copyText(\"ask\")", "focus(`a${1}`)"] {
+        assert_eq!(warned(&app(command, "id=\"b\"")), [], "{command}");
+    }
+}
+
+/// The panels of `tabs` have an `id` that the compiler writes, `panel-${name}`.
+#[test]
+fn a_computed_id_is_only_a_name_that_its_text_allows() {
+    let app = |id: &str, attr: &str| {
+        format!("component App\n  action act\n    focus(\"{id}\")\n  view\n    column\n      button \"Act\" press=act\n      for n in [1, 2] key=n\n        text \"Row\" {attr}\n")
+    };
+    for (id, attr, named) in [
+        ("save", "id=`panel-${n}`", true),
+        ("panel-3", "id=`panel-${n}`", false),
+        ("save", "id=`${n}-row`", true),
+        ("9-row", "id=`${n}-row`", false),
+        ("save", "id=`${n}`", false),
+    ] {
+        assert_eq!(!warned(&app(id, attr)).is_empty(), named, "{id} {attr}");
+    }
 }
 
 const NAVIGATION_BACK: &str = "lower-navigation-back-id";

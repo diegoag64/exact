@@ -91,7 +91,7 @@ internal class SoundPlayer(private val context: Context) {
 
     private fun play(files: Array<String>, operations: ByteArray) {
         // A record starts with its kind. Only a hit needs a stream.
-        if ((operations.indices step RECORD).any { operations[it] == PLAY }) {
+        if ((operations.indices step RECORD).any { operations[it] == PLAY || operations[it] == LOOP }) {
             quietSince = 0L
             if (SOUND_SESSION == "playback" && !holdFocus()) return end("another app has the audio focus")
             if (!open) {
@@ -180,5 +180,6 @@ else AudioAttributes.USAGE_MEDIA
 /** The bytes and the kinds of `android/sound/src/mixer.rs`. */
 private const val RECORD = 56
 private const val PLAY: Byte = 1
+private const val LOOP: Byte = 4
 private const val WATCH_MS = 250L
 private const val QUIET_MS = 5_000L

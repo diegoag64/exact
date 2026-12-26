@@ -209,9 +209,75 @@ final class AccessibilityChecks {
     poll()
   }
   private var plot: UIAccessibilityElement?
+  private var groups: [NSObject] = []
+  /// A group whose texts are its name is one item. A control inside makes it a container.
+  private func checkGroups(_ objects: [NSObject]) {
+    let found = ["Today, \(step + 2) tasks", "Errands"].compactMap { name in
+      objects.first { $0.accessibilityLabel?.hasPrefix(name) == true }
+    }
+    guard found.count == 2, found[0] is UIAccessibilityElement, found[1] is UIView else {
+      return failures.append("missing merged group at step \(step)")
+    }
+    if step == 0 { groups = found }
+    for (group, holdsButton) in zip(found, [false, step == 1]) {
+      let name = "\(group.accessibilityLabel!) at step \(step)"
+      let inside = (group.accessibilityElements ?? []).compactMap {
+        ($0 as? NSObject)?.accessibilityLabel
+      }
+      if group.isAccessibilityElement == holdsButton
+        || group.accessibilityTraits.contains(.staticText) == holdsButton
+        || (group.accessibilityContainerType == .semanticGroup) != holdsButton
+        || inside != (holdsButton ? ["Open"] : [])
+      {
+        failures.append("\(name): element \(group.isAccessibilityElement), holds \(inside)")
+      }
+      if !groups.contains(where: { $0 === group }) { failures.append("replaced \(name)") }
+    }
+  }
+  private var listen: UIAccessibilityCustomAction?
+  /// The sentence and the viewless link offer the button's press until it is disabled, and
+  /// again from the button that replaces it. Returns whether the press has been published.
+  private func checkActions(_ host: SessionView, _ snapshot: Snapshot) -> Bool {
+    let objects = (host.accessibilityElements ?? []).compactMap { $0 as? NSObject }
+    let owners = ["Example sentence", "Speed"].compactMap { name in
+      objects.first { $0.accessibilityLabel == name }
+    }
+    let player = objects.compactMap(\.accessibilityLabel).first {
+      ["Playing", "Paused"].contains($0)
+    }
+    let expected = [["Listen"], [], ["Listen again"]][step]
+    func names(_ element: NSObject) -> [String] {
+      (element.accessibilityCustomActions ?? []).map(\.name)
+    }
+    // A swipe row and a reorder handle keep their own actions after the named ones.
+    for (label, own) in [("Message", step == 0 ? "Pin" : "Unpin"), ("Move a", "Move down")] {
+      let found = objects.first { $0.accessibilityLabel == label }.map(names)
+      if found != expected + [own] {
+        failures.append("\(label) offers \(found ?? []) at step \(step)")
+      }
+    }
+    let offered = owners.map(names)
+    if offered != [expected, expected] || owners.last is UIView {
+      failures.append("actions \(offered) at step \(step)")
+    }
+    if step == 0, listen == nil, let action = owners.first?.accessibilityCustomActions?.first {
+      listen = action
+      waitingFor = snapshot.header.revision
+      if player != "Paused" || action.actionHandler?(action) != true {
+        failures.append("Listen refused while \(player ?? "-")")
+      }
+      return false
+    }
+    if player != "Playing" { failures.append("\(player ?? "-") at step \(step)") }
+    if step > 0, let listen, listen.actionHandler?(listen) != false {
+      failures.append("a stale action pressed at step \(step)")
+    }
+    return true
+  }
   private func checkInline(_ host: SessionView, _ snapshot: Snapshot) {
     guard let window = host.window else { return poll() }
     window.layoutIfNeeded()
+    guard checkActions(host, snapshot) else { return poll() }
     let description: String? = ["Uses the default time", "Uses your chosen time", nil][step]
     let first = records.first?["identities"] as? [NSObject] ?? []
     for case let element as UIAccessibilityElement in first
@@ -284,11 +350,12 @@ final class AccessibilityChecks {
       failures.append("wrong hint on recycled label at step \(step)")
     }
     if !toggle.isOn || field.text != "Draft" { failures.append("switch or editor value changed") }
+    checkGroups(objects)
     if step == 0 { plot = graph as? UIAccessibilityElement }
     if forecast.accessibilityHint != (step == 0 ? "Details" : nil) {
       failures.append("wrong hint on retained forecast at step \(step)")
     }
-    if group.isAccessibilityElement != (step == 0)
+    if !group.isAccessibilityElement
       || group.accessibilityHint != (step == 0 ? "Read" : nil)
     {
       failures.append("wrong retained container at step \(step)")

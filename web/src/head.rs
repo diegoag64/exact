@@ -186,7 +186,8 @@ pub(crate) fn changing(plan: &Plan) -> bool {
 /// from every document by a constant guard.
 pub(crate) fn settle_hidden(plan: &Plan, census: &mut Census) {
     let mut fixed = plan.unselected();
-    fixed.facts.route_arms = Some(crate::expr::constant_guards(plan).iter().copied().collect());
+    fixed.facts.route_arms =
+        Some(crate::expr::constant_guards(plan).iter().copied().collect()).into();
     for node in heads(plan) {
         if !crate::regions::included(&fixed, node.parent, node.arm) {
             census.unshown(&node);

@@ -20,6 +20,7 @@ serde_json = "1"
 exact-pkg-auth-session = { path = "../packages/auth-session" }
 exact-pkg-background = { path = "../packages/background" }
 exact-pkg-clipboard = { path = "../packages/clipboard" }
+exact-pkg-contacts = { path = "../packages/contacts" }
 exact-pkg-device = { path = "../packages/device" }
 exact-pkg-in-app-browser = { path = "../packages/in-app-browser" }
 exact-pkg-keyboard = { path = "../packages/keyboard" }

@@ -13,16 +13,17 @@ final class SceneSelect: UIButton {
     configuration = nil
     faceDirection = nil
     setTitle(nil, for: .normal)
+    accessibilityValue = nil
   }
 }
 
 extension Snapshot {
-  fileprivate func selectOption(_ id: UInt32) -> (label: String, value: String, disabled: Bool) {
-    let label = text(id)
-    let explicit: ExactSceneLabel? = row(id, .label)
-    let value = explicit == nil ? label : name(id)
-    let disabled = (node(id)?.flags ?? 0) & SceneFlag.disabled != 0
-    return (label.isEmpty ? value : label, value, disabled)
+  fileprivate func selectOption(_ id: UInt32) -> (
+    label: String, name: String?, value: String, disabled: Bool
+  ) {
+    let (label, (value, name)) = (text(id), option(id))
+    let disabled = (node(id)?.flags ?? 0) & (SceneFlag.disabled | SceneFlag.authoredInert) != 0
+    return (label.isEmpty ? name ?? value : label, name, value, disabled)
   }
 }
 
@@ -138,6 +139,12 @@ extension SessionView {
     select.showsMenuAsPrimaryAction = !actions.isEmpty
     select.menu = actions.isEmpty ? nil : UIMenu(children: actions)
     select.changesSelectionAsPrimaryAction = chosen != nil
+    // The button keeps copies of the actions, without their labels.
+    for (action, option) in zip(select.menu?.children ?? [], options) {
+      if let name = option.name { action.accessibilityLabel = name }
+    }
+    // Without a name UIKit gives the title.
+    select.accessibilityValue = chosen.flatMap { options[$0].name }
     select.titleLabel?.textAlignment = position
     if let handler {
       select.configurationUpdateHandler = handler

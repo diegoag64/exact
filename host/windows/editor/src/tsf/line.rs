@@ -402,7 +402,7 @@ impl Line {
             let bounds = D2D_RECT_F {
                 left: row.x,
                 top: row.y,
-                right: width as f32,
+                right: view.wrap_width.unwrap_or(width as f32),
                 bottom: height as f32,
             };
             self.target.BeginDraw();

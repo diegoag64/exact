@@ -991,15 +991,17 @@ fn run_lines(
     Ok(())
 }
 
-pub(crate) fn photo<'a>(root: &Path, path: &'a str) -> Option<(&'a str, &'static str, u64)> {
+/// The file that a test names, if it is inside `root`, which is canonical.
+pub(crate) fn fixture(root: &Path, path: &str) -> Option<std::path::PathBuf> {
     if path.contains([':', '\\', '\0']) || path.split('/').any(|s| matches!(s, "" | "." | "..")) {
         return None;
     }
     let file = root.join(path).canonicalize().ok()?;
-    if !file.starts_with(root) {
-        return None;
-    }
-    let meta = file.metadata().ok()?;
+    (file.starts_with(root) && file.is_file()).then_some(file)
+}
+
+pub(crate) fn photo<'a>(root: &Path, path: &'a str) -> Option<(&'a str, &'static str, u64)> {
+    let meta = fixture(root, path)?.metadata().ok()?;
     let name = Path::new(path).file_name()?.to_str()?;
     let ext = Path::new(name).extension()?.to_str()?;
     let mime = match ext.to_ascii_lowercase().as_str() {
@@ -1007,7 +1009,7 @@ pub(crate) fn photo<'a>(root: &Path, path: &'a str) -> Option<(&'a str, &'static
         "png" => "image/png",
         _ => return None,
     };
-    (meta.is_file() && meta.len() > 0).then_some((name, mime, meta.len()))
+    (meta.len() > 0).then_some((name, mime, meta.len()))
 }
 
 /// The steps shared by the authored test runner and the verifier's replays.

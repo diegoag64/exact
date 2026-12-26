@@ -102,10 +102,6 @@ fn every_send_and_pending_read_uses_the_same_scalar_type() {
     }
     let source = single.replace("archive(id) key=id", "archive(id)");
     assert_eq!(refused(&source).id, "type-pending-argument");
-    assert_eq!(
-        refused(&single.replace("parallel", "parallel then done")).id,
-        "type-parallel-then"
-    );
     let plain = source.replace("pending(archived, id)", "pending(archived)");
     let plain = contract::compile(&plain).unwrap();
     assert!(Plan::decode(&plain.encode()).unwrap().send_keys.is_empty());
@@ -276,6 +272,164 @@ fn handler_arguments_resources_and_child_state_see_the_inferred_send_key() {
             &format!("{site}pending(archived, 1)"),
         );
         assert_eq!(refused(&invalid).id, "type-send-key", "{site}");
+    }
+}
+
+const REVISIONS: &str = r#"component App:
+  state log = ""
+  mutation saved as shape number parallel then landed
+  action save(id: string):
+    send saved = store(id) key=id
+  action landed(revision, id):
+    log = `${log}${id}:${revision.toFixed(0)}`
+  view:
+    button "Save" press=save("a")
+"#;
+
+#[test]
+fn a_parallel_then_receives_the_reply_and_the_key() {
+    let plan = contract::compile(REVISIONS).unwrap();
+    let plan = Plan::decode(&plan.encode()).unwrap();
+    assert!(plan.receives_replies(0));
+    assert_eq!(plan.failure_action(0), None);
+    let params = plan.action(plan.mutations[0].then.unwrap()).params;
+    let kinds: Vec<_> = params
+        .iter()
+        .map(|p| plan.type_(plan.param(p).ty).kind)
+        .collect();
+    assert_eq!(kinds, [TypeKind::Number, TypeKind::String]);
+    for target in ["ios", "macos", "android", "linux", "windows", "web"] {
+        contract::check_plan_target(&plan, target, None, "app.contract".as_ref())
+            .unwrap_or_else(|e| panic!("{target}: {e:?}"));
+    }
+    let failed = REVISIONS.replace("then landed", "then landed on failed(e, id):\n    log = id");
+    let both = Plan::decode(&contract::compile(&failed).unwrap().encode()).unwrap();
+    assert!(both.failure_action(0).is_some());
+    assert!(both.handles_failures() && !plan.handles_failures());
+    assert_ne!(both.failure_action(0), both.mutations[0].then);
+    let annotated = REVISIONS.replace("(revision, id)", "(revision: number, id: string)");
+    contract::compile(&annotated).unwrap();
+    let alone = REVISIONS
+        .replace(" key=id", "")
+        .replace("(revision, id)", "(revision)")
+        .replace("${id}:", "");
+    contract::compile(&alone).unwrap();
+}
+
+#[test]
+fn a_reply_shaped_like_a_failure_never_passes_for_one() {
+    let source = r#"type Note = { code: string, message: string, reason: string }
+component App:
+  state log = ""
+  mutation saved as shape Note parallel then landed
+  action save:
+    send saved = store()
+  action landed(note):
+    log = note.message
+  view:
+    button log press=save
+"#;
+    let plan = contract::compile(source).unwrap();
+    assert_eq!(plan.failure_action(0), None);
+    // An engine without reply delivery reads a lone row as the failure action. It
+    // refuses a second row for one mutation.
+    assert_eq!(plan.mutation_failures.len(), 2);
+    let mut lone = plan.clone();
+    lone.mutation_failures.pop();
+    assert!(Plan::decode(&lone.encode()).is_err());
+    Plan::decode(&plan.encode()).unwrap();
+}
+
+#[test]
+fn a_parallel_then_receives_an_enum_and_mutations_can_share_the_action() {
+    let source = r#"enum Kind = "saved" | "kept"
+component App:
+  state log = ""
+  mutation saved as shape Kind parallel then landed
+  mutation again as shape Kind parallel then landed
+  action save(id: string):
+    send saved = store(id) key=id
+    send again = store(id) key=id
+  action landed(reply, id):
+    log = reply == "saved" ? id : ""
+  view:
+    button log press=save("a")
+"#;
+    for source in [
+        source.to_owned(),
+        source.replace("(reply, id)", "(reply: Kind, id: string)"),
+        source
+            .replace("shape Kind", "shape Kind[]")
+            .replace("reply == \"saved\"", "reply.length == 1"),
+    ] {
+        let plan = contract::compile(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
+        Plan::decode(&plan.encode()).unwrap();
+    }
+}
+
+#[test]
+fn a_parallel_then_refuses_an_action_that_cannot_take_the_reply() {
+    let without_key = REVISIONS.replace(" key=id", "");
+    for (source, id) in [
+        (
+            REVISIONS.replace(
+                "landed(revision, id):\n    log = `${log}${id}:${revision.toFixed(0)}`",
+                "landed:\n    log = \"\"",
+            ),
+            "type-parallel-then",
+        ),
+        (
+            REVISIONS.replace("(revision, id)", "(revision, id, more: string)"),
+            "type-parallel-then",
+        ),
+        (
+            REVISIONS
+                .replace("(revision, id)", "(revision: bool, id)")
+                .replace("revision.toFixed(0)", "id"),
+            "type-parallel-then",
+        ),
+        (
+            REVISIONS
+                .replace("(revision, id)", "(revision, id: number)")
+                .replace("${id}", ""),
+            "type-send-key",
+        ),
+        (
+            without_key.replace("(revision, id)", "(revision, id: string)"),
+            "type-send-key",
+        ),
+        (
+            REVISIONS
+                .replace(" parallel", " queue")
+                .replace("(revision, id)", "(revision: number, id: string)")
+                .replace(" key=id", ""),
+            "analyze-handler-arity",
+        ),
+    ] {
+        let e = refused(&source);
+        assert_eq!(e.id, id, "{source}: {e}");
+    }
+    let alone = without_key
+        .replace("(revision, id)", "(revision)")
+        .replace("${id}:", "");
+    let e = contract::lean::lean(&alone, "App").unwrap_err();
+    assert!(e.message.contains("`then` on a `parallel`"), "{e}");
+}
+
+#[test]
+fn decoding_pairs_each_reply_action_with_its_row() {
+    let plan = contract::compile(REVISIONS).unwrap();
+    let changes: [fn(&mut Plan); 5] = [
+        |p| p.mutation_failures.clear(),
+        |p| p.mutation_failures.push(p.mutation_failures[0].clone()),
+        |p| p.mutation_failures[0].action = p.handlers[0].action,
+        |p| p.mutation_failures[1].action = p.handlers[0].action,
+        |p| p.mutations[0].then = None,
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        let mut bad = plan.clone();
+        change(&mut bad);
+        assert!(Plan::decode(&bad.encode()).is_err(), "change {i}");
     }
 }
 

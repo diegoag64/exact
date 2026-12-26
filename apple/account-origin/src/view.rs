@@ -9,6 +9,8 @@
 use crate::host::AccountOrigin;
 use exact_apple_session::identifiers::{self, Cursor, Receive};
 use exact_auth_door::AccountEngine as ViewEngine;
+#[cfg(exact_native)]
+use exact_engine_api::ShownInputs;
 use exact_engine_api::{Engine, Event, Verdict, Viewport};
 use exact_scene::{Acknowledgement, Target};
 use exact_secrets::LeasedBackend;
@@ -100,13 +102,29 @@ impl View {
     }
 
     fn input(&mut self, target: Target, input: Event) -> bool {
-        let shown = Event::Shown {
-            revision: target.revision,
-            generation: target.generation,
-            input: Box::new(input),
-        };
-        let remedy = "post input against its displayed target";
-        self.verdict(remedy, |engine| engine.post(shown), &[Verdict::Queued])
+        let Target {
+            revision,
+            generation,
+            ..
+        } = target;
+        self.verdict(
+            "post input against its displayed target",
+            |engine| {
+                // The engine takes a control's event only with the identity of its session.
+                #[cfg(exact_native)]
+                return {
+                    let identity = engine.shown_identity();
+                    engine.post_shown(identity, revision, generation, input)
+                };
+                #[cfg(not(exact_native))]
+                engine.post(Event::Shown {
+                    revision,
+                    generation,
+                    input: Box::new(input),
+                })
+            },
+            &[Verdict::Queued],
+        )
     }
 }
 

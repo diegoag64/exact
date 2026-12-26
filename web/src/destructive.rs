@@ -87,7 +87,7 @@ pub(crate) fn live(
         Default::default()
     };
     arms.extend(crate::expr::constant_guards(plan).iter().copied());
-    selected.facts.route_arms = Some(arms);
+    selected.facts.route_arms = Some(arms).into();
     let plan = &selected;
     let mut unreachable = BTreeSet::new();
     for (site, node) in plan.nodes.iter().enumerate() {

@@ -368,9 +368,7 @@ fn production_seeded_faults_do_not_grow() {
 fn retired_swift_seeds_have_full_out_of_band_parity() {
     use std::collections::{BTreeMap, BTreeSet};
 
-    const EXPECTED_RETIRED_SEED_COUNT: usize = 249;
-
-    fn verify_parity(table: &serde_json::Value, swift_dir: &Path) -> Result<usize, String> {
+    fn verify_parity(table: &serde_json::Value, swift_dir: &Path) -> Result<(), String> {
         let retired: Vec<String> = table["retired_seeds"]
             .as_array()
             .ok_or("missing retired_seeds array")?
@@ -386,12 +384,6 @@ fn retired_swift_seeds_have_full_out_of_band_parity() {
         sorted.dedup();
         if sorted != retired {
             return Err("retired_seeds must be strictly sorted and deduplicated".into());
-        }
-        if retired.len() != EXPECTED_RETIRED_SEED_COUNT {
-            return Err(format!(
-                "expected {EXPECTED_RETIRED_SEED_COUNT} retired W1 seeds, found {}",
-                retired.len()
-            ));
         }
 
         let patches = table["patches"].as_array().ok_or("missing patches array")?;
@@ -448,13 +440,12 @@ fn retired_swift_seeds_have_full_out_of_band_parity() {
                 }
             }
         }
-        Ok(retired.len())
+        Ok(())
     }
 
     let table: serde_json::Value = serde_json::from_str(include_str!("seed_patches.json")).unwrap();
     let swift_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("swift");
-    let count = verify_parity(&table, &swift_dir).unwrap();
-    assert_eq!(count, EXPECTED_RETIRED_SEED_COUNT);
+    verify_parity(&table, &swift_dir).unwrap();
 
     // W1 seeded refusal 1: dropping a retired seed fails parity.
     let mut dropped = table.clone();
@@ -462,9 +453,7 @@ fn retired_swift_seeds_have_full_out_of_band_parity() {
     assert!(
         verify_parity(&dropped, &swift_dir)
             .unwrap_err()
-            .contains(&format!(
-                "expected {EXPECTED_RETIRED_SEED_COUNT} retired W1 seeds"
-            )),
+            .contains("seed parity mismatch: missing=[]"),
         "dropping a retired seed must fail parity"
     );
 

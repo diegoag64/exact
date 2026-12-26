@@ -112,6 +112,8 @@ pub struct CoreSession {
     keyed: keyed::Collections,
     layout: layout_seam::LayoutSeam,
     layout_links: layout_seam::LayoutLinks,
+    /// The box a solver refused in the last refused turn. Its row outlives the rollback.
+    pub refused_box: Option<(layout_seam::driver::RefusedBox, Option<keyed::KeyedRow>)>,
     demand: demand::DemandGraph,
     evaluation: demand::DemandTurn,
     door: CompletionDoor,
@@ -196,6 +198,7 @@ impl CoreSession {
             keyed: keyed::Collections::new(session_id),
             layout: layout_seam::LayoutSeam::default(),
             layout_links: layout_seam::LayoutLinks::default(),
+            refused_box: None,
             demand: demand::DemandGraph::default(),
             evaluation: demand::DemandTurn::default(),
             door: CompletionDoor::new(session_id),
@@ -430,6 +433,8 @@ impl CoreSession {
                 Ok(value)
             }
             Err(fault) => {
+                let refused = self.layout_driver().and_then(|driver| driver.refused());
+                self.refused_box = refused.map(|r| (r, self.repeated_row(r.0).cloned()));
                 let mut journal = core::mem::take(&mut self.scratch.journal);
                 let replayed = journal.replay(mark.records, self);
                 self.scratch.journal = journal;

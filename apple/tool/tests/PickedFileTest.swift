@@ -1,5 +1,5 @@
+import AppKit
 import ExactModules
-import Foundation
 
 // Force the byte-copy path on the small pick without duplicating the large archive.
 func fclonefileat(_ source: Int32, _ dir: Int32, _ path: String, _ flags: UInt32) -> Int32 {
@@ -23,7 +23,44 @@ struct PickedFileTest {
     return info.resident_size
   }
 
+  /// Two pages in windows of their own, and one in none, ask for theirs.
+  @MainActor static func windows() throws {
+    _ = NSApplication.shared
+    let call = CallContext(
+      sessionId: 1, generation: 1, owner: 1, requestId: 1, origin: .app, userActivation: false,
+      foreground: false)
+    func page(_ window: NSWindow?) -> (ExactSDKHost, ExactModuleContext, ExactNativeView) {
+      let (view, module) = (ExactNativeView(), ExactModuleContext())
+      window?.contentView = view
+      let host = ExactSDKHost(anchor: view)
+      host.begin(call) { true }
+      host.bind(module, call, grants: [])
+      return (host, module, view)
+    }
+    let own = (0..<2).map { _ in
+      NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+    }
+    let pages = own.map(page)
+    for (window, page) in zip(own, pages) {
+      window.isReleasedWhenClosed = false
+      let found = try page.1.window(call)
+      precondition(found === window, "The window of another page")
+    }
+    pages[0].0.retire(call.requestId)
+    do {
+      _ = try pages[0].1.window(call)
+      preconditionFailure("A call that ended has a window")
+    } catch ModuleCallError.cancelled {}
+    let bare = page(nil)
+    do {
+      _ = try bare.1.window(call)
+      preconditionFailure("A page without a window has one")
+    } catch ModuleCallError.declaredRefusal {}
+    withExtendedLifetime(bare.2) {}
+  }
+
   @MainActor static func main() async throws {
+    try windows()
     let manager = FileManager.default
     let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? manager.removeItem(at: root) }
@@ -50,7 +87,7 @@ struct PickedFileTest {
     let call = CallContext(
       sessionId: 1, generation: 1, owner: 1, requestId: 1, origin: .app, userActivation: false,
       foreground: true)
-    host.registerPickedFiles(files.directory, count: 2)
+    host.registerPickedFiles(files.directory, paths: files.paths)
     func bind(_ service: ExactSDKHost, _ grants: Set<String>) {
       service.retire(1)
       service.begin(call) { true }
@@ -138,8 +175,8 @@ struct PickedFileTest {
     precondition(manager.fileExists(atPath: files.directory.path))
     try end.write(to: source)
     let small = try PickedFiles.copy([source], under: tmp)
-    host.registerPickedFiles(small.directory, count: -1)
-    host.registerPickedFiles(small.directory, count: 1)
+    host.registerPickedFiles(small.directory, paths: [])
+    host.registerPickedFiles(small.directory, paths: small.paths)
     let name = small.payload.components(separatedBy: "\0")[0]
     let data = try await module.readFile(name, for: call)
     precondition(data == end)
@@ -149,8 +186,21 @@ struct PickedFileTest {
       precondition(copied == end && !FileManager.default.isWritableFile(atPath: url.path))
     }
     precondition(!manager.fileExists(atPath: small.directory.path), "Empty pick directory")
+    // A pasted file keeps its name in a folder of its own.
+    let pasted = PickedFiles.directory(under: tmp)
+    let named = pasted.appendingPathComponent("0/été 50_.pdf")
+    try manager.createDirectory(
+      at: named.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try end.write(to: named)
+    let pastedPath = "app:/tmp/picked/\(pasted.lastPathComponent)/0/été 50_.pdf"
+    host.registerPickedFiles(pasted, paths: [pastedPath])
+    let pastedData = try await module.readFile(pastedPath, for: call)
+    precondition(pastedData == end)
+    host.forgetPickedFiles(pasted)
+    try await missing(pastedPath)
+    precondition(!manager.fileExists(atPath: pasted.path), "Forgotten paste")
     let last = try PickedFiles.copy([source], under: tmp)
-    host.registerPickedFiles(last.directory, count: 1)
+    host.registerPickedFiles(last.directory, paths: last.paths)
     do {
       try await module.withFile(last.payload.components(separatedBy: "\0")[0], for: call) { url in
         await host.close()

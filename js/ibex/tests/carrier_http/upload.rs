@@ -79,9 +79,10 @@ impl HttpTransport for Files {
         Ok(upload::read)
     }
 
-    fn open_file(&self, path: &str) -> Result<std::fs::File, String> {
+    fn open_file(&self, path: &str) -> Result<upload::AppFile, String> {
         self.opened.lock().unwrap().push(path.to_owned());
-        std::fs::File::open(self.dir.join("clip")).map_err(|e| e.to_string())
+        let file = std::fs::File::open(self.dir.join("clip")).map_err(|e| e.to_string())?;
+        upload::whole(file)
     }
 
     fn send_hop(

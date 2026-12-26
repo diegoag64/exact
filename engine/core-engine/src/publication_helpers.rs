@@ -93,7 +93,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         numbers: &NodeNumbers,
         entries: &routing::Entries,
     ) -> Result<(), String> {
-        projection.publish_bars_and_dialogs(
+        projection.publish_bars_and_dialogs::<SELECT>(
             core,
             numbers,
             &entries.pushed,
@@ -101,7 +101,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             self.dialogs,
             self.native.copied(),
         )?;
-        if let Some(nav) = &projection.nav {
+        if let Some(nav) = crate::native::with_bar::<SELECT, _>(projection.nav.as_ref()) {
             self.publish_tab_bars(&core.reader(), numbers, &mut projection.tables, nav.tabbed);
         }
         Ok(())

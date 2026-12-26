@@ -677,3 +677,60 @@ component Avatar:
         "{error}"
     );
 }
+
+#[test]
+fn a_reply_past_the_step_limit_names_the_derive_and_its_line_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let compiled = compile(
+        &dir,
+        r#"type Catch = { id: string, boat: string }
+
+source loadCatches() -> Catch[]:
+  url "https://api.example.com/catches"
+
+component App:
+  resource catches = loadCatches() as shape Catch[] else empty()
+  derive twins = catches.filter(c => catches.filter(d => d.boat == c.boat).length > 1)
+  action again():
+    refresh catches
+  view:
+    column:
+      text `${twins.length}`
+      button "Again" press=again testId="again"
+      Boats(catches=catches)
+
+component Boats(catches: Catch[]):
+  derive twins = catches.length
+  view:
+    text `${twins}`
+"#,
+    );
+    let mut engine = CoreEngine::compiled(&compiled, 1).unwrap();
+    engine.open("/").unwrap();
+    let mut logged = Vec::new();
+    for _ in 0..2 {
+        let work = engine.take_work().pop().unwrap();
+        let rows = (0..300).map(|i| format!(r#"{{"id":"c{i}","boat":"A"}}"#));
+        let reply = Reply::Response {
+            status: 200,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: format!("[{}]", Vec::from_iter(rows).join(",")).into_bytes(),
+        };
+        let turn = engine.next_turn_index();
+        assert_eq!(
+            engine.deliver(&work.capability, reply),
+            Verdict::CommitRefused
+        );
+        let refusal = engine.detail(turn).unwrap().refusal.clone().unwrap();
+        assert!(refusal.ends_with("app.contract:8:3)"), "{refusal}");
+        logged.extend(std::iter::from_fn(|| engine.next_limit()).take(2));
+        let node = find(&mut engine, "again");
+        engine.post(Event::Press { node });
+        assert_eq!(engine.run(), Verdict::Accepted);
+    }
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(
+        logged[0].contains("twins") && logged[0].contains("65,536 list steps"),
+        "{logged:?}"
+    );
+}

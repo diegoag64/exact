@@ -513,11 +513,10 @@ names: day, today, clock, time, Date, exactTime
 
 With `resource time = exactTime()`, read `time.epochAtZero + performanceNow()` when
 writing an entry. A display clock can be a minute behind at midnight. `time.utcOffset`
-is the offset now. For a stored or imported time, `utcOffsetAt(at, time.timeZone)` gives
-the reader’s offset at that instant in minutes east of UTC, so a time in July reads the
-same in December. It returns `none` for an unknown zone or invalid instant. Use the
-result in `formatTime(at, offset, "short")`, and in `formatDate(at, offset, "iso")` for
-a day key such as `"2026-03-14"`.
+is the offset now. For a stored or imported time, pass `time.timeZone` in its place, so a
+time in July reads the same in December: `formatTime(at, time.timeZone, "short")`,
+`formatDay(at, shown, time.timeZone, "day")`, and `formatDate(at, time.timeZone, "iso")` for
+a day key such as `"2026-03-14"`. An unknown zone or invalid instant prints `""`.
 
 ```contract
 component App
@@ -548,6 +547,8 @@ component App
   follows daylight saving and zone changes.
 - In tests, pin `epoch "2026-03-15T06:30:00Z"` and `time-zone "America/Los_Angeles"`.
   Advance an hour with `clock +3600000`.
+- Without a `strings/<locale>.json` table, dates, times and numbers are as in American English
+  on every device. `{}` in `strings/en.json` and `strings/en-GB.json` gives British devices theirs.
 
 More: docs/recipes/dates-and-days.md, docs/recipes/timers.md
 
@@ -763,7 +764,7 @@ names: send, mutate, post, put, patch, request
 A reply calls the action in `then`. A failed request calls `on failed(e):` instead. Both
 rerun the reads in `refreshes`. `added` keeps its last reply (`none` at first) until the
 next one, so test `pending(added)` before you read it. A new send replaces the pending
-request. Use `queue` for one at a time or `parallel` for replies in arrival order (no `then`).
+request. Use `queue` for one at a time or `parallel` for replies in arrival order (`then act` takes each: `act(reply)`).
 
 ```contract
 type Reply = {
@@ -1891,9 +1892,11 @@ build for iOS reads `sections.ios.contract` when it exists beside the named file
 `sections.contract` when it does not. The suffix is `ios`, `macos`, `tvos`, `android`, `web`,
 `linux` or `windows`; a check without a target reads the named file. Only the chosen file's own
 `use` lines load, so another target needs no stub for a `local/` package it does not use. The
-named file must exist. Its components are the interface: the chosen file declares each one the
-line names with the same props, callbacks and slot, and may add a prop that has a default. Put
-shared types and functions in a file both `use`.
+named file must exist. Both files declare each name of the line. A component keeps its props,
+callbacks and slot, and may add a prop that has a default. A style keeps its parameters, a `fn`
+its parameters and result, a type its fields and an enum its values; a style's rows, a `fn`'s
+body and the content of `data` can differ. Put the types and functions that both files need in a
+third file that both `use`.
 
 More: docs/contract-grammar.md (`use`, its paths and packages)
 
@@ -2301,3 +2304,24 @@ component App:
 - `aria-posinset`, `aria-rowindex` and `aria-colindex` start at 1. `aria-setsize`, `aria-rowcount` and `aria-colcount` start at 0 or take `-1` for an unknown total. All six take whole numbers up to 2147483647.
 - `aria-roledescription` takes a nonempty string on an element with a role, such as `role="region" aria-roledescription="carousel"`.
 - `none` omits the attribute. The web keeps `false`. Your app supplies the keys and actions. These attributes are silent on iOS, macOS and Android where the role is supported. Linux and Windows refuse them.
+
+## aria-actions: offer a button's press on another element
+names: accessibilityActions, accessibilityCustomActions
+
+Let a screen reader's user act on an item without first finding its button.
+
+```contract
+component App:
+  state playing = false
+  action play:
+    playing = !playing
+  view:
+    column:
+      text "Example sentence" aria-actions="listen"
+      button "Listen" id="listen" press=play
+      text (playing ? "Playing" : "Paused")
+```
+
+- The value is one or more literal ids, separated by spaces. Each belongs to a `button` with `press` in the same component and, in a `for`, in the same row.
+- Use it on a `text`, a `button`, a `link` or an element with a widget role.
+- VoiceOver on iOS and macOS offers the press under the button's name, except while the button is disabled or not shown. The web writes the attribute for browsers that support it. Android, Linux and Windows refuse it.

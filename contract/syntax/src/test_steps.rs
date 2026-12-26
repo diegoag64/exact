@@ -138,6 +138,7 @@ impl Step {
     /// Why a hostless fixture cannot run on `host`. Never quote a stored secret.
     pub fn host_refusal(&self, host: &str) -> Option<String> {
         let word = match self {
+            Self::Burst { .. } if host == "web" => return None,
             Self::Burst { .. } => return Some(format!(
                 "{host} tests do not support `burst`. Remove any `on` list and run `exact test` without a host, on macOS or Linux, to hold replies between inputs."
             )),

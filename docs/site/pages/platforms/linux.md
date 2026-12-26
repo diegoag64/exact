@@ -106,6 +106,19 @@ cargo install --locked --profile linux --path host/linux --features local,sends,
 
 It adds about 85 KB to every app you build that opens a window with commands. Leave it out if none of your apps has a status item.
 
+## Show large photos
+
+An `image` can show a JPEG straight from a phone or a camera, from the web, from the app's package or from a file that the person chose. Nothing needs to be set. Linux reads it at 1/2, 1/4 or 1/8 of its size, the smallest that still covers the box on the display, and reads it again when the box grows. The layout keeps the size of the original, and the photo is turned as the camera recorded.
+
+| Picture | Largest file | Most pixels |
+| --- | --- | --- |
+| Baseline JPEG, the usual kind, in color or gray | 32 MiB | 64 megapixels |
+| Progressive or CMYK JPEG, PNG and static WebP | 8 MiB | 4 megapixels |
+
+A picture above 4 megapixels uses at most 8 megapixels in the window, so a larger box stretches it. The build reduces a photo in the app's package to at most 4 megapixels, and all packaged pictures share 16 MiB and 8 megapixels.
+
+When a picture cannot be shown, its `error` action runs once. The action's `string` parameter names the limit that the picture exceeds, and `exact dev linux` prints the same reason.
+
 ## Show HEIC and AVIF photos
 
 An `image` can show a HEIC or AVIF still from the web, from the app's package or from a file that the person chose in a file input. GTK decodes it with what is installed on the computer.

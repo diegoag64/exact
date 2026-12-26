@@ -785,6 +785,9 @@ impl ModuleRequirements {
                 }
             }
         }
+        if name == local::contacts::PACKAGE_ID {
+            check_contacts_access(issues, manifest);
+        }
         let config_path = format!("/config/{}", segment(name));
         if name == local::NOTIFICATIONS {
             let key = local::WEB_VAPID;
@@ -885,6 +888,40 @@ fn check_temporary_files(issues: &mut Issues<'_>, manifest: &Value, name: &str) 
             "/grants/-",
             name,
             format!("Add `{name} app:/tmp` to grants."),
+        );
+    }
+}
+
+/// The system's picker needs no access to the address book. An app-owned module can need it.
+fn check_contacts_access(issues: &mut Issues<'_>, manifest: &Value) {
+    let packages = roster(&manifest["packages"]);
+    if packages.keys().any(|name| name.starts_with("local/")) {
+        return;
+    }
+    let keys = [
+        ("/apple/permissions", "NSContactsUsageDescription"),
+        ("/permissions", "android.permission.READ_CONTACTS"),
+    ];
+    let entries = keys.into_iter().filter_map(|(parent, name)| {
+        manifest.pointer(parent)?.get(name)?;
+        Some((format!("{parent}/{name}"), name))
+    });
+    let grants = manifest["grants"].as_array().into_iter().flatten();
+    let grants = grants.enumerate().filter_map(|(index, grant)| {
+        let name = grant.as_str()?;
+        let line = name.split_whitespace().next()?;
+        (matches!(line, "contacts" | "device.contacts") || line.starts_with("contacts."))
+            .then(|| (format!("/grants/{index}"), name))
+    });
+    for (pointer, name) in entries.chain(grants) {
+        issues.named(
+            "manifest-value",
+            pointer,
+            name,
+            format!(
+                "Remove `{name}`. `{}` opens the system's picker, which gives the app only the contacts that a person chooses and needs no permission.",
+                local::contacts::SELECT
+            ),
         );
     }
 }

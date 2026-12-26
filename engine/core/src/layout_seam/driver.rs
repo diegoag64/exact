@@ -445,6 +445,9 @@ pub type LayoutRetirement = Box<dyn FnMut() -> bool>;
 /// top, right, bottom, left and keyboard clearance in layout units.
 pub type InsetChange = (SlotId, usize, i32, i32);
 
+/// The box whose solver refused last, its refusal, and the solver's words if it has any.
+pub type RefusedBox = (SlotId, CoreFault, &'static str);
+
 // The session, driver and host share the core's diagnostic selection.
 #[cfg(exact_layout_diagnostics)]
 #[derive(Default)]
@@ -472,6 +475,9 @@ pub trait LayoutDriver: core::any::Any {
     #[cfg(exact_layout_diagnostics)]
     fn inset_changes(&self) -> &[InsetChange] {
         &[]
+    }
+    fn refused(&self) -> Option<RefusedBox> {
+        None
     }
     fn retire(self: Box<Self>) -> LayoutRetirement;
     /// Install the session's text measurer before its first turn.

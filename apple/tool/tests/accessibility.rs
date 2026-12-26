@@ -81,6 +81,26 @@ fn a_button_keeps_the_width_of_the_longest_title_it_names() -> Result<()> {
 }
 
 #[test]
+#[ignore = "compares stacked buttons with UIKit's own on a simulator"]
+fn a_native_button_that_stacks_two_texts_shows_uikits_subtitle() -> Result<()> {
+    let out = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let source = root().join("apple/tool/tests/accessibility/subtitle.contract");
+    let options = Options {
+        simulator: true,
+        development: false,
+        reference: false,
+    };
+    let product = build::build_app_core_from(options, "button-subtitle", &source)?;
+    let mut device =
+        Simulator::named_for_automation(&format!("button-subtitle-{}", std::process::id()))?;
+    inline_observer::install(&device.id, &product.bundle)?;
+    let observe = include_str!("accessibility/Subtitle.swift")
+        .replace("button-subtitle", &product.identifier);
+    inline_observer::observe(&device.id, out.path(), &observe, "Subtitle")?;
+    device.delete()
+}
+
+#[test]
 #[ignore = "samples UIKit controls in light and dark appearances on a simulator"]
 fn forma_accent_tints_native_controls() -> Result<()> {
     let product = build::build_app_core_from(
@@ -163,6 +183,21 @@ fn a_plain_app_gives_its_switch_the_same_target() -> Result<()> {
 }
 
 #[test]
+#[ignore = "moves the controls of a signed-out account app through XCTest"]
+fn an_account_app_hears_its_native_controls() -> Result<()> {
+    let name = "account-controls";
+    let source = root().join("apple/tool/tests/accessibility/account-controls/app.contract");
+    let observer = include_str!("accessibility/AccountControls.swift");
+    let options = Options {
+        simulator: true,
+        development: false,
+        reference: false,
+    };
+    let product = build::build_app_from(options, name, &source)?;
+    observe_product(name, &product, observer, "AccountControls")
+}
+
+#[test]
 #[ignore = "scrolls from the title of a grouped control through XCTest"]
 fn scrolling_a_label_cancels_its_press() -> Result<()> {
     observe_controls(
@@ -171,6 +206,18 @@ fn scrolling_a_label_cancels_its_press() -> Result<()> {
         false,
         include_str!("accessibility/LabelScroll.swift"),
         "LabelScroll",
+    )
+}
+
+#[test]
+#[ignore = "opens the menu of a UIKit select through XCTest"]
+fn the_options_of_a_select_say_their_accessible_names() -> Result<()> {
+    observe_controls(
+        "select-options",
+        "apple/tool/tests/accessibility/select-options.contract",
+        false,
+        include_str!("accessibility/SelectOptions.swift"),
+        "SelectOptions",
     )
 }
 
@@ -202,6 +249,15 @@ fn observe_controls(
         name,
         &root().join(entry),
     )?;
+    observe_product(name, &product, observer, prefix)
+}
+
+fn observe_product(
+    name: &str,
+    product: &build::Product,
+    observer: &str,
+    prefix: &str,
+) -> Result<()> {
     let out = tempfile::tempdir().map_err(|error| error.to_string())?;
     let mut device = Simulator::named_for_automation(&format!("{name}-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
@@ -265,15 +321,34 @@ fn inline_controls_follow_their_words_across_reflow() -> Result<()> {
         Simulator::named_for_automation(&format!("inline-access-{}", std::process::id()))?;
     let result = (|| -> Result<()> {
         inline_observer::install(&device.id, &product.bundle)?;
-        let path = device.documents(&product)?.join("accessibility.json");
-        let _ = fs::remove_file(path);
-        let pid = device.start(&product, &["--accessibility-suite", "--inline-controls"])?;
-        let report = device.tree(&product, "accessibility.json", pid);
-        device.stop(pid)?;
-        let report = report?;
+        let mut read = |seed: &str| -> Result<serde_json::Value> {
+            let path = device.documents(&product)?.join("accessibility.json");
+            let _ = fs::remove_file(path);
+            let arguments = [
+                "--accessibility-suite",
+                "--inline-controls",
+                "--applier-seed",
+                seed,
+            ];
+            let pid = device.start(&product, &arguments)?;
+            let report = device.tree(&product, "accessibility.json", pid);
+            device.stop(pid)?;
+            report
+        };
+        let report = read("control")?;
         eprintln!("{report}");
         assert_eq!(report["failures"], serde_json::json!([]), "{report}");
         assert_eq!(report["steps"].as_array().unwrap().len(), 3, "{report}");
+        // The third step replaces the button that the sentence names.
+        let stale = read("keeps-first-action-button")?;
+        assert_eq!(
+            stale["failures"],
+            serde_json::json!([
+                r#"Message offers ["Unpin"] at step 2"#,
+                r#"Move a offers ["Move down"] at step 2"#,
+                "actions [[], []] at step 2"
+            ])
+        );
         let observe = include_str!("accessibility/InlineSnapshot.swift")
             .replace("BUNDLE_ID", &product.identifier);
         inline_observer::observe(&device.id, out.path(), &observe, "Inline")?;

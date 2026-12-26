@@ -217,7 +217,7 @@ fn run_files(seed: &str, suite: &str, files: &[(&str, &str)]) -> Value {
             "if(browser)throw Error('persistent quit failure');",
         ),
         "back" => (
-            "await call('Page.navigateToHistoryEntry',{entryId:previous.id});",
+            "await call('Page.navigateToHistoryEntry',{entryId:entry.id});",
             "await evaluate('history.replaceState(null,\"\",\"/\")');",
         ),
         "unanswered" => (
@@ -282,6 +282,8 @@ fn run_files(seed: &str, suite: &str, files: &[(&str, &str)]) -> Value {
         helper = helper.replacen(anchor, mutation, 1);
     }
     fs::write(tools.join("session/web/helper.mjs"), helper).unwrap();
+    let gestures = include_str!("../../../session/web/gestures.mjs");
+    fs::write(tools.join("session/web/gestures.mjs"), gestures).unwrap();
     for (name, source) in files {
         fs::write(root.join(name), source).unwrap();
     }
@@ -524,7 +526,7 @@ fn seeded_web_inputs_need_the_intended_control_and_value() {
     for (seed, steps, reason) in [
         ("", r#"  expect tree has "absent""#, "is missing"),
         ("", r#"  expect tree missing "now""#, "still mounted"),
-        ("", r#"  type "q" key "Enter""#, "accepts this input"),
+        ("", r#"  type "q" key "Enter""#, "does not have the focus"),
         ("cancel-enter", enter, "did not submit"),
         (
             "blur",

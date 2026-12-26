@@ -112,6 +112,17 @@ fn a_tested_page_takes_its_language_without_a_turn() {
     assert!(page.contains("if(globalThis.__exactTest?.staging){s0=l;}else turn("));
 }
 
+/// The routes share what their code reaches; a test also reads a state that no code reads.
+#[test]
+fn a_tested_page_of_routes_exposes_a_state_that_nothing_reads() {
+    let source = "routes nav:\n  home \"/\" render=build\n  help \"/help\" render=build\ncomponent App:\n  state opened = 0\n  state shown = 0\n  action open:\n    shown = shown + 1\n  view:\n    column:\n      if top(nav).name == \"home\":\n        button \"Open\" press=open\n        text `${shown}`\n      else:\n        text \"Help\"\n";
+    let (_dir, request) = crate::regressions_tests::fixture(source);
+    let hooked = build_with_test_hooks(&request);
+    assert_eq!(hooked.exit_code, 0, "{:?}", hooked.findings);
+    let page = published(&request.out);
+    assert!(page.contains("[\"opened\"]:()=>"));
+}
+
 #[test]
 fn test_hooks_reach_only_the_development_build_that_asks() {
     let temp = tempfile::tempdir().unwrap();

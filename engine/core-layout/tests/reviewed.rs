@@ -15,6 +15,8 @@ use std::{cell::RefCell, rc::Rc};
 
 #[path = "reviewed/grid_templates.rs"]
 mod grid_templates;
+#[path = "reviewed/refused_box.rs"]
+mod refused_box;
 
 fn site(rules: &[(StylePropId, StyleValue)]) -> StyleSite {
     let rules: Vec<_> = rules
@@ -1237,9 +1239,23 @@ fn sticky_position_preserves_sticky_style_insets_and_constraints_without_relativ
     assert_eq!(abs_rect, in_px(7, 5, 20, 10));
 }
 
+fn tier2_session(plan: exact_plan::Plan) -> exact_core_plan::Session<true, { u32::MAX }> {
+    use exact_core_plan::{Admitted, StyleColumn};
+    assert!(exact_core_link::plan_needs_tier2_text(&plan));
+    let mut links = exact_core_link::dynamic(StyleColumn::Web);
+    links.layout = Some(|| {
+        let shaper = Rc::new(RefCell::new(exact_layout::DeterministicShaper::default()));
+        exact_core_layout::attach_shaper(exact_core_layout::driver_flex_buttons_tier2(), shaper)
+            .unwrap()
+    });
+    Admitted::<true, { u32::MAX }>::new(plan, links)
+        .unwrap()
+        .boot(1, Constraints::new(390 * 64, 844 * 64), "/", 0.0)
+        .unwrap()
+}
+
 #[test]
 fn tier2_reveals_a_button_with_sized_labels() {
-    use exact_core_plan::{Admitted, StyleColumn};
     use exact_plan::EventKind;
 
     let plan = contract::compile(
@@ -1263,17 +1279,7 @@ fn tier2_reveals_a_button_with_sized_labels() {
 "#,
     )
     .unwrap();
-    assert!(exact_core_link::plan_needs_tier2_text(&plan));
-    let mut links = exact_core_link::dynamic(StyleColumn::Web);
-    links.layout = Some(|| {
-        let shaper = Rc::new(RefCell::new(exact_layout::DeterministicShaper::default()));
-        exact_core_layout::attach_shaper(exact_core_layout::driver_flex_buttons_tier2(), shaper)
-            .unwrap()
-    });
-    let mut session = Admitted::<true, { u32::MAX }>::new(plan, links)
-        .unwrap()
-        .boot(1, Constraints::new(390 * 64, 844 * 64), "/", 0.0)
-        .unwrap();
+    let mut session = tier2_session(plan);
     assert!(session.target("card").is_none());
     let reveal = session.target("reveal").unwrap();
     session.dispatch(reveal, EventKind::Press, None).unwrap();

@@ -241,6 +241,27 @@ fn seeded_direct_admission_follows_the_window_policy() {
 }
 
 #[test]
+fn seeded_maxlength_keeps_a_painted_field_in_the_direct_window() {
+    let source = |limit: &str| {
+        format!(
+            r##"component Draft
+  state value = ""
+  action edit(next: string)
+    value = next
+  view
+    input value=value input=edit {limit} background-color="#ffffff" aria-label="Draft"
+"##
+        )
+    };
+    for limit in ["", "maxlength=5"] {
+        let plan = contract::compile(&source(limit)).unwrap();
+        let mut options = Options::default();
+        options.choose(&plan, "org.example.draft", Choice::Default);
+        assert!(options.direct_id.is_some(), "{limit}");
+    }
+}
+
+#[test]
 fn seeded_routes_use_the_window_visit() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notes/app.contract");

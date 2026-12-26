@@ -109,8 +109,7 @@ pub struct HttpResponse<B = Vec<u8>> {
     pub body: B,
 }
 
-const NO_APP_FILES: &str =
-    "this host cannot send an app file yet. Send bytes in `body` here, or the file on iOS or macOS";
+const NO_APP_FILES: &str = "this host cannot send an app file. Send bytes in `body` here";
 
 /// Host HTTP transport abstraction with explicit connect-time DNS resolution hook so
 /// [`ExactHttpCarrier`] enforces resolved-IP SSRF checks before any bytes are sent.
@@ -125,7 +124,7 @@ pub trait HttpTransport: Send + Sync {
 
     /// Open the regular file an `app:/` path names inside the app's own folders. The carrier has
     /// checked the `fs.read` grant.
-    fn open_file(&self, _path: &str) -> Result<std::fs::File, String> {
+    fn open_file(&self, _path: &str) -> Result<upload::AppFile, String> {
         Err(NO_APP_FILES.into())
     }
 
@@ -535,11 +534,11 @@ impl ExactHttpCarrier {
             .authorize_at_epoch(principal, &read, BudgetDebit::one_call(), Some(epoch))
             .map_err(CarrierError::Denied)?;
         let refused = |why| CarrierError::Transport(format!("exactBodyFrom: {}: {why}", part.path));
-        let file = self.transport.open_file(&part.path).map_err(refused)?;
-        let size = file.metadata().map_err(|e| refused(e.to_string()))?.len();
+        let (file, bytes) = self.transport.open_file(&part.path).map_err(refused)?;
+        let size = bytes.end - bytes.start;
         let len = part.length(size).map_err(CarrierError::Transport)?;
         progress.begin(len);
-        let start = part.start;
+        let start = bytes.start + part.start;
         Ok((len > 0).then(|| {
             Arc::new(FilePart {
                 file,

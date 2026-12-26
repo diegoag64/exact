@@ -45,6 +45,7 @@ pub(crate) fn emit_live_regions(selected: &SelectedPlan, swift: &mut String) {
         writeln!(swift, "let macLiveAssertiveMask: UInt32 = {LIVEASSERTIVE}").unwrap();
         writeln!(swift, "let macLiveOffMask: UInt32 = {LIVEOFF}").unwrap();
     }
+    swift_sources!(swift; selected.live_regions || selected.access_actions => [include_str!("../swift/ShownNodes.swift")]);
     swift_sources!(swift; selected.live_regions => [include_str!("../swift/LiveRegions.swift")]
         else "struct MacLiveRegions { @inline(__always) func applied(_: SessionView, _: Revision? = nil) {} }\n");
 }
@@ -66,6 +67,15 @@ pub(crate) fn emit_default_focus(selected: &SelectedPlan, swift: &mut String) {
     }
     swift_sources!(swift; selected.default_focus => [include_str!("../swift/DefaultFocus.swift")]
         else "struct MacDefaultFocus { @inline(__always) func offer(_: SessionView) {} }\n");
+}
+
+pub(crate) fn emit_access_actions(selected: &SelectedPlan, swift: &mut String) {
+    swift_sources!(swift; selected.access_actions => [include_str!("../swift/AccessActions.swift")]
+        else "struct MacAccessActions { @inline(__always) func applied(_: SessionView, _: Revision? = nil) {} }\n");
+    let swipes = selected.swipe_actions && selected.scroll;
+    swift_sources!(swift; selected.access_actions || swipes || selected.archive_plan.gestures => [
+        include_str!("../swift/ElementActions.swift")
+    ]);
 }
 
 pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, swift: &mut String) {

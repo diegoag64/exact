@@ -265,7 +265,7 @@ fn seeded_mark_leaves_a_refused_result_null() {
 fn check_route(base: &Plan, url: &str, class: &str, refused: bool) {
     let runner = base.boot(url).unwrap();
     let mut plan = Plan::for_projection(base, runner.plan());
-    plan.facts.route_arms = Some(crate::regions::selection(base, &runner));
+    plan.facts.route_arms = Some(crate::regions::selection(base, &runner)).into();
     assert_eq!(for_plan(&plan).decision.class, class, "{url}");
     assert_eq!(outside(&plan), refused, "{url}");
 }

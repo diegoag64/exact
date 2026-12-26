@@ -12,10 +12,10 @@ use super::{
 use crate::Session;
 use std::ptr;
 
-struct JniCallback {
-    vm: JavaVM,
-    global_ref: JObject,
-    method: JMethodId,
+pub(super) struct JniCallback {
+    pub(super) vm: JavaVM,
+    pub(super) global_ref: JObject,
+    pub(super) method: JMethodId,
 }
 
 // A global reference keeps its class and method alive. Each call attaches its own thread.
@@ -23,7 +23,12 @@ unsafe impl Send for JniCallback {}
 unsafe impl Sync for JniCallback {}
 
 impl JniCallback {
-    unsafe fn new(env: JNIEnv, obj: JObject, name: &[u8], signature: &[u8]) -> Option<Self> {
+    pub(super) unsafe fn new(
+        env: JNIEnv,
+        obj: JObject,
+        name: &[u8],
+        signature: &[u8],
+    ) -> Option<Self> {
         let mut vm: JavaVM = ptr::null();
         let get_vm: extern "C" fn(JNIEnv, *mut JavaVM) -> JInt =
             std::mem::transmute(env_fn(env, FN_GET_JAVA_VM));
@@ -83,8 +88,11 @@ impl JniCallback {
     }
 }
 
-#[cfg(exact_rust_sources)]
-pub(super) unsafe fn owner_wake(env: JNIEnv, obj: JObject) -> Option<crate::SourceWake> {
+#[cfg(any(exact_rust_sources, exact_app_http))]
+pub(super) unsafe fn owner_wake(
+    env: JNIEnv,
+    obj: JObject,
+) -> Option<std::sync::Arc<dyn Fn() + Send + Sync>> {
     let Some(callback) = JniCallback::new(env, obj, b"onAuthFenceWake\0", b"()V\0") else {
         throw_refusal(env, "provide an Android owner with onAuthFenceWake()");
         return None;

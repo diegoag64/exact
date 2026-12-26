@@ -100,6 +100,13 @@ impl Condition {
 }
 
 pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
+    let negated = condition
+        .strip_prefix("(!")
+        .and_then(|test| test.strip_suffix(')'));
+    // A known right side that decides nothing leaves the left side.
+    if yes == "true" && condition == no || yes == "false" && negated == Some(no) {
+        return no.into();
+    }
     // A short-circuit branch keeps its left operand on the stack. Printing
     // that operand twice doubles the script at each link in a chain.
     // Keep the established spelling for a single test. Fold a conjunction
@@ -107,8 +114,7 @@ pub(crate) fn conditional(condition: &str, yes: &str, no: &str) -> String {
     if condition == no && (no.contains('?') || no.contains("||") || no.contains("&&")) {
         return format!("({no}&&{yes})");
     }
-    let test = condition.strip_suffix(')').unwrap_or_default();
-    if test.strip_prefix("(!") == Some(no) {
+    if negated == Some(no) {
         return format!("({no}||{yes})");
     }
     // $num returns a number or null. Its fallback must stay lazy even for zero.

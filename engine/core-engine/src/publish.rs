@@ -320,7 +320,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                                 |last_mut, mut built, rows, _| {
                                     built.retain_native_rows(rows);
                                     let mut numbers = numbers_cell.borrow_mut();
-                                    built.install(core, &mut numbers, last_mut, pushed, plan)?;
+                                    built.install::<SELECT>(
+                                        core,
+                                        &mut numbers,
+                                        last_mut,
+                                        pushed,
+                                        plan,
+                                    )?;
                                     sites.update_stacking_inputs(last_mut, &removed_slots, fresh);
                                     Ok(())
                                 },
@@ -332,11 +338,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         let mut next = last.clone();
                         core.table_work()
                             .count(|c| c.bytes_copied += last.tables.extent().1);
-                        built.install(core, &mut numbers, &mut next, pushed, plan)?;
+                        built.install::<SELECT>(core, &mut numbers, &mut next, pushed, plan)?;
                         let tables = &mut next.tables;
                         let items = Some(tables.items.as_slice());
                         sites.publish_scene_wide(core, &numbers, items, &mut tables.sides);
-                        if let Some(nav) = &next.nav {
+                        if let Some(nav) = native::with_bar::<SELECT, _>(next.nav.as_ref()) {
                             sites.publish_tab_bars(&core.reader(), &numbers, tables, nav.tabbed);
                         }
                         if let Some(fresh) = fresh_stacking {
@@ -570,7 +576,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let held = (self.tests.check.is_some())
                 .then(|| (last.tables.clone(), self.view.numbers.clone()));
             let last = self.view.last.as_mut().expect("the last projection");
-            built.install(core, &mut self.view.numbers, last)?;
+            built.install::<SELECT>(core, &mut self.view.numbers, last)?;
             self.view
                 .sites
                 .update_stacking_inputs(last, &removed_slots, fresh_stacking);

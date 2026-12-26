@@ -1,5 +1,9 @@
 import UIKit
 
+/// Puts the subtitle on a configuration that already holds the title. The flag says that the app
+/// styles the disabled button itself.
+typealias ButtonSubtitleShow = @MainActor (inout UIButton.Configuration, UIButton, Bool) -> Void
+
 final class SceneButton: SceneButtonBase {
   weak var host: SessionView?
   var slop = UIEdgeInsets.zero
@@ -59,9 +63,13 @@ extension SessionView {
     let (node, face) = (snapshot.node(id), sceneButtonFace(snapshot, id))
     let (style, size) = (face?.style ?? 0, face?.controlSize ?? 0)
     let caption = snapshot.buttonCaption(ids)
-    let (title, titleNode) = (caption.first != nil ? caption.title : nil, caption.first ?? id)
+    let subtitle = buttonSubtitle(self, snapshot, id, ids, face)
+    let title = subtitle?.title ?? (caption.first != nil ? caption.title : nil)
+    let titleNode = caption.first ?? id
     let explicitFont = snapshot.font(titleNode) != nil ? platformFont(titleNode) : nil
-    let ink = snapshot.buttonTitleInk(caption.first, button: id)
+    // Two lines of different colours paint themselves over the colour of the button.
+    let inkNode = subtitle?.sharesInk == false ? nil : caption.first
+    let ink = snapshot.buttonTitleInk(inkNode, button: id)
     let inkKey = ink.map { (UInt64($0.light) << 32) | UInt64($0.dark) }
     #if VISUAL_STYLE
       let disabledStyled =
@@ -90,18 +98,19 @@ extension SessionView {
     let traits = traitCollection
     #if TEXT_STYLES
       let textRow = textStyle(titleNode)
-      let signature = ButtonFaceSignature(
+      var signature = ButtonFaceSignature(
         face: face, disabledStyled: disabledStyled, isSelected: isSelected, isRtl: isRtl,
-        title: title, titleFont: explicitFont, titleInk: inkKey,
+        title: title.map(ButtonText.init), titleFont: explicitFont, titleInk: inkKey,
         contentSizeCategory: traits.preferredContentSizeCategory,
         legibilityWeight: traits.legibilityWeight, image: imageKey, textStyle: textRow)
     #else
-      let signature = ButtonFaceSignature(
+      var signature = ButtonFaceSignature(
         face: face, disabledStyled: disabledStyled, isSelected: isSelected, isRtl: isRtl,
-        title: title, titleFont: explicitFont, titleInk: inkKey,
+        title: title.map(ButtonText.init), titleFont: explicitFont, titleInk: inkKey,
         contentSizeCategory: traits.preferredContentSizeCategory,
         legibilityWeight: traits.legibilityWeight, image: imageKey)
     #endif
+    signature.subtitle = subtitle?.key
     if button.configuration != nil, button.faceSignature == signature { return }
     button.faceSignature = signature
     var config = buttonConfiguration(style: style, size: size)
@@ -137,6 +146,7 @@ extension SessionView {
           hasSymbolTint: hasSymbolTint)
       }
     #endif
+    subtitle?.show(&config, button, disabledStyled)
     button.applySceneConfiguration(config)
     #if IMAGES
       if button.window != nil { reportButtonFace(id, button) }
@@ -190,6 +200,10 @@ extension SessionView {
 }
 
 @inline(__always) private func sceneButtonFace<T>(_: T, _: UInt32) -> ButtonFaceOverride? { nil }
+/// The second of the two texts that a button stacks, as the button's subtitle.
+@MainActor @inline(__always) private func buttonSubtitle<T: UIView>(
+  _: T, _: Snapshot, _: UInt32, _: [UInt32], _: ButtonFaceOverride?
+) -> (title: String, sharesInk: Bool, key: AnyHashable, show: ButtonSubtitleShow)? { nil }
 @MainActor @inline(__always) private func invalidateHatchFace<T: UIView>(_: T, _: UInt32) {}
 #if IMAGES
   @MainActor @inline(__always) private func buttonSymbolIdentityHook<T: UIView>(

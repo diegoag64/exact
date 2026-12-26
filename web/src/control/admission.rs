@@ -646,8 +646,8 @@ fn classify(plan: &Plan) -> Admission {
         if !in_doc(region.parent, region.arm) {
             continue;
         }
-        if inside_control(region.parent, region.arm)
-            && (changes(region.subject) || changes(region.key))
+        if (changes(region.subject) || changes(region.key))
+            && inside_control(region.parent, region.arm)
         {
             facts
                 .entry("dependent-children")

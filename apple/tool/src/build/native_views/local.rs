@@ -286,6 +286,7 @@ fn resolve_packages(
             exact_pkg_media::schema,
             exact_pkg_notifications::schema,
             exact_pkg_in_app_browser::schema,
+            exact_pkg_contacts::schema,
             exact_pkg_device::schema,
             exact_pkg_local_auth::schema,
             exact_pkg_location::schema,
@@ -1063,7 +1064,7 @@ impl Packages {
             fs::write(&path, swift).map_err(|e| e.to_string())?;
             sources.push(path);
         }
-        return_if!(!self.selected() => Ok(Vec::new()));
+        return_if!(!self.selected() => self.write_receipt(ctx).map(|()| Vec::new()));
         let sdk = root().join("modules/apple-runtime");
         let mut args = Vec::new();
         // Embedded release SDK modules link statically into one executable; app-owned

@@ -209,7 +209,7 @@ impl App<'_> {
     /// The open file carries a lock until the sender lets go of its last descriptor.
     fn cancelling_closes_the_connection_and_the_file(&self, owner: &HttpCalls<()>) {
         std::fs::write(&self.file, vec![2; 40 * MIB]).unwrap();
-        let opened = self.sender.open_file("app:/tmp/clip").unwrap();
+        let (opened, _) = self.sender.open_file("app:/tmp/clip").unwrap();
         assert!(lock(&opened, libc::LOCK_SH));
         let address = self.listener.local_addr().unwrap();
         let mut hop = request(&self.origin(), "127.0.0.1", address.port());

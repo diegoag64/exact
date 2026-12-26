@@ -3,7 +3,14 @@ function attachAtomPress(n,run){
   function press(e){
     const label=e.target.closest('[data-exact-atom-press]');
     if(!label)return;
-    if(e.type==='keydown'){
+/*field{*/    if(n._styled){
+      if(n.disabled)return;
+      // The focus, the selection and a composition stay where they are.
+      if(e.type==='mousedown')return e.preventDefault();
+      // The source is not settled while the field composes.
+      if(n._styled.composing)return e.stopPropagation();
+    }
+/*}else{*//*}field*/    if(e.type==='keydown'){
       if(e.repeat||e.key!=='Enter'&&(e.key!==' '||label.getAttribute('role')!=='button'))return;
       e.preventDefault();
     }
@@ -12,5 +19,6 @@ function attachAtomPress(n,run){
       detail:[...JSON.parse(label.dataset.exactAtomPress),e.shiftKey,e.ctrlKey,e.altKey,e.metaKey]});
   }
   n.addEventListener('click',press,true);
-  n.addEventListener('keydown',press,true);
+  // A pill in a field takes no focus.
+  n.addEventListener(/*field{*/n._styled?'mousedown':/*}else{*//*}field*/'keydown',press,true);
 }

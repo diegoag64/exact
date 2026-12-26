@@ -310,3 +310,103 @@ component App:
     await shows('status', 'false look false');
     expect(sent.length).toBe(1);
   }, cookie), 60000);
+
+const revisions = `type Reply = { revision: number }
+source store(id: string) -> Reply:
+  url "https://mail.example/store"
+  method "POST"
+  body json
+component App:
+  state rows = ["a", "b"]
+  state log = ""
+  mutation saved as shape Reply parallel then landed
+  action save(id: string):
+    send saved = store(id) key=id
+  action landed(reply, id):
+    log = \`\${log}[\${id}:\${reply.revision.toFixed(0)}]\`
+  action hide:
+    rows = ["b"]
+  view:
+    column:
+      button "Hide" press=hide
+      text log testId="log"
+      text \`\${pending(saved)}\` testId="any"
+      for id in rows key=id:
+        button \`Save \${id}\` press=save(id)
+`;
+
+const revision = (route, revision) => route.fulfill({json:{revision}});
+
+test('each parallel reply runs then once with its key, though its row has left', () =>
+  exerciseSource(revisions, [[], ['--dev']], async (page, {click}) => {
+    const next = await hold(page), shows = reads(page);
+    const served = await page.goto('https://app.test/');
+    // Nothing reads a failure, so the page has no decoder for one.
+    expect(await served.text()).not.toContain('httpFailure');
+    await click('Save a');
+    const a = await next();
+    expect(a.request().postData()).toBe('{"id":"a"}');
+    await click('Save b');
+    const b = await next();
+    await revision(b, 41);
+    await shows('log', '[b:41]');
+    await click('Hide');
+    await revision(a, 42);
+    await shows('log', '[b:41][a:42]');
+    await click('Save b');
+    await (await next()).abort();
+    await shows('any', 'false');
+    await shows('log', '[b:41][a:42]');
+  }), 60000);
+
+test('replies and failures of one parallel mutation keep the order of acceptance', () =>
+  exerciseSource(revisions
+    .replace('then landed', 'then landed on failed(e, id):\n    log = `${log}[${id}:${e.code}]`')
+    .replace(/ key=id\n/, ' key=(id + "!")\n'), [[], ['--dev']], async (page, {click}) => {
+    const next = await hold(page), shows = reads(page);
+    await page.goto('https://app.test/');
+    await click('Save a');
+    const a = await next();
+    await click('Save b');
+    const b = await next();
+    await b.abort();
+    await shows('log', '[b!:offline]');
+    await revision(a, 42);
+    await shows('log', '[b!:offline][a!:42]');
+  }), 60000);
+
+test('a repeated component receives the replies to its own sends, with no key', () =>
+  exerciseSource(`type Reply = { revision: number }
+source store(id: string) -> Reply:
+  url "https://mail.example/store"
+  method "POST"
+  body json
+component App:
+  view:
+    column:
+      for id in ["a", "b"] key=id:
+        Row(id=id)
+component Row(id: string):
+  state log = ""
+  mutation saved as shape Reply parallel then landed
+  action save:
+    send saved = store(id)
+  action landed(reply):
+    log = \`\${log}[\${id}:\${reply.revision.toFixed(0)}]\`
+  view:
+    row:
+      button \`Save \${id}\` press=save
+      text \`log \${log}\` testId=id
+`, [[], ['--dev']], async (page, {click}) => {
+    const next = await hold(page), shows = reads(page);
+    await page.goto('https://app.test/');
+    await click('Save a');
+    const first = await next();
+    await click('Save a');
+    const second = await next();
+    await revision(second, 2);
+    await shows('a', 'log [a:2]');
+    await revision(first, 1);
+    await shows('a', 'log [a:2][a:1]');
+    await shows('b', 'log ');
+  }), 60000);

@@ -173,6 +173,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     full_kt.push(root.join("android/hybrid/tests/jvm/SceneDecodingTests.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/SoundSession.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/HttpTransportTest.kt"));
+    full_kt.push(root.join("android/hybrid/tests/jvm/AppHttpRequestTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/PressAndPriorityTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/OwnerSettleWaitersTest.kt"));
     full_kt.push(root.join("android/hybrid/tests/jvm/SplashExitTest.kt"));
@@ -1130,6 +1131,7 @@ object PlainStubParityTest {
     );
     for suite in [
         "exact.android.BackdropBlurTest",
+        "exact.android.AppHttpRequestTest",
         "exact.android.HttpTransportTest",
         "exact.android.ListPlacementTest",
         "exact.local.supabase.SupabaseTest",

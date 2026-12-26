@@ -158,6 +158,32 @@ fn a_length_of_time_is_shown_in_whole_units() {
     }
 }
 
+#[test]
+fn a_zone_is_a_string_and_an_offset_is_a_number() {
+    let app = |ty: &str, zone: &str, call: &str| {
+        contract::compile(&format!(
+            "type Row = {{\n  zone: {ty},\n}}\ncomponent App:\n  state row = Row(zone={zone})\n  view:\n    text {call}\n"
+        ))
+    };
+    for call in [
+        r#"formatDay(0, 0, row.zone, "day")"#,
+        r#"formatDate(0, row.zone, "iso")"#,
+        r#"formatTime(0, row.zone, "short")"#,
+    ] {
+        app("string", r#""Asia/Kolkata""#, call).unwrap();
+        app("number", "330", call).unwrap();
+        let error = app("string?", "none", call).unwrap_err();
+        assert_eq!(error.id, "type-argument", "{call}: {error}");
+        for part in ["expects `number | string`", "names a time zone"] {
+            assert!(error.message.contains(part), "{error}");
+        }
+        assert!(app("number | string", "330", call).is_err(), "{call}");
+    }
+    // Only the offset takes a name.
+    let error = app("string", r#""UTC""#, r#"formatDay(0, row.zone, 0, "day")"#).unwrap_err();
+    assert_eq!(error.id, "type-argument", "{error}");
+}
+
 /// D9: a style is a string literal the roster lists, written at the call.
 #[test]
 fn a_style_is_a_listed_literal() {
@@ -187,6 +213,42 @@ fn a_style_is_a_listed_literal() {
         "month-short",
     ] {
         assert!(message.contains(fragment), "{message}");
+    }
+    // A language is refused where a zone goes, and no zone is taken for one.
+    for call in [
+        r#"formatDate("2026-12-24", ZONE, "month")"#,
+        r#"formatTime(createdAt, ZONE, "short")"#,
+        r#"formatDay(createdAt, createdAt, ZONE, "day")"#,
+    ] {
+        let from = r#"formatDate(createdAt, offset, "medium")"#;
+        let given = |zone: &str| call.replace("ZONE", &format!("{zone:?}"));
+        for tag in [
+            "en-US",
+            "en",
+            "ja",
+            "en-us",
+            "zh-Hans",
+            "zh-Hant-TW",
+            "es-419",
+            "fil-PH",
+        ] {
+            let message = refused(from, &given(tag));
+            assert!(
+                message.contains("The app supplies the language"),
+                "{message}"
+            );
+        }
+        for zone in [
+            "America/New_York",
+            "utc",
+            "est",
+            "nz",
+            "gb-eire",
+            "nz-chat",
+            "w-su",
+        ] {
+            contract::compile(&SRC.replace(from, &given(zone))).unwrap();
+        }
     }
     refused(r#""compact")"#, r#"(likes > 1 ? "compact" : "compact"))"#);
     refused(r#"offset, "short")"#, r#"offset, `short`)"#);
@@ -252,7 +314,7 @@ fn the_roster_names_are_the_roster_s() {
     assert_eq!(e.id, "type-arity", "{e}");
     assert!(
         e.message.contains(
-            r#"formatDate(number | string, number, "medium" | "month-year" | "month-day" | "iso" | "weekday" | "weekday-narrow" | "month" | "month-short" | "weekday-short" | "full")"#
+            r#"formatDate(number | string, number | string, "medium" | "month-year" | "month-day" | "iso" | "weekday" | "weekday-narrow" | "month" | "month-short" | "weekday-short" | "full")"#
         ),
         "{e}"
     );

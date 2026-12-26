@@ -111,8 +111,16 @@ pub(crate) fn prepare_for(
         }
         resolve(path)
     };
-    // Check references in arms excluded by the caller's arguments before emitting the pruned plan.
-    if let Some(unpruned) = source.1.unpruned() {
+    // Check references in arms excluded by the caller's arguments before emitting the pruned plan,
+    // and likewise in what the publisher leaves out once it knows the release's own answers.
+    let settles = || {
+        let (admitted, _) = source.1.admitted_manifest()?;
+        let mut plan = source.0.clone();
+        lower_plan(&mut plan, admitted, true).ok()?;
+        known_values::decides(&plan).then_some(source)
+    };
+    let publishes = !options.development && !census.check_only;
+    if let Some(unpruned) = (source.1.unpruned()).or_else(|| publishes.then(settles)?) {
         let outer_fit = census.embed.is_some();
         let assets = census.asset_cache.clone();
         let mut check = |unpruned| {
@@ -133,6 +141,9 @@ pub(crate) fn prepare_for(
             )
         };
         if let Err(errors) = check(unpruned) {
+            if source.1.unpruned().is_none() {
+                return Err(errors);
+            }
             // The page can depend on state that its emitted plan has outside the condition.
             let mut lifted = unpruned.clone();
             bindings::lift_constant_arms(&mut lifted.0);

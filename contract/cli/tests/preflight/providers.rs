@@ -913,7 +913,9 @@ fn web_push_requires_a_public_key_and_grant_only_for_selected_calls() {
     let pkg = "@exact/notifications";
     let mut manifest = json!({
         "app": {"id": "example.alerts", "name": "Alerts"},
-        "packages": [pkg], "grants": ["notifications.push"]
+        "packages": [pkg], "grants": ["notifications.push"],
+        // Android has push too, and a check without a target covers every host.
+        "permissions": {"android.permission.POST_NOTIFICATIONS": "Tells you about an alert."}
     });
     let check = |target| contract::preflight(&app.0, Some(target));
     app.write(

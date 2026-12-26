@@ -1188,6 +1188,12 @@ fn location_through_generated_calls() {
 
 #[test]
 #[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
+fn contacts_through_generated_calls() {
+    run_generated_calls("contacts", "invite", "exact.android.ContactsTestKt");
+}
+
+#[test]
+#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
 fn reminders_through_generated_calls() {
     run_generated_calls("notifications", "ring", "exact.android.ReminderTestKt");
 }

@@ -527,3 +527,28 @@ fn seeded_photo_is_known_by_its_brands_and_sized_by_its_meta_box() {
     }
     assert!(!brands(b"miaf", b"jpeg"));
 }
+
+#[path = "../photos/large.rs"]
+mod large;
+
+#[test]
+fn seeded_a_large_photo_is_packed_reduced_with_the_size_of_its_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("assets")).unwrap();
+    let file = tmp.path().join("assets/a.jpg");
+    std::fs::write(&file, large::turned(&large::jpeg(4000, 3000), 6)).unwrap();
+    let plan = contract::compile("component App:\n  view:\n    image \"assets/a.jpg\" alt=\"A\"\n")
+        .unwrap();
+    let info = describe(tmp.path(), &plan, false).unwrap();
+    let (loaded, _) = decode(&encode(&info, &plan).unwrap()).unwrap();
+    let images = &loaded.images;
+    let packed = exact_linux_api::png(&images.files["assets/a.jpg"]).unwrap();
+    assert_eq!((packed.width, packed.height), (1500, 2000));
+    assert_eq!(images.natural["assets/a.jpg"], (3000, 4000));
+    std::fs::write(&file, large::framed(&large::jpeg(64, 64), 0xc2, 4000, 3000)).unwrap();
+    let error = describe(tmp.path(), &plan, false).unwrap_err();
+    assert!(
+        error.contains("assets/a.jpg") && error.contains("4 megapixels"),
+        "{error}"
+    );
+}

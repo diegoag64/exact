@@ -601,7 +601,7 @@ fn a_field_that_can_cut_or_refuse_an_edit_inserts_its_own_paste() {
                 .contains("typealias PlatformTextField = LimitedTextField")
                 && linked
                     .swift
-                    .contains("final class LimitedTextField: UITextField {"),
+                    .contains("class LimitedTextField: UITextField {"),
             limited,
             "{attributes}"
         );

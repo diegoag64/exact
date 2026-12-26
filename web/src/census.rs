@@ -672,13 +672,21 @@ impl Census {
             }
         }
     }
-    pub fn finish(&mut self, plan: &Plan, live: bool) -> Result<(), Box<exact_diag::Diagnostic>> {
-        for (site, node) in plan.nodes.iter().enumerate() {
+    pub fn finish(
+        &mut self,
+        plan: &Plan,
+        live: bool,
+        documents: &[(String, String)],
+        map: &contract::SourceMap,
+        app: &std::path::Path,
+    ) -> Result<(), Box<exact_diag::Diagnostic>> {
+        let shown_arms = std::cell::LazyCell::new(|| crate::focus::shown_arms(plan));
+        for node in plan.nodes.iter() {
             if sites(&node).all(|key| self.emitted.contains_key(&key)) {
                 continue;
             }
-            // Nothing can show an arm that a constant condition excludes.
-            if !crate::focus::reachable(plan, site) || crate::focus::left_out(plan, site) {
+            let shown = node.arm.is_none_or(|arm| shown_arms[arm.0 as usize]);
+            if !shown || !crate::regions::included(plan, node.parent, node.arm) {
                 self.unshown(&node);
             } else if !live || self.mixed {
                 for id in node.bindings.iter() {
@@ -691,25 +699,47 @@ impl Census {
                 }
             }
         }
-        let failures: Vec<_> = self
-            .expected
-            .iter()
-            .filter(|key| {
-                self.emitted.get(*key).is_none_or(|c| {
-                    c.len() != 1 && !(self.mixed && c.iter().eq(["markup", "script"].iter()))
-                })
-            })
-            .cloned()
-            .collect();
+        let mut failures = self.failures();
+        if !failures.is_empty() && !plan.routes.is_empty() {
+            let views = crate::regions::route_views(plan, documents);
+            for node in plan.nodes.iter() {
+                if !(views.iter()).any(|view| crate::regions::included(view, node.parent, node.arm))
+                {
+                    self.unshown(&node);
+                }
+            }
+            failures = self.failures();
+        }
         if failures.is_empty() {
             return Ok(());
         }
-        Err(refusal(
+        let items = format!("Unaccounted plan items: {}", failures.join(", "));
+        let unseen = plan.nodes.iter().enumerate().find(|(_, node)| {
+            !plan.routes.is_empty()
+                && node.arm.is_some()
+                && sites(node).any(|key| !self.emitted.contains_key(&key))
+        });
+        let Some((site, _)) = unseen else {
+            let fix = "Emit or settle every named item, or refuse its unsupported feature before publication";
+            return Err(refusal(STATIC, items, fix).into());
+        };
+        let mut refused = refusal(
             STATIC,
-            format!("Unaccounted plan items: {}", failures.join(", ")),
-            "Emit or settle every named item, or refuse its unsupported feature before publication",
-        )
-        .into())
+            format!("{items}. The build cannot tell whether a route shows this view"),
+            "Remove the view, or compare `top(nav).name` with the name of a route in its condition",
+        );
+        refused.range = crate::provenance::range(map, site, app).ok();
+        Err(refused.into())
+    }
+
+    /// The items that no document or script accounts for.
+    fn failures(&self) -> Vec<String> {
+        let unsettled = |key: &&String| {
+            self.emitted.get(*key).is_none_or(|c| {
+                c.len() != 1 && !(self.mixed && c.iter().eq(["markup", "script"].iter()))
+            })
+        };
+        self.expected.iter().filter(unsettled).cloned().collect()
     }
 }
 

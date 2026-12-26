@@ -74,6 +74,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .map_or(self.window.local_app_scheme, |app| app.app_scheme())
     }
 
+    /// The id of a reveal that no element on the screen answered, for a development host to
+    /// report once.
+    #[cfg(any(exact_core_dynamic, not(exact_core_product)))]
+    pub fn take_missed_reveal(&mut self) -> Option<String> {
+        self.window.missed_reveal.take()
+    }
+
     /// Drain resolved host commands on command-only turns (when `take_revision` returned `None`)
     /// or after revision acknowledgement (`LLP 1258.001` D3).
     #[cfg(not(exact_core_no_std))]

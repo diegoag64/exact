@@ -928,9 +928,9 @@ impl Session {
                     if ts.weight != 0 {
                         font_weight = ts.weight as u16;
                     }
-                    // EditText distinguishes explicit left from the paragraph's leading edge.
+                    // Left is an edge of the box. Without an alignment, a paragraph's own direction decides.
                     text_align = match ts.alignment {
-                        1 if !cfg!(exact_text_root) && n.kind == Kind::Field as u32 => 3,
+                        1 if !cfg!(exact_text_root) => 3,
                         2 => 1,
                         3 | 6 => 2,
                         _ => 0,

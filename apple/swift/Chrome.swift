@@ -101,6 +101,13 @@ private struct ChromeBarItemKey: Equatable {
   let spec: String
   let readout: WeakViewRef?
   let search: Bool
+
+  /// By bytes: a font can draw canonical equivalents with different glyphs.
+  static func == (a: Self, b: Self) -> Bool {
+    (a.group, a.id, a.generation, a.flags, a.search)
+      == (b.group, b.id, b.generation, b.flags, b.search)
+      && a.readout == b.readout && a.spec.utf8.elementsEqual(b.spec.utf8)
+  }
 }
 
 private struct ChromeBackKey: Equatable {

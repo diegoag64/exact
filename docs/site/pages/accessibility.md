@@ -39,7 +39,8 @@ component App:
 
 This app passes `exact check` on the web, iOS, macOS, Android and Linux.
 
-- `a11y-merge=true` joins the text and `alt` into one label. With `role="group"` the first message appears in the browser's accessibility tree as a group named "Garden club, Picnic on Sunday, Unread". The button stays a separate stop.
+- `a11y-merge=true` joins the text and `alt` into one label. With `role="group"` the first message appears in the browser's accessibility tree as a group named "Garden club, Picnic on Sunday, Unread". On iOS that name is one text item in VoiceOver. On macOS it is a group with that name. The button stays a separate stop.
+- On iOS, a group that also holds a button or other visible content stays a container. VoiceOver reads its name on entering it, so put the button beside the group, as above, when the name must be a stop of its own.
 - Use a literal `true` or `false` for `a11y-merge`. Keep it inside the `for` and omit `aria-label` on the same element.
 - A child stays out of the label while its own `display` or `aria-hidden` attribute, or one on an element around it inside the group, hides it. With `text "Answer" display=(shown ? "flex" : "none")`, a screen reader reads the answer only while `shown` is true. `aria-hidden=(!shown)` does the same for the label but leaves the text on screen.
 - Write that `display` as an attribute (or in a `style` with parameters). Text hidden by `visibility`, `opacity`, `@media` or a `style` without parameters stays in the label.
@@ -233,7 +234,28 @@ component App:
 - **Swipe to delete.** Give the row a visible delete button too. The web, Linux and Windows refuse `delete` on a row.
 - **Sliders.** VoiceOver on iOS and TalkBack on Android adjust an `input type="range"`. TalkBack moves it by one step, or by a twentieth of its range with `step="any"`. It reads `aria-valuetext` if you give one, and the number otherwise.
 
-You cannot add custom actions of your own.
+### Offer a button's press on another element
+
+A screen reader's user can act on an item without first finding its button. Give the item `aria-actions` with the `id` of the button, or several ids separated by spaces:
+
+```contract
+component App:
+  state playing = false
+  action play:
+    playing = !playing
+  view:
+    column:
+      text "Example sentence" aria-actions="listen"
+      button "Listen" id="listen" press=play
+      text (playing ? "Playing" : "Paused")
+```
+
+With VoiceOver on "Example sentence", "Listen" is in the Actions rotor on iOS and in the actions menu (VO-Command-Space) on macOS. It presses the button and leaves VoiceOver on the sentence.
+
+- The action has the button's name. It goes away while the button is disabled or not shown.
+- Each id is a literal `id` of a `button` with `press` in the same component. In a list, put both in the same row.
+- Use the attribute on a `text`, a `button`, a `link` or an element with a widget role. Keep the button visible for everyone else.
+- Browsers are still adding support, so a web reader may have only the button. Android, Linux and Windows refuse the attribute, and `exact check` names the line to change.
 
 ## Adapt to the reader's settings
 

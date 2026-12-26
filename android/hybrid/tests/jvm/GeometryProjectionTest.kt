@@ -57,8 +57,21 @@ internal fun testSiblingPaintOrder() {
     check(!short.hasBothOrders(Int.MIN_VALUE))
 }
 
+/** Wrapped lines go to the same side as a single line, whatever the direction of their paragraph. */
+private fun checkWrappedTextEdges() {
+    val primitives = CanvasPrimitives(
+        1f, TextMeasurer(1f), ExactVectorRenderer(Resources.getSystem().assets), ExactThemeState(),
+    )
+    val edges = (0..3).map { align ->
+        val node = SceneNode(1).apply { textAlign = align }
+        primitives.obtainLayout(node, 200f, 0) { "سؤال" }.alignment.name
+    }
+    requireHybridEquals(listOf("ALIGN_NORMAL", "ALIGN_CENTER", "ALIGN_RIGHT", "ALIGN_LEFT"), edges, "wrapped text")
+}
+
 internal fun testRoundedBoxClips() {
     checkClippedTextButton()
+    checkWrappedTextEdges()
     val primitives = CanvasPrimitives(
         1f, TextMeasurer(1f), ExactVectorRenderer(Resources.getSystem().assets), ExactThemeState(),
     )

@@ -684,6 +684,43 @@ component App
     );
 }
 
+/// `maxlength` counts UTF-16 units, cuts what a person types or pastes and keeps a longer
+/// text that the app set.
+#[test]
+fn a_field_keeps_its_maxlength() {
+    for kind in ["input maxlength=5", "textarea maxlength=5"] {
+        let backspace = Key::Named("Backspace");
+        let mut host = editor(kind, "ab");
+        host.handle_paste("cd🙂").unwrap();
+        assert_body(&mut host, "abcd");
+        host.handle_key(Key::Char('é')).unwrap();
+        host.handle_key(Key::Char('x')).unwrap();
+        assert_body(&mut host, "abcdé");
+        host.handle_key(Key::Named("Home")).unwrap();
+        host.handle_paste("xyz").unwrap();
+        assert_body(&mut host, "abcdé");
+        host.handle_key(Key::Named("Delete")).unwrap();
+        host.handle_paste("xyz").unwrap();
+        host.handle_key(backspace.clone()).unwrap();
+        host.handle_key(Key::Char('w')).unwrap();
+        assert_body(&mut host, "wbcdé");
+
+        let mut host = editor(kind, "🙂longer");
+        host.handle_key(backspace).unwrap();
+        host.handle_key(Key::Char('z')).unwrap();
+        assert_body(&mut host, "🙂longe");
+    }
+    let mut host = editor("textarea maxlength=3", "ab");
+    host.handle_paste("\r\n\r\n").unwrap();
+    assert_body(&mut host, "ab\n");
+    let mut host = editor("input type=\"email\" multiple maxlength=5", "a@b");
+    host.handle_paste(".c,d").unwrap();
+    assert_body(&mut host, "a@b.c");
+    let mut host = editor("input type=\"number\" maxlength=1", "12");
+    host.handle_key(Key::Char('3')).unwrap();
+    assert_body(&mut host, "123");
+}
+
 fn editor(kind: &str, value: &str) -> Host {
     let src = format!(
         r#"

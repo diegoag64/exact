@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "length.rs"]
+mod length;
+
 fn note() -> Host<(), impl Http> {
     let plan = contract::compile(
         r#"component Note:

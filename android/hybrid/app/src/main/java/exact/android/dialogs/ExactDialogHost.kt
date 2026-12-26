@@ -73,7 +73,7 @@ internal class ExactDialogHost(
     private val onCreateSheetNativeViewHost: ((FrameLayout, ExactCanvasView) -> NativeViewHostSlot?)? = null,
     private val onSheetLocalScroll: () -> Unit,
     private val onCaptureHostFieldFocus: () -> ExactFieldHost.SavedFieldFocus? = { null },
-    private val hostCanvas: () -> ExactCanvasView,
+    internal val hostCanvas: () -> ExactCanvasView,
     private val onRestoreHostFocus: (ExactFieldHost.SavedFieldFocus?, Long) -> Unit = { _, _ -> },
     private val onDrainOwnerAndSettle: ((() -> Unit) -> Unit)? = null,
     private val onSurfaceActivityChanged: () -> Unit = {},
@@ -102,12 +102,17 @@ internal class ExactDialogHost(
         val message: String,
         val actions: List<AlertActionSpec>,
     ) {
+        // Outside the constructor, so that an app without anchors has no trace of it in `hashCode`.
+        var place: PopoverPlace? = null
         val open get() = presentation != 0
-        val popover get() = POPOVERS && presentation == 2
+        val popover get() = POPOVERS && presentation >= 2
         val routed get() = ROUTE_SHEETS && root != 0
         val pushed get() = routed && root != node
         fun syncSheet(state: SheetDetentState): Boolean = state.sync(detents, grabber, closedby != 0, routed)
     }
+
+    /** The box that a popover names and the button that opened it, or zeros, and its `position-area`. */
+    internal class PopoverPlace(val box: Int, val button: Int, val area: Int)
 
     internal class PreservedRestore(
         val parentDialogId: Int,

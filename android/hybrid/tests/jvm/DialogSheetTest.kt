@@ -1,5 +1,6 @@
 package exact.android
 
+import android.graphics.Rect
 import android.view.WindowManager
 import android.widget.FrameLayout
 import java.nio.ByteBuffer
@@ -48,7 +49,46 @@ private fun testSheetBars() {
     requireHybridEquals(true, attached === bars(hidden, previous = attached), "a repeat dispatch reuses the appearance")
 }
 
+private fun testPopoverPlaces() {
+    val free = Rect(0, 100, 1000, 2000)
+    val (above, below, left, right) = listOf(1, 2, 3, 4)
+    val corner = 4
+    fun check(what: String, side: Int, cross: Int, box: Rect, x: Int, y: Int) = requireHybridEquals(
+        listOf(x, y), placeBeside(side or (cross shl 3), box, 300, 400, free).toList(), what,
+    )
+    val box = Rect(400, 900, 600, 1000)
+    check("below, from the left edge", below, right, box, 400, 1000)
+    check("below, from the right edge", below, left, box, 300, 1000)
+    check("above, in the middle", above, 0, box, 350, 500)
+    check("left, down from the top", left, below, box, 100, 900)
+    check("right, up from the bottom", right, above, box, 600, 600)
+    check("over the box", 0, 0, box, 350, 750)
+    check("in the corner", above, corner + left, box, 100, 500)
+    check("below a box at the bottom", below, right, Rect(400, 1800, 600, 1900), 400, 1400)
+    check("above a box at the top", above, right, Rect(400, 200, 600, 300), 400, 300)
+    check("left of a box at the left", left, below, Rect(50, 900, 250, 1000), 250, 900)
+    check("kept in the window", below, right, Rect(900, 900, 1100, 1000), 700, 1000)
+    val low = Rect(0, 1500, 1000, 1800)
+    requireHybridEquals(100, placeBeside(below, low, 300, 1900, free)[1], "taller than either side")
+
+    val node = SceneNode(1).apply { width = 100f; height = 50f }
+    fun shown(at: Float, clip: Float = 0f) = FieldPlacement().run {
+        x = 10f
+        y = at
+        this.right = 100f
+        top = clip
+        bottom = 50f
+        shownBox(node, 2f, Rect(0, 0, 1000, 600))?.run { listOf(this.left, this.top, this.right, this.bottom) }
+    }
+    requireHybridEquals(listOf(20, 40, 220, 140), shown(20f), "a box in pixels")
+    requireHybridEquals(listOf(20, -40, 220, 60), shown(-20f, clip = 30f), "a box that shows in part keeps its edges")
+    requireHybridEquals(null, shown(20f, clip = 50f), "scrolled out of its port")
+    requireHybridEquals(listOf(20, 580, 220, 680), shown(290f), "a box that shows in part at the bottom")
+    requireHybridEquals(null, shown(290f, clip = 20f), "the part in its port lies below the window")
+}
+
 internal fun testDialogSheetDetentsAndGrabber() {
+    testPopoverPlaces()
     // 1. Detent grammar parsing parity with kernel/schema/src/detents.rs.
     requireHybridEquals(listOf(SheetDetent.FitContent), parseSheetDetents(""), "empty detents")
     requireHybridEquals(listOf(SheetDetent.Medium), parseSheetDetents("medium"), "medium")
@@ -205,7 +245,7 @@ internal fun testDialogSheetDetentsAndGrabber() {
     requireHybridEquals(0, capped.selectedIndex, "wrap to the next distinct height")
 
     // 6. EXDG dialog tail decode round-trip and fail-closed validation.
-    fun encodeExdg(grabber: Int, title: String, detents: String, closedby: Int = 2, root: Int = 0, open: Boolean = true): ByteBuffer {
+    fun encodeExdg(grabber: Int, title: String, detents: String, closedby: Int = 2, root: Int = 0, open: Boolean = true, place: List<Int>? = null): ByteBuffer {
         val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
         fun putStr(s: String) {
             val raw = s.toByteArray(Charsets.UTF_8)
@@ -219,9 +259,10 @@ internal fun testDialogSheetDetentsAndGrabber() {
         buf.put(1.toByte()) // kind = sheet
         buf.put(1.toByte()) // commanded
         buf.put(closedby.toByte())
-        buf.put(if (open) 1.toByte() else 0.toByte()) // open
+        buf.put(if (place != null) 3.toByte() else if (open) 1.toByte() else 0.toByte()) // open
         buf.put(grabber.toByte())
         buf.putInt(root)
+        place?.forEach(buf::putInt)
         putStr(title)
         putStr(detents)
         putStr("") // message
@@ -242,6 +283,13 @@ internal fun testDialogSheetDetentsAndGrabber() {
     requireHybridEquals("Save", closed.first.single().title, "closed ordinary dialog title")
     requireHybridEquals("", closed.first.single().detents, "title is not a detent")
     requireHybridEquals(0, titled.remaining(), "complete closed dialog tail")
+    val placed = encodeExdg(GRABBER_AUTO, "Panel", "", place = listOf(5, 6, 34))
+    val panel = ExactDialogHost.decodeTail(placed)!!.first.single()
+    requireHybridEquals(true, panel.open && panel.popover, "a popover with a place is open")
+    requireHybridEquals(listOf(5, 6, 34), panel.place!!.run { listOf(box, button, area) }, "decoded place")
+    requireHybridEquals("Panel", panel.title, "title after the place")
+    requireHybridEquals(0, placed.remaining(), "complete popover tail")
+    requireHybridEquals(null, spec.place, "a sheet has no place")
     requireThrows("invalid EXDG grabber") { ExactDialogHost.decodeTail(encodeExdg(3, "", "large")) }
     requireThrows("invalid EXDG detents") { ExactDialogHost.decodeTail(encodeExdg(0, "", "large medium")) }
 

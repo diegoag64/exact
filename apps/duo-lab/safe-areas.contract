@@ -922,7 +922,7 @@ component FittedPanes:
   derive bottom = insets(entries(lower).at(0))
   derive top = insets(entries(upper).at(0))
   view:
-    column navigationKey=routeKey testId="panes-page" class=NavigationSurface:
+    column navigationKey=routeKey navigationScroll=(native ? "" : "panes-top") testId="panes-page" class=NavigationSurface:
       header testId="panes-header":
         text "Fitted panes" role="heading" aria-level=2
       column hatch="arranged-panes" data-pane-layout=(native ? "vertical-fit" : "css") testId="panes-arrangement" flex=1 min-height=0:

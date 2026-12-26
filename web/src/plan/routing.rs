@@ -1,6 +1,30 @@
 //! The routing tables of a plan: built once, shared by the threads that project its documents.
 use super::*;
 
+/// The arm that a route selects in each region, if a route is selected.
+#[derive(Default)]
+pub(crate) struct RouteArms {
+    arms: Option<BTreeMap<u32, usize>>,
+    /// The arms that `regions::included` accepts. A new selection starts without them.
+    pub(crate) included: OnceCell<Vec<bool>>,
+}
+
+impl From<Option<BTreeMap<u32, usize>>> for RouteArms {
+    fn from(arms: Option<BTreeMap<u32, usize>>) -> Self {
+        Self {
+            arms,
+            included: OnceCell::new(),
+        }
+    }
+}
+
+impl std::ops::Deref for RouteArms {
+    type Target = Option<BTreeMap<u32, usize>>;
+    fn deref(&self) -> &Self::Target {
+        &self.arms
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RouterCache {
     key: Option<[u8; 32]>,
@@ -96,6 +120,7 @@ impl Plan<'_> {
     pub(crate) fn route_table(&self) -> &exact_route::Table {
         self.facts
             .view
+            .places
             .route_table
             .get_or_init(|| exact_core_route::route_table(self.plan))
     }
@@ -108,7 +133,7 @@ impl Plan<'_> {
     }
 
     pub(crate) fn route_index(&self) -> &exact_route::PatternIndex {
-        self.facts.view.route_index.get_or_init(|| {
+        self.facts.view.places.route_index.get_or_init(|| {
             let mut table = std::borrow::Cow::Borrowed(self.route_table());
             for (i, row) in self.route_table().routes.iter().enumerate() {
                 if row.notfound {

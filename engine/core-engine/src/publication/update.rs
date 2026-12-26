@@ -26,7 +26,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 exact_scene::Table::Node as u32,
             ));
             let host = HostRow::update(node, row, children).map_err(fault)?;
-            if let Some(nav) = &mut next.nav {
+            if let Some(nav) = crate::native::with_bar::<SELECT, _>(next.nav.as_mut()) {
                 let site = self.site(core, host.row.id).ok_or("missing mounted site")?;
                 let update =
                     crate::native::Navigation::extract(node, &host.row, site.1, &self.plan, None)?;
@@ -93,7 +93,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         // `keeps_bars` has refused every visit and every node around one.
         #[cfg(exact_native)]
-        let visits_refused = last.nav.is_some();
+        let visits_refused = crate::native::with_bar::<SELECT, _>(last.nav.as_ref()).is_some();
         #[cfg(not(exact_native))]
         let visits_refused = false;
         let mut stand_in = Vec::new();
@@ -166,6 +166,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                         }
                         if let Some((command, _)) = sides.invocations.get(&key) {
                             side(&mut fresh, *command);
+                        }
+                        if let Some((actions, targets)) = sides.access_actions.get(&key) {
+                            insert(&mut fresh, *actions, targets.clone());
                         }
                     }
                 }

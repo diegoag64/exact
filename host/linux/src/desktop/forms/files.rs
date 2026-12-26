@@ -95,7 +95,7 @@ impl Drop for Reservation {
 }
 
 struct Copies {
-    file: File,
+    file: Arc<File>,
     _reservation: Reservation,
 }
 
@@ -107,16 +107,21 @@ pub(in crate::desktop) struct Preview {
 }
 
 impl Preview {
+    /// The bytes, with one more than the decoder takes when the file is too large.
     pub(in crate::desktop) fn read(&self) -> Option<Vec<u8>> {
-        if self.size > 8 * MIB {
-            return None;
-        }
-        let mut bytes = vec![0; self.size];
+        let mut bytes = vec![0; self.size.min(api::STILL_BYTES + 1)];
         self.copies
             .file
             .read_exact_at(&mut bytes, self.offset)
             .ok()?;
         Some(bytes)
+    }
+
+    /// The copies that hold this file, and where it is in them.
+    #[cfg(feature = "script-http")]
+    fn place(&self) -> (&Arc<File>, std::ops::Range<u64>) {
+        let end = self.offset + self.size as u64;
+        (&self.copies.file, self.offset..end)
     }
 }
 
@@ -193,7 +198,7 @@ fn copy(
         format!("{} files selected", records.len())
     };
     let copies = Arc::new(Copies {
-        file,
+        file: Arc::new(file),
         _reservation: reservation,
     });
     let entries = records
@@ -238,7 +243,8 @@ pub(in crate::desktop) struct Store {
 }
 
 impl Store {
-    pub(in crate::desktop) fn revoke(&mut self) {
+    pub(in crate::desktop) fn revoke(&mut self, host: &impl backend::Backend) {
+        host.revoke_files();
         // A blocked read or decode still owns its reservation across account changes.
         self.previews.clear();
         self.used = Usage::default();
@@ -308,6 +314,12 @@ impl Store {
                         return Ok(false);
                     }
                 };
+                // The action that gets the names can already send the files.
+                #[cfg(feature = "script-http")]
+                for (id, preview) in &batch.entries {
+                    let (copy, bytes) = preview.place();
+                    host.picked(id, copy, bytes);
+                }
                 if !host.pick_files(target, &batch.wire)? {
                     let _ = reply.send(Err("This control cannot receive the selection."));
                     return Ok(false);

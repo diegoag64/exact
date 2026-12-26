@@ -28,7 +28,7 @@ pub(crate) fn own_selection(
     }
     let arms = selection(plan, runner);
     let mut selected = plan.selection();
-    selected.facts.route_arms = Some(arms.clone());
+    selected.facts.route_arms = Some(arms.clone()).into();
     let views = stack_views(&selected);
     let timers: Vec<_> = plan.timers.indices().collect();
     (views.is_empty() && !needs_router(&selected, &timers, &views)).then_some(arms)

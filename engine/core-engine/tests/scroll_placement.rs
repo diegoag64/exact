@@ -294,6 +294,58 @@ fn prepends_publish_their_cumulative_displacement_until_answered() {
 }
 
 #[test]
+fn rows_that_move_inside_a_section_leave_the_host_no_vote() {
+    let source = |rows: usize| {
+        format!(
+            r#"component App
+  state every = 0
+  state first = 0
+  action prepend
+    every = every + 2
+  action prependFirst
+    first = first + 2
+  view
+    column width="100%" height="100%"
+      button testId="prepend" press=prepend
+        text "Prepend"
+      button testId="prepend-first" press=prependFirst
+        text "Prepend to the first section"
+      list virtualized=true listStyle="plain" testId="list" width="100%" height=200
+        for s in range(12) key=s
+          section
+            for i in range(every + (s == 0 ? first : 0) + {rows}) key=(s == 0 ? i - first : i) - every
+              row width="100%" height=40
+                text `Row ${{i}}`
+"#
+        )
+    };
+    // Two rows of 52 points, with the card's spacing, arrive at the start of a section.
+    let mut lab = Lab::from_source(&source(60), Some(0.));
+    lab.drag_to(900., 12. * 60. * 52. - 200.);
+    lab.press("prepend");
+    let row = lab
+        .row()
+        .expect("the reader's rows moved inside the section");
+    assert_eq!((row.kind, row.total), (2, 104.));
+
+    // The reader is in the second section. The wrappers show how far it moved itself.
+    let mut lab = Lab::from_source(&source(4), Some(0.));
+    let mut offset = 300.;
+    lab.drag_to(offset, 12. * 4. * 52. - 200.);
+    for (button, kind, total) in [
+        ("prepend-first", 1, 104.),
+        ("prepend", 2, 208.),
+        ("prepend-first", 1, 104.),
+    ] {
+        lab.press(button);
+        let row = lab.row().expect("rows above the reader moved the reader");
+        assert_eq!((row.kind, row.total), (kind, total), "{button}");
+        offset += f64::from(total);
+        lab.answer(row, f64::from(total), offset);
+    }
+}
+
+#[test]
 fn an_answer_from_the_displayed_list_waits_for_the_frame_in_flight() {
     let mut lab = Lab::boot("");
     lab.drag_to(400., 600.);

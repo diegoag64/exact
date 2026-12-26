@@ -19,6 +19,7 @@ pub(super) const DECLARATIONS: &[(&str, &str)] = declarations![
     "auth-session",
     "background",
     "clipboard",
+    "contacts",
     "device",
     "in-app-browser",
     "keyboard",
@@ -135,5 +136,6 @@ mod tests {
             ["writeHtml", "writePng", "writeText"]
         );
         assert!(names("@exact/in-app-browser").is_empty());
+        assert!(names("@exact/contacts").is_empty());
     }
 }

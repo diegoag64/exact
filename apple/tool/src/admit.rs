@@ -586,6 +586,7 @@ pub fn check_ios_plan(
             ..Default::default()
         });
     }
+    refusals.extend(paste_refusals(plan, canvas, is_origin));
     refusals.extend(inspect_scene(plan, canvas, has_world).refusals);
     if selection::has_node(plan, NodeType::Svg) {
         let (_, vector_refusals) = exact_vector::lower::lower_plan(plan, None);
@@ -795,6 +796,53 @@ fn scrolls(plan: &Plan, node: &NodesRow) -> bool {
                     matches!(word, "visible" | "hidden" | "clip")
                 })
         })
+}
+
+/// A field reports a paste only where the app links its own editor for it.
+fn paste_refusals(
+    plan: &Plan,
+    canvas: bool,
+    is_origin: bool,
+) -> impl Iterator<Item = IosAdmissionRefusal> + '_ {
+    let paste = exact_plan::EventKind::Paste;
+    let alerts = selection::alert_nodes(plan, |n| exact_core_plan::handles(plan, n, paste));
+    let mut unlinked = Vec::new();
+    let mut other = Vec::new();
+    for (id, node) in exact_core_plan::native_tables::listeners(plan, paste) {
+        if inactive_site(plan, id) {
+            continue;
+        }
+        if canvas || is_origin {
+            unlinked.push(id);
+        } else if !exact_core_plan::hears_paste(plan, &node) || alerts.contains(&id) {
+            other.push(id);
+        }
+    }
+    [
+        (
+            unlinked,
+            if is_origin {
+                "an iOS Origin app cannot hand pasted files to its server"
+            } else {
+                "UIKit with Canvas cannot report `paste`"
+            },
+            "Use `input` or `change` to read the updated field value, including pasted text.",
+        ),
+        (
+            other,
+            "`paste=` needs a `textarea` or a one-line text `input` on iOS",
+            "Move `paste=` to the `textarea` or `input` that takes the keyboard. Password, search and `multiple` inputs and the fields of an alert keep UIKit's paste.",
+        ),
+    ]
+    .into_iter()
+    .filter(|(nodes, ..)| !nodes.is_empty())
+    .map(|(nodes, message, guidance)| IosAdmissionRefusal {
+        key: Some("handlers.event.paste".into()),
+        message: message.into(),
+        guidance: Some(guidance.into()),
+        nodes,
+        ..Default::default()
+    })
 }
 
 fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
@@ -1070,6 +1118,7 @@ pub(crate) fn check_product(
         }
     }
     let mut scene = inspect_scene(plan, canvas, has_world);
+    scene.refusals.extend(paste_refusals(plan, canvas, false));
     match ios_packages(plan, app_dir) {
         Ok(packages) if scene.refusals.is_empty() && other.is_empty() => {
             return Ok((scene.bar_menus, packages));

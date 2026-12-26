@@ -361,6 +361,94 @@ fn fallback_snaps_mid_grapheme_host_transitions_to_grapheme_boundaries() {
 }
 
 #[test]
+fn a_wrapped_line_keeps_the_requested_family_weight_and_slant() {
+    /// Names the chosen face by its font file, as Android does, and notes what it was asked for.
+    #[derive(Default)]
+    struct FileBridge(Vec<(String, u16)>);
+    impl AndroidShaperBridge for FileBridge {
+        fn shape_run(&mut self, req: &HostShapeRequest<'_>) -> HostShapedRun {
+            self.0.push((req.face_key.into(), req.weight));
+            let file = match req.face_key {
+                "monospace" => "DroidSansMono.ttf#0",
+                "serif:italic" => "NotoSerif-Italic.ttf#0",
+                _ => "Roboto-Regular.ttf#0",
+            };
+            let start = req.target_utf16_start;
+            let glyphs: Vec<_> = (start..start + req.target_utf16_len)
+                .map(|unit| HostGlyph {
+                    id: 1,
+                    // The system's plain font has the arrow that the code font lacks.
+                    face_key: if req.context.chars().nth(unit) == Some('→') {
+                        "/system/fonts/Roboto-Regular.ttf#0".into()
+                    } else {
+                        format!("/system/fonts/{file}")
+                    },
+                    advance: 8.0,
+                    x_offset: 0.0,
+                    y_offset: 0.0,
+                    utf16_index: unit as u32,
+                })
+                .collect();
+            HostShapedRun {
+                total_advance: glyphs.len() as f32 * 8.0,
+                glyphs,
+            }
+        }
+        fn font_metrics(&mut self, face_key: &str, size: f32, _: u16) -> FontMetrics {
+            assert!(!face_key.contains(".ttf"), "{face_key} names a file");
+            FontMetrics {
+                ascent: size,
+                descent: 0.0,
+                line_gap: 0.0,
+                x_height: size * 0.5,
+                alphabetic_baseline: 0.0,
+                ideographic_baseline: 0.0,
+                hanging_baseline: size,
+            }
+        }
+        fn word_boundaries(&mut self, _: &str, _: &str) -> Option<Vec<usize>> {
+            None
+        }
+        fn provider_version(&self) -> String {
+            "file-test".into()
+        }
+    }
+
+    let mut shaper = AndroidShaper::new(FileBridge::default());
+    let settings = Settings {
+        width: LayoutUnit::from_f64(100.0, Rounding::Trunc).unwrap(),
+        direction: Direction::Ltr,
+        ..Default::default()
+    };
+    // The plain text comes last. Its font already drew the arrow of the code.
+    for (family, italic, weight, asked) in [
+        (2, false, 400, "monospace"),
+        (2, false, 500, "monospace"),
+        (1, true, 400, "serif:italic"),
+        (0, false, 900, "sans-serif:bold"),
+        (0, false, 400, "sans-serif"),
+    ] {
+        let styles = [TextStyle {
+            font: FontStyle {
+                font: FontId::generic(family, italic),
+                size: 16.0,
+                weight,
+                features: FeatureSetId(0),
+            },
+            ..Default::default()
+        }];
+        let items = Items::plain("old words wrap here → new words go on below");
+        let prepared = Prepared::new(&items, &styles, settings.clone(), &mut shaper).unwrap();
+        assert!(prepared.layout(&mut shaper, None).len() > 2);
+        let calls = std::mem::take(&mut shaper.bridge.0);
+        assert!(
+            !calls.is_empty() && calls.iter().all(|call| *call == (asked.into(), weight)),
+            "{asked} text of weight {weight} asked the host for {calls:?}"
+        );
+    }
+}
+
+#[test]
 fn seeded_surrogate_and_rtl_cluster_order_hazards_are_caught() {
     // 1. RTL cluster monotonicity must enforce non-increasing visual clusters.
     let mut rtl_glyphs = vec![

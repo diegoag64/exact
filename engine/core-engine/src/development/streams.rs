@@ -10,6 +10,8 @@ pub enum TestStream {
     Open(ActionsId),
     Event(String, ActionsId),
     Sample(Value),
+    /// The connection dropped and another one will open.
+    Lost,
     End(Option<&'static str>, Option<ActionsId>),
 }
 
@@ -43,6 +45,10 @@ impl CoreEngine {
                 };
                 let turn = session.stream_event(cap.record, Some(value), *action);
                 (Some(*action), turn.map(|changed| (changed, None)))
+            }
+            TestStream::Lost => {
+                let turn = session.lose_stream(cap.record);
+                (None, turn.map(|changed| (changed, None)))
             }
             TestStream::End(why, action) => {
                 let failure = why.map(|why| WorkFailure::new("error", why, ""));

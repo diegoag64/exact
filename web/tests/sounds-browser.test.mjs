@@ -86,6 +86,9 @@ component Pad:
     const played = publish(guarded('playSound("assets/pulse.wav", at=performanceNow() + 100, group="pad")'),'played');
     expect(played.wavs).toEqual(['pulse']);
     expect(played.html).not.toContain('assets/other');
+    // A page pays for loops only when its app writes `loop=`.
+    expect(played.html).not.toContain('OfflineAudioContext');
+    expect(publish(guarded('playSound("assets/pulse.wav", loop=page.platform == "web")'),'looped').html).toContain('OfflineAudioContext');
     expect(publish(guarded('playSound(page.platform == "ios" ? "assets/other.wav" : "assets/pulse.wav")'),'chosen').wavs)
       .toContain('other');
     expect(publish(guarded('playSounds([])'),'listed').wavs).toEqual(['other','pulse','unused']);
@@ -227,8 +230,123 @@ component Pad:
   }
 },30000);
 
+test('a loop joins its ends and stops with its page', async () => {
+  const app = mkdtempSync(join(tmpdir(), 'exact-loop-')), out = join(app, 'site');
+  const cli = webPublisher(process.env.EXACT_WEB_PUBLISHER);
+  let browser, server;
+  try {
+    mkdirSync(join(app, 'assets'));
+    // 100 whole cycles of 441 Hz at a rate that the output does not have.
+    const header = readFileSync(join(import.meta.dir,'../../semantics/corpus/actions/assets/tick.wav')).subarray(0,44);
+    const pcm = Buffer.alloc(20000);
+    for(let i=0;i<10000;i++) pcm.writeInt16LE(Math.round(12000*Math.cos(i*Math.PI/50)), i*2);
+    header.writeUInt32LE(pcm.length+36,4);
+    header.writeUInt32LE(44100,24);
+    header.writeUInt32LE(88200,28);
+    header.writeUInt32LE(pcm.length,40);
+    writeFileSync(join(app,'assets/hum.wav'), Buffer.concat([header,pcm]));
+    writeFileSync(join(app,'app.json'), '{"name":"Loop","app":{"name":"Loop","id":"dev.exact.loop"}}');
+    writeFileSync(join(app,'app.contract'), `sound "assets/hum.wav"
+routes nav:
+  home "/":
+    song "/song"
+    more "/more" modal
+component App:
+  action loop:
+    playSound("assets/hum.wav", loop=true)
+  action once:
+    playSound("assets/hum.wav")
+  action soften:
+    setSounds(gain=0.5, playbackRate=1.5, ramp=100)
+  action open(path: string):
+    nav = push(nav, path)
+  action leave:
+    nav = back(nav)
+  view:
+    main navigationBack="leave":
+      button "Loop" press=loop
+      button "Once" press=once
+      button "Soften" press=soften
+      button "Song" press=open("/song")
+      button "More" press=open("/more")
+      button "Back" press=leave
+`);
+    const build = Bun.spawnSync([cli,'--static-web','build',app,'--out',out,'--json']);
+    expect(build.exitCode, build.stdout.toString()).toBe(0);
+    server = Bun.serve({hostname:'127.0.0.1',port:0,fetch(req) {
+      const path = new URL(req.url).pathname, file = Bun.file(join(out,path));
+      return new Response(path.includes('.') ? file : Bun.file(join(out,'index.html')), path.includes('.') ? {} : {headers:{'content-type':'text/html'}});
+    }});
+    browser = await suiteBrowser();
+    const open = async () => {
+      const page = await browser.newPage();
+      await page.addInitScript(() => {
+        globalThis.exactClock = {now:()=>0};
+        globalThis.decodes = 0;
+        globalThis.stops = [];
+        const {decodeAudioData} = BaseAudioContext.prototype, {start,stop} = AudioBufferSourceNode.prototype;
+        BaseAudioContext.prototype.decodeAudioData = function(bytes) {
+          return decodeAudioData.call(this,bytes).then(data => { decodes++; return data; });
+        };
+        let count = 0;
+        AudioBufferSourceNode.prototype.start = function(...args) { this.voice = ++count; return start.apply(this,args); };
+        AudioBufferSourceNode.prototype.stop = function(...args) { stops.push(this.voice); return stop.apply(this,args); };
+        globalThis.AudioContext = class extends OfflineAudioContext {
+          constructor() {super(2, 48000, 48000); globalThis.ctx = this;}
+          get state() {return this.allowed ? 'running' : 'suspended';}
+          resume() {this.allowed = true; return Promise.resolve();}
+        };
+      });
+      await page.goto(server.url.href);
+      await page.waitForFunction(()=>decodes===1);
+      return page;
+    };
+    const press = (page, name) => page.getByRole('button',{name,exact:true}).click();
+    const left = await open();
+    await press(left,'Loop');
+    await press(left,'Once');
+    await press(left,'More');
+    await press(left,'Loop');
+    expect(await left.evaluate(() => stops)).toEqual([]);
+    // What the modal started ends with it, and the page beneath it stayed.
+    await press(left,'Back');
+    expect(await left.evaluate(() => stops)).toEqual([3]);
+    await press(left,'Song');
+    expect(await left.evaluate(() => stops)).toEqual([3,1]);
+    await press(left,'Loop');
+    await left.goBack();
+    await left.waitForFunction(() => stops.length===3);
+    expect(await left.evaluate(() => stops)).toEqual([3,1,4]);
+
+    const heard = await open();
+    await press(heard,'Loop');
+    const samples = await heard.evaluate(async () => {
+      const soften = ctx.suspend(.4), rendering = ctx.startRendering();
+      await soften;
+      // The clip ends for the second time in the middle of this change.
+      [...document.querySelectorAll('button')].find(b => b.textContent==='Soften').click();
+      await OfflineAudioContext.prototype.resume.call(ctx);
+      const right = (await rendering).getChannelData(1);
+      const range = (start,end) => right.slice(start*48,end*48);
+      const step = data => Math.max(...data.map((x,i,a) => Math.abs(x-(a[i-1]??x))));
+      return {before:step(range(10,400)), during:step(range(400,520)),
+        after:Math.max(...range(600,990)), cycles:range(600,900).filter((x,i,a) => x>=0 && a[i-1]<0).length};
+    });
+    console.info(samples);
+    // The steepest step of the tone itself is 0.015 at first.
+    expect(samples.before).toBeLessThan(.0155);
+    expect(samples.during).toBeLessThan(.0155);
+    expect(Math.abs(samples.after-.129)).toBeLessThan(.003);
+    expect(Math.abs(samples.cycles-198.45)).toBeLessThan(1.5);
+  } finally {
+    await browser?.close();
+    server?.stop(true);
+    rmSync(app,{recursive:true,force:true});
+  }
+},60000);
+
 // Run the player alone against a clock that the test sets and files that the test delivers.
-async function player(browser) {
+async function player(browser, loops = false) {
   const page = await browser.newPage();
   await page.evaluate(script => {
     globalThis.time = 0;
@@ -245,7 +363,7 @@ async function player(browser) {
     globalThis.fetch = url => url==='/a' ? Promise.resolve(answer('a'))
       : new Promise((done,fail) => { (requests[url] ??= []).push({done,fail}); });
     globalThis.AudioContext = class extends OfflineAudioContext {
-      constructor() {super(2, 48000, 48000);}
+      constructor() {super(2, 48000, 48000); globalThis.ctx = this;}
       get currentTime() {return time/1000;}
       get state() {return this.allowed ? 'running' : 'suspended';}
       resume() {
@@ -269,12 +387,18 @@ async function player(browser) {
       }
     };
     globalThis.sound = new Function('r',script)(document.body);
+    globalThis.OfflineAudioContext = class { decodeAudioData(file) { return ctx.decodeAudioData(file); } };
     // Settle the promises of a delivered file.
     globalThis.settle = () => new Promise(done => setTimeout(done));
-  }, `const SOUND_FILES=[['a',['/a',1]],['b',['/b',1]]];${playerSource}`);
+  }, `const SOUND_FILES=[['a',['/a',1]],['b',['/b',1]]];${select(oneRoute,'loop',loops)}`);
   return page;
 }
 const playerSource = readFileSync(process.env.EXACT_SOUND_PLAYER ?? join(import.meta.dir,'../src/sounds.js'),'utf8')+';return soundCommand;';
+// The publisher keeps one side of each alternative.
+const select = (source, name, yes) => source.replace(
+  new RegExp(`/\\*${name}\\{\\*/([^]*?)/\\*\\}else\\{\\*/([^]*?)/\\*\\}${name}\\*/`,'g'), yes ? '$1' : '$2');
+// `loop-modal` lies inside `loop-routes`, and that inside `loop`.
+const oneRoute = select(select(playerSource,'loop-modal',false),'loop-routes',false);
 const unlock = async page => {
   await page.mouse.click(5,5);
   await page.evaluate(async () => { open(); await settle(); log.length = 0; drops = 0; });
@@ -371,7 +495,7 @@ test('a voice ends when its replacement starts, not when it is asked for', async
 
 test('capacity and groups match the table that the engine reads', async () => {
   const cases = JSON.parse(readFileSync(join(import.meta.dir,'../../engine/core-engine/tests/fixtures/sounds.json'),'utf8'));
-  const page = await player(shared);
+  const page = await player(shared, true);
   await unlock(page);
   const results = await page.evaluate(cases => cases.map(({steps}) => {
     // Each case starts after every earlier voice, so its times count from there.

@@ -10,6 +10,8 @@ function scrollOffsets(node,attrs/*page{*/,adopting=node.isConnected&&!node._off
     (node._offsets??={})[axis]=value;
     if(node.isConnected){
       /*page{*/place(axis,value);/*}else{*/if(node[axis]!==value)node[axis]=value;/*}page*/
+      // The next frame of a smooth scroll can move this one too: see `gliding` in `focus-turn.js`.
+      if(typeof gliding!=='undefined'&&gliding.size)requestAnimationFrame(()=>{/*page{*/place(axis,value)/*}else{*/node[axis]=value/*}page*/;});
     }else queueMicrotask(()=>{if(node.isConnected&&node._offsets[axis]===value)/*page{*/place(axis,value)/*}else{*/node[axis]=value/*}page*/;});
   }
 }

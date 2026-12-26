@@ -164,14 +164,26 @@ component App:
         let mut result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         result["findings"][0].take()
     };
-    let shortcuts = serde_json::json!([{"name": "Log a trip", "url": "/log"}]);
-    let finding = dev("shortcuts", shortcuts).to_string();
-    assert!(finding.contains("simulator matches `missing`"), "{finding}");
+    for (key, value) in [
+        (
+            "shortcuts",
+            serde_json::json!([{"name": "Log a trip", "url": "/log"}]),
+        ),
+        ("start_url", serde_json::json!("/log")),
+        ("audio_session", serde_json::json!("playback")),
+        (
+            "permissions",
+            serde_json::json!({"android.permission.CAMERA": "Scan"}),
+        ),
+    ] {
+        let finding = dev(key, value).to_string();
+        assert!(finding.contains("simulator matches `missing`"), "{finding}");
+    }
 
-    let finding = dev("start_url", serde_json::json!("/log"));
-    assert_eq!(finding["actual"], "/start_url", "{finding}");
+    let finding = dev("moduleConfig", serde_json::json!({"meter": {}}));
+    assert_eq!(finding["actual"], "/moduleConfig", "{finding}");
     let message = finding["message"].as_str().unwrap();
-    assert!(message.contains("`start_url` requires"), "{message}");
+    assert!(message.contains("`moduleConfig` requires"), "{message}");
     assert!(!message.contains("this provider"), "{message}");
 }
 

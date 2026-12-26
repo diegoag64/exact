@@ -222,6 +222,12 @@ internal fun decodeDialogTail(
         val grabber = buf.get().toInt() and 0xFF
         check(grabber <= GRABBER_HIDDEN) { "invalid EXDG dialog grabber $grabber" }
         val root = if (ROUTE_SHEETS) buf.int else 0
+        val place = if (POPOVER_ANCHORS && presentation == 3) {
+            check(buf.remaining() >= 12) { "truncated EXDG popover place" }
+            ExactDialogHost.PopoverPlace(buf.int, buf.int, buf.int)
+        } else {
+            null
+        }
         val title = readDialogUtf8(buf)
         val detents = readDialogUtf8(buf)
         if (detents.isNotEmpty()) {
@@ -262,7 +268,7 @@ internal fun decodeDialogTail(
                 detents = detents,
                 message = message,
                 actions = actions,
-            ),
+            ).also { if (POPOVER_ANCHORS) it.place = place },
         )
     }
     check(buf.remaining() >= 4) { "truncated EXDG open stack count" }

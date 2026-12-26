@@ -63,9 +63,39 @@ More than 1 MiB waiting in the browser fails the send with `QuotaExceededError`.
 
 Each message renews the idle deadline. Silence for 60 seconds, a binary
 message, invalid data or a message over 64 KiB ends this stream with a
-failure. Reconnect explicitly with `refresh last`. Each new connection runs
+failure. `refresh last` opens a new connection. Each new connection runs
 `opened` again. Closing the resource gate or leaving the page also closes
 the connection.
+
+## Reconnect after a drop
+
+Add `"reconnect": true` to the stream in `app.json`.
+
+```json app.json
+{
+  "app": {"id": "dev.example.feed", "name": "Feed"},
+  "grants": ["net.websocket wss://stream.example.com"],
+  "event_streams": {
+    "last": {"on_open": "opened", "on_event": "record", "on_end": "closed", "idle_ms": 60000, "reconnect": true}
+  }
+}
+```
+
+When the connection fails, goes silent or is closed by the server, Exact opens
+another one after 1, 2, 4, 8, 16 and then 30 seconds. A message, or a
+connection that lasted 30 seconds, starts the delay at 1 second again.
+`opened` runs on each connection, so the subscription is sent again.
+
+`last` keeps its price and `pending(last)` is true until the next message. To
+tell a first connection from a later one, match on `last`:
+
+```text
+text (!pending(last) ? "Live" : match last { case some(book) => "Reconnecting", case none => "Connecting" })
+```
+
+`closed` runs only if the stream ends for good, after a message that the app
+cannot read or an update that it refuses. A send while no connection is open
+still fails with `InvalidStateError`.
 
 ## Follow one market at a time
 

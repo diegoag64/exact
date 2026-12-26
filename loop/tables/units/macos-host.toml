@@ -28,6 +28,9 @@ package = "exact-macos"
 paths = [
     "host/macos",
     "apple/scene/GeometryObservers.swift",
+    "apple/scene/PasteHTML.swift",
+    "apple/scene/PasteOrder.swift",
+    "apple/scene/PastePlain.swift",
     "contract/tests/fixtures/tap-positions.contract",
     "apple/wakelock/WakeCombiner.swift",
     "apple/sound",
@@ -70,6 +73,7 @@ paths = [
     "apple/src/mac_calls.rs",
     "apple/tool/src/build/delivery.rs",
     "apple/tool/src/build/images.rs",
+    "apple/tool/src/build/images_tests.rs",
     "apple/tool/tests/accessibility/sizing-titles.contract",
     "apple/tool/tests/accessibility/title-first.contract",
     "apple/tool/tests/carrier/server.rs",
@@ -117,6 +121,7 @@ paths = [
     "apple/tool/src/build/core_product.rs",
     "apple/tool/src/build/scene_headers.rs",
     "apple/tool/src/build/swift_hooks.rs",
+    "apple/tool/src/build/host_hooks.rs",
     "apple/tool/src/build/captured_inputs.rs",
 ]
 

@@ -16,7 +16,7 @@ exact-native-cache = { path = "../js/native-cache" }
 exact-trust = { path = "../trust" }
 ring = "0.17"
 exact-android-tool = { path = "../android/tool" }
-exact-linux-api = { path = "../host/linux/api", features = ["transfers","account","script","providers","query-clock","activity-compiler","signed-updates","signed-live","page-activities","tray"] }
+exact-linux-api = { path = "../host/linux/api", features = ["local-photos","transfers","account","script","providers","query-clock","activity-compiler","signed-updates","signed-live","page-activities","tray"] }
 same-file = "1"
 tempfile = "3"
 url = "2"

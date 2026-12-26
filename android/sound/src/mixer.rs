@@ -13,6 +13,8 @@ pub const WORDS: usize = 7;
 pub const PLAY: u64 = 1;
 pub const SET: u64 = 2;
 pub const END: u64 = 3;
+/// [`PLAY`], and the clip's first sample follows its last until the voice ends.
+pub const LOOP: u64 = 4;
 
 /// The engine bounds a session to 32 sounding and 256 waiting voices. The rest is for voices
 /// that the engine counts as over and that the speaker has yet to reach.
@@ -69,6 +71,7 @@ struct Voice {
     start: f64,
     end: f64,
     started: bool,
+    looped: bool,
     /// The next frame of the clip.
     position: f64,
     gain: Glide,
@@ -160,7 +163,8 @@ impl Mixer {
         let frame = |time: f64| ((time - heard) * per_ms).round().clamp(0., 1e9) as usize;
         voices.retain_mut(|voice| {
             // Infinite for a hit without a time, which is never late.
-            if !voice.started && voice.start.is_finite() && voice.start + LATE_MS < now {
+            let waits = !voice.started && !voice.looped;
+            if waits && voice.start.is_finite() && voice.start + LATE_MS < now {
                 counts.dropped.fetch_add(1, Ordering::Relaxed);
                 return false;
             }
@@ -184,7 +188,7 @@ impl Mixer {
     fn apply(&mut self, record: Record, per_ms: f64) {
         let [kind, id, ..] = record;
         let [at, gain, rate, pan, ramp] = std::array::from_fn(|i| f64::from_bits(record[i + 2]));
-        if kind & 0xFF == PLAY {
+        if matches!(kind & 0xFF, PLAY | LOOP) {
             let clip = (kind >> 8) as usize;
             // The push stays within the capacity, so it does not allocate.
             if self.voices.len() == VOICES || self.clips.get(clip).map_or(0, Clip::frames) == 0 {
@@ -197,6 +201,7 @@ impl Mixer {
                 start: at,
                 end: f64::INFINITY,
                 started: false,
+                looped: kind & 0xFF == LOOP,
                 position: 0.,
                 gain: Glide::at(gain),
                 rate: Glide::at(rate),
@@ -233,9 +238,14 @@ impl Voice {
             if at >= frames {
                 return;
             }
+            let next = if self.looped {
+                (at + 1) % frames
+            } else {
+                at + 1
+            };
             let read = |channel| {
                 let from = sample(at, channel);
-                from + (sample(at + 1, channel) - from) * part
+                from + (sample(next, channel) - from) * part
             };
             let left = read(0);
             let right = if stereo { read(1) } else { 0. };
@@ -243,6 +253,9 @@ impl Voice {
             out[0] += ((left * ll + right * rl) * self.gain.now) as f32;
             out[1] += ((left * lr + right * rr) * self.gain.now) as f32;
             self.position += self.rate.now * clip.rate / sample_rate;
+            if self.looped {
+                self.position %= frames as f64;
+            }
             self.gain.advance();
             self.rate.advance();
             if self.pan.left > 0 {

@@ -1,13 +1,13 @@
-import AppKit
+import Foundation
 
 /// The HTML of one paste, or an empty string. The engine reads it as untrusted text.
-struct MacPasteHTML: Sendable {
+struct PasteHTML: Sendable {
   private var html = ""
 
   /// Reads the board again if something else was copied during the read. After a second change
   /// the paste goes out without HTML, so its HTML never belongs to another copy than its text.
   @MainActor static func read<T>(
-    _ board: NSPasteboard, plain: Bool, _ contents: () -> T
+    _ board: PasteBoard, plain: Bool, _ contents: () -> T
   ) -> (T, Self) {
     for _ in 0..<2 {
       let count = board.changeCount
@@ -18,8 +18,8 @@ struct MacPasteHTML: Sendable {
   }
 
   /// A page copied whole must not hold the window.
-  private static func fragment(_ board: NSPasteboard) -> String {
-    guard let data = board.data(forType: .html), data.count <= 1 << 20 else { return "" }
+  private static func fragment(_ board: PasteBoard) -> String {
+    guard let data = pastedHTML(board), data.count <= 1 << 20 else { return "" }
     return String(data: data, encoding: .utf8) ?? ""
   }
 

@@ -82,7 +82,8 @@ final class Snapshot {
   func children(_ id: UInt32) -> [UInt32] { [] }
   func subtree(_ roots: [UInt32]) -> [UInt32] { roots.flatMap { subtrees[$0] ?? [$0] } }
   func buttonCaption(_ ids: [UInt32]) -> (first: UInt32?, title: String) {
-    ids.first.flatMap { captions[$0] } ?? (nil, "")
+    let lines = ids.compactMap { captions[$0] }
+    return (lines.first?.first, lines.map(\.title).joined(separator: " "))
   }
   func buttonTitleInk(_ caption: UInt32?, button: UInt32) -> (light: UInt32, dark: UInt32)? {
     caption.flatMap { inks[$0] } ?? inks[button]
@@ -202,6 +203,86 @@ private func refreshButton(_ button: UIButton) {
   button.layoutIfNeeded()
 }
 
+/// The second of two stacked texts is the configuration's subtitle, in its own font and colour.
+@MainActor
+private func checkSubtitle(_ host: SessionView, _ snap: Snapshot) {
+  let (red, blue): (UInt32, UInt32) = (0xFF00_00FF, 0x0000_FFFF)
+  let button = SceneButton(type: .system)
+  host.addSubview(button)
+  host.views[20] = button
+  button.tintColor = .black
+  snap.subtrees[20] = [20, 21, 22]
+  snap.captions[21] = (first: 21, title: "Good")
+  let stacked = ButtonFaceOverride(style: 8, imagePlacement: 3)
+  func present(_ next: String, _ face: ButtonFaceOverride, disabled: Bool = false) {
+    let flags = SceneFlag.pressable | (disabled ? SceneFlag.disabled : 0)
+    snap.nodes[20] = ExactSceneNode(node: 20, flags: flags)
+    snap.faces[20] = face
+    snap.captions[22] = (first: 22, title: next)
+    button.isEnabled = !disabled
+    host.buttonFace(20)
+  }
+  func texts() -> [String?] { [button.configuration?.title, button.configuration?.subtitle] }
+
+  present("\u{585A}", stacked)
+  check(texts() == ["Good", "\u{585A}"], "a column did not show its second text as a subtitle")
+  present("\u{FA10}", stacked)
+  check(
+    button.configuration?.subtitle?.unicodeScalars.first?.value == 0xFA10,
+    "a new subtitle did not reach the button")
+  button.configuration?.imagePlacement = .bottom
+  present("\u{FA10}", stacked)
+  check(button.configuration?.imagePlacement == .bottom, "the same subtitle was applied again")
+
+  func colours() -> [UIColor?] {
+    let config = button.configuration!
+    return [config.titleTextAttributesTransformer, config.subtitleTextAttributesTransformer]
+      .map { $0?(AttributeContainer()).uiKit.foregroundColor }
+  }
+  func expect(_ title: UInt32?, _ subtitle: UInt32?, _ message: String) {
+    let wanted = [title, subtitle].map { $0.map { host.packedControlColour($0, $0) } }
+    for (shown, wanted) in zip(colours(), wanted) {
+      check(rgba(shown, button.traitCollection) == rgba(wanted, button.traitCollection), message)
+    }
+  }
+  snap.inks[21] = (light: red, dark: red)
+  present("2 days", stacked)
+  expect(red, nil, "the colour of the title painted the subtitle")
+  check(
+    button.configuration?.baseForegroundColor == nil,
+    "the colour of the title painted the subtitle")
+  snap.inks[22] = (light: blue, dark: blue)
+  present("2 days", stacked)
+  expect(red, blue, "two lines did not keep their own colours")
+  present("2 days", stacked, disabled: true)
+  expect(nil, nil, "a disabled button kept the colours of its lines")
+  snap.effects[20] = ExactSceneEffect(node: 20, disabled_styled: 1)
+  snap.inks[22] = nil
+  present("2 days", stacked, disabled: true)
+  expect(red, 0xFFFF_FFFF, "a styled disabled button lost the colour of its subtitle")
+  snap.effects[20] = nil
+  snap.inks[22] = (light: red, dark: red)
+  present("2 days", stacked)
+  check(button.configuration?.baseForegroundColor != nil, "two lines of one colour share it")
+
+  snap.fonts[22] = 24
+  host.platformFonts[22] = .systemFont(ofSize: 24)
+  present("2 days", stacked)
+  let transform = button.configuration?.subtitleTextAttributesTransformer
+  check(
+    transform?(AttributeContainer()).uiKit.font?.pointSize == 24, "a subtitle lost its own size")
+
+  present("2 days", ButtonFaceOverride(style: 8, imagePlacement: 1))
+  check(texts() == ["Good 2 days", nil], "a row kept a subtitle")
+  present("2 days", stacked)
+  host.resetRecycledButton(button)
+  snap.captions[22] = nil
+  host.buttonFace(20)
+  check(texts() == ["Good", nil], "a reused button kept a subtitle")
+  button.removeFromSuperview()
+  host.views[20] = nil
+}
+
 @main
 @MainActor
 struct GlassButtonProbeMain {
@@ -291,6 +372,19 @@ struct GlassButtonProbeMain {
       btn.layoutIfNeeded()
       check(!sawNilConfig, "configurationUpdateHandler saw nil configuration")
       check(handlerCalls > 0, "handler did not re-run on title update")
+      // Swift calls these two equal. The fonts draw them differently.
+      snap.captions[1] = (first: 2, title: "\u{585A}")
+      host.buttonFace(1)
+      snap.captions[1] = (first: 2, title: "\u{FA10}")
+      host.buttonFace(1)
+      check(
+        btn.configuration?.title?.unicodeScalars.first?.value == 0xFA10,
+        "a title of other code points was taken for the old one")
+      btn.layoutIfNeeded()
+      handlerCalls = 0
+      host.buttonFace(1)
+      btn.layoutIfNeeded()
+      check(handlerCalls == 0, "the same title was applied again")
       if #available(iOS 17.0, *) {
         handlerCalls = 0
         host.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
@@ -386,6 +480,8 @@ struct GlassButtonProbeMain {
       check(
         transformed?.uiKit.font == nil,
         "removing caption carried stale titleLabel.font into configuration")
+
+      checkSubtitle(host, snap)
 
       // 3. Hit slop updates alongside unified configuration.
       snap.captions[1] = (first: 2, title: "Configured")

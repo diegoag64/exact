@@ -176,7 +176,7 @@ impl Art {
             return Err("write the picture's exact path below the project folder.".into());
         }
         let bytes = std::fs::read(&real).map_err(|e| e.to_string())?;
-        exact_linux_api::raster(&bytes)
+        exact_linux_api::still(&bytes, (0, 0))
             .map_err(|e| format!("Windows cannot show this picture: {e}."))?;
         *left = left
             .checked_sub(bytes.len())

@@ -40,15 +40,13 @@ extension ExactSDKHost {
   }
 
   @_spi(Picker) public func registerPickedFiles(
-    _ directory: URL, count: Int,
+    _ directory: URL, paths: [String],
     remove: @escaping (URL) -> Void = { try? FileManager.default.removeItem(at: $0) }
   ) {
-    guard count > 0 else { return }
+    guard !paths.isEmpty else { return }
     let selection = Selection(directory, remove)
     let selections = self.selections
-    for index in 0..<count {
-      selections.files["app:/tmp/picked/\(directory.lastPathComponent)/\(index)"] = selection
-    }
+    for path in paths { selections.files[path] = selection }
   }
 
   @_spi(Picker) public func forgetPickedFiles(_ directory: URL) {

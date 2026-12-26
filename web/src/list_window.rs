@@ -962,7 +962,8 @@ pub(crate) fn runtime(
     // A slot that the first script made or adopted has a key. Its published item can be stale.
     let baked = publication.is_some();
     source.push_if(baked, include_str!("list-window-baked.js"));
-    let keyed = baked || selection.scroll || selection.keep;
+    // A development host finds a row by its key (`revealRow`).
+    let keyed = development || baked || selection.scroll || selection.keep;
     source.push_if(keyed, include_str!("list-window-item.js"));
     source.push_if(selection.scroll, include_str!("list-window-scroll.js"));
     source.push_if(selection.keep, include_str!("list-window-keep.js"));

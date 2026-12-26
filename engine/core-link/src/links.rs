@@ -139,7 +139,7 @@ pub(crate) const DYNAMIC_LITERAL_COLOURS: Links = Links {
 pub(crate) const APPKIT_LITERAL_COLOURS: Links = Links {
     styles: Some(&StyleUnit {
         metric: Some(style::appkit_metric),
-        parse: |p, b, v| style::product_literal(p, b, v, StyleColumn::Mac, true),
+        parse: style::appkit_literal,
         ..DYNAMIC_STYLES
     }),
     ..DYNAMIC_LITERAL_COLOURS

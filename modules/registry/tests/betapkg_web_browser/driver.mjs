@@ -252,6 +252,29 @@ const checks = {
     }
   },
 
+  // Desktop engines have no contact picker, so a stand-in answers.
+  async contacts() {
+    const pkg = "contacts";
+    const { implementation } = await load(pkg, "contacts.mjs");
+    const api = (navigator) => implementation({ root: { ownerDocument: { defaultView: { navigator } } } });
+    let asked, answer;
+    const people = api({ contacts: { select: (...args) => ((asked = args), new Promise((done) => (answer = done))) } });
+    const picked = people.selectContacts({ properties: ["name", "tel"], multiple: null });
+    check(pkg, "the browser gets the properties and one contact by default", JSON.stringify(asked) === '[["name","tel"],{"multiple":false}]', JSON.stringify(asked));
+    answer([{ name: ["Ada"], tel: ["555-0100"] }]);
+    const found = JSON.stringify(await picked);
+    check(pkg, "a property that was not requested is an empty list", found === '[{"name":["Ada"],"email":[],"tel":["555-0100"]}]', found);
+    const several = people.selectContacts({ properties: ["email"], multiple: true });
+    answer([]);
+    check(pkg, "closing the picker chooses nobody", asked[1].multiple === true && (await several).length === 0);
+    const controller = new AbortController();
+    const held = messageOf(() => people.selectContacts({ properties: ["tel"] }, controller.signal));
+    controller.abort();
+    check(pkg, "an abort ends a waiting call", await Promise.race([held, sleep(1_000)]) === "Cancelled");
+    const cause = await messageOf(() => api({}).selectContacts({ properties: ["tel"] }));
+    check(pkg, "a browser without a picker says so", cause?.startsWith("This browser has no contact picker.") === true, cause);
+  },
+
   // Each engine asks for permission in its own way, so a stand-in answers these requests.
   async location() {
     const pkg = "location";

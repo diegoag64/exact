@@ -55,6 +55,15 @@ pub(super) fn draw(
             parts: &parts,
         };
         art(subject, parts[0].current);
+    } else if let Some(meta) = view.companion.node(id) {
+        if let Some(source) = &meta.image_source {
+            // `none` draws the file at its own size.
+            let size = match meta.object_fit {
+                4 => (u32::MAX, u32::MAX),
+                _ => size,
+            };
+            artwork.artist.borrow_mut().drawn(source, size);
+        }
     }
 }
 

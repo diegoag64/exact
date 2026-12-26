@@ -161,6 +161,11 @@ extension ExactMacAppDelegate {
       guard files.map(\.lastPathComponent) == ["été 50_.txt", "chart.png"],
         try! Data(contentsOf: files[0]) == Data("report".utf8)
       else { fatalError("\(label) files \(files)") }
+      if find("first") != nil {
+        settle("a module reads the first file, got \(text("first"))") {
+          text("first") == "6 bytes"
+        }
+      }
 
       for name in ["cat", "café", "caf%c3%a9"] {
         let url = URL(string: "https://example.test/\(name).png")!
@@ -335,7 +340,8 @@ extension ExactMacAppDelegate {
     guard !shared.validateUserInterfaceItem(item) else { fatalError("Paste offers a picture") }
     guard text("log") == log else { fatalError("the other field reported a paste") }
 
-    // The copy ends while the window closes, before the session lets its engine go.
+    // The copy ends while the window closes, before the session lets its engine go. The session
+    // also removes the copies that its module could read.
     if !expectsWorker {
       put { board.writeObjects([chart as NSURL]) }
       precondition(window.makeFirstResponder(line))
@@ -344,7 +350,7 @@ extension ExactMacAppDelegate {
       while copies() == before { Thread.sleep(forTimeInterval: 0.01) }
       Thread.sleep(forTimeInterval: 0.2)
       host.retireWindow()
-      settle("the copies of a closed window") { copies() == before }
+      settle("the copies of a closed window") { copies() == 0 }
     }
   }
 }

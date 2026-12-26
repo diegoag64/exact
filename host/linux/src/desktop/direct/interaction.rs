@@ -75,6 +75,7 @@ pub(super) struct Editor {
     pub session: u64,
     pub sent: u64,
     pub value: String,
+    pub limit: Option<u32>,
     pub cursor: usize,
     pub anchor: usize,
     pub scroll: std::cell::Cell<i32>,
@@ -227,6 +228,7 @@ impl Model {
         self.suspended = self.suspended.filter(|t| self.drafts.contains_key(t));
         if let Some(edit) = self.editor.as_mut() {
             if let Some(c) = available(edit.target) {
+                edit.limit = c.meta.maxlength();
                 if self.frame.edit >= edit.sent && c.title != edit.value {
                     edit.compose.cancel();
                     edit.mark = None;
@@ -642,6 +644,7 @@ impl Model {
         let _ = self.input.send(Action::Editor(t, self.serial, true));
         if let Some(mut saved) = self.drafts.remove(&t) {
             saved.session = self.serial;
+            saved.limit = c.meta.maxlength();
             if self.suspended != Some(t) {
                 let end = saved.value.len();
                 saved.select(end, end);
@@ -658,6 +661,7 @@ impl Model {
             anchor: c.title.len(),
             scroll: Default::default(),
             value: c.title.clone(),
+            limit: c.meta.maxlength(),
             history: Default::default(),
             compose: Default::default(),
             mark: None,
@@ -1123,12 +1127,11 @@ impl Model {
             }
             _ => {
                 if let Some(ch) = k.text.filter(|_| !k.control) {
-                    e.replace(
-                        (0, 0),
-                        Some(ch.encode_utf8(&mut [0; 4])),
-                        Some((e.anchor, e.cursor)),
-                    );
-                    self.send_edit();
+                    let mut bytes = [0; 4];
+                    let typed = Some(&*ch.encode_utf8(&mut bytes));
+                    if e.replace((0, 0), typed, Some((e.anchor, e.cursor))) {
+                        self.send_edit();
+                    }
                 }
                 return;
             }

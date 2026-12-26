@@ -87,7 +87,7 @@ final class MacFilePicker: NSButton {
         guard let input = self?.take(back: panel), let host = input.owner?.0,
           input.flags & 32 != 0 || urls.count == 1
         else { return imports.discard(files) }
-        imports.hand(files, urls.count, to: host) {
+        imports.hand(files, to: host) {
           input.post([.controlinput, .controlchange], files.payload)
         }
       } catch {

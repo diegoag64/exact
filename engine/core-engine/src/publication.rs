@@ -98,8 +98,6 @@ pub(super) struct Sites<const SELECT: u32> {
     pub hover: bool,
     #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
     pub key_capture: bool,
-    #[cfg(all(exact_native, exact_host_appkit))]
-    paste: bool,
     #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
     pub bubbling_keys: alloc::collections::BTreeSet<exact_plan::ActionsId>,
     #[cfg(all(exact_native, exact_host_appkit))]
@@ -271,8 +269,6 @@ impl<const SELECT: u32> Sites<SELECT> {
             hover: false,
             #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
             key_capture: _uses.contains_key("handlers.event.keycapture"),
-            #[cfg(all(exact_native, exact_host_appkit))]
-            paste: has("handlers.event.paste"),
             #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
             bubbling_keys: exact_core_plan::bubbling_keys(plan),
             #[cfg(all(exact_native, exact_host_appkit))]
@@ -416,9 +412,10 @@ impl<const SELECT: u32> Sites<SELECT> {
         let mut stacking_inputs = crate::stacking::Retained::new(&self.stacking_written);
         tables.sides.entries.clone_from(&entries.rows);
         #[cfg(exact_native)]
-        let mut navigation = self
-            .navigation
-            .then(|| crate::native::Navigation::new(&self.plan, self.drawn_bars, self.modal_back));
+        let mut navigation =
+            crate::native::with_bar::<SELECT, _>(self.navigation.then(|| {
+                crate::native::Navigation::new(&self.plan, self.drawn_bars, self.modal_back)
+            }));
         #[cfg(exact_native)]
         let mut dialogs = crate::native::Dialogs::default();
         for record in numbers.walk(&reader, &self.roots, !entries.rows.is_empty()) {
@@ -448,7 +445,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
             let site_pair = self.site(core, host.row.id).ok_or("missing mounted site")?;
             #[cfg(exact_native)]
-            if let Some(tree) = &mut navigation {
+            if let Some(tree) = crate::native::with_bar::<SELECT, _>(navigation.as_mut()) {
                 tree.node(&host, site_pair, &self.plan)?;
             }
             #[cfg(exact_native)]
@@ -1229,15 +1226,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             insert(sides, exact_scene::AdvisoryTitle::new(node), hint);
         }
         #[cfg(all(exact_native, exact_host_appkit))]
-        if carried_ref.is_some() || self.paste {
-            let paste = self.paste
-                && site.node_type == NodeType::TextInput as u8
-                && exact_core_plan::handles(
-                    &self.plan,
-                    &self.plan.node(exact_plan::NodesId(site.declaration)),
-                    exact_plan::EventKind::Paste,
-                );
-            crate::carried::keyboard_hints(carried_ref, paste, node, sides).map_err(fault)?;
+        if let Some(carried) = carried_ref {
+            crate::carried::keyboard_hints(carried, node, sides).map_err(fault)?;
         }
         #[cfg(exact_native)]
         if let Some(carried) = carried_ref {

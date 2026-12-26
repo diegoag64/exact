@@ -14,9 +14,17 @@ mod product;
 fn properties() -> impl Iterator<Item = PropId> {
     let interest = env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
         || env::var_os("CARGO_CFG_EXACT_INTEREST").is_some();
+    let invokers = opens_invokers() || env::var_os("CARGO_CFG_EXACT_INVOKERS").is_some();
     PropId::ALL
         .into_iter()
         .filter(move |&id| interest || id != PropId::Interestfor)
+        .filter(move |&id| invokers || id != PropId::AccessibilityActions)
+}
+
+/// Builds that are not made for one plan always resolve the buttons an element names.
+fn opens_invokers() -> bool {
+    env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
+        || env::var_os("CARGO_CFG_EXACT_CORE_DYNAMIC").is_some()
 }
 
 // Shared development engines accept catalogs. Fixed products and mobile
@@ -275,9 +283,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_text_popover)");
     println!("cargo:rustc-check-cfg=cfg(exact_popover_anchor)");
     println!("cargo:rustc-check-cfg=cfg(exact_interest)");
-    if env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
-        || env::var_os("CARGO_CFG_EXACT_CORE_DYNAMIC").is_some()
-    {
+    if opens_invokers() {
         println!("cargo:rustc-cfg=exact_invokers");
     }
     println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
@@ -306,6 +312,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_delivery_check)");
     println!("cargo:rustc-check-cfg=cfg(exact_selection_events)");
     println!("cargo:rustc-check-cfg=cfg(exact_composition)");
+    println!("cargo:rustc-check-cfg=cfg(exact_paste)");
     println!("cargo:rustc-check-cfg=cfg(exact_audio_reports)");
     println!("cargo:rustc-check-cfg=cfg(exact_video_picture)");
     println!("cargo:rustc-check-cfg=cfg(exact_reveal_results)");
@@ -323,6 +330,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_vector_gradients)");
     println!("cargo:rustc-check-cfg=cfg(exact_core_dynamic)");
     println!("cargo:rustc-check-cfg=cfg(exact_section_reorder)");
+    println!("cargo:rustc-check-cfg=cfg(exact_no_section_rows)");
     println!("cargo:rustc-check-cfg=cfg(exact_field_length)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_table)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_paragraph_menus)");

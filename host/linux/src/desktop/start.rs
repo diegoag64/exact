@@ -135,7 +135,7 @@ pub fn run_providers(
     if let Some(api::Payload::Providers(data)) = &app.payload {
         #[cfg(feature = "script")]
         if let Some(code) = &data.module {
-            calls.application = Some(script::Worker::open(plan.clone(), code.clone(), None)?);
+            calls.application = Some(script::Worker::open(plan.clone(), code.clone(), None, ())?);
         }
         #[cfg(feature = "origin")]
         if let Some(envelope) = data.envelope()? {

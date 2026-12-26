@@ -3602,6 +3602,17 @@ component App:
   view:
     text "x"
 ---
+== type-parallel-then
+component App:
+  state note = ""
+  mutation saved as shape number parallel then landed
+  action save:
+    send saved = store()
+  action landed:
+    note = "Saved"
+  view:
+    button note press=save
+---
 == type-pending-argument
 component App:
   derive outer = pending(saved) ? 1 : 0

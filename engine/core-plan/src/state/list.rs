@@ -29,6 +29,7 @@ mod place;
 mod placement;
 pub use placement::{PIXEL as PLACEMENT_PIXEL, PLACES};
 mod render;
+mod section;
 #[cfg(exact_list_selection)]
 mod selection;
 mod tall;
@@ -78,6 +79,7 @@ pub(crate) struct List {
     /// Whether any kept row carries a numbered duplicate identity (`d<n>:...`).
     duplicates: bool,
     index: Rc<RefCell<SizeIndex>>,
+    sections: section::Sections,
     subject: Rc<BTreeSet<usize>>,
     subject_props: Rc<BTreeSet<u32>>,
     subject_enclosing: bool,
@@ -264,6 +266,7 @@ struct Patch {
 struct RenderedChild {
     node: Node<Value>,
     facts: RowFacts,
+    section: Option<section::Section>,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -326,6 +329,29 @@ struct PreparedList {
 }
 
 impl PreparedList {
+    #[allow(clippy::too_many_arguments)]
+    fn realize(
+        &mut self,
+        old: &List,
+        program: &rows::Program<'_>,
+        p: &Plan,
+        scope: &mut dyn Scope,
+        changed: &BTreeSet<usize>,
+        previous: &Instances<Value>,
+        writes: &LocalWrites<Value>,
+        limit: usize,
+    ) -> Result<Realized, Trap> {
+        loop {
+            let (window, enclosing) = (self.next.children()?, self.enclosing_changed);
+            let realized = self.next.realize(
+                window, old, program, p, scope, changed, previous, writes, enclosing, limit,
+            )?;
+            if !self.follow_section(old, &realized).map_err(corrupt)? {
+                return Ok(realized);
+            }
+        }
+    }
+
     fn place(
         mut self,
         realized: Realized,
@@ -527,6 +553,7 @@ impl List {
             #[cfg(all(test, debug_assertions))]
             compare_unchanged: false,
             index: Rc::new(RefCell::new(index)),
+            sections: section::Sections::new(p, parent),
             subject: Default::default(),
             subject_props: Default::default(),
             subject_enclosing: false,
@@ -582,6 +609,9 @@ impl List {
             )?;
             Rc::make_mut(&mut list.body_reads).extend(r.facts.reads());
             list.bytes = list.charge_row(list.bytes, r.facts.bytes, limit)?;
+            if let Child::Row(row) = child {
+                list.take_section(row, r.section);
+            }
             nodes.push(r.node);
             mounted.push(Mounted {
                 child,
@@ -705,10 +735,9 @@ impl List {
         writes: &LocalWrites<Value>,
     ) -> Result<Patch, rows::Failure> {
         within(&self.site.frames, scope, |scope| {
-            let p_list = self.prepare(None, program, p, scope, changed, writes)?;
-            let (win, ec) = (p_list.next.children()?, p_list.enclosing_changed);
-            let realized = p_list.next.realize(
-                win, self, program, p, scope, changed, previous, writes, ec, MAX_STRING,
+            let mut p_list = self.prepare(None, program, p, scope, changed, writes)?;
+            let realized = p_list.realize(
+                self, program, p, scope, changed, previous, writes, MAX_STRING,
             )?;
             p_list.place(realized, self, program, turn, parent, previous)
         })
@@ -1216,6 +1245,7 @@ impl List {
                             && held.is_some_and(|m| {
                                 m.facts.changed(self, b, p, scope, &mut scratch, changed)
                             }))
+                        || !self.section_stands(b)
                 }
                 (a, b) => a != Some(b),
             };
@@ -1308,5 +1338,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 mod follow_tests;
 #[cfg(test)]
 mod revealed_tests;
+#[cfg(test)]
+mod section_tests;
 #[cfg(test)]
 mod work_tests;

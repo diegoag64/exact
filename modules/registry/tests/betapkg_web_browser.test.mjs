@@ -21,7 +21,7 @@ import { scriptIn } from "../../../web/tests/support/browser.mjs";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const HERE = resolve(import.meta.dir, "betapkg_web_browser");
-const PACKAGES = ["auth-session", "background", "clipboard", "device", "in-app-browser", "keyboard", "local-auth", "local-server", "location", "media", "notifications", "oauth", "passkeys", "photos", "sign-in", "webview"];
+const PACKAGES = ["auth-session", "background", "clipboard", "contacts", "device", "in-app-browser", "keyboard", "local-auth", "local-server", "location", "media", "notifications", "oauth", "passkeys", "photos", "sign-in", "webview"];
 const FRAME_ORIGIN = "https://frame.exact.test";
 const CSP = `default-src 'self'; script-src 'self'; connect-src 'self' blob:; frame-src ${FRAME_ORIGIN}; img-src 'self' blob:; media-src 'self' blob:`;
 const PAGE = `<!doctype html><meta charset="utf-8"><title>Beta packages</title>
@@ -195,12 +195,14 @@ for (const engine of Object.keys(ENGINES)) {
   }, 180_000);
 }
 
-const EXPECTED_CHECKS = 167;
+const EXPECTED_CHECKS = 174;
 
 /** One guard removed from a served adapter, and the check written for it. */
 const SEEDS = [
   { tag: "browser-opener", file: "in-app-browser/web/in-app-browser.mjs", edits: [["tab.opener = null;", ""]], fails: "in-app-browser: the tab has no opener" },
   { tag: "browser-listener", file: "in-app-browser/web/in-app-browser.mjs", edits: [['signal?.removeEventListener("abort", cancel);', ""]], fails: "in-app-browser: destroy leaves no listener or interval" },
+  { tag: "contacts-cause", file: "contacts/web/contacts.mjs", edits: [["if (!contacts?.select)", "if (false)"]], fails: "contacts: a browser without a picker says so" },
+  { tag: "contacts-abort", file: "contacts/web/contacts.mjs", edits: [['signal?.addEventListener("abort", cancel, {once: true});', ""]], fails: "contacts: an abort ends a waiting call" },
   { tag: "location-denied", file: "location/web/location.mjs", edits: [['1: "denied"', '1: "unavailable"']], fails: "location: error 1 answers denied without a position" },
   { tag: "location-abort", file: "location/web/location.mjs", edits: [['signal?.addEventListener("abort", cancel, {once: true});', ""]], fails: "location: an abort cancels a waiting request" },
   { tag: "passkeys-derived", file: "passkeys/web/passkeys.mjs", edits: [["extensions.prf = {enabled: extensions.prf.enabled};", ";"]], fails: "passkeys: the JSON for the server has no derived value" },
@@ -419,6 +421,61 @@ ${["made", "signed"].map((id) => `      text (match ${id} { case some(r) => \`\$
   } finally {
     await browser.close();
     rmSync(app, { recursive: true, force: true });
+  }
+}, 30000);
+
+test("a published app opens the contact picker from a press, and a newer choice ends the wait for the first", async () => {
+  const exact = tool(ROOT, "exact", ["-p", "exact-cli", "--bin", "exact"]);
+  const dir = mkdtempSync(join(tmpdir(), "exact-contacts-"));
+  const site = join(dir, "site");
+  const browser = await suiteBrowser();
+  try {
+    const build = Bun.spawnSync([exact, "--static-web", "build", "modules/packages/contacts/tests/invite", "--out", site, "--json"], {cwd: ROOT});
+    const result = JSON.parse(build.stdout.toString());
+    expect(result.verdict, JSON.stringify(result.findings)).toBe("pass");
+    writeFileSync(site + ".json", JSON.stringify(result));
+    await withStaticHandler(site, async origin => {
+      const page = await browser.newPage();
+      try {
+        await page.addInitScript(() => {
+          window.calls = [];
+          // The provider listens on the signal of its call just before it opens the picker.
+          let signal;
+          AbortSignal.prototype.addEventListener = function (...args) {
+            signal = this;
+            return EventTarget.prototype.addEventListener.apply(this, args);
+          };
+          Object.defineProperty(navigator, "contacts", {value: {select: (properties, options) => new Promise(answer => {
+            calls.push({asked: [properties, options.multiple, navigator.userActivation.isActive], answer, signal});
+            signal = undefined;
+          })}});
+        });
+        await page.goto(origin);
+        const press = async (id, count) => {
+          await page.getByTestId(id).click({timeout: 5000});
+          await page.waitForFunction(count => calls.length === count, count, {timeout: 5000});
+        };
+        const shows = text => page.getByTestId("status").and(page.getByText(text, {exact: true})).waitFor({timeout: 5000});
+        await press("invite", 1);
+        await press("write", 2);
+        expect(await page.evaluate(() => calls.map(call => call.asked))).toEqual([[["name", "tel"], true, true], [["email"], false, true]]);
+        expect(await page.evaluate(() => calls.map(call => call.signal?.aborted))).toEqual([true, false]);
+        await page.evaluate(() => {
+          calls[0].answer([{name: ["Ada"], tel: ["555-0100"]}, {name: ["Grace"], tel: []}]);
+          calls[1].answer([{email: ["ada@example.com"]}]);
+        });
+        await shows("1 chosen");
+        await page.getByText("ada@example.com", {exact: true}).waitFor({timeout: 5000});
+        await press("invite", 3);
+        await page.evaluate(() => calls[2].answer([]));
+        await shows("0 chosen");
+      } finally {
+        await page.close();
+      }
+    });
+  } finally {
+    await browser.close();
+    rmSync(dir, {recursive: true, force: true});
   }
 }, 30000);
 

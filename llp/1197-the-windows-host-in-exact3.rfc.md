@@ -174,7 +174,8 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 - **Pictures by URL.** With `web-pictures`, show PNG, JPEG and static
   WebP images whose source is an address that a declared read could
   use. Decode them with the [static decoder](../host/linux/api/src/images.rs)
-  and bound the longer side to 1,024 pixels. Give pictures workers of
+  and bound the longer side to 1,024 pixels. A JPEG above four megapixels
+  follows its box instead (LLP 1271.003 D1). Give pictures workers of
   their own, since a full queue refuses a data read. Request a source
   once while it stays mounted. A completed picture wakes the window
   even when the app has no data reads. Keep 32 MiB of decoded pictures for
@@ -605,8 +606,7 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   Use the [static decoder](../host/linux/api/src/images.rs) for PNG,
   JPEG and WebP with its dimension, pixel and format limits. For local pictures
   above 4,194,304 pixels, Files can also request a reduced JPEG
-  from the same bytes. Keep the 8,192-pixel side limit and allow
-  up to 16,777,216 source pixels. Accept only sequential DCT in
+  from the same bytes. Allow up to 67,108,864 source pixels. Accept only sequential DCT in
   grayscale or RGB. Progressive scans can retain coefficients for
   the entire source. Use the smallest supported decode size that
   covers the requested long edge. Check the reduced pixel count

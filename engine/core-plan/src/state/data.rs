@@ -358,7 +358,7 @@ impl Staging<'_> {
         Ok(())
     }
 
-    fn flags(
+    pub fn flags(
         &mut self,
         turn: &mut Turn<'_>,
         resource: usize,
@@ -510,6 +510,9 @@ pub(super) enum Sample {
     /// Show the placeholder. The request stays pending.
     #[cfg(not(exact_core_product))]
     Clear,
+    /// Wait for another connection and keep the last value.
+    #[cfg(not(exact_core_product))]
+    Lost,
     #[cfg(not(exact_core_product))]
     End {
         failure: Option<Failure>,

@@ -316,6 +316,16 @@ impl<E: Engine> SessionState<E> {
 
     /// Borrow the session engine exclusively for one platform turn.
     pub fn engine(&mut self) -> Result<&mut SessionLoader<E>, String> {
+        // The host's next call after a refused reply comes here. `exact dev ios` shows this log.
+        #[cfg(exact_ios_development)]
+        while let Some(why) = self.engine.as_mut().and_then(|e| e.engine.next_limit()) {
+            unsafe extern "C" {
+                fn syslog(priority: i32, format: *const std::ffi::c_char, ...);
+            }
+            let line = std::ffi::CString::new(format!("Exact refused: {why}")).unwrap();
+            // SAFETY: Both strings end in a zero byte and outlive the call.
+            unsafe { syslog(4, c"%s".as_ptr(), line.as_ptr()) };
+        }
         self.engine.as_mut().ok_or_else(|| {
             if self.error.is_empty() {
                 "session did not boot; recreate it with a valid plan".into()

@@ -333,3 +333,29 @@ fn the_week_starts_on_the_day_of_the_region_or_of_the_person() {
         assert_eq!(first(&session), Some(day), "{tag}");
     }
 }
+
+#[test]
+fn a_format_in_a_named_zone_follows_the_format_locale() {
+    let p = compiled(
+        &[("en", "{}"), ("de", "{}")],
+        r#"component App:
+  state then = 1772944200000
+  state now = 1772955000000
+  derive label = formatDay(then, now, "America/New_York", "day-time")
+  derive day = formatDate(then, "America/New_York", "full")
+  derive clock = formatTime(now, "America/New_York", "2-digit")
+  view:
+    column:
+      text label
+      text day
+      text clock
+"#,
+    );
+    let session = open(&p, 1, "de-DE", "de-DE");
+    for (i, text) in ["Gestern, 23:30", "Samstag, 7. März 2026", "03:30"]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(session.derive(DerivesId(i as u32)), Some(&Value::str(text)));
+    }
+}

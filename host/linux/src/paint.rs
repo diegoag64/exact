@@ -760,7 +760,17 @@ fn node<'scene, const HARDWARE: bool>(
         };
         let rect = rect.inset(widths);
         let fit = meta.map_or(0, |m| m.object_fit);
-        let (iw, ih) = (picture.width.into(), picture.height.into());
+        #[cfg_attr(not(feature = "artwork"), expect(unused_mut))]
+        let (mut iw, mut ih) = (picture.width.into(), picture.height.into());
+        // These two compare the box with the file, which can have more pixels.
+        #[cfg(feature = "artwork")]
+        if matches!(fit, 4 | 5) {
+            let artist = view.artwork.map(|all| all.artist.borrow_mut());
+            let outcome = artist.zip(source).and_then(|(mut a, s)| a.outcome(s));
+            if let Some(Ok((w, h))) = outcome {
+                (iw, ih) = (w.into(), h.into());
+            }
+        }
         let [x, y, w, h] = crate::frame::image_box(fit, rect.w, rect.h, iw, ih).map(|n| n as f32);
         let dest = grid.rect(Rect::snap(rect.x as f32 + x, rect.y as f32 + y, w, h));
         let clip = grid.clip(from.clip);

@@ -957,12 +957,11 @@ pub(super) fn uses_pointer(uses: &exact_core_plan::Counts) -> bool {
 
 #[cfg(all(exact_native, exact_host_appkit))]
 pub(super) fn keyboard_hints(
-    carried: Option<&dyn Set>,
-    paste: bool,
+    carried: &dyn Set,
     node: u32,
     sides: &mut exact_scene::Sides,
 ) -> Result<(), exact_core::CoreFault> {
-    let get = |id: PropId| carried?.get(id as u16);
+    let get = |id: PropId| carried.get(id as u16);
     let (rank, explicit) = match get(PropId::TabIndex) {
         Some(Value::Int(rank)) => (*rank, 1),
         _ => (0, 0),
@@ -976,17 +975,12 @@ pub(super) fn keyboard_hints(
         }),
         _ => 0,
     };
-    let search = crate::native::search_control(carried);
-    let flags = explicit
-        | (u32::from(search) << 5)
-        | (u32::from(retain) << 1)
-        | (activation << 2)
-        | (u32::from(paste) << 4);
+    let search = crate::native::search_control(Some(carried));
+    let flags = explicit | (u32::from(search) << 5) | (u32::from(retain) << 1) | (activation << 2);
     let hints = exact_scene::KeyboardHints::new(node, flags, rank);
     #[cfg(exact_mac_type_select)]
-    if let Some(reading) = carried
-        .and_then(|set| column_text(set, PropId::TypeSelect))
-        .filter(|s| !s.with_str(str::is_empty))
+    if let Some(reading) =
+        column_text(carried, PropId::TypeSelect).filter(|s| !s.with_str(str::is_empty))
     {
         crate::publication::insert(sides, hints, reading.try_string()?);
         return Ok(());
@@ -1329,7 +1323,7 @@ pub(super) fn display_fields(
             }
         }
     }
-    // The label row of an option carries its value, which an accessible name cannot replace.
+    // The label row of an option carries its value. An accessible name follows it after a NUL.
     // A product without selects has no option to find under a name.
     if kind == Kind::Text
         && (fields.label.is_none() || cfg!(any(not(exact_core_product), exact_select_control)))
@@ -1338,7 +1332,12 @@ pub(super) fn display_fields(
             .string(StringProperty::SemanticTag)
             .is_some_and(|tag| tag == "option")
     {
+        let name = fields.label.take().filter(|name| !name.trim().is_empty());
         fields.label = row.properties.owned(StringProperty::Value)?;
+        if let Some(name) = name {
+            let value = fields.label.take().or_else(|| fields.text.clone());
+            fields.label = Some(value.unwrap_or_default() + "\0" + &name);
+        }
     }
     Ok(fields)
 }

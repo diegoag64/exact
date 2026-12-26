@@ -629,7 +629,7 @@ pub(crate) fn document_sheet(
             arms.insert(id as u32, selected);
         }
     }
-    document.facts.route_arms = (!arms.is_empty()).then_some(arms);
+    document.facts.route_arms = (!arms.is_empty()).then_some(arms).into();
     stylesheet(&document, leaves_copies)
 }
 

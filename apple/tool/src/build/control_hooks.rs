@@ -1,4 +1,4 @@
-use super::{swift, SwiftHooks, SwiftSource};
+use super::{swift, SwiftFiles, SwiftHooks, SwiftSource};
 use std::fmt::Write;
 
 /// `UIKit` has no trait for `-exact-text-replacement`.
@@ -87,6 +87,33 @@ pub fn standalone_search_hooks(padded_fields: bool) -> String {
 }
 
 impl SwiftHooks {
+    /// Link the paste report, whose event goes through `NativeInput.swift`.
+    pub(crate) fn select_paste(
+        &mut self,
+        plan: &exact_plan::Plan,
+        all: bool,
+        sources: &mut Vec<std::path::PathBuf>,
+    ) {
+        self.paste = self.field && (all || crate::selection::paste(plan));
+        self.paste_html = self.paste && (all || exact_core_plan::paste_html_required(plan));
+        sources.swift(self.paste, "scene/PasteOrder");
+        sources.swift(self.paste_html, "scene/PasteHTML");
+        sources.swift(self.paste && !self.paste_html, "scene/PastePlain");
+        sources.swift(self.paste, "paste/PasteReport");
+        sources.swift(self.paste && self.textarea, "paste/AreaPaste");
+    }
+
+    /// The class of a one-line field, and the class that a paste report extends.
+    pub(super) fn line_field(&self) -> (&'static str, Option<&'static str>) {
+        let plain = swift(self.field_length, "LimitedTextField", "UITextField");
+        let base = swift(self.padded_fields, "InsetTextField", plain);
+        if self.paste {
+            ("PasteField", Some(base))
+        } else {
+            (base, None)
+        }
+    }
+
     /// The class of a pressable row and of a label in an app without appearance styles.
     pub(super) fn plain_control(&self) -> &'static str {
         swift(self.switch_control, "SwitchHolder", "SceneControlBase")
@@ -97,10 +124,7 @@ impl SwiftHooks {
         let editors = [
             (self.textarea, "extension SceneTextArea"),
             (self.padded_fields, "extension InsetTextField"),
-            (
-                !self.padded_fields,
-                "final class LimitedTextField: UITextField",
-            ),
+            (!self.padded_fields, "class LimitedTextField: UITextField"),
             (
                 self.search_field && self.padded_fields,
                 "extension InsetSearchTextField",
@@ -177,18 +201,34 @@ impl SwiftHooks {
 }
 "#];
         }
-        if self.file_picker {
+        if self.file_picker || self.paste {
             out.when(self.picked_files, "@_spi(Picker) import ExactAppModules\n");
             out.method(
                 "@MainActor @inline(__always) ",
-                "registerPickedFiles(_ picker: SceneFilePicker, _ files: PickedFiles, _ count: Int)",
-                swift(self.picked_files, r"
-    guard let view = picker.host else { return }
+                "registerPickedFiles(_ view: SessionView, _ directory: URL, _ paths: [String])",
+                swift(
+                    self.picked_files,
+                    r"
     let host = AppModuleHost.owned(by: view)
     let services = host.services as? ExactSDKHost ?? ExactSDKHost(anchor: view)
     host.services = services
-    services.registerPickedFiles(files.directory, count: count)
-", ""),
+    services.registerPickedFiles(directory, paths: paths)
+",
+                    "",
+                ),
+            );
+        }
+        if self.paste {
+            out.method(
+                "@MainActor @inline(__always) ",
+                "forgetPickedFiles(_ view: SessionView, _ directory: URL)",
+                swift(
+                    self.picked_files,
+                    r"
+    (AppModuleHost.attached(to: view)?.services as? ExactSDKHost)?.forgetPickedFiles(directory)
+",
+                    "",
+                ),
             );
         }
         let scopes = self.select_control && (self.owner.search_controls || self.owner.reloadable);
@@ -288,6 +328,15 @@ impl SwiftHooks {
             } else {
                 base
             };
+            let base = if self.paste && self.textarea {
+                let _ = writeln!(out, "typealias PasteAreaBase = {base}");
+                "PasteArea"
+            } else {
+                base
+            };
+            if let (_, Some(base)) = self.line_field() {
+                let _ = writeln!(out, "typealias PasteFieldBase = {base}");
+            }
             if self.textarea && self.markdown {
                 let _ = writeln!(out, "typealias MarkdownTextAreaBase = {base}");
             }

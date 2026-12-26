@@ -136,9 +136,8 @@ test('a colour module with shared functions follows its input', async () => {
   expect(await type(data.fns.seeded, typed), 'swapped parameters are refused').not.toEqual(typed);
 }, 60000);
 
-test('the four day label styles match the runner on their own page', async () => {
-  const {days} = data;
-  expect(await show(days.html, days.ids)).toEqual(days.engine);
+test('day labels and formats in a named zone match the runner on their own pages', async () => {
+  for (const {html, ids, engine} of data.days) expect(await show(html, ids)).toEqual(engine);
 }, 60000);
 
 test('seeded wrong lowerings differ in Chrome', async () => {

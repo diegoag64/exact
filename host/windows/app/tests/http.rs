@@ -2,8 +2,11 @@
 //! Linux and Windows share the sender and the worker that waits for it.
 #![cfg(feature = "script")]
 mod support;
+#[path = "http/upload.rs"]
+mod upload;
 use exact_js_ibex_compile::{compile_bundle, BundleInput};
 use exact_windows_api::{describe, App};
+use exact_windows_app::Standard;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
@@ -49,13 +52,13 @@ function ask(kind) {
 }
 export { ask };"#;
 
-fn module(origin: &str, other: &str) -> Vec<u8> {
-    let source = MODULE.replace("ORIGIN", origin).replace("OTHER", other);
+fn module(source: &str, origin: &str, other: &str) -> Vec<u8> {
+    let source = source.replace("ORIGIN", origin).replace("OTHER", other);
     let range = source.rfind("export {").unwrap()..source.len();
     let names = [("ask".to_owned(), "ask".to_owned())];
     let input = BundleInput::admit(&source, range.clone(), &names).unwrap();
     let compiled = compile_bundle("app.bundle.mjs", &input.with_http(), Some(range)).unwrap();
-    let grants = [format!("net.fetch {origin}")];
+    let grants = [format!("net.fetch {origin}"), "fs.read app:/data".into()];
     compiled.with_fetch_grants(&grants).bytes
 }
 
@@ -133,16 +136,20 @@ struct Test {
 }
 
 fn open() -> Test {
+    open_with(PAGE, MODULE, |_| ())
+}
+
+fn open_with(page: &str, source: &str, prepare: impl FnOnce(&mut Standard)) -> Test {
     let (origin, asked) = server();
     let (elsewhere, other) = server();
-    let plan = contract::compile(PAGE).unwrap();
+    let plan = contract::compile(page).unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../apps/apple-images");
     let app = App {
         script: true,
-        module: module(&origin, &elsewhere),
+        module: module(source, &origin, &elsewhere),
         ..describe(&root, false).unwrap()
     };
-    let page = Page::open(|wake| launch(Path::new("."), app, plan, None, wake));
+    let page = Page::open(|wake| begin(Path::new("."), app, plan, prepare, wake));
     Test {
         page,
         asked,

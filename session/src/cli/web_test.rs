@@ -20,6 +20,7 @@ use exact_session_host::Host;
 use std::collections::BTreeMap;
 
 mod checks;
+mod gestures;
 
 /// Enough for a page that asks again after each reply, which would never come to rest.
 const REQUESTS_PER_STEP: usize = 1000;
@@ -36,6 +37,10 @@ enum Action<'a> {
     Resize(f64, f64),
     Check(&'a Step),
     Input(Record, String),
+    /// Input that the page's helper sends to the browser in several events.
+    Gesture(gestures::Gesture),
+    /// Whether the inputs that follow share one wait for replies, or have sent it all.
+    Burst(bool),
     Text(&'a str, &'a str),
     Tree(&'a str, bool),
     Screenshot(&'a str, [u32; 4], &'a str, Option<u8>),
@@ -100,7 +105,46 @@ struct Row {
 
 type Error = (Span, String);
 
-fn preflight<'a>(source: &str, test: &'a TestDecl) -> Result<Vec<(Span, Action<'a>)>, Error> {
+/// The action of a step that sends input. `None` for any other step.
+fn input<'a>(step: &Step, root: &Path) -> Option<Result<Action<'a>, String>> {
+    let (record, name) = match step {
+        Step::Tap {
+            target,
+            form: TapForm::Press,
+            modifiers,
+            ..
+        } if modifiers.is_empty() => (Record::Press(target.clone()), format!("press {target}")),
+        Step::Type {
+            target,
+            text,
+            append: false,
+            ..
+        } => {
+            let edit = Record::Type {
+                test_id: target.clone(),
+                text: text.clone(),
+            };
+            // The browser may have selected a secure field.
+            (edit, format!("type {target}"))
+        }
+        Step::Back { .. } => (Record::Back, "back".into()),
+        Step::Key {
+            target,
+            key,
+            phase: None,
+            duration: None,
+            ..
+        } if key == "Enter" => (Record::Enter(target.clone()), format!("enter {target}")),
+        _ => return Some(gestures::read(step, root)?.map(Action::Gesture)),
+    };
+    Some(Ok(Action::Input(record, name)))
+}
+
+fn preflight<'a>(
+    source: &str,
+    test: &'a TestDecl,
+    root: &Path,
+) -> Result<Vec<(Span, Action<'a>)>, Error> {
     let setup = |why| (test.span, why);
     if !test.hosts.is_empty() && !test.hosts.iter().any(|h| h == "web") {
         return Err(setup(format!(
@@ -158,36 +202,13 @@ fn preflight<'a>(source: &str, test: &'a TestDecl) -> Result<Vec<(Span, Action<'
             {
                 continue
             }
-            Step::Tap {
-                target,
-                form: TapForm::Press,
-                modifiers,
-                ..
-            } if modifiers.is_empty() => {
-                Action::Input(Record::Press(target.clone()), format!("press {target}"))
-            }
-            Step::Type {
-                target,
-                text,
-                append: false,
-                ..
-            } => {
-                let edit = Record::Type {
-                    test_id: target.clone(),
-                    text: text.clone(),
-                };
-                // The browser may have selected a secure field.
-                Action::Input(edit, format!("type {target}"))
-            }
-            Step::Back { .. } => Action::Input(Record::Back, "back".into()),
-            Step::Key {
-                target,
-                key,
-                phase: None,
-                duration: None,
-                ..
-            } if key == "Enter" => {
-                Action::Input(Record::Enter(target.clone()), format!("enter {target}"))
+            Step::Burst { steps: inputs, .. } => {
+                steps.push((step.span(), Action::Burst(true)));
+                for step in inputs {
+                    let action = input(step, root).expect("a burst takes only input");
+                    steps.push((step.span(), action.map_err(|why| (step.span(), why))?));
+                }
+                Action::Burst(false)
             }
             Step::ExpectText { target, value, .. } => Action::Text(target, value),
             Step::ExpectTree {
@@ -202,6 +223,10 @@ fn preflight<'a>(source: &str, test: &'a TestDecl) -> Result<Vec<(Span, Action<'
             } => Action::Screenshot(target, *rect, name, *within),
             _ => {
                 let span = step.span();
+                if let Some(action) = input(step, root) {
+                    steps.push((span, action.map_err(|why| (span, why))?));
+                    continue;
+                }
                 if let Some(why) = step.host_refusal("web") {
                     return Err((span, why));
                 }
@@ -263,6 +288,8 @@ struct Requests {
     replies: DeferredReplies<Answered>,
     sends: DeferredSends<Answered>,
     watch: Unarranged,
+    /// A `burst` sends its inputs before any reply lands.
+    burst: bool,
 }
 
 impl Requests {
@@ -277,6 +304,7 @@ impl Requests {
             replies: Default::default(),
             sends: Default::default(),
             watch: Default::default(),
+            burst: false,
         }
     }
 
@@ -287,6 +315,9 @@ impl Requests {
         journal: &mut TestJournal,
         mut rest: bool,
     ) -> Result<(), Problem> {
+        if self.burst {
+            return Ok(());
+        }
         for _ in 0..REQUESTS_PER_STEP {
             let found = browser.next_request(rest);
             let Some(request) = found.map_err(|e| Problem::browser("requests", e))? else {
@@ -377,7 +408,7 @@ impl Requests {
         browser: &mut dyn Browser,
         journal: &mut TestJournal,
     ) -> Result<(), Problem> {
-        if !std::mem::take(&mut self.faults.lock().before_data) {
+        if self.burst || !std::mem::take(&mut self.faults.lock().before_data) {
             return Ok(());
         }
         let live = live(browser)?;
@@ -579,7 +610,12 @@ fn returned(plan: &Plan, source: &str, bytes: &[u8]) -> Result<Value, String> {
 /// Which calls wait for the runner: each one, or those of the sources that the case answers or
 /// defers.
 fn held_calls(test: &TestDecl) -> Value {
-    let holds = |s: &Step| matches!(s, Step::BeforeData { .. } | Step::DeferSend { .. });
+    let holds = |s: &Step| {
+        matches!(
+            s,
+            Step::BeforeData { .. } | Step::DeferSend { .. } | Step::Burst { .. }
+        )
+    };
     if test.steps.iter().any(holds) {
         return json!(true);
     }
@@ -639,6 +675,7 @@ fn settings(browser: &dyn Browser, launch: &[Step]) -> Result<Value, (Span, Prob
 pub(super) fn run(
     publish: &Publish,
     app: &Path,
+    root: &Path,
     source: &str,
     tests: &[TestDecl],
 ) -> impl Iterator<Item = (TestResult, Vec<String>)> {
@@ -647,7 +684,7 @@ pub(super) fn run(
     let mut last = 0;
     for (index, (test, row)) in tests.iter().zip(&mut rows).enumerate() {
         let result = &mut row.result;
-        let steps = match preflight(source, test) {
+        let steps = match preflight(source, test, root) {
             Ok(steps) => steps,
             Err(error) => {
                 result.unknown = Some(error);
@@ -716,12 +753,17 @@ pub(super) fn run(
         for (span, step) in steps {
             requests.faults.lock().active_step = span;
             let browser = &mut **browser;
-            let input = matches!(step, Action::Input(..));
+            let input = matches!(
+                step,
+                Action::Input(..) | Action::Gesture(_) | Action::Burst(false)
+            );
+            let burst = std::mem::take(&mut requests.burst);
+            requests.burst = burst && !matches!(step, Action::Burst(false));
             let turn = input || matches!(step, Action::Open(_) | Action::Reload(_));
             let done = requests
                 .serve(browser, &mut journal, false)
                 .and_then(|()| {
-                    if turn {
+                    if turn && !burst || matches!(step, Action::Burst(true)) {
                         requests.batch.clear();
                     }
                     step.execute(
@@ -873,6 +915,8 @@ impl<'a> Action<'a> {
                 }
                 _ => return Err(Incomplete(format!("missing browser receipt for {name}"))),
             },
+            Self::Gesture(gesture) => gesture.execute(browser, journal, requests, inputs)?,
+            Self::Burst(open) => requests.burst = open,
             Self::Tree(id, expected) => {
                 let Hosted::Has(present) = send(Record::Has(id.into()), "expect tree")? else {
                     return Err(Incomplete(format!(

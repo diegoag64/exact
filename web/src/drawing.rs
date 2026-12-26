@@ -196,7 +196,7 @@ pub(crate) fn route_draws(plan: &Plan, runner: &exact_core_engine::DevStyleSnaps
         return false;
     }
     let mut route = Plan::new(plan);
-    route.facts.route_arms = Some(crate::regions::selection(plan, runner));
+    route.facts.route_arms = Some(crate::regions::selection(plan, runner)).into();
     route.nodes.iter().any(|node| {
         (drawings.admits(plan, &node) || worlds.admits(plan, &node))
             && crate::regions::included(&route, node.parent, node.arm)

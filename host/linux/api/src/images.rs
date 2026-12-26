@@ -20,6 +20,9 @@ pub struct Images {
     first: Option<Box<FirstFrame>>,
     urls: BTreeSet<String>,
     origins: BTreeSet<String>,
+    /// The upright size of each file that the packager reduced.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub natural: BTreeMap<String, (u32, u32)>,
 }
 
 type FirstFrame = BTreeMap<String, std::sync::OnceLock<Checked>>;
@@ -359,28 +362,40 @@ impl Images {
             let mut remaining = 16 * MIB;
             let mut source_budget = 16 * MIB;
             for (source, bytes) in &mut images.files {
+                let jpeg = photo_format(source) == Some(ImageFormat::Jpeg);
                 if source.starts_with("symbol:") {
                     continue;
                 }
                 let file = base.join(source.as_str());
                 let path = file.canonicalize().map_err(|e| format!("{source}: {e}"))?;
                 let meta = path.metadata().map_err(|e| e.to_string())?;
-                if path != file || !meta.is_file() || meta.len() > source_budget.min(8 * MIB) as u64
-                {
+                // A JPEG counts against the budget as the PNG that it becomes.
+                let most = if jpeg {
+                    STILL_BYTES
+                } else {
+                    source_budget.min(8 * MIB)
+                };
+                if path != file || !meta.is_file() || meta.len() > most as u64 {
                     return Err(format!(
                         "expected a project image within the image budget at {source}"
                     ));
                 }
                 *bytes = fs::read(path).map_err(|e| e.to_string())?;
-                source_budget = source_budget
-                    .checked_sub(bytes.len())
-                    .ok_or("image sources exceed 16 MiB")?;
+                if !jpeg {
+                    source_budget = source_budget
+                        .checked_sub(bytes.len())
+                        .ok_or("image sources exceed 16 MiB")?;
+                }
                 if source.ends_with(".svg") {
                     *bytes = artwork::compile(bytes).map_err(|e| format!("{source}: {e}"))?;
                 } else if heif::named(source) {
                     heif::heif_size(bytes).map_err(|e| format!("{source}: {e}"))?;
                 } else if let Some(format) = photo_format(source) {
-                    *bytes = bake_photo(bytes, format).map_err(|e| format!("{source}: {e}"))?;
+                    let baked = bake_photo(bytes, format).map_err(|e| format!("{source}: {e}"))?;
+                    *bytes = baked.0;
+                    images
+                        .natural
+                        .extend(baked.1.map(|size| (source.clone(), size)));
                 }
                 charge(&mut remaining, source, bytes.len())?;
             }
@@ -393,6 +408,12 @@ impl Images {
         let same_keys = self.files.keys().eq(required.files.keys());
         if !same_keys || self.urls != required.urls || self.origins != required.origins {
             return Err("image catalogue does not match the Linux plan".into());
+        }
+        let size = |(name, &(w, h)): (&String, &(u32, u32))| {
+            w > 0 && h > 0 && w.max(h) <= 65535 && self.files.contains_key(name)
+        };
+        if !self.natural.iter().all(size) {
+            return Err("the package has a wrong picture size".into());
         }
         // A lone hidden PNG can finish validation with the open reader.
         self.first.take_if(|slots| slots.is_empty());
@@ -486,62 +507,6 @@ pub struct Raster {
 }
 
 impl Raster {
-    /// Try a reduced local JPEG only above the ordinary raster limit.
-    /// Return the oriented pixels and the original oriented dimensions.
-    #[cfg(feature = "local-photos")]
-    pub fn reduced_jpeg(bytes: &[u8], edge: u16) -> Option<(Self, u32, u32)> {
-        use image::{metadata::Orientation, DynamicImage, GrayImage, RgbImage};
-        use jpeg_decoder::{CodingProcess, Decoder, PixelFormat};
-
-        if !(1..=1024).contains(&edge)
-            || bytes.len() > 8 * MIB
-            || !bytes.starts_with(&[0xff, 0xd8])
-            || !bytes.ends_with(&[0xff, 0xd9])
-        {
-            return None;
-        }
-        let mut decoder = Decoder::new(bytes);
-        decoder.read_info().ok()?;
-        let info = decoder.info()?;
-        let (mut width, mut height) = (u32::from(info.width), u32::from(info.height));
-        // Progressive decoding can retain coefficients for the entire source.
-        if info.coding_process != CodingProcess::DctSequential
-            || !matches!(info.pixel_format, PixelFormat::L8 | PixelFormat::RGB24)
-            || width.max(height) > 8192
-            || valid_dimensions(width, height)
-            || width * height > 16 * MIB as u32
-        {
-            return None;
-        }
-        // The first supported scale that covers either axis covers the long edge.
-        let (w, h) = decoder.scale(edge, edge).ok()?;
-        let (w, h) = (u32::from(w), u32::from(h));
-        if !valid_dimensions(w, h) {
-            return None;
-        }
-        decoder.set_max_decoding_buffer_size(12 * MIB);
-        let data = decoder.decode().ok()?;
-        let orientation = decoder.exif_data().and_then(Orientation::from_exif_chunk);
-        drop(decoder);
-        let mut pixels = match info.pixel_format {
-            PixelFormat::L8 => DynamicImage::ImageLuma8(GrayImage::from_raw(w, h, data)?),
-            PixelFormat::RGB24 => DynamicImage::ImageRgb8(RgbImage::from_raw(w, h, data)?),
-            _ => return None,
-        };
-        if let Some(orientation) = orientation {
-            pixels.apply_orientation(orientation);
-            if orientation.to_exif() >= 5 {
-                std::mem::swap(&mut width, &mut height);
-            }
-        }
-        let raster = Self {
-            width: pixels.width(),
-            height: pixels.height(),
-            rgba: pixels.into_rgba8().into_raw(),
-        };
-        Some((raster, width, height))
-    }
-
     /// Accept only contiguous, opaque rows at an eligible reduction.
     pub fn rgb_rows(bytes: &[u8], w: u32, h: u32) -> Option<PngReader<'_>> {
         let reader = png_reader(bytes).ok()?;
@@ -583,11 +548,19 @@ fn photo_format(source: &str) -> Option<ImageFormat> {
 
 // Only the CLI and the network worker need the photographic codecs.
 // Local presenters keep the existing installed PNG representation.
-fn bake_photo(bytes: &[u8], format: ImageFormat) -> Result<Vec<u8>, String> {
+// A JPEG above their limit keeps the size of its file beside the PNG.
+type Baked = (Vec<u8>, Option<(u32, u32)>);
+
+fn bake_photo(bytes: &[u8], format: ImageFormat) -> Result<Baked, String> {
     if image::guess_format(bytes).ok() != Some(format) {
         return Err("image format does not match extension".into());
     }
-    let photo = raster(bytes)?;
+    let Still {
+        raster: photo,
+        natural,
+        ..
+    } = still_of::<false>(bytes, (u32::MAX, u32::MAX), 4 * MIB as u32)?;
+    let reduced = (natural != (photo.width, photo.height)).then_some(natural);
     let mut data = vec![];
     let mut encoder = png::Encoder::new(&mut data, photo.width, photo.height);
     encoder.set_color(png::ColorType::Rgba);
@@ -596,7 +569,164 @@ fn bake_photo(bytes: &[u8], format: ImageFormat) -> Result<Vec<u8>, String> {
         .write_image_data(&photo.rgba)
         .map_err(|e| e.to_string())?;
     writer.finish().map_err(|e| e.to_string())?;
-    Ok(data)
+    Ok((data, reduced))
+}
+
+/// A decoded picture and what it can still give.
+pub struct Still {
+    pub raster: Raster,
+    /// The upright size of the file, which a reduced picture keeps for the layout.
+    pub natural: (u32, u32),
+    /// Whether a larger box would get more pixels.
+    pub more: bool,
+    /// Whether the file is above the limits of `raster`, so its box decides the size.
+    pub large: bool,
+}
+
+impl Still {
+    fn whole(raster: Raster) -> Self {
+        Self {
+            natural: (raster.width, raster.height),
+            raster,
+            more: false,
+            large: false,
+        }
+    }
+}
+
+/// Whether `still` reduces this file. That takes long enough to do it off the main thread.
+pub fn large_jpeg(bytes: &[u8]) -> bool {
+    let input = std::io::Cursor::new(bytes);
+    bytes.starts_with(&[0xff, 0xd8])
+        && (bytes.len() > 8 * MIB
+            || image::codecs::jpeg::JpegDecoder::new(input).is_ok_and(|jpeg| {
+                let (w, h) = jpeg.dimensions();
+                !valid_dimensions(w, h)
+            }))
+}
+
+/// The most bytes of a file that `still` or `own_still` takes.
+pub const STILL_BYTES: usize = 32 * MIB;
+
+/// Decode a picture for a box of `cover` device pixels. A JPEG above the limits of `raster`
+/// is reduced while it decodes, by the most that still covers the box.
+pub fn still(bytes: &[u8], cover: (u32, u32)) -> Result<Still, String> {
+    still_of::<false>(bytes, cover, 8 * MIB as u32)
+}
+
+/// The same for a picture that the app's own code wrote, which `own_raster` can show whole.
+pub fn own_still(bytes: &[u8], cover: (u32, u32)) -> Result<Still, String> {
+    still_of::<true>(bytes, cover, 8 * MIB as u32)
+}
+
+fn still_of<const OWN: bool>(
+    bytes: &[u8],
+    _cover: (u32, u32),
+    _most: u32,
+) -> Result<Still, String> {
+    if bytes.len() > STILL_BYTES {
+        return Err("the file is larger than 32 MiB".into());
+    }
+    #[cfg(feature = "local-photos")]
+    if let Some(still) = reduced::<OWN>(bytes, _cover, _most)? {
+        return Ok(still);
+    }
+    raster_of::<OWN>(bytes).map(Still::whole)
+}
+
+/// `None` leaves the picture to `raster_of`: it is no JPEG, it is within the ordinary
+/// limits, or its header is damaged.
+#[cfg(feature = "local-photos")]
+fn reduced<const OWN: bool>(
+    bytes: &[u8],
+    cover: (u32, u32),
+    most: u32,
+) -> Result<Option<Still>, String> {
+    use image::{metadata::Orientation, DynamicImage, GrayImage, RgbImage};
+    use jpeg_decoder::{CodingProcess, Decoder, PixelFormat};
+
+    if !bytes.starts_with(&[0xff, 0xd8]) {
+        return Ok(None);
+    }
+    let mut decoder = Decoder::new(bytes);
+    if decoder.read_info().is_err() {
+        return Ok(None);
+    }
+    let Some(info) = decoder.info() else {
+        return Ok(None);
+    };
+    let (w, h) = (u32::from(info.width), u32::from(info.height));
+    if w == 0 || h == 0 || (valid_dimensions(w, h) && bytes.len() <= 8 * MIB) {
+        return Ok(None);
+    }
+    // Progressive decoding keeps the coefficients of the whole picture.
+    if info.coding_process != CodingProcess::DctSequential
+        || !matches!(info.pixel_format, PixelFormat::L8 | PixelFormat::RGB24)
+    {
+        if OWN && own_dimensions(w, h).is_ok() {
+            return Ok(None);
+        }
+        if valid_dimensions(w, h) {
+            return Err("a progressive or CMYK JPEG can have at most 8 MiB".into());
+        }
+        let limit = if OWN { 16 } else { 4 };
+        return Err(format!(
+            "it has {w} by {h} pixels. The limit is 8192 on a side and {limit} megapixels for a \
+             progressive or CMYK JPEG, and 64 megapixels for a baseline JPEG in color or gray"
+        ));
+    }
+    if u64::from(w) * u64::from(h) > 64 * MIB as u64 {
+        return Err(format!(
+            "it has {w} by {h} pixels. The limit for a JPEG is 64 megapixels"
+        ));
+    }
+    // A phone can append a video or its own records to the picture.
+    let end = bytes.windows(2).rposition(|b| b == [0xff, 0xd9]);
+    let end = end.ok_or("the JPEG is incomplete")? + 2;
+    let turn = decoder.exif_data().and_then(Orientation::from_exif_chunk);
+    let turned = turn.is_some_and(|turn| turn.to_exif() >= 5);
+    let upright = |(w, h)| if turned { (h, w) } else { (w, h) };
+    let cover = upright(cover);
+    let size = |eighths: u32| ((w * eighths).div_ceil(8), (h * eighths).div_ceil(8));
+    let whole = OWN && own_dimensions(w, h).is_ok();
+    let fits = |&eighths: &u32| {
+        let (w, h) = size(eighths);
+        (w.max(h) <= 8192 && w * h <= most) || (whole && eighths == 8)
+    };
+    let steps = || [1, 2, 4, 8].into_iter().filter(fits);
+    let covers = |&eighths: &u32| size(eighths).0 >= cover.0 && size(eighths).1 >= cover.1;
+    let step = steps()
+        .find(covers)
+        .or_else(|| steps().last())
+        .ok_or("the JPEG is too narrow to reduce")?;
+    if step == 8 && whole {
+        return raster_of::<OWN>(&bytes[..end]).map(|raster| Some(Still::whole(raster)));
+    }
+    let (rw, rh) = size(step);
+    let damaged = |e: jpeg_decoder::Error| e.to_string();
+    let scaled = decoder.scale(rw as u16, rh as u16).map_err(damaged)?;
+    debug_assert_eq!(scaled, (rw as u16, rh as u16));
+    decoder.set_max_decoding_buffer_size((rw * rh * 3) as usize);
+    let data = decoder.decode().map_err(damaged)?;
+    drop(decoder);
+    let pixels = match info.pixel_format {
+        PixelFormat::L8 => GrayImage::from_raw(rw, rh, data).map(DynamicImage::ImageLuma8),
+        _ => RgbImage::from_raw(rw, rh, data).map(DynamicImage::ImageRgb8),
+    };
+    let mut pixels = pixels.ok_or("the JPEG gave too few pixels")?;
+    if let Some(turn) = turn {
+        pixels.apply_orientation(turn);
+    }
+    Ok(Some(Still {
+        raster: Raster {
+            width: pixels.width(),
+            height: pixels.height(),
+            rgba: pixels.into_rgba8().into_raw(),
+        },
+        natural: upright((w, h)),
+        more: steps().any(|larger| larger > step),
+        large: true,
+    }))
 }
 
 /// Decode static response bytes independently of URL suffix and metadata.

@@ -611,13 +611,13 @@ book! {
         }
     }
 
-    fn next_failure(&self, index: usize) -> Option<&Value> {
-        self.mutations[index].next_failure()
+    fn next_outcome(&self, index: usize) -> Option<&Value> {
+        self.mutations[index].next_outcome()
     }
 
     #[cfg(exact_send_keys)]
-    fn next_failure_key(&self, index: usize) -> Option<&Value> {
-        self.mutations[index].next_failure_key()
+    fn next_outcome_key(&self, index: usize) -> Option<&Value> {
+        self.mutations[index].next_outcome_key()
     }
 
     fn finish_follow(&mut self, index: usize, now: f64) {

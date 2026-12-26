@@ -54,6 +54,16 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
             files
         }
         "contacts" => apple!("contacts"),
+        "desktop-window" => vec![
+            (
+                "module.contract".into(),
+                include_str!("install/desktop-window/module.contract").into(),
+            ),
+            (
+                "macos/Provider.swift".into(),
+                include_str!("install/desktop-window/Provider.swift").into(),
+            ),
+        ],
         "global-shortcuts" => windows!("global-shortcuts"),
         "maps" => vec![
             (
@@ -101,7 +111,7 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
         }
         _ => {
             return Err(
-                "Choose audio, camera, contacts, global-shortcuts, maps, midi, reminders, scanner, screen-capture, speech, speech-synthesis or storage."
+                "Choose audio, camera, contacts, desktop-window, global-shortcuts, maps, midi, reminders, scanner, screen-capture, speech, speech-synthesis or storage."
                     .into(),
             )
         }

@@ -87,9 +87,6 @@ final class FieldChecks {
       .zero,
     ][stage]
     let content = field.bounds.inset(by: insets)
-    if host.seeded("field-drops-insets") {
-      (field as? InsetTextField)?.contentInsets = .zero
-    }
     for (name, actual, reference) in [
       ("text", field.textRect(forBounds: field.bounds), expected.textRect(forBounds: content)),
       (
@@ -436,8 +433,9 @@ final class FieldChecks {
             field, editMenuForCharactersIn: range, suggestedActions: system)
         }
       } else {
-        menu = host.textView(
-          input as! UITextView, editMenuForTextIn: range, suggestedActions: system)
+        let area = input as! UITextView
+        menu = area.delegate?.textView?(
+          area, editMenuForTextIn: range, suggestedActions: system)
       }
       return menu?.children ?? []
     }
@@ -455,7 +453,7 @@ final class FieldChecks {
     guard
       let word = host.views.values.compactMap({ $0 as? UITextField }).first(where: {
         $0.accessibilityLabel == "Word"
-      }), let note = host.views.values.compactMap({ $0 as? SceneTextArea }).first,
+      }), let note = host.views.values.compactMap({ $0 as? UITextView & TextInputView }).first,
       word.becomeFirstResponder()
     else { return failures.append("missing editors") }
     let second = NSRange(location: 2, length: 1)
@@ -524,7 +522,7 @@ final class FieldChecks {
         failures.append(
           "split \(note.selectedRanges) \(String(describing: note.textInputSelection))")
       }
-      let offered = host.textView(
+      let offered = note.delegate?.textView?(
         note, editMenuForTextInRanges: halves.map(NSValue.init(range:)), suggestedActions: system)
       if offered?.children.contains(where: { $0.title == "Quote" }) == true {
         failures.append("a split selection offered an action")

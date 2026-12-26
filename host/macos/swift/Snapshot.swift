@@ -20,6 +20,10 @@ extension Snapshot {
     return childCount(id) > 1
   }
 
+  private func hasLabel(_ id: UInt32) -> Bool {
+    exact_snapshot_row(raw, SceneTable.label.rawValue, UInt64(id)) != nil && !name(id).isEmpty
+  }
+
   func isAccessibilityHidden(_ id: UInt32) -> Bool {
     inert(id) || hiddenByAuthor(id)
   }
@@ -54,7 +58,10 @@ extension Snapshot {
     if base != .view && isBox {
       if live & SceneTable.authoredBit != 0 {
         let role = role(n.node)
-        if role == .listbox || macTabContainer(role) { return .view }
+        // The compiler hides the texts it joins into a name, so only this box can say them.
+        if role == .listbox || macTabContainer(role) || role != .none && hasLabel(n.node) {
+          return .view
+        }
       }
       if macosHasScroll && base == .nothing && scrollColumn(n.node) { return .view }
       if (live & SceneTable.advisoryTitleBit != 0 && macHasTitle(self, n.node))

@@ -312,7 +312,7 @@ fn inset_feedback_names_the_wrapping_reader_after_rollback() {
         .engine()
         .unwrap()
         .engine
-        .inset_error()
+        .layout_error()
         .is_none());
     assert!(host.has_publication());
 }

@@ -84,6 +84,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::AccessibilityModal => Attribute("aria-modal", Printer::Boolean, Target::Any),
         P::AccessibilityRequired => Attribute("aria-required", Printer::Boolean, Target::Any),
         P::AccessibilityAtomic => Attribute("aria-atomic", Printer::Boolean, Target::Any),
+        P::AccessibilityActions => Attribute("aria-actions", Printer::References, Target::Any),
         P::AccessibilityControls => Attribute("aria-controls", Printer::References, Target::Any),
         P::AccessibilityDescribedBy => Attribute("aria-describedby", Printer::References, Target::Any),
         P::AccessibilityLabelledBy => Attribute("aria-labelledby", Printer::References, Target::Any),

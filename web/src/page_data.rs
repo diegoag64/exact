@@ -46,7 +46,7 @@ impl Selected {
     pub(crate) fn new(plan: &Plan, documents: &[(String, String)]) -> Self {
         let select = |arms: &Option<BTreeMap<u32, usize>>| {
             let mut view = plan.selection();
-            view.facts.route_arms = Some(arms.clone()?);
+            view.facts.route_arms = Some(arms.clone()?).into();
             let reads = Reads::of(&view);
             Some((reads.keep(&view), reads.sources))
         };
@@ -308,7 +308,7 @@ impl Reads {
 /// The same app over a page's own rows. What a scan of the app's rows found is found again.
 fn reading<'a>(app: &Plan<'a>, raw: &'a exact_plan::Plan, sources: &BTreeSet<String>) -> Plan<'a> {
     let mut facts = app.facts.worker()();
-    facts.view = Default::default();
+    facts.view = app.facts.view.of_page();
     let mut plan = Plan::with_facts(raw, facts);
     plan.event_fields = app.event_fields;
     plan.expansions = app.expansions;

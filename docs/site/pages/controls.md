@@ -8,7 +8,7 @@ Write a control in Contract with its HTML name, such as `button`, `select` or `i
 | --- | --- | --- | --- | --- | --- | --- |
 | Button (`button`) | Yes | Yes | Yes | Yes | Yes | Yes |
 | Text field (`input`) | Yes | Yes | Yes | Yes | Yes | Yes |
-| Text area (`textarea`) | Yes | Yes | Yes | Yes | Yes | Refused |
+| Text area (`textarea`) | Yes | Yes | Yes | Yes | Yes | Yes |
 | Switch (`input type="checkbox" switch`) | Yes | Yes | Yes | Yes | Yes | Yes |
 | Checkbox (`input type="checkbox"`) | Yes | Refused | Yes | Yes | Yes | Yes |
 | Radio button (`input type="radio"`) | Refused | Refused | Refused | Refused | Refused | Refused |
@@ -84,6 +84,21 @@ On macOS, `button "Review now" buttonStyle="bordered-prominent" press=review` us
 On macOS, `plain` and `borderless` hide the bezel. AppKit also draws the four glass styles.
 
 On Android, `filled` and `bordered-prominent` use the accent with a contrasting label. `tinted` and `bordered-tinted` use a lighter wash of the accent, `gray` uses a secondary fill and `bordered` draws an outline. The glass styles use a translucent fill. The other styles show just the caption. To use a parent’s font on a native button, write `appearance="auto" font-family="inherit"` on the button.
+
+On the web and iOS, `flex-direction="column"` puts the second `text` of a native button under the first:
+
+```contract
+component App:
+  state next = "10 minutes"
+  action grade:
+    next = "2 days"
+  view:
+    button press=grade buttonStyle="bordered-prominent" flex-direction="column":
+      text "Good"
+      text next
+```
+
+iOS shows the second line as the button's [subtitle](https://developer.apple.com/documentation/uikit/uibutton/configuration-swift.struct/subtitle), in UIKit's font for it, and VoiceOver reads one button, "Good 10 minutes". A `font-size`, `font-weight` or `color` on that `text` wins. UIKit starts both lines at the leading edge, and `text-align="center"` on the button centres them as the web does. Without the column, iOS shows both texts as one title. The other hosts cannot stack them, and `exact check` refuses the column there (`lower-button-style-attr`): write one `text`, or a custom button.
 
 A button whose title changes can keep one width: see [Keep a button as wide as its longest title](styles.md#keep-a-button-as-wide-as-its-longest-title).
 
@@ -365,6 +380,8 @@ This app passes `exact check` on the web, iOS, macOS, Android and Linux. A range
 2. A non-empty `aria-label`.
 3. For an `input`, `textarea` or `select`, the nonempty `text` title in a `label` that wraps the title and that one control.
 4. For a button, link, option or role named from its content, the text inside it or an image with nonempty `alt`.
+
+An `option` always needs text, because that is what the menu shows. Its `aria-label` replaces the text for a screen reader on the web and iOS and in the open menu on macOS, as in `option "Arc." value="deck-42" aria-label="Archived"`. The menus of Android, Linux and Windows read the text.
 
 On Android, a `label` can wrap a text field, a `textarea`, a checkbox, a switch or a slider. Put `aria-label` directly on any other control.
 

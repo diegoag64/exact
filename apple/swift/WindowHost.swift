@@ -2,6 +2,11 @@ import UIKit
 
 @inline(__always) func supportsWindowRestoration(_: ScreenController) -> Bool { true }
 
+/// The `start_url` of app.json, unless it is the root (LLP 1212.003 D2).
+func freshWindowLocation(_: ScreenController) -> String {
+  Bundle.main.object(forInfoDictionaryKey: "ExactStartLocation") as? String ?? "exact3:///"
+}
+
 /// Instance-owned Apple multi-window host (`LLP 1212.000` D1, D3, D4, `LLP 1212.003` D2; `P12`).
 @MainActor
 final class WindowHost {

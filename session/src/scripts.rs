@@ -51,9 +51,9 @@ impl HttpTransport for Transport {
         Ok(upload::read)
     }
 
-    fn open_file(&self, _: &str) -> Result<std::fs::File, String> {
+    fn open_file(&self, _: &str) -> Result<upload::AppFile, String> {
         let _ = self.0.send(Step::Uploaded);
-        Err("`exact test` has no app files to send. Test the rest of the function here, and the upload on iOS or macOS".into())
+        Err("`exact test` has no app files to send. Test the rest of the function here, and the upload in the app".into())
     }
 
     fn send_hop(

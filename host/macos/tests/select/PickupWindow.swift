@@ -51,6 +51,7 @@ extension ExactMacAppDelegate {
     }
     pick("o", 31)
     checkFruit("Apple", 1)
+    precondition(menu.items[0].accessibilityLabel() == "Green apple")
     host.routeSheets.applying = true
     // Keep the worker's label change in flight until after the native pick.
     var earlier: Revision?
@@ -83,7 +84,7 @@ extension ExactMacAppDelegate {
       fatalError("accepted title history: \(history)")
     }
     checkFruit("Pear", 2)
-    precondition(fruitButton.itemTitles == ["Granny Smith", "Pear", "Other"])
+    precondition(fruitButton.itemTitles == ["Granny Smith", "Pear", "Other \u{585A}"])
     let revision = scene.header.revision
     precondition(select.selectValueFromScript("other"))
     checkFruit("Pear", 2)
@@ -153,6 +154,11 @@ extension ExactMacAppDelegate {
     check(6, decomposed)
     precondition(host.performAccessiblePress(swap))
     check(5, decomposed)
+    // Swift calls the old and the new title equal. The fonts draw them differently.
+    guard fruitButton.itemTitles[2].unicodeScalars.last?.value == 0xFA10 else {
+      fatalError("the menu kept a title of other code points")
+    }
+    checkFruit("Pear", 2)
     choose(6)
     check(6, "\u{304c}")
     choose(3)
@@ -164,6 +170,9 @@ extension ExactMacAppDelegate {
     precondition(host.performAccessiblePress(hours))
     guard popup.item(at: 2)?.title == "Park open", popup.item(at: 2)?.isEnabled == true else {
       fatalError("the menu did not follow the new hours")
+    }
+    guard menu.items[0].accessibilityLabel() == "Ripe apple" else {
+      fatalError("the menu kept the old name of an option")
     }
     guard control.selectValueFromScript("Museum") else { fatalError("museum still disabled") }
     check(4, "Museum")

@@ -193,6 +193,7 @@ func exact_snapshot_native_chrome_control_exposed(_ scene: Snapshot, _ id: UInt3
 }
 extension Snapshot {
   var raw: Snapshot { self }
+  func option(_ id: UInt32) -> (value: String, name: String?) { (name(id), nil) }
   func name(_ id: UInt32) -> String {
     [13: "Search in", 14: "current", 15: "all"][id] ?? "Search"
   }

@@ -112,9 +112,9 @@ impl RootSettings for Preferences {
     }
 }
 
-fn log(message: &str) {
-    let message = CFString::new(message);
-    // SAFETY: The string is live, and a state's name holds no format specifier.
+pub(crate) fn log(message: &str) {
+    let message = CFString::new(&message.replace('%', "%%"));
+    // SAFETY: The string is live and holds no format specifier.
     unsafe { NSLog(message.as_concrete_TypeRef()) }
 }
 

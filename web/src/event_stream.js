@@ -4,13 +4,30 @@ function streamFamily(row){
   family.value=row.value;
   familyRows(family);
 }
-/*}else{*//*}family*/// The request book owns the reader. A callback can retire it even in the
+/*}else{*//*}family*//*reconnect{*/
+// The request stays pending while it waits. A gate, a refresh or changed arguments retire it.
+// Return false if the page refuses to show that it waits.
+function reopen(entry,spec,lasted){
+  if(lasted>=30000)entry.tries=0;
+  const waiting=entry.controller=new AbortController(),
+    timer=setTimeout(()=>{entry.controller=null;startEvents(entry,spec);},Math.min(30000,1000*2**(entry.tries??=0)));
+  entry.tries++;
+  waiting.signal.onabort=()=>{clearTimeout(timer);book.delete(entry.capability);};
+  const row=resources[entry.resource];
+  if(row.pending||turn(()=>{row.pending=true;/*family{*/streamFamily(row);/*}else{*//*}family*/})!=='CommitRefused')return true;
+  waiting.abort();
+  return false;
+}
+/*}else{*//*}reconnect*/// The request book owns the reader. A callback can retire it even in the
 // middle of a network read, so recheck ownership before consuming each line.
 async function startEvents(entry,spec){
   const {resource,request}=entry, controller=entry.controller??=new AbortController();
   const current=()=>!hidden&&entry.status==='Pending'&&resources[resource].active===entry;
   let timeout,expired=false,reader,failure=null;
-  function arm(){
+/*reconnect{*/  entry.opened=Infinity;
+  // Set while only the connection can fail. Another one cannot repair what the server sent.
+  entry.dropped=false;
+/*}else{*//*}reconnect*/  function arm(){
     clearTimeout(timeout);
     timeout=setTimeout(()=>{expired=true;controller.abort();},spec.idle);
   }
@@ -24,25 +41,30 @@ async function startEvents(entry,spec){
       return;
     }
     /*}else{*//*}socket*//*sse{*/const headers=new Headers(request.headers);
-    headers.set('Accept','text/event-stream');
+    headers.set('Accept','text/event-stream');/*reconnect{*/
+    entry.dropped=true;/*}else{*//*}reconnect*/
     const response=await fetch(request.url,{method:'GET',headers,signal:controller.signal,
       cache:'no-store',credentials:'omit',redirect:'error'});
     clearTimeout(timeout);
     if(!current())return;
-    controller.signal.throwIfAborted();
+    controller.signal.throwIfAborted();/*reconnect{*/
+    entry.dropped=response.status>=500||response.status===429;/*}else{*//*}reconnect*/
     if(response.status!==200||!response.body||
         response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()!=='text/event-stream'){
       throw Error('Expected HTTP 200 text/event-stream');
     }
-    reader=response.body.getReader();
+    reader=response.body.getReader();/*reconnect{*/
+    entry.opened=performance.now();/*}else{*//*}reconnect*/
     if(spec.open)publish(spec.open);
     const line=new Uint8Array(65536),decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
     let data=[],size=0,total=0,skipLF=false,first=true,events=0,bytes=0;
     arm();
     while(current()){
-      const chunk=await reader.read();
+      /*reconnect{*/entry.dropped=true;
+      /*}else{*//*}reconnect*/const chunk=await reader.read();
       if(!current())return;
-      controller.signal.throwIfAborted();
+      controller.signal.throwIfAborted();/*reconnect{*/
+      entry.dropped=chunk.done;/*}else{*//*}reconnect*/
       if(chunk.done)break;
       if(!chunk.value.length)continue;
       clearTimeout(timeout);
@@ -75,7 +97,8 @@ async function startEvents(entry,spec){
             row.empty=false;/*}else{*//*}current*//*family{*/
             streamFamily(row);/*}else{*//*}family*/
             spec.event();
-          });
+          });/*reconnect{*/
+          entry.tries=0;/*}else{*//*}reconnect*/
           if(!current())return;
           events++;
         }else if(text==='data')data.push('');
@@ -88,7 +111,11 @@ async function startEvents(entry,spec){
   }finally{
     clearTimeout(timeout);
     controller.abort();
-    reader?.releaseLock();
+    reader?.releaseLock();/*reconnect{*/
+    if(spec.reconnect&&entry.dropped&&current()){
+      if(reopen(entry,spec,performance.now()-entry.opened))return;
+      failure=['error','Stream turn refused',''];
+    }/*}else{*//*}reconnect*/
     book.delete(entry.capability);
     if(current()){
       const finish=why=>{

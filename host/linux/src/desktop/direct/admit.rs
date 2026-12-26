@@ -133,6 +133,7 @@ fn binding(p: &Plan, kind: Option<NodeType>, b: &Binding) -> bool {
                 | TestId
                 | Type
                 | Value
+                | Maxlength
                 | AccessibilityRole
                 | AccessibilityHeadingLevel
                 | SemanticTag

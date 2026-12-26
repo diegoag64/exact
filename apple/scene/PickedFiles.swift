@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 // before exposing any of it to Contract. Never put a provider URL in an event.
 struct PickedFiles: Sendable {
   let directory: URL
+  let paths: [String]
   let payload: String
 
   #if DEVELOPMENT
@@ -58,6 +59,7 @@ struct PickedFiles: Sendable {
     let key = directory.lastPathComponent
     try manager.createDirectory(at: directory, withIntermediateDirectories: true)
     do {
+      var paths: [String] = []
       var fields: [String] = []
       for (index, url) in urls.enumerated() {
         let attributes = try url.resourceValues(forKeys: [
@@ -71,9 +73,10 @@ struct PickedFiles: Sendable {
         let stored = try destination.resourceValues(forKeys: [.fileSizeKey])
         guard let size = stored.fileSize else { throw CocoaError(.fileReadUnknown) }
         let mime = attributes.contentType?.preferredMIMEType ?? "application/octet-stream"
-        fields += ["app:/tmp/picked/\(key)/\(index)", url.lastPathComponent, mime, String(size)]
+        paths.append("app:/tmp/picked/\(key)/\(index)")
+        fields += [paths[index], url.lastPathComponent, mime, String(size)]
       }
-      return Self(directory: directory, payload: fields.joined(separator: "\0"))
+      return Self(directory: directory, paths: paths, payload: fields.joined(separator: "\0"))
     } catch {
       try? manager.removeItem(at: directory)
       throw error

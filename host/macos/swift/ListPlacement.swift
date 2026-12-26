@@ -19,7 +19,7 @@ extension SceneScrollView {
   /// Note the rows on screen before a revision that carries a displacement.
   func captureRows(for row: ListPlacementRow) {
     guard let snapshot = host?.snapshot, let placement, row.sequence > placement.sequence,
-      !placement.placesEnd(row)
+      placement.asksWrappers(row)
     else { return }
     let (clip, top) = (contentView, listTop(snapshot))
     let start = clip.scrollPosition.y

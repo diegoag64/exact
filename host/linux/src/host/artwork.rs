@@ -4,6 +4,7 @@ use exact_core_engine::{ImageNodeRow, VectorNodeRow};
 use exact_image_api::ImageSize;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// What a drawing shows.
 #[derive(Clone, Copy, Debug)]
@@ -36,8 +37,14 @@ pub struct Art<'a> {
 pub trait Artist {
     fn draw(&mut self, art: &Art<'_>) -> Option<Rc<Picture>>;
 
-    /// A source's natural size, or its failure. `None` while it loads.
-    fn outcome(&mut self, source: &str) -> Option<Result<(f32, f32), ()>>;
+    /// A picture's box in the frame's pixels, each time the page draws it.
+    fn drawn(&mut self, source: &str, size: (u32, u32));
+
+    /// Whether a source has more pixels to give than the page holds for its box.
+    fn wants(&self, source: &str) -> bool;
+
+    /// A source's natural size, or the reason of its failure. `None` while it loads.
+    fn outcome(&mut self, source: &str) -> Option<Result<(f32, f32), Arc<str>>>;
 }
 
 type Size = (f32, f32);
@@ -205,7 +212,10 @@ impl<
             let Some(outcome) = outcome else {
                 continue;
             };
-            let size = outcome.ok();
+            let (size, reason) = match outcome {
+                Ok(size) => (Some(size), None),
+                Err(reason) => (None, Some(reason)),
+            };
             let told = artwork.told.get(&(row.node, generation));
             let same = told.is_some_and(|(source, _)| *source == row.source);
             if same && told.is_some_and(|(_, told)| *told == size) {
@@ -222,7 +232,7 @@ impl<
                     height,
                 });
             }
-            results.push((row.clone(), generation, size, same));
+            results.push((row.clone(), generation, size, reason, same));
         }
         if results.is_empty() {
             return Ok(false);
@@ -233,10 +243,11 @@ impl<
             Verdict::Dropped => return Ok(false),
             verdict => return Err(format!("could not measure images: {verdict:?}")),
         }
-        for (row, generation, size, same) in results {
+        for (row, generation, size, reason, same) in results {
             if !same {
+                let result = reason.as_deref().map_or(Ok(()), Err);
                 self.engine
-                    .terminal_image_result(&row, generation, size.is_some())?;
+                    .terminal_image_result(&row, generation, result)?;
             }
             let artwork = self.artwork.as_deref_mut().unwrap();
             artwork

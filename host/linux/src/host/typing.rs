@@ -531,20 +531,14 @@ impl<
     /// the app set can still be shortened (LLP 1172.015). A text the field already has
     /// sends no input.
     pub(super) fn type_within_limit(&mut self, field: u32, old: &str, mut text: String) {
-        let meta = self.companion.node(field);
-        let limit = meta.and_then(|m| m.preferences.as_ref()?.max_length);
-        let limit = limit.map_or(usize::MAX, |n| n as usize);
+        let limit = self.companion.node(field).and_then(|m| m.maxlength());
         let same = |(a, b): (char, char)| (a == b).then_some(a.len_utf8());
         let start: usize = old.chars().zip(text.chars()).map_while(same).sum();
         let (was, now) = (old[start..].chars().rev(), text[start..].chars().rev());
         let tail = text.len() - was.zip(now).map_while(same).sum::<usize>();
-        let mut over = text.encode_utf16().count().saturating_sub(limit);
-        let mut end = tail;
-        while let Some(last) = text[start..end].chars().next_back().filter(|_| over > 0) {
-            end -= last.len_utf8();
-            over = over.saturating_sub(last.len_utf16());
-        }
-        text.replace_range(end..tail, "");
+        let kept = [&text[..start], &text[tail..]];
+        let fits = exact_core_engine::fit_field(limit, kept, &text[start..tail]).len();
+        text.replace_range(start + fits..tail, "");
         if text != self.field_text(field) {
             self.type_text(field, text);
         }

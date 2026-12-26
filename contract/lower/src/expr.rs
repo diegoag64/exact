@@ -94,11 +94,12 @@ pub fn command_args<'e>(name: &str, args: &'e [Expr]) -> Vec<Option<&'e Expr>> {
     }
     // @ref LLP 1096 D2, LLP 1125 D10 — the sound first, then `at`, `gain`,
     // `group`, `playbackRate` and `pan`, `none` where the author left the
-    // default (now, 1, no group, 1, centred).
+    // default (now, 1, no group, 1, centred), and `loop` where it is written.
     if name == "playSound" {
         let src = args.iter().find(|a| !matches!(a, Expr::NamedArg(..)));
         return std::iter::once(src)
             .chain(["at", "gain", "group", "playbackRate", "pan"].map(named))
+            .chain(named("loop").map(Some))
             .collect();
     }
     // @ref LLP 1125 D7 — the output and the data, then `at` (`none` for now).
@@ -882,8 +883,10 @@ fn compile_call(
         asm.str(l.b.str(&exact_stdlib::shortcut::label(chord, host)));
         return Ok(Ty::String);
     }
+    let base = *locals;
     let mut given = Vec::with_capacity(args.len());
-    for a in args {
+    let zoned = crate::formats::zoned(l, asm, f, args, scope, locals)?;
+    for a in &args[zoned..] {
         given.push(compile(l, asm, a, scope, locals)?);
     }
     // The defaults of trailing optional parameters the call omitted
@@ -923,6 +926,10 @@ fn compile_call(
         l.push_format_locale(asm)?;
     }
     asm.call(f);
+    while *locals > base {
+        *locals -= 1;
+        asm.drop_local();
+    }
     Ok(match (f, given.first(), given.get(1)) {
         // `first(T[])` is `option<T>` (LLP 1054.000 C4).
         (Stdlib::First | Stdlib::At, Some(Ty::List(item) | Ty::BoundedList(item, _)), _) => {

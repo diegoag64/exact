@@ -233,7 +233,9 @@ pub(crate) fn project_plan<'p>(
     let _theme_tables = exact_plan_kernel_helpers::bridge::hold_theme_tables(runner.plan());
     plan.idref_sources = sources.map(|(map, _)| map);
     plan.event_fields = sources.map(|(map, _)| map.event_fields());
-    plan.expansions = sources.map(|(map, _)| map.expansions());
+    plan.expansions = plan
+        .expansions
+        .or_else(|| sources.map(|(map, _)| map.expansions()));
     // The handler census compares this document's records with what it emits.
     census.document_handlers.clear();
     #[cfg(test)]
@@ -283,7 +285,7 @@ pub(crate) fn project_plan<'p>(
     if plan.facts.local_actions {
         if plan.facts.local_turn() {
             // A live length or document head already needs the full view.
-            plan.facts.route_arms = None;
+            plan.facts.route_arms = None.into();
         } else if crate::active::needs_turns(&plan) {
             plan.facts.mounted_turn = true;
         } else {

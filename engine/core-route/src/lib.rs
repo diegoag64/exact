@@ -914,6 +914,25 @@ impl Routes {
         visit_id(Self::current_stack(value)?.last()?)
     }
 
+    /// The visits a person has not left, the one in front first: the top of the selected stack,
+    /// and beneath each modal, with whatever it pushed, the visit that it opened over.
+    pub fn shown_visits(&self, value: &Value) -> Vec<u64> {
+        let (mut shown, mut open) = (Vec::new(), true);
+        for entry in Self::current_stack(value).unwrap_or_default().iter().rev() {
+            if open {
+                shown.extend(visit_id(entry));
+            }
+            let name = fields(entry).and_then(|f| f.get(1)?.as_str());
+            let route = self
+                .table
+                .routes
+                .iter()
+                .position(|r| Some(&*r.name) == name);
+            open = route.is_some_and(|i| self.presentations[i] != StackPresentation::Push);
+        }
+        shown
+    }
+
     /// Borrowed visit id at the top of the selected stack when its depth exceeds 1,
     /// matching `exact_route::back()` without cloning the router value.
     pub fn back_top_visit(&self, value: &Value) -> Option<u64> {

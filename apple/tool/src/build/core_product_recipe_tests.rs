@@ -223,6 +223,7 @@ fn intersection_hooks_connect_to_the_displayed_revision_and_clip() {
     let host = include_str!("../../../swift/Applier.swift");
     let reports = include_str!("../../../swift/Reports.swift");
     let link = include_str!("swift_link.rs");
+    let product = include_str!("swift_link/product.rs");
     let broken: Vec<_> = [
         (take, "pendingIntersections(self, revision)"),
         (take, "intersections.apply(self, accepted)"),
@@ -231,7 +232,7 @@ fn intersection_hooks_connect_to_the_displayed_revision_and_clip() {
         (host, "closeIntersections(self)"),
         (reports, "moveIntersections(self, id)"),
         (link, "-DEXACT_GEOMETRY_OBSERVERS"),
-        (link, r#"=> ["GeometryObservers"]"#),
+        (product, r#"=> ["GeometryObservers"]"#),
     ]
     .into_iter()
     .filter_map(|(source, call)| (source.matches(call).count() != 1).then_some(call))
@@ -887,7 +888,7 @@ fn launch_requests_with_routed_false_omits_route_resolution() {
 }
 
 #[test]
-fn only_a_fixed_release_without_markdown_omits_the_parser() {
+fn a_fixed_release_omits_the_markdown_and_the_section_rows_it_lacks() {
     let omits = |change: &dyn Fn(&mut CoreArchivePlan)| {
         let selected = Selected::of(&BuildAction::LinkOwn(Own::Core));
         let mut plan = selected.ios_plan(
@@ -896,16 +897,74 @@ fn only_a_fixed_release_without_markdown_omits_the_parser() {
             false,
         );
         change(&mut plan);
-        core_archive_recipe("rust-core", &plan, Some("links.rs"))
-            .unwrap()
-            .iter()
-            .any(|arg| arg.contains("exact_no_markdown"))
+        let args = core_archive_recipe("rust-core", &plan, Some("links.rs")).unwrap();
+        ["exact_no_markdown", "exact_no_section_rows"]
+            .map(|flag| args.iter().any(|arg| arg.contains(flag)))
     };
-    assert!(omits(&|_| {}));
-    assert!(!omits(&|plan| plan.markdown_runs = true));
-    assert!(!omits(&|plan| plan.delivery_check = true));
-    assert!(!omits(&|plan| plan.development = true));
-    assert!(!omits(&|plan| plan.appkit_host = true));
+    assert_eq!(omits(&|_| {}), [true, true]);
+    assert_eq!(omits(&|plan| plan.markdown_runs = true), [false, true]);
+    assert_eq!(omits(&|plan| plan.section_rows = true), [true, false]);
+    assert_eq!(omits(&|plan| plan.delivery_check = true), [false, false]);
+    assert_eq!(omits(&|plan| plan.development = true), [false, false]);
+    assert_eq!(omits(&|plan| plan.appkit_host = true), [false, false]);
+}
+
+#[test]
+fn only_a_windowed_list_with_rows_in_its_sections_links_their_window() {
+    let rows = "\n          for n in range(90) key=n:\n            text n";
+    for (attrs, card, links) in [
+        ("listStyle=\"grouped\" virtualized=true", rows, true),
+        ("listStyle=\"grouped\"", rows, false),
+        ("virtualized=true", rows, false),
+        (
+            "listStyle=\"grouped\" virtualized=true",
+            "\n          text \"One\"",
+            false,
+        ),
+        (
+            "listStyle=\"grouped\" virtualized=true",
+            "\n          if g > 0:\n            text \"One\"",
+            false,
+        ),
+    ] {
+        let source = format!(
+            "component App:\n  view:\n    list height=460 {attrs}:\n      for g in range(3) key=g:\n        section:{card}\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let omits = native_archive_args(&plan, true);
+        let omits = omits.iter().any(|a| a.contains("exact_no_section_rows"));
+        assert_eq!(omits, !links, "{attrs}{card}");
+    }
+}
+
+#[test]
+fn only_a_page_that_builds_all_its_rows_gets_the_far_ones_later() {
+    let page = |rows: &str| {
+        format!(
+            "routes nav:\n  home \"/\":\n    page \"/page\"\n\ncomponent App:\n  action follow(url: string):\n    nav = go(nav, url)\n  action back:\n    nav = back(nav)\n  view:\n    main navigationKey=`${{top(nav).id}}` navigationBack=\"back\" navigate=follow:\n      for e in stack(nav) key=e.id:\n        column navigationKey=`${{e.id}}`:\n          {rows}"
+        )
+    };
+    let each = "for n in range(90) key=n:\n              text n\n";
+    for (rows, links) in [
+        (format!("scroll height=460:\n            {each}"), true),
+        (format!("scroll height=460:\n            Rows()\n\ncomponent Rows:\n  view:\n    column:\n      for n in range(90) key=n:\n        text n\n"), true),
+        (format!("list height=460:\n            {each}"), true),
+        (format!("list height=460 virtualized=true:\n            {each}"), false),
+        (format!("column:\n            {each}"), false),
+        ("scroll height=460:\n            text \"One\"\n".into(), false),
+    ] {
+        let plan = contract::compile(&page(&rows)).unwrap();
+        assert_eq!(exact_core_plan::lists::opens_long_pages(&plan), links, "{rows}");
+        let args = native_archive_args(&plan, true);
+        let linked = args.iter().any(|a| a.contains("exact_later_rows"));
+        assert_eq!(linked, links, "{rows}");
+    }
+    let one = "component App:\n  view:\n    scroll height=460:\n      for n in range(90) key=n:\n        text n\n";
+    let plan = contract::compile(one).unwrap();
+    assert!(
+        !exact_core_plan::lists::opens_long_pages(&plan),
+        "an app without pages"
+    );
 }
 
 #[test]
@@ -1160,5 +1219,23 @@ fn only_a_text_with_a_popover_links_its_layout() {
         let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
         let has = args.iter().any(|a| a.contains("exact_text_popover"));
         assert_eq!(has, linked, "{source}");
+    }
+}
+
+#[test]
+fn only_a_button_that_stacks_two_texts_selects_the_layout_of_a_subtitle() {
+    for (direction, stacks) in [("row", false), ("column", true)] {
+        let app = contract::compile(&format!(
+            "component App:\n  view:\n    button flex-direction=\"{direction}\":\n      text \"Good\"\n      text \"10 minutes\"\n"
+        ))
+        .unwrap();
+        let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
+        own.config.button_subtitles = exact_core_plan::button_subtitles(&app);
+        let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
+        let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
+        assert_eq!(
+            args.iter().any(|a| a.contains("exact_button_subtitles")),
+            stacks
+        );
     }
 }

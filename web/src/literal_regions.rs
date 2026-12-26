@@ -319,7 +319,7 @@ pub(crate) fn admitted(
             return false;
         };
         let mut selected = Plan::new(plan);
-        selected.facts.route_arms = Some(selection(plan, &runner));
+        selected.facts.route_arms = Some(selection(plan, &runner)).into();
         let ops = active::walk(&selected, codes_for(&selected, false, &BTreeSet::new()));
         reached_derives.extend(
             ops.iter()

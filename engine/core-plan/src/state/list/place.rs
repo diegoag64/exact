@@ -24,6 +24,9 @@ impl List {
         turn.table_work()
             .count(|count| count.window_item_comparisons += item_comparisons);
         self.bytes = bytes;
+        if !Rc::ptr_eq(&self.items, &old.items) {
+            self.drop_sections();
+        }
         let (mut survivors, mut rendered_rows, mut in_order, mut last_prior) = (0, 0, true, None);
         for (_, prior, fresh) in &children {
             if let Some(at) = *prior {
@@ -79,7 +82,15 @@ impl List {
                 }
                 rank += 1;
             }
-            let facts = if let Some(RenderedChild { node, facts }) = fresh {
+            let facts = if let Some(RenderedChild {
+                node,
+                facts,
+                section,
+            }) = fresh
+            {
+                if let Child::Row(row) = child {
+                    self.place_section(row, section, old);
+                }
                 if let (Some(id), Child::Row(i)) = (slot, child) {
                     if track_removed {
                         removed.push(address(&self.site.path, &self.row(i).identity));

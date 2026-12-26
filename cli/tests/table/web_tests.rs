@@ -1,5 +1,7 @@
 use super::{examples, run, Scratch};
 
+#[path = "web_tests/gestures.rs"]
+mod gestures;
 #[path = "web_tests/replies.rs"]
 mod replies;
 
@@ -56,23 +58,31 @@ fn fullscreen_commands_and_changes_name_their_supported_hosts() {
 fn web_tests_preflight_the_whole_case_before_launch() {
     let suite = br#"test "point" on web
   tap "go"
-  tap "go" at 3 5
+  tap "go" pinch 2
   clock settle
 test "fault"
   clock +5 real
 test "device" on ios
   back
+test "above"
+  pick "go" "../../../../../../../../../../etc/hosts"
+test "elsewhere"
+  tap "go" drop file "/etc/hosts"
 "#;
     let (out, _) = run(
         "exact test web screen.test.contract",
         &[("app.contract", b"broken"), ("screen.test.contract", suite)],
     );
     assert_eq!(out.exit_code, 1, "{out:?}");
-    assert_eq!(out.findings.len(), 3);
-    for (i, (line, reason)) in [(3, "tap"), (6, "clock"), (7, "ios")]
-        .into_iter()
-        .enumerate()
-    {
+    let refused = [
+        (3, "tap"),
+        (6, "clock"),
+        (7, "ios"),
+        (10, "../etc/hosts"),
+        (12, "/etc/hosts"),
+    ];
+    assert_eq!(out.findings.len(), refused.len());
+    for (i, (line, reason)) in refused.into_iter().enumerate() {
         let row = &out.result["tests"][i];
         let finding = &out.findings[i];
         assert_eq!(finding.id, "verify.incomplete");
@@ -99,8 +109,6 @@ fn burst_needs_the_hostless_reply_schedule() {
 "#;
     let files: super::Files = &[("app.contract", b"broken"), ("app.test.contract", suite)];
     for command in [
-        "exact test web",
-        "exact check web app.test.contract",
         "exact check ios app.test.contract",
         "exact check windows app.test.contract",
     ] {
@@ -129,8 +137,10 @@ test "invalid"
             &format!("exact check {host} app.test.contract"),
             &[("app.test.contract", suite)],
         );
-        assert_eq!(out.result["errors"], 2, "{out:?}");
-        for (line, reason) in [(2, "do not support `burst`"), (5, "notACommand")] {
+        let burst = (host != "web").then_some((2, "do not support `burst`"));
+        let reasons: Vec<_> = burst.into_iter().chain([(5, "notACommand")]).collect();
+        assert_eq!(out.result["errors"], reasons.len(), "{out:?}");
+        for (line, reason) in reasons {
             assert!(
                 out.findings.iter().any(|f| f.message.contains(reason)
                     && f.range.as_ref().is_some_and(|r| r.line == line)),
@@ -304,6 +314,20 @@ test "invalid zone":
     }
 }
 
+/// The lines that a suite marks `// wrong`, as findings.
+fn wrong_lines(suite: &str) -> Vec<(&'static str, usize)> {
+    // A committed suite names the line of a failure in the title of its test.
+    let named = |line: &str| {
+        let (line, _) = line.strip_prefix("test \"fails at ")?.split_once(':')?;
+        line.parse().ok()
+    };
+    (1..)
+        .zip(suite.lines())
+        .filter_map(|(n, line)| line.contains("// wrong").then_some(n).or(named(line)))
+        .map(|line| ("verify.false", line))
+        .collect()
+}
+
 /// Both commands report the lines marked `// wrong`, and no others.
 fn only_the_wrong_lines_fail(manifest: &str, app: &str, module: &str, suite: &str) {
     let files: super::Files = &[
@@ -312,16 +336,7 @@ fn only_the_wrong_lines_fail(manifest: &str, app: &str, module: &str, suite: &st
         ("app.ts", module.as_bytes()),
         ("app.test.contract", suite.as_bytes()),
     ];
-    // A committed suite names the line of a failure in the title of its test.
-    let named = |line: &str| {
-        let (line, _) = line.strip_prefix("test \"fails at ")?.split_once(':')?;
-        line.parse().ok()
-    };
-    let wrong: Vec<_> = (1..)
-        .zip(suite.lines())
-        .filter_map(|(n, line)| line.contains("// wrong").then_some(n).or(named(line)))
-        .map(|line| ("verify.false", line))
-        .collect();
+    let wrong = wrong_lines(suite);
     for command in ["exact test", "exact test web"] {
         let (out, _) = run(command, files);
         let lines: Vec<_> = (out.findings.iter())
@@ -780,9 +795,8 @@ fn web_tests_refuse_every_other_step_before_launch() {
     use std::collections::BTreeSet;
 
     // ExpectPerf must follow Perf. A refusal names the enclosing block.
-    let refused = r#"tap "id" expect refusal
-tap "id" drag 10 0
-scroll "id"
+    let refused = r#"tap "id" drag 10 0 into keyboard
+tap "id" drag 10 0 during "tree"
 tap "@browser" dismissed
 prefer visibility-state hidden
 stored secret "auth.token" "fixture-canary"
@@ -794,11 +808,7 @@ release emit first
 request POST "/a" {}
 fresh
 seed 1
-type "id" "x" expect refusal
-type "id" key "Escape"
-pick "id" cancel
 authorize cancel
-type "id" copy
 clock +5 real
 clock held
 clock until state x == 1 within 5
@@ -814,23 +824,11 @@ expect mediasession has "play"
 expect sound has "note"
 expect wakelock held
 tap midi "keys" 90 00 08
-burst
-    tap "id"
 perf
     tap "id"
   expect perf built "id" <= 1
-type "id" "x" append
-tap "id" modifiers "Shift"
-tap "id" at 3 5
-tap "id" dragenter text "A"
-tap "id" drop text "A"
-tap "id" hover
-tap "id" dblclick
-tap "id" contextmenu
-tap "id" into "key"
-tap "id" history -1
 tap "id" pinch 2
-tap "id" wheel 1 2
+tap "id" pinch 2 expect refusal
 tap "id" mediasession "play"
 "#;
     let mut suite = String::new();
@@ -878,8 +876,14 @@ tap "id" mediasession "play"
         "Reload",
         "Resize",
         "ScreenshotRegion",
+        "Scroll",
         "Tap",
         "Type",
+        "TypeRefusal",
+        "Key",
+        "Clipboard",
+        "Pick",
+        "Burst",
     ]);
     kinds.extend(tests.iter().flat_map(|t| t.steps.iter().map(Step::kind)));
     assert_eq!(kinds, Step::KINDS.iter().copied().collect());

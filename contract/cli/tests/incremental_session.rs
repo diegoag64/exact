@@ -799,6 +799,150 @@ fn a_platform_import_answers_to_the_file_it_replaces() {
     assert!(errors[0].message.contains("no default"), "{errors:?}");
 }
 
+const LOOK: &str = r#"enum Tone = "soft" | "strong"
+type Shade = { name: string, alpha: number where 0..1 = 1 }
+enum Gap = Fixed(size: number) | Free
+data steps: number[] = [4, 8]
+fn accent(strong: bool, size: number where 1..9) -> string where !isEmpty:
+  strong ? "red" : "blue"
+style Surface:
+  background-color="white"
+style Chip(tone: string, on: bool):
+  color=(on ? tone : "gray")
+keyframes Pulse:
+  from opacity=1
+  to opacity=0.5
+"#;
+const LOOK_APP: &str = r#"use { Surface, Chip, accent, Tone, Shade, Gap, steps, Pulse } from "./look.contract" by platform
+component App:
+  state tone: Tone = "soft"
+  state shade = Shade(name="a")
+  state gap = Gap.Fixed(2)
+  view:
+    column class=Surface gap=(match gap { case Fixed(size) => size, case Free => 0 }):
+      text accent(tone == "strong", 4) style=[Chip(shade.name, true)]
+      for step in steps key=step:
+        text `${step}` animation="Pulse 1s"
+"#;
+
+#[test]
+fn a_platform_import_chooses_styles_functions_and_types() {
+    let tmp = TempDir::new("platform-look");
+    let root = tmp.path().canonicalize().unwrap();
+    let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+    let plan = |target: &str| {
+        let app = root.join("app.contract");
+        match CompileSession::new().compile_path_ported_for_target(&app, target) {
+            Ok(contract::PortCompiled::Ordinary(plan, _)) => Ok(plan.encode()),
+            Ok(_) => panic!("expected an ordinary plan"),
+            Err(errors) => Err(errors),
+        }
+    };
+    write("app.contract", LOOK_APP);
+    write("look.contract", LOOK);
+    let shared = plan("ios").unwrap();
+    // The rows of a style and the body of a function are the platform's own.
+    let ios = LOOK
+        .replace("\"white\"", "\"black\"")
+        .replace("\"gray\"", "\"silver\"")
+        .replace("\"red\"", "\"pink\"")
+        .replace("[4, 8]", "[6]")
+        .replace("opacity=0.5", "opacity=0.25");
+    write("look.contract", &ios);
+    let native = plan("ios").unwrap();
+    write("look.contract", LOOK);
+    write("look.ios.contract", &ios);
+    assert_ne!(shared, native);
+    assert_eq!(plan("ios").unwrap(), native);
+    assert_eq!(plan("macos").unwrap(), shared);
+
+    // What the iOS file changes, the column in the `use` line, and the refusal.
+    for (from, to, col, want) in [
+        (
+            "style Surface:",
+            "style Surfaces:",
+            7,
+            "declares no style `Surface`",
+        ),
+        (
+            "style Surface:",
+            "style Surface(on: bool):",
+            7,
+            "declares `style Surface(on: bool)`",
+        ),
+        (
+            "tone: string, on",
+            "tone: number, on",
+            16,
+            "declares `style Chip(tone: number, on: bool)`",
+        ),
+        (
+            "strong: bool",
+            "strong: number",
+            22,
+            "declares `fn accent(strong: number, size: number where 1..9) -> string where !isEmpty`",
+        ),
+        (
+            "where 1..9",
+            "where 1..5",
+            22,
+            "size: number where 1..5) -> string where !isEmpty`",
+        ),
+        (
+            " where !isEmpty",
+            "",
+            22,
+            "size: number where 1..9) -> string`",
+        ),
+        (
+            "| \"strong\"",
+            "| \"loud\"",
+            30,
+            "declares `enum Tone = \"soft\" | \"loud\"`",
+        ),
+        ("enum Tone", "enum Tones", 30, "declares no enum `Tone`"),
+        ("data steps", "data stairs", 48, "declares no data `steps`"),
+        (
+            "alpha: number",
+            "beta: number",
+            36,
+            "declares `type Shade = { name: string, beta: number where 0..1 = … }`",
+        ),
+        (
+            "0..1 = 1",
+            "0..1",
+            36,
+            "declares `type Shade = { name: string, alpha: number where 0..1 }`",
+        ),
+        (
+            "| Free",
+            "| Open",
+            43,
+            "declares `enum Gap = Fixed(size: number) | Open`",
+        ),
+        (
+            "steps: number[]",
+            "steps: string[]",
+            48,
+            "declares `data steps: string[]`",
+        ),
+        (
+            "keyframes Pulse",
+            "keyframes Beat",
+            55,
+            "declares no keyframes `Pulse`",
+        ),
+    ] {
+        assert!(ios.contains(from), "{from}");
+        write("look.ios.contract", &ios.replace(from, to));
+        let error = &plan("ios").unwrap_err()[0];
+        assert_eq!(error.id, "contract-use-interface", "{want}: {error}");
+        assert!(error.message.contains(want), "{want}: {error}");
+        assert_eq!((error.span.line, error.span.col), (1, col), "{want}");
+        assert_eq!(plan("macos").unwrap(), shared, "{want}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn only_an_absent_platform_file_falls_back() {
@@ -849,7 +993,7 @@ fn only_an_absent_platform_file_falls_back() {
 }
 
 #[test]
-fn a_platform_import_names_components_of_a_relative_file() {
+fn a_platform_import_names_declarations_of_a_relative_file() {
     let tmp = shop("platform-names");
     let entry = tmp.path().join("app.contract");
     let app = "component App\n  view\n    text \"A\"\n";
@@ -872,12 +1016,10 @@ fn a_platform_import_names_components_of_a_relative_file() {
         ),
         (
             "use title from \"./sections.contract\" by platform",
-            "contract-use-interface",
+            "contract-use-unknown",
         ),
     ] {
         fs::write(&entry, format!("{line}\n{app}")).unwrap();
-        let shared = format!("{SHARED}style title\n  color=\"red\"\n");
-        fs::write(tmp.path().join("sections.contract"), shared).unwrap();
         assert_eq!(
             contract::compile_path(&entry).unwrap_err().id,
             want,

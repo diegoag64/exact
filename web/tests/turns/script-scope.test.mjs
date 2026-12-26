@@ -598,7 +598,7 @@ test(`derived links, scalar text and pattern keys settle in ${engine} in both pu
     const { documentFor } = await import('../routes-publication.mjs');
     browser = await suiteBrowser(engine);
     const cases = [
-      { name: 'literal-href', helper: 'routeHref', anchor: 'function routeHref(' },
+      { name: 'live-href', helper: 'routeHref', anchor: 'function routeHref(' },
       { name: 'scalar-fixed', helper: '$fixed', anchor: 'const $fixed=' },
       { name: 'route-guards' },
       { name: 'stateless-key', helper: 'finite', anchor: 'function finite(', pathname: '/items/example' },
@@ -623,7 +623,7 @@ test(`derived links, scalar text and pattern keys settle in ${engine} in both pu
       page.on('pageerror', error => errors.push(error.message));
       try {
         await page.goto(new URL(pathname, server.url).href);
-        if (fixture.name === 'literal-href') {
+        if (fixture.name === 'live-href') {
           const link = page.getByTestId('derived-link');
           expect(await link.getAttribute('href')).toBe('/about');
           await link.click();

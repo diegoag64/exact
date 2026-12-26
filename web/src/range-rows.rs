@@ -346,8 +346,9 @@ pub(crate) fn plain_label(plan: &Plan, site: NodesId, tag: &str) -> Option<Butto
             .update(|n| n + 1);
         let routed = plan.router.is_some() && !crate::web_persist::has_persisted_slots(plan);
         let mut labels = std::collections::BTreeMap::new();
+        let classify = classifier(plan);
         for id in 0..plan.regions.len() {
-            let (arm, fixed) = match classify(plan, id) {
+            let (arm, fixed) = match classify(id) {
                 Some((arm, Rows::Compared(_))) => (arm, false),
                 Some((arm, Rows::Buttons(false))) if routed => (arm, true),
                 _ => continue,
@@ -462,6 +463,7 @@ pub(crate) fn split_ranges_only(app: &Plan) -> bool {
         }
         let dead = crate::bindings::dead_length_arms(app);
         let compiled = |(arm, _)| app.component_defs.iter().any(|def| def.arm == arm);
+        let classify = classifier(app);
         app.regions
             .iter()
             .enumerate()
@@ -471,7 +473,7 @@ pub(crate) fn split_ranges_only(app: &Plan) -> bool {
                     && !app.arm_path(r.arm).any(|(arm, _)| dead.contains(&arm))
             })
             .all(|(id, r)| {
-                classify(app, id).is_some()
+                classify(id).is_some()
                     && (app.component_defs.is_empty()
                         || !app.lexical_arms(r.arm).into_iter().any(compiled))
             })
@@ -511,43 +513,66 @@ fn eligible(plan: &Plan, id: usize) -> Option<(ArmsId, Rows)> {
 // direct patch when a range can already update its own rows.
 pub(crate) fn indexed_lists(plan: &Plan) -> bool {
     *plan.facts.indexed_lists.get_or_init(|| {
+        let owners = owners(plan);
         !plan.facts.tx_split
             && plan.facts.cold_region.is_none()
             && !plan.facts.development
             && !plan.facts.split_navigation
             && plan.regions.iter().enumerate().any(|(id, r)| {
+                let classify = |retained| classify_rows(plan, id, retained, &owners);
                 r.kind == RegionKind::Each
                     && r.arm.is_none()
                     && crate::regions::included(plan, r.parent, r.arm)
-                    && matches!(classify_rows(plan, id, true), Some((_, Rows::Compared(_))))
-                    && classify_rows(plan, id, false).is_none()
+                    && matches!(classify(true), Some((_, Rows::Compared(_))))
+                    && classify(false).is_none()
             })
             && !crate::expr::indexed(plan)
             && !crate::regions::eligible(plan)
     })
 }
 
-fn classify(plan: &Plan, id: usize) -> Option<(ArmsId, Rows)> {
-    let retained = crate::viewport_list::ranges(plan) && !super::sources::subscription_only(plan);
-    classify_rows(plan, id, retained)
+/// The arms that hold a region, a slot or a derive, or none if the whole plan rules out rows with
+/// a patch of their own. A scan of all regions reads it once.
+type Owners<'a> = std::cell::LazyCell<
+    Option<std::collections::HashSet<ArmsId>>,
+    Box<dyn FnOnce() -> Option<std::collections::HashSet<ArmsId>> + 'a>,
+>;
+
+fn owners<'a>(plan: &'a Plan) -> Owners<'a> {
+    Owners::new(Box::new(|| {
+        let ruled_out = crate::list_window::enabled(plan)
+            || !crate::leaf_updates::slots(plan).is_empty()
+            || crate::mode::retained(plan)
+            || crate::projection::nodes::scoped_ids(plan)
+            || plan.facts.development;
+        let regions = plan.regions.iter().filter_map(|r| r.arm);
+        let slots = plan.slots.iter().filter_map(|s| s.owner);
+        let derives = plan.derives.iter().filter_map(|d| d.owner);
+        (!ruled_out).then(|| regions.chain(slots).chain(derives).collect())
+    }))
 }
 
-fn classify_rows(plan: &Plan, id: usize, retained: bool) -> Option<(ArmsId, Rows)> {
+fn classifier<'a>(plan: &'a Plan) -> impl Fn(usize) -> Option<(ArmsId, Rows)> + 'a {
+    let retained = crate::viewport_list::ranges(plan) && !super::sources::subscription_only(plan);
+    let owners = owners(plan);
+    move |id| classify_rows(plan, id, retained, &owners)
+}
+
+fn classify(plan: &Plan, id: usize) -> Option<(ArmsId, Rows)> {
+    classifier(plan)(id)
+}
+
+fn classify_rows(
+    plan: &Plan,
+    id: usize,
+    retained: bool,
+    owners: &Owners,
+) -> Option<(ArmsId, Rows)> {
     let r = &plan.regions[id];
     let parent = r.parent?;
+    (r.kind == RegionKind::Each).then_some(())?;
     let (arm, index, node) = crate::list_window::single_row(plan, r)?;
-    if r.kind != RegionKind::Each
-        || plan.regions.iter().any(|r| r.arm == Some(arm))
-        || plan.slots.iter().any(|s| s.owner == Some(arm))
-        || plan.derives.iter().any(|d| d.owner == Some(arm))
-        || crate::list_window::enabled(plan)
-        || !crate::leaf_updates::slots(plan).is_empty()
-        || crate::mode::retained(plan)
-        || crate::projection::nodes::scoped_ids(plan)
-        || plan.facts.development
-    {
-        return None;
-    }
+    (!owners.as_ref()?.contains(&arm)).then_some(())?;
     let item = crate::plan::direct(plan, r.key)?;
     let subject = ops(plan, r.subject)?;
     if r.arm.is_some() {

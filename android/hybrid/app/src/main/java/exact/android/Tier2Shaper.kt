@@ -30,7 +30,7 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         paint.textSize = sizePx
         val isBold = weight >= 600 || faceKey.contains(":bold")
-        val isItalic = isItalic(faceKey)
+        val isItalic = faceKey.contains(":italic")
         val customTypeface = when {
             faceKey.startsWith("stack:") -> fontRegistry?.resolveStackKeyTypeface(faceKey, weight, isItalic)
             faceKey.startsWith("family:") -> {
@@ -65,12 +65,8 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
         return paint
     }
 
-    // Wrapped text is shaped again with its resolved key. That key names the slant in its
-    // axes, and it already has the suffix that glyphKey adds.
-    internal fun isItalic(faceKey: String) = faceKey.contains(":italic") || faceKey.contains("'ital' 1")
-
     internal fun glyphKey(faceKey: String, path: String?, ttcIndex: Int, axes: String): String {
-        val face = path ?: faceKey.substringBefore('#')
+        val face = path ?: faceKey
         return when {
             axes.isNotEmpty() -> "$face#$ttcIndex?$axes"
             path != null || ttcIndex != 0 -> "$face#$ttcIndex"

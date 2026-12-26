@@ -65,7 +65,7 @@ pub fn main(
     packages: fn() -> Result<Vec<Package>, String>,
 ) {
     #[cfg(windows)]
-    let folder = |app: &App| crate::window::folder(app).ok();
+    let folder = |app: &App| crate::folder(app).ok();
     #[cfg(not(windows))]
     let folder = |_: &App| None;
     crate::start(runner, link(identity, packages, folder));

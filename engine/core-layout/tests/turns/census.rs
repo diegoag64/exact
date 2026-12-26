@@ -72,6 +72,7 @@ const PLACES: &[(&str, Place, &[&str])] = &[
         &[
             "arena",
             "tree",
+            "refused",
             "with_lines",
             "published_child",
             "accepted_root",
@@ -254,6 +255,7 @@ const PLACES: &[(&str, Place, &[&str])] = &[
             "glyph_lines_styled",
             "button_symbol_missing",
             "inset_changes",
+            "refused",
         ],
     ),
     (

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 const GLASS: &str = "apple/glass/GlassHost.swift";
 const CONFIGURATION: &str = "apple/glass/ButtonConfiguration.swift";
 const BUTTON: &str = "apple/swift/Button.swift";
+const SUBTITLE: &str = "apple/glass/ButtonSubtitle.swift";
 
 struct Seed {
     name: &'static str,
@@ -16,6 +17,34 @@ struct Seed {
 }
 
 const SEEDS: &[Seed] = &[
+    Seed {
+        name: "canonical_titles",
+        file: CONFIGURATION,
+        find: "a.text.utf8.elementsEqual(b.text.utf8)",
+        replace: "a.text == b.text",
+        expected: "a title of other code points was taken for the old one",
+    },
+    Seed {
+        name: "unchanged_subtitle",
+        file: SUBTITLE,
+        find: "text: Array(text.utf8)",
+        replace: "text: []",
+        expected: "a new subtitle did not reach the button",
+    },
+    Seed {
+        name: "shared_title_ink",
+        file: BUTTON,
+        find: "subtitle?.sharesInk == false ? nil : caption.first",
+        replace: "caption.first",
+        expected: "the colour of the title painted the subtitle",
+    },
+    Seed {
+        name: "dimmed_subtitle",
+        file: SUBTITLE,
+        find: "if disabledStyled, let ink",
+        replace: "if false, let ink",
+        expected: "a styled disabled button lost the colour of its subtitle",
+    },
     Seed {
         name: "no_handler_refresh",
         file: CONFIGURATION,
@@ -321,6 +350,7 @@ fn configured_buttons_preserve_live_updates_disabled_contrast_and_legacy_title_g
         GLASS,
         CONFIGURATION,
         BUTTON,
+        SUBTITLE,
         "apple/swift/NativeAppearance.swift",
         "apple/tool/tests/navigation/GlassButtonProbe.swift",
     ]

@@ -66,6 +66,42 @@ fn seeded_select_matches_a_live_option_with_a_distinct_value() {
 }
 
 #[test]
+fn a_choice_keeps_its_value_beside_an_accessible_name() {
+    let plan = contract::compile(
+        r#"component App:
+  state deck = "deck-42"
+  state short = "Arc."
+  view:
+    column:
+      select bind=deck aria-label="Deck":
+        option "Current" aria-label="Current deck"
+        option short value="deck-42" aria-label="Archived"
+        option (short == "" ? "All" : "") value="" aria-label="Every deck"
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let ack = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    let select = scene.item(scene.tables().roots[0]).unwrap().children[0];
+    let choices = Choices::read(&scene, select).unwrap();
+    let rows = choices.options.iter().map(|c| (&*c.title, &*c.value));
+    assert_eq!(
+        Vec::from_iter(rows),
+        [("Current", "Current"), ("Arc.", "deck-42"), ("", "")]
+    );
+    assert_eq!(choices.selected, Some(1));
+    for i in [0, 2] {
+        assert!(engine.choose(select, &choices.options[i]).unwrap());
+        let ack = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        assert_eq!(Choices::read(&scene, select).unwrap().selected, Some(i));
+    }
+}
+
+#[test]
 fn control_edits_supply_the_input_event() {
     use exact_core_engine::forms::ControlEdit;
     let plan = contract::compile(

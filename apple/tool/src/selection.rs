@@ -338,6 +338,7 @@ pub(crate) fn uikit_native_hints(plan: &Plan, list_placement: bool) -> bool {
         || selection_actions(plan)
         || marked_input(plan)
         || composition_end(plan)
+        || paste(plan)
         || exact_core_link::plan_paints_accent(plan)
         || selects_style(plan, |id| {
             exact_core_plan::paint::field(id.name()).is_some_and(|field| field.is_timeline())
@@ -554,8 +555,8 @@ pub use fields::{
     prompt_fields, search_field, spaced_field, textarea, textarea_input,
 };
 pub(crate) use fields::{
-    field_completion, field_handles, field_insets, field_policy, field_refuses, markdown_menu,
-    secure_field_text, DatePickers,
+    alert_nodes, field_completion, field_handles, field_insets, field_policy, field_refuses,
+    markdown_menu, secure_field_text, DatePickers,
 };
 
 pub(crate) fn textarea_dismissal(plan: &Plan) -> bool {
@@ -564,6 +565,11 @@ pub(crate) fn textarea_dismissal(plan: &Plan) -> bool {
 
 pub(crate) fn composition_end(plan: &Plan) -> bool {
     field_handles(plan, EventKind::Compositionend)
+}
+
+/// Whether a text field hands pasted text and files to the app.
+pub(crate) fn paste(plan: &Plan) -> bool {
+    field_handles(plan, EventKind::Paste)
 }
 
 pub(crate) fn marked_input(plan: &Plan) -> bool {
@@ -883,6 +889,7 @@ pub fn accessibility(plan: &Plan) -> bool {
     hrefs(plan)
         || accessibility_rows(plan, None)
         || exact_core_plan::presentation::has_swipe_groups(plan)
+        || exact_core_plan::access_actions(plan)
 }
 
 pub fn landmarks(plan: &Plan) -> bool {

@@ -310,6 +310,7 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
                             Subscribe => "stream subscribe",
                             Open(_) => "stream open",
                             Event(..) | Sample(_) => "stream event",
+                            Lost => "stream lost",
                             End(None, _) => "stream close",
                             End(Some(_), _) => "stream error",
                         }

@@ -396,3 +396,14 @@ fn seeded_a_hidden_audio_element_delivers_pause_and_replacement() {
         Some("error")
     );
 }
+
+#[test]
+fn a_field_s_text_is_cut_to_its_maxlength_between_characters() {
+    let fit = |limit, kept, text| fit_field(Some(limit), kept, text);
+    assert_eq!(fit_field(None, ["", ""], "a🙂"), "a🙂");
+    assert_eq!(fit(5, ["ab", ""], "c🙂"), "c🙂");
+    assert_eq!(fit(4, ["ab", ""], "c🙂d"), "c", "an emoji needs two units");
+    assert_eq!(fit(4, ["🙂", "b"], "éx"), "é");
+    assert_eq!(fit(0, ["", ""], "a"), "");
+    assert_eq!(fit(2, ["long", ""], "a"), "", "a longer text has no room");
+}

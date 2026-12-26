@@ -18,6 +18,15 @@ export function scriptIn(site, pattern) {
   return file && join(site, file);
 }
 
+/** Waits up to four seconds until `predicate` holds. */
+export async function until(predicate,description){
+  for(let i=0;i<400;i++){
+    if(await predicate())return;
+    await Bun.sleep(10);
+  }
+  throw Error('No '+description);
+}
+
 export function publishGestures() {
   const publisher = webPublisher(process.env.EXACT_WEB_PUBLISHER);
   const dir = mkdtempSync(join(tmpdir(), 'exact-gestures-'));

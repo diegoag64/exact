@@ -32,16 +32,16 @@ fn seeded_image_result_must_match_the_mounted_source() {
     let mut stale = row.clone();
     stale.source = "assets/old.png".into();
     host.engine
-        .terminal_image_result(&stale, generation, true)
+        .terminal_image_result(&stale, generation, Ok(()))
         .unwrap();
     host.engine
-        .terminal_image_result(&row, generation.wrapping_add(1), false)
+        .terminal_image_result(&row, generation.wrapping_add(1), Err("error"))
         .unwrap();
     host.settle().unwrap();
     host.frame().unwrap();
     assert_eq!(host.text("status").as_deref(), Some("waiting"));
     host.engine
-        .terminal_image_result(&row, generation, false)
+        .terminal_image_result(&row, generation, Err("error"))
         .unwrap();
     host.settle().unwrap();
     host.frame().unwrap();

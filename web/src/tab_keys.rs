@@ -156,7 +156,7 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
         arms.entry(id).or_insert(arm);
     }
     let mut guarded = plan.unselected();
-    guarded.facts.route_arms = (!arms.is_empty()).then_some(arms);
+    guarded.facts.route_arms = (!arms.is_empty()).then_some(arms).into();
     let press = crate::press_keys::selected(&guarded);
     for (id, node) in plan.nodes.iter().enumerate() {
         let button = node.node_type == NodeType::Control as u8

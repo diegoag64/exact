@@ -170,6 +170,8 @@ pub struct Sites {
     pub return_default: Option<Span>,
     /// First header button with a system role.
     pub button_role: Option<Span>,
+    /// Native buttons outside a menu that can stack two texts, for host admission.
+    pub button_subtitles: std::collections::BTreeSet<Span>,
     /// First keyframe with independent horizontal and vertical scale.
     pub scale_pair: Option<Span>,
     /// First request for the distances of SwiftUI, for host admission.
@@ -180,6 +182,8 @@ pub struct Sites {
     pub frame_sizing: std::collections::BTreeSet<Span>,
     /// First tooltip invoker for host admission.
     pub interest: Option<Span>,
+    /// First `aria-actions`, for host admission.
+    pub access_actions: Option<Span>,
     /// Authored translation calls that contribute keys to the locale tables.
     pub translations: Option<std::collections::BTreeSet<Span>>,
     /// Authored commands and sends keyed by action and instruction offset.
@@ -599,11 +603,13 @@ impl Sites {
             svg_filters: Default::default(),
             return_default: None,
             button_role: None,
+            button_subtitles: Default::default(),
             scale_pair: None,
             system_spacing: None,
             block_handles: None,
             frame_sizing: Default::default(),
             interest: None,
+            access_actions: None,
             translations: (capture == CaptureSites::Admission).then(Default::default),
             commands: matches!(
                 capture,

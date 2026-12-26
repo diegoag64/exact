@@ -134,9 +134,9 @@ impl<C: Send + 'static> HttpTransport for Sender<C> {
     }
 
     #[cfg(any(exact_app_upload, test))]
-    fn open_file(&self, path: &str) -> Result<std::fs::File, String> {
+    fn open_file(&self, path: &str) -> Result<exact_js_ibex::upload::AppFile, String> {
         let upload = self.upload.ok_or("the host installed no file sender")?;
-        upload.open(path).map_err(|e| e.to_string())
+        exact_js_ibex::upload::whole(upload.open(path).map_err(|e| e.to_string())?)
     }
 
     fn send_hop(

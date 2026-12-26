@@ -1688,9 +1688,9 @@ Select a file and choose **Preview** to read UTF-8 text up to 12 KiB
 or see a still PNG, JPEG, WebP, HEIC or AVIF. HEIC and AVIF require
 the corresponding Windows codecs. If one is missing, the thumbnail
 stays blank and the preview shows an error. Choose an image up to
-8 MiB and 8,192 pixels per side. The total limit is 4,194,304 pixels
-for PNG, WebP and progressive JPEG, or 16,777,216 pixels for HEIC,
-AVIF and sequential grayscale or RGB JPEG.
+8 MiB. The limit is 8,192 pixels per side and 4,194,304 in total for
+PNG, WebP and progressive JPEG, 8,192 per side and 16,777,216 for
+HEIC and AVIF, and 67,108,864 for sequential grayscale or RGB JPEG.
 The dimensions above the preview include rotation and describe
 the original image.
 Select the file with the arrows and press Enter. Press Enter again

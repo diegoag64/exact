@@ -44,8 +44,11 @@ delivery_assets() {
             read -r name <&3
             name=${name#--}
             name=${name%%=*}
-            # The general engine has a layout pan and a viewport reader for every plan.
-            [ "$name" = has-pan ] || printf '%s=%s\n' "${name#has-}" "$answer"
+            # The general engine has a layout pan, a viewport reader and routed sheets for all plans.
+            case $name in
+                has-pan | has-route-sheets) ;;
+                *) printf '%s=%s\n' "${name#has-}" "$answer" ;;
+            esac
         done 3< "$stage/plan-queries"
         # The build can add these to what the plan asked for.
         printf 'fonts=%s\ntier2-text=%s\n' "$has_fonts" "$has_tier2"

@@ -65,7 +65,8 @@ pub fn signature(f: Stdlib) -> String {
 /// The same signature and its argument labels, excluding a method's receiver.
 pub fn signature_parts(f: Stdlib) -> (String, Vec<String>) {
     let name = f.name();
-    // The roster holds the lowered call. An author writes a callback and a direction.
+    // The roster holds the lowered call. An author writes a callback and a direction,
+    // and may name a zone for an offset.
     let (mut params, required, returns) = if f == Stdlib::SortBy {
         (
             vec![
@@ -79,7 +80,12 @@ pub fn signature_parts(f: Stdlib) -> (String, Vec<String>) {
     } else {
         let params = f.params();
         (
-            params.iter().map(|p| written(p)).collect::<Vec<_>>(),
+            (params.iter().enumerate())
+                .map(|(i, p)| match contract_types::offset_param(f) == Some(i) {
+                    true => "number | string".into(),
+                    false => written(p),
+                })
+                .collect::<Vec<_>>(),
             params.len() - f.defaults().len(),
             written(f.returns()),
         )
@@ -219,6 +225,11 @@ mod tests {
         assert_eq!(signature(trim), "string.trim() -> string");
         let now = Stdlib::from_name("performanceNow").unwrap();
         assert_eq!(signature(now), "performanceNow() -> number");
+        let time = Stdlib::from_name("formatTime").unwrap();
+        assert_eq!(
+            signature(time),
+            r#"formatTime(number, number | string, "short" | "2-digit") -> string"#
+        );
     }
 
     #[test]

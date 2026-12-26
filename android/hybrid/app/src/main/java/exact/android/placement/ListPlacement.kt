@@ -47,7 +47,7 @@ internal data class ListReport(
 
 internal class ListPlacement {
     private data class Request(
-        val sequence: Int, val epoch: Int, val end: Boolean, val run: Int, val total: Float,
+        val sequence: Int, val epoch: Int, val kind: Int, val run: Int, val total: Float,
         val shownShift: Double? = null,
     )
 
@@ -80,7 +80,7 @@ internal class ListPlacement {
         // A gesture begun since keeps the rows on screen if the request
         // says how far they moved.
         fun ends(request: Request) =
-            request.end && (request.run == 0 || Integer.compareUnsigned(request.epoch, epoch) >= 0)
+            request.kind == 0 && (request.run == 0 || Integer.compareUnsigned(request.epoch, epoch) >= 0)
 
         private fun remainder(request: Request) =
             request.total.toDouble() - if (run == request.run) applied else 0f
@@ -90,9 +90,10 @@ internal class ListPlacement {
         fun held() = request?.takeUnless(::ends)?.let(::unapplied) ?: 0.0
 
         // At delivery the reader can be looking at different rows from
-        // those at publication. Only a new correction needs a vote.
+        // those at publication. Only a new correction needs a vote. Rows that moved inside
+        // a section have none, and Core has counted them.
         fun resolve(scene: SceneState, list: SceneNode, next: Request): Request {
-            if (!holding || ends(next) || Integer.compareUnsigned(next.sequence, latest) <= 0) return next
+            if (!holding || next.kind == 2 || ends(next) || Integer.compareUnsigned(next.sequence, latest) <= 0) return next
             val held = held()
             val start = (list.scrollY + held).coerceAtLeast(0.0)
             // Core keeps a reader at the start there. Without a shift from Core
@@ -181,8 +182,8 @@ internal class ListPlacement {
                     val kind = buf.int
                     val run = buf.int
                     val total = buf.float
-                    check(total.isFinite() && (kind == 0 && (run != 0 || total == 0f) || kind == 1 && run != 0))
-                    val nextRequest = Request(sequence, epoch, kind == 0, run, total)
+                    check(total.isFinite() && (kind == 0 && (run != 0 || total == 0f) || kind in 1..2 && run != 0))
+                    val nextRequest = Request(sequence, epoch, kind, run, total)
                     val state = mounts[id]
                     if (state?.generation == generation && id !in renewed && sessionGeneration == scene.generation) {
                         state.resolve(scene, node, nextRequest)

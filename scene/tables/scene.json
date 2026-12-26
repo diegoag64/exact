@@ -2464,8 +2464,8 @@
         [
           "editor_events",
           "u32",
-          [0, 3],
-          "Report UTF-16 selection and source text (bit 0) or composition completion (bit 1), independently."
+          [0, 7],
+          "Report UTF-16 selection and source text (bit 0), composition completion (bit 1) or a paste (bit 2), independently."
         ],
         [
           "content_sizing",
@@ -4489,7 +4489,7 @@
           "u32",
           [
             0,
-            59
+            43
           ]
         ],
         [
@@ -4505,7 +4505,7 @@
       ],
       "rules": {
         "type_select": "The macOS workspace table uses this string for keyboard selection independently of cell text and accessible names.",
-        "flags": "Bit 0 marks an explicit Tab rank, including zero. Bit 1 retains focus on a click. Bits 2 and 3 govern Return on descendants, with 0 for inheritance, 1 for platform handling and 2 for activation as with Space. Bit 4 marks a field with a `paste` handler. Bit 5 marks a control owned by its sibling search field."
+        "flags": "Bit 0 marks an explicit Tab rank, including zero. Bit 1 retains focus on a click. Bits 2 and 3 govern Return on descendants, with 0 for inheritance, 1 for platform handling and 2 for activation as with Space. Bit 5 marks a control owned by its sibling search field."
       }
     },
     {
@@ -4534,7 +4534,7 @@
           "u32",
           [
             0,
-            1
+            2
           ]
         ],
         [
@@ -4549,7 +4549,7 @@
       ],
       "rules": {
         "sequence": "Strictly increasing within the node's generation, which a reused node advances (LLP 1172.002.001 D2).",
-        "kind": "0 places the viewport at the measured end, or acts as 1 if a gesture began since input_epoch and run is not 0; 1 moves it by total less what the host applied for run.",
+        "kind": "0 places the viewport at the measured end, or acts as 1 if a gesture began since input_epoch and run is not 0; 1 moves it by total less what the host applied for run, or as the wrappers in the viewport moved if the reader has moved since; 2 moves it by that total whatever the wrappers did, because rows moved inside one of them.",
         "total": "The signed displacement in points since run began."
       }
     },
@@ -5086,6 +5086,34 @@
       ],
       "rules": {
         "source": "The element of the page beneath that `navigationSource` names. No row without one."
+      }
+    },
+    {
+      "name": "AccessActions",
+      "rows": "access_actions",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "targets",
+          "str"
+        ]
+      ],
+      "raises": {
+        "uikit": "Nothing",
+        "appkit": "Nothing",
+        "painted": "Nothing",
+        "android": "Nothing"
+      },
+      "rules": {
+        "targets": "The nodes of the buttons whose presses assistive technology offers on this element, separated by spaces in the authored order (LLP 1114.008)."
       }
     },
     {
@@ -5900,8 +5928,8 @@
   "advisory_version_bit": 524288,
   "field_decorations_version_bit": 2097152,
   "markdown_labels_version_bit": 1048576,
-  "native_version": 330,
-  "admission_version": 331,
+  "native_version": 334,
+  "admission_version": 335,
   "field_traits": {
     "content": [
       [
@@ -6189,7 +6217,8 @@
     "smartDashes",
     "textReplacement",
     "enterKeyHint",
-    "inputMode"
+    "inputMode",
+    "accessibilityActions"
   ],
   "field_sources": {
     "placeholder": "https://developer.apple.com/documentation/uikit/uitextfield/placeholder",
@@ -6634,8 +6663,8 @@
   },
   "vector_version": 307,
   "typography_vector_version": 308,
-  "native_vector_version": 332,
-  "admission_vector_version": 333,
+  "native_vector_version": 336,
+  "admission_vector_version": 337,
   "vector_kinds": [
     {
       "name": "Svg",
