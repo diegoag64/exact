@@ -254,6 +254,13 @@ pub(super) fn open(
         && crate::control::large_presses::presses(plan)
             .kept
             .contains(&(site.0 as usize));
+    if enabled && kind == 1 && reader {
+        let own_script = !census.split_regions && census.literal_window.is_none();
+        if own_script && crate::control::admission::outside(plan) {
+            let kept = crate::control::large_presses::picks(plan, &authored);
+            page.cold.picked = page.cold.picked.or(kept);
+        }
+    }
     let reset = optional(pressable, || props::pressable_reset(plan, site.0 as usize));
     let default_css =
         nodes::default_css(node.node_type, tag, node.style.mask.has(StyleId::OverflowY));

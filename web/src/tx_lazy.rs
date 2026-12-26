@@ -35,12 +35,13 @@ const SHARED_EXTERNAL_MIN_DOCS: usize = 4;
 pub(crate) struct Boot {
     pub cold: bool,
     pub early_actions: bool,
+    pub early_choices: bool,
     pub widget_press: bool,
     pub disclosure: bool,
     /// The view reads the address, and the document serves every path of a pattern.
     pub reads_address: bool,
     pub pattern: bool,
-    /// The document has a queue for its own script, which stays in it.
+    /// The document keeps early presses or choices for its own script, which stays in it.
     pub queued: bool,
     // Bytes after the split marker, then after its loader once the shim is installed.
     pub split: Option<usize>,
@@ -455,7 +456,9 @@ fn build_wrap_payload(
     });
     // The first gesture can reach the recorder before the wake listeners exist.
     let queued = pick(boot.early_actions, "if(r._log?.length)wake();");
-    let resume = format!("{queued}{resume}");
+    // A choice waits for no press: the page can show what depends on it.
+    let chosen = pick(boot.early_choices, "if(r._picks?.wake)wake();");
+    let resume = format!("{queued}{chosen}{resume}");
     let address = door_address(plan, boot.nav.is_some());
     if external {
         let kept_wake = match kept_prefix {

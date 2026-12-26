@@ -470,7 +470,7 @@ fn theme_colors(plan: &Plan) -> String {
     out
 }
 
-pub fn emit(plan: &Plan, callbacks: &str, js: &mut String) {
+pub fn emit(plan: &Plan, picks: bool, callbacks: &str, js: &mut String) {
     let replies = &plan.facts.replies;
     if !callbacks.is_empty() {
         js.push_str(callbacks);
@@ -593,7 +593,8 @@ pub fn emit(plan: &Plan, callbacks: &str, js: &mut String) {
                 (_, true) => "textarea[data-exact-block-handles]",
                 _ => "textarea[data-exact-atoms]",
             };
-            js.push_str(&include_str!("upgrade-editor.js").replace("/*fields*/", selector));
+            let upgrade = select_template(include_str!("upgrade-editor.js"), "picks", picks);
+            js.push_str(&upgrade.replace("/*fields*/", selector));
         }
         if replies.atoms {
             js.push_str(&select_template(

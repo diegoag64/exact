@@ -140,6 +140,7 @@ pub(crate) fn script(
     );
     controls.continuation = census.split_regions;
     controls.presses = page.cold.ordered();
+    controls.picks = page.cold.picks.is_some();
     controls.cold_ime = page.cold.reader;
     controls.persisted_text = page.cold.persisted_text;
     if !census.split_regions && !plan.facts.tx_split {
@@ -646,7 +647,8 @@ pub(crate) fn script(
         && page.drag_style.is_empty()
         && !crate::projection::nodes::shows_several(plan);
     page.boot.early_actions = page.cold.actions();
-    page.boot.queued = page.cold.queued;
+    page.boot.early_choices = page.cold.picks.is_some();
+    page.boot.queued = page.cold.queued || page.boot.early_choices;
     // Deferred activation can open a different history entry before adoption.
     let fast_adopt = cold_rows && viewport_lists && !startup;
     // The projected spans belong to the editor and have no authored child rows.
@@ -788,7 +790,7 @@ pub(crate) fn script(
     js.push_str(&crate::motion::runtime(plan));
     js.push_str(&crate::media::runtime(plan, page.cold));
     js.push_str(crate::wall_time::elements(plan));
-    crate::live_replies::emit(plan, &callbacks, &mut js);
+    crate::live_replies::emit(plan, page.cold.picks.is_some(), &callbacks, &mut js);
     crate::decorations::emit(plan, &mut js);
     // Timers and stream callbacks can be the only callers of a field command.
     let commands = crate::commands::selected(plan);

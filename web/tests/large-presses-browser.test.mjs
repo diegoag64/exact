@@ -111,6 +111,158 @@ component App:
       button "Clear" press=clear
       text total testId="count"
 `;
+// Each choice adds a line to the log. With `lock` ticked, nothing below it can act.
+const choices = `component App:
+  state log = ""
+  state kind = "a"
+  state ready = false
+  state size = 3
+  state day = "2026-01-02"
+  state draft = ""
+  state locked = false
+  state under = "a"
+  state seen = "none"
+  state n = 0
+  action pick(value: string):
+    kind = value
+    log = log + "kind " + value + ","
+  action tick(value: bool):
+    ready = value
+    log = log + "ready,"
+  action grow(value: number):
+    size = value
+    log = log + \`size \${value},\`
+  action plan(value: string):
+    day = value
+    log = log + "day " + value + ","
+  action edit(value: string):
+    draft = value
+    log = log + "draft " + value + ","
+  action lock(value: bool):
+    locked = value
+  action hide(value: string):
+    under = value
+    log = log + "under " + value + ","
+  action apply:
+    seen = kind
+  action add:
+    n = n + 1
+  view:
+    column:
+      select value=kind change=pick aria-label="Kind" testId="kind":
+        option "Option A" value="a"
+        option "Option B" value="b"
+        option "Option C" value="c"
+      input type="checkbox" checked=ready change=tick aria-label="Ready" testId="ready"
+      input type="range" value=size min=0 max=9 step=1 change=grow aria-label="Size" testId="size"
+      input type="date" value=day change=plan aria-label="Day" testId="day"
+      input value=draft input=edit aria-label="Draft" testId="draft"
+      input type="checkbox" checked=locked change=lock aria-label="Lock" testId="lock"
+      column inert=locked:
+        select value=under change=hide aria-label="Under" testId="under":
+          option "Option A" value="a"
+          option "Option B" value="b"
+      button "Apply" press=apply testId="apply"
+      button "Add" press=add testId="more"
+      text \`\${seen} \${n}\` testId="state"
+      text log testId="log"
+`;
+// `Both` hears each choice twice, and its first action replaces the value. No action reads `Plain`.
+const kinds = `component App:
+  state log = ""
+  state n = 0
+  state both = "a"
+  state plain = "a"
+  state size = 3
+  state at = "2026-01-02T03:04"
+  state on = false
+  state draft = ""
+  action see(value: string):
+    log = log + "input " + value + ","
+    both = "c"
+  action done(value: string):
+    log = log + "change " + value + ","
+    both = value
+  action grow(value: number):
+    size = value
+    log = log + \`size \${value},\`
+  action plan(value: string):
+    at = value
+    log = log + "at " + value + ","
+  action flip(value: bool):
+    on = value
+    log = log + "flip,"
+  action edit(value: string):
+    draft = value
+    log = log + "draft " + value + ","
+  action add:
+    n = n + 1
+  view:
+    column:
+      select value=both input=see change=done aria-label="Both" testId="both":
+        option "Option A" value="a"
+        option "Option B" value="b"
+        option "Option C" value="c"
+      select value=plain aria-label="Plain" testId="plain":
+        option "Option A" value="a"
+        option "Option B" value="b"
+      input type="range" value=size min=0 max=9 step=1 change=grow aria-label="Size" testId="size"
+      input type="datetime-local" value=at change=plan aria-label="At" testId="at"
+      input type="checkbox" switch checked=on change=flip aria-label="On" testId="on"
+      input value=draft input=edit aria-label="Draft" testId="draft"
+      button "Add" press=add testId="more"
+      text n testId="state"
+      text log testId="log"
+`;
+// The script puts a styled field in the place of this one.
+const styled = `atom mention prefix="@"
+
+component App:
+  state log = ""
+  state kind = "a"
+  state draft = ""
+  action pick(value: string):
+    kind = value
+    log = log + "kind " + value + ","
+  action edit(value: string):
+    draft = value
+    log = log + "draft " + value + ","
+  view:
+    column:
+      textarea value=draft input=edit atoms="mention" atomFaces=[AtomFace(source="@ada", label="Ada", icon="", title="", color="", backgroundColor="", direction="", ariaLabel="")] aria-label="Draft" testId="draft"
+      select value=kind change=pick aria-label="Kind" testId="kind":
+        option "Option A" value="a"
+        option "Option B" value="b"
+      text log testId="log"
+`;
+// The page is published without a query. With `other`, the lower select gets the place of the upper.
+const moved = `routes nav:
+  tab home "/"
+  notfound render=build
+
+component App:
+  state one = "a"
+  state two = "a"
+  derive other = searchParam(top(nav), "other") == "yes"
+  action first(value: string):
+    one = value
+  action second(value: string):
+    two = value
+  view:
+    column:
+      if other:
+        select value=one change=first aria-label="New" testId="new":
+          option "Option A" value="a"
+          option "Option B" value="b"
+      select value=two change=second aria-label="Two" testId="two":
+        option "Option A" value="a"
+        option "Option B" value="b"
+      if !other:
+        select value=one change=first aria-label="Last" testId="last":
+          option "Option A" value="a"
+          option "Option B" value="b"
+      text \`\${one} \${two}\` testId="log"
+`;
 // Text that compression cannot shorten to less than half.
 const filler = Array.from({length: 24}, (_, i) => Array.from({length: 32}, (_, j) =>
   createHash('sha256').update(`${i}/${j}`).digest('base64url')).join(' '))
@@ -126,7 +278,8 @@ const escaped = buttons.replace(question, `      row inert=true:
 `) + filler;
 
 // The script of this page stays in the document and waits for the first input.
-const deferred = buttons + '      for row in range(60) key=row:\n        button `Row ${row}` press=add testId="row"\n' + filler;
+const rows = '      for row in range(60) key=row:\n        button `Row ${row}` press=add testId="row"\n' + filler;
+const deferred = buttons + rows;
 
 let work;
 const pages = {}, browsers = {};
@@ -140,7 +293,8 @@ beforeAll(async () => {
   };
   for (const [name, source] of Object.entries({
     small: buttons, large: buttons + filler, sites: sites + filler, asked: asked + filler,
-    deferred, escaped,
+    deferred, escaped, choices: choices + filler, chosen: choices + rows, moved: moved + filler,
+    kinds: kinds + filler, asleep: kinds + rows, styled: styled + filler,
   })) {
     const app = join(work, 'app-' + name);
     mkdirSync(app);
@@ -158,18 +312,20 @@ afterAll(async () => {
 
 // Opens a page on a connection that stalls after its first flight and presses `early` in that
 // time. Then the rest arrives and `late` is pressed. With `before`, an earlier visit presses
-// those, and this one is its reload.
-async function visit(engine, html, early, late, read, {refused = [], before, stops, query = ''} = {}) {
+// those, and this one is its reload, or with `back` the return to it.
+async function visit(engine, html, early, late, read, {refused = [], before, chosen, back, stops, query = ''} = {}) {
   const rest = Promise.withResolvers(), bytes = gzipSync(html);
   let stalls = !before;
   const server = Bun.serve({hostname: '127.0.0.1', port: 0, idleTimeout: 60, fetch(request) {
-    if (new URL(request.url).pathname !== '/') return new Response(null, {status: 404});
+    if (new URL(request.url).pathname !== '/') return new Response('Elsewhere', {status: 404});
     return new Response(new ReadableStream({async start(body) {
       body.enqueue(bytes.subarray(0, flight));
       if (stalls) await rest.promise;
       body.enqueue(bytes.subarray(flight));
       body.close();
-    }}), {headers: {'content-type': 'text/html', 'content-encoding': 'gzip'}});
+    }}), {headers: {'content-type': 'text/html', 'content-encoding': 'gzip',
+      // A return makes the document again.
+      ...back && {'cache-control': 'no-store'}}});
   }});
   const page = await browsers[engine].newPage();
   const errors = [];
@@ -178,11 +334,20 @@ async function visit(engine, html, early, late, read, {refused = [], before, sto
     if (before) {
       await page.goto(server.url.href);
       for (const id of before) await page.getByTestId(id).click();
+      if (chosen) await page.getByTestId(chosen).selectOption({index: 2});
       stalls = true;
-      await page.reload({waitUntil: 'commit'});
+      if (back) {
+        await page.goto(server.url.href + 'elsewhere');
+        await page.goBack({waitUntil: 'commit'});
+      } else await page.reload({waitUntil: 'commit'});
     } else await page.goto(server.url.href + query, {waitUntil: 'commit'});
     for (const id of early) {
-      if (id === 'type') await page.getByTestId('draft').pressSequentially('words');
+      if (typeof id === 'function') await id(page);
+      else if (id === 'type') await page.getByTestId('draft').pressSequentially('words');
+      else if (id.keys) {
+        await page.getByTestId(id.on).focus();
+        for (const key of id.keys) await page.keyboard.press(key);
+      }
       else if (id.press) for (const name of id.press) {
         const box = await page.getByTestId(name).boundingBox();
         await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
@@ -196,7 +361,7 @@ async function visit(engine, html, early, late, read, {refused = [], before, sto
     if (!stops) await page.waitForLoadState('load');
     const settled = async () => (await page.waitForFunction(read)).jsonValue();
     const states = [await settled()];
-    for (const id of late) await page.getByTestId(id).click();
+    for (const id of late) await (typeof id === 'function' ? id(page) : page.getByTestId(id).click());
     states.push(await settled());
     expect(errors).toEqual(refused);
     return states;
@@ -326,6 +491,140 @@ for (const engine of engines) {
       .not.toEqual(['1 0 none', true]);
   }, 60000);
 }
+
+// What a person does with the keyboard, and what the page shows of it.
+const keys = (on, ...keys) => ({on, keys});
+// The options share their first letter, which moves to the next one. On a Mac an arrow opens the menu.
+const down = on => keys(on, 'o'), space = on => keys(on, 'Space');
+const right = on => keys(on, 'ArrowRight');
+const left = () => document.readyState === 'complete' && [
+  document.querySelector('[data-testid=log]').textContent,
+  document.querySelector('[data-testid=state]')?.textContent,
+  ...[...document.querySelectorAll('select,input')].map(n => n.type === 'checkbox' ? n.checked : n.value)];
+const rest = [false, '3', '2026-01-02', '', false, 'a'];
+const choiceSeeds = {
+  'no record': html => once(html, 'if(!e.isTrusted)return;', 'return;'),
+  'the order of the first choice': html => once(html, 'picks.delete(n);', ''),
+  'delivered twice': html => once(html, "['input','change'])if(p[type]", "['input','change','change'])if(p[type]"),
+};
+
+for (const engine of engines) test(`${engine}: a stalled page delivers each early choice once, in order`, async () => {
+  expect(pages.chosen).toContain('function _boot(');
+  expect(pages.choices).not.toContain('function _boot(');
+  const early = [down('kind'), space('ready'), 'type', right('size'), down('kind')];
+  const kept = ['ready,draft words,size 4,kind c,', 'none 0', 'c', true, '4', '2026-01-02', 'words', false, 'a'];
+  for (const name of ['choices', 'chosen']) {
+    const html = pages[name];
+    // The choices arrive before the next press, whose action reads them.
+    expect(await visit(engine, html, early, ['apply'], left), name).toEqual([kept, kept.with(1, 'c 0')]);
+    for (const [seed, change] of Object.entries(choiceSeeds)) {
+      expect((await visit(engine, change(html), early, [], left))[0], `${name}, ${seed}`).not.toEqual(kept);
+    }
+    // The browser reports no change for a date until its new value is whole, and WebKit not before
+    // the field loses the focus.
+    const [day] = await visit(engine, html, [keys('day', 'ArrowUp'), keys('draft')], [], left);
+    expect(day[0]).toBe(`day ${day[5]},`);
+    expect(day[5]).not.toBe('2026-01-02');
+    // An edit ends the queue of presses.
+    expect((await visit(engine, html, ['more', down('kind'), 'more'], [], left))[0])
+      .toEqual(['kind b,', 'none 0', 'b', ...rest]);
+    // The first choice closes the select of the second.
+    expect((await visit(engine, html, [down('under'), space('lock')], [], left))[0][0]).toBe('under b,');
+    expect((await visit(engine, html, [space('lock'), down('under')], [], left))[0])
+      .toEqual(['', 'none 0', 'a', ...rest.with(4, true)]);
+    // The field still has the focus.
+    expect((await visit(engine, html, [down('kind'), 'type'], [], left))[0][0]).toBe('kind b,draft words,');
+    // The browser can restore the choice of the visit before, which nobody made on this one.
+    for (const back of name === 'chosen' ? [false, true] : [false]) {
+      const [shown, after] = await visit(engine, html, [], ['apply'], left, {before: ['apply'], chosen: 'kind', back});
+      expect([shown[0], after[0], after[1]], `back ${back}`).toEqual(['', '', 'a 0']);
+      // Chromium restores it on a return and Firefox on a reload, and the page still sleeps.
+      if (name === 'chosen' && engine === (back ? 'chromium' : 'firefox')) expect(shown[2]).toBe('b');
+    }
+  }
+  const asleep = once(pages.chosen, 'if(r._picks?.wake)wake();', '');
+  expect((await visit(engine, asleep, [down('kind')], [], left))[0][0], 'a page that sleeps').toBe('');
+  // With the query, the start gives the place of a select to another one.
+  const text = () => document.readyState === 'complete' && document.querySelector('[data-testid=log]').textContent;
+  expect((await visit(engine, pages.moved, [down('two')], [], text))[0]).toBe('a b');
+  const other = {query: '?other=yes'};
+  expect((await visit(engine, pages.moved, [down('two')], [], text, other))[0]).toBe('a b');
+  const given = once(pages.moved, 'adoptSite(node.dataset.k)!==adoptSite(row.key)', 'false');
+  expect((await visit(engine, given, [down('two')], [], text, other))[0], 'a moved element').toBe('a a');
+  const reused = once(given, '&&p.at===picks.site(n._k??n.dataset.k??n.dataset.x)', '');
+  expect((await visit(engine, reused, [down('two')], [], text, other))[0], 'another select').toBe('b a');
+}, 120000);
+
+// Drags the thumb of the range to a third value, and lets it go.
+const drag = async page => {
+  const box = await page.getByTestId('size').boundingBox();
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.7, box.y + box.height / 2, {steps: 3});
+};
+const drop = page => page.mouse.up();
+const recorder = () => document.readyState === 'complete' && [document.body._picks ?? null];
+
+for (const engine of engines) test(`${engine}: an early choice runs what its control hears`, async () => {
+  const see = async (html, early, late = [], options) => visit(engine, html, early, late, left, options);
+  for (const name of ['kinds', 'asleep']) {
+    const html = pages[name], asleep = name === 'asleep';
+    expect(html.includes('function _boot(')).toBe(asleep);
+    // The first action replaces the value, and the second still gets the choice.
+    const both = async html => (await see(html, [down('both')]))[0].slice(0, 3);
+    expect(await both(html), name).toEqual(['input b,change b,', '0', 'b']);
+    expect(await both(once(html, "['input','change'])if(p[type]", "['change','input'])if(p[type]")), 'the other order')
+      .not.toEqual(['input b,change b,', '0', 'b']);
+    // The first turn sets a control that no action reads back to its state.
+    const plain = async html => (await see(html, [down('plain')], ['more'])).map(shown => shown[3]);
+    expect(await plain(html), name).toEqual([asleep ? 'b' : 'a', 'a']);
+    const every = once(once(html, 'picks.site(n.dataset.k??n.dataset.x)', "'0'"), "&&n['on'+type]", '');
+    expect(await plain(every), 'a control without an action').toEqual(['b', 'b']);
+    // The browser still reports the end of a drag that began before the script.
+    const dragged = ['size 6,', '0', 'a', 'a', '6'], held = dragged.with(0, '');
+    const range = async (html, early) => (await see(html, early, [drop])).map(shown => shown.slice(0, 5));
+    expect(await range(html, [drag]), name).toEqual([held, dragged]);
+    expect((await range(html, [drag, drop, drag]))[0], name).toEqual(dragged);
+    expect(await range(once(html, "['input','change'])if(p[type]", "['change'])if(p[type]"), [drag]), 'a drag that is dropped')
+      .not.toEqual([held, dragged]);
+    const [other] = await see(html, [space('on'), keys('at', 'ArrowUp'), keys('draft')]);
+    expect(other[5]).not.toBe('2026-01-02T03:04');
+    expect(other).toEqual([`flip,at ${other[5]},`, '0', 'a', 'a', '3', other[5], true, '']);
+    // The listeners go away with the load, if the script never comes or stops before it delivers.
+    expect((await visit(engine, html, [], [], recorder))[0], name).toEqual([null]);
+    const never = html => once(html, "addEventListener('readystatechange',picks.end", "addEventListener('never',picks.end");
+    // WebKit reports no end of a stopped document.
+    if (engine !== 'webkit') {
+      expect((await visit(engine, html, [down('both')], [], recorder, {stops: true}))[0], name).toEqual([null]);
+      expect((await visit(engine, never(html), [down('both')], [], recorder, {stops: true}))[0], 'a recorder after a stop')
+        .not.toEqual([null]);
+    }
+    if (asleep) continue;
+    // The verdict on the first turn says nothing on what a person entered.
+    const verdict = once(html, "const refused=verdict!=='Accepted'", 'const refused=true');
+    expect((await see(verdict, [down('both'), 'type']))[0][0]).toBe('input b,change b,draft words,');
+    const thrown = once(html, 'function deliverPicks(){', 'throw Error("no start");$&');
+    const refused = ['no start'];
+    expect((await visit(engine, thrown, [down('both')], [], recorder, {refused}))[0]).toEqual([null]);
+    expect((await visit(engine, never(thrown), [down('both')], [], recorder, {refused}))[0], 'a recorder that stays')
+      .not.toEqual([null]);
+  }
+  // Text alone starts no waiting script. The first press delivers it.
+  const typed = async html => (await see(html, ['type'], ['more'])).map(shown => shown[0]);
+  expect(await typed(pages.asleep)).toEqual(['', 'draft words,']);
+  expect(await typed(once(pages.asleep, 'picks.set(n,p);', 'picks.set(n,p);picks.wake=1;')), 'text that starts the script')
+    .toEqual(['draft words,', 'draft words,']);
+  // The styled field takes the turn of the field that it replaces.
+  const styled = async html => (await see(html, [down('kind'), 'type']))[0][0];
+  expect(await styled(pages.styled)).toBe('kind b,draft words,');
+  expect(await styled(once(pages.styled, 'if(p)r._picks.set(n,p);', '')), 'a field that loses its turn')
+    .toBe('draft words,kind b,');
+  // The history can restore another route than the document shows.
+  const restored = async html => (await visit(engine, html, [down('two')], [],
+    () => document.readyState === 'complete' && document.querySelector('[data-testid=log]').textContent, {before: []}))[0];
+  expect(await restored(pages.moved)).toBe('a a');
+  expect(await restored(once(pages.moved, '?.router)picks.end();', '?.router)0;')), 'a restored visit').toBe('a b');
+}, 120000);
 
 test('a page of one flight keeps no presses', () => {
   expect(gzipSync(pages.small).length).toBeLessThan(flight);

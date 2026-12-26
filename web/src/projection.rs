@@ -485,12 +485,16 @@ pub(crate) fn project_plan<'p>(
     let pressed = optional(page.cold.queued, || {
         crate::control::large_presses::pressed(plan)
     });
+    let chosen = optional(page.cold.picks.is_some(), || {
+        crate::control::large_presses::chosen(plan)
+    });
     crate::control::cold_doors(
         &mut page.html,
         page.cold,
         &page.media,
         &page.cold_unread,
         &pressed,
+        &chosen,
         active,
         page.activation_module,
         crate::control::retain_focus(plan),
