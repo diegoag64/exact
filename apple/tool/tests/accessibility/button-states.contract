@@ -39,7 +39,21 @@ component App:
             button buttonStyle="plain" press=share width=28 height=28 aria-label="Share" testId="share":
               image "symbol:share"
           text `Cleared ${cleared} Shared ${shared}`
-          column direction="rtl" width=320:
-            button buttonStyle="bordered" press=share text-align="start" width=300 testId="rtl":
+          column direction="ltr" width=320:
+            button press=share width=300 testId="ltr-plain":
+              text "Send"
+            button buttonStyle="bordered" press=share text-align="start" width=300 testId="ltr-start":
               image "symbol:checkmark"
               text "Send"
+            button press=share width=300 testId="ltr-next":
+              text "Next"
+              image "symbol:forward-chevron"
+          column direction="rtl" width=320:
+            button press=share width=300 testId="rtl-plain":
+              text "Send"
+            button buttonStyle="bordered" press=share text-align="start" width=300 testId="rtl-start":
+              image "symbol:checkmark"
+              text "Send"
+            button press=share width=300 testId="rtl-next":
+              text "Next"
+              image "symbol:forward-chevron"

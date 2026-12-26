@@ -1230,11 +1230,6 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
         exact_core_plan::VIEWPORT_MINIMA,
         "layout.positioned-viewport-geometry"
     );
-    pair!(
-        "caption",
-        exact_core_plan::CENTERED_CAPTION,
-        "layout.button-text-direction"
-    );
     pair!("hidden-text", HIDDEN_TEXT, "style.visibility");
     pair!("display-length", GUARD_CALLS, "style-binding.computed");
     assert_eq!(
@@ -1246,7 +1241,6 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
             | LISTS
             | MUTATION_OWNERS
             | exact_core_plan::VIEWPORT_MINIMA
-            | exact_core_plan::CENTERED_CAPTION
             | GUARD_CALLS
     );
     // The same bit selects the regional reader in a product with keyed rows.

@@ -460,32 +460,6 @@ pub fn grid_track_count<const CHOICES: bool>(
     templates.try_fold(first, |count, (_, word)| Some(count.min(tracks(word)?)))
 }
 
-pub(super) fn centered_caption<'a>(
-    p: &Plan,
-    button: usize,
-    text: usize,
-    literal: impl Fn(exact_plan::BindingsId) -> Option<&'a crate::translate::Binding>,
-) -> bool {
-    use crate::translate::Binding;
-    use exact_core::style_ir::{StylePropId as P, StyleValue as V};
-
-    let caption = p.node(NodesId(text as u32));
-    caption.parent == Some(NodesId(button as u32))
-        && caption.node_type == NodeType::Text as u8
-        && caption
-            .bindings
-            .iter()
-            .filter(|&id| p.binding(id).is_style(StyleId::TextAlign))
-            .last()
-            .is_some_and(|id| {
-                p.binding(id).written
-                    && matches!(
-                        literal(id),
-                        Some(Binding::Style(P::TEXT_ALIGN, V::Keyword(2)))
-                    )
-            })
-}
-
 pub fn position_choices(p: &Plan) -> u32 {
     let bound = p
         .bindings

@@ -51,7 +51,6 @@ pub const DYNAMIC: Links = Links {
         | exact_core_plan::VIEWPORT_MINIMA
         | HIDDEN_TEXT
         | exact_core_plan::TIMERS
-        | exact_core_plan::CENTERED_CAPTION
         | exact_core_plan::IMAGES
         | exact_core_plan::DECODE_COMPONENTS
         | exact_core_plan::PAGINATED

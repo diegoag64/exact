@@ -328,7 +328,6 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
         };
         let mut c = CheckedBinding {
             rule_idx,
-            written: b.written,
             #[cfg(not(exact_core_no_std))]
             refused_transition,
             #[cfg(not(exact_core_no_std))]
@@ -553,9 +552,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
         let gap = (native_required & !native_tables).count_ones() as usize;
         a.count_str("prop.native-tables-unlinked", gap, true);
     }
-    use exact_core::layout_seam::eligibility::{
-        caption_gaps, tree_gaps, BindingUse, BoxKind, BoxStyle,
-    };
+    use exact_core::layout_seam::eligibility::{tree_gaps, BindingUse, BoxKind, BoxStyle};
     use exact_core::layout_seam::LayoutRefusalKey::*;
     if links.layout.is_none() && needs_layout(p) {
         a.count_str("layout.container-unlinked", 1, true);
@@ -875,13 +872,12 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
         let kind = BoxKind {
             text,
             button,
-            button_box,
             control: name == Some("Control"),
             field: name == Some("TextInput"),
             image: name == Some("Image"),
             metadata: name == Some("Head"),
         };
-        if kind.button_box && links.product.is_some_and(|g| !g.buttons) {
+        if button_box && links.product.is_some_and(|g| !g.buttons) {
             a.count_str("layout.button-frame-unlinked", 1, true);
         }
         let layout_parent = parent(&n);
@@ -979,7 +975,6 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                             }),
                         style: rule.and_then(Lower::style).map(|p| (p, value)),
                         text: matches!(rule, Some(Lower::Property(support::Field::Text))),
-                        written: checked.written,
                     }
                 });
                 BoxStyle::inspect(kind, direct_child, declarations, on_gap)
@@ -1267,15 +1262,6 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     if missing_stacking {
         a.count_str(style_selection::paint_order_key::<SELECT>(links), 1, true);
     }
-    // Keep the ordinary refusal separate so products without the caption check
-    // share the existing row lookup and link none of the alignment proof.
-    if SELECT & CENTERED_CAPTION == 0 {
-        caption_gaps(&boxes, layout_parent, |button, _| {
-            if !(directed_buttons && boxes[button].button()) {
-                a.count_str("layout.button-text-direction", 1, true);
-            }
-        });
-    }
     style_selection::solver_gaps(
         |i| choices.get(i).copied().flatten().map(|c| c.mask),
         p,
@@ -1323,21 +1309,6 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     }
     // Only unproved children count as missing. The generator also needs the proved uses.
     a.count_str(POSITIONED_VIEWPORT_GEOMETRY, zero_minima, true);
-    if SELECT & CENTERED_CAPTION != 0 {
-        caption_gaps(&boxes, layout_parent, |button, text| {
-            if directed_buttons && boxes[button].button() {
-                return;
-            }
-            let centered = links.property_mask & CENTERED_CAPTION != 0
-                && boxes[button].button()
-                && fixed_children(button, 1)
-                && is_leaf(text)
-                && style_selection::centered_caption(p, button, text, |id| {
-                    binding(id).literal.as_ref()
-                });
-            a.count_str("layout.button-text-direction", 1, centered);
-        });
-    }
     if let Some((proof, _, bases)) = offsets {
         (proof.record)(bases, &mut a);
     }

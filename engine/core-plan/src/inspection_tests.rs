@@ -37,7 +37,6 @@ fn inspection_keeps_solver_caption_and_binding_refusals_in_wire_order() {
     assert_eq!(
         report.missing,
         [
-            ("layout.button-text-direction", 2),
             ("layout.solver.flex", 1),
             ("layout.solver.grid", 1),
             ("style-binding.computed", 1),
@@ -116,7 +115,6 @@ fn repeated_caption_styles_keep_the_same_verdict_across_binding_pages() {
             })
             .unwrap();
         assert!(report.missing.is_empty(), "{:?}", report.missing);
-        assert_eq!(report.used["layout.button-text-direction"], 2);
         (report.used, sites)
     };
     // The same declarations can be referenced on either side of a page boundary.
@@ -226,11 +224,11 @@ fn repeated_boxes_replay_gaps_and_distinguish_nested_images() {
     );
 }
 
-/// Android places a native button's caption by the direction the button has now. Its other
-/// controls still need a fixed one.
+/// Every host admits a button under a fixed direction. Android also reads the direction that a
+/// native button has now.
 #[test]
-fn only_android_admits_a_native_button_under_any_direction() {
-    use AdmissionHost::{AndroidCanvas, AndroidHybrid, AppKit, Portable, UIKit};
+fn only_android_admits_a_native_button_under_a_computed_direction() {
+    use AdmissionHost::{AndroidCanvas, AndroidHybrid, AppKit, Gtk, Portable, UIKit};
     let compile = |direction: &str, control: &str| {
         let source = format!(
             "component App:\n  state on = true\n  view:\n    view direction={direction}:\n      {control}\n"
@@ -254,24 +252,27 @@ fn only_android_admits_a_native_button_under_any_direction() {
             row.id = vocab::StyleId::Appearance as u16;
         }
     }
-    let caption = "layout.button-text-direction";
     let inheritance = "style-binding.control-inheritance";
     let refused = |host, plan: &Plan| {
         let missing = DYNAMIC.admit_on(host, plan, |_, _| {}).unwrap().missing;
-        [caption, inheritance].map(|key| missing.contains_key(key))
+        if missing.contains_key(inheritance) {
+            return true;
+        }
+        assert!(missing.is_empty(), "{missing:?}");
+        false
     };
     for host in [AndroidCanvas, AndroidHybrid] {
         for direction in [fixed, computed] {
-            assert_eq!(refused(host, &compile(direction, button)), [false; 2]);
+            assert!(!refused(host, &compile(direction, button)));
         }
-        assert_eq!(refused(host, &compile(computed, field)), [false, true]);
-        assert_eq!(refused(host, &own), [false; 2]);
-        assert_eq!(refused(host, &own_appearance), [false, true]);
+        assert!(refused(host, &compile(computed, field)));
+        assert!(!refused(host, &own));
+        assert!(refused(host, &own_appearance));
     }
-    for host in [UIKit, AppKit, Portable] {
-        assert_eq!(refused(host, &compile(fixed, button)), [true, false]);
-        assert_eq!(refused(host, &compile(computed, button)), [true, true]);
-        assert!(refused(host, &own)[1]);
+    for host in [UIKit, AppKit, Gtk, Portable] {
+        assert!(!refused(host, &compile(fixed, button)));
+        assert!(refused(host, &compile(computed, button)));
+        assert!(refused(host, &own));
     }
 }
 
