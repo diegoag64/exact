@@ -221,7 +221,7 @@ fn past_the_last_page() {
 
 Run `cargo test --manifest-path data/Cargo.toml` from the app directory. Even a very large page number should give an empty list. To check the button and the titles together, save this as `app.test.contract` and run `exact test`.
 
-```contract
+```contract-test
 test "the next page brings new titles":
   clock settle
   expect text "article-1" == "Field notes"

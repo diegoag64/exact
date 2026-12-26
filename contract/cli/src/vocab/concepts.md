@@ -512,10 +512,12 @@ More: docs/recipes/navigation-stack.md, docs/recipes/error-alert.md
 names: day, today, clock, time, Date, exactTime
 
 With `resource time = exactTime()`, read `time.epochAtZero + performanceNow()` when
-writing an entry. A display clock can be a minute behind at midnight. For an imported
-UTC timestamp, `utcOffsetAt(at, time.timeZone)` gives the reader’s offset at that
-instant in minutes east of UTC. It returns `none` for an unknown zone or invalid instant.
-Use the result in `formatDate(at, offset, "iso")` for a day key such as `"2026-03-14"`.
+writing an entry. A display clock can be a minute behind at midnight. `time.utcOffset`
+is the offset now. For a stored or imported time, `utcOffsetAt(at, time.timeZone)` gives
+the reader’s offset at that instant in minutes east of UTC, so a time in July reads the
+same in December. It returns `none` for an unknown zone or invalid instant. Use the
+result in `formatTime(at, offset, "short")`, and in `formatDate(at, offset, "iso")` for
+a day key such as `"2026-03-14"`.
 
 ```contract
 component App
@@ -575,6 +577,94 @@ component App
   keeps it across runs with the same `--storage s1` (on the web, with `--keep-storage` too).
 
 More: docs/recipes/persisted-setting.md
+
+## form: keep what a person typed, and only for that person
+names: forms, draft, drafts, unsaved, wizard
+
+A form is a route, and its component holds the text. On the web a reload, Back and Forward
+bring the text back. Another item or the next person starts empty, because each visit has its
+own state. State in the root does the opposite: a reload loses it and a sign-out leaves it.
+
+```contract
+routes nav
+  notes "/" Notes
+    note "/new" NewNote
+
+component App
+  action follow(url: string)
+    nav = go(nav, url)
+  view
+    main navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%"
+      outlet
+
+component Notes
+  view
+    link "New note" href=path("note") testId="new"
+
+component NewNote
+  state body = ""
+  view
+    column gap=8 padding=16
+      h1 "New note"
+      textarea bind=body aria-label="Note" testId="body"
+```
+
+- Give each step of a form its own route, so the browser's Back shows the step before.
+- In an app with a sign-in, guard the form's route and `reset` on sign-out (`contract vocab guard`).
+- To keep a form after the app closes, `persist` one record in the root that holds the owner:
+  `derive draft = kept.by == me ? kept : Draft(by=me, body="")`. Clear it on sign-out too.
+- On the web, a password field anywhere in the app turns the kept text off for every screen
+  (`web.kept-values-disabled`). Use the record there.
+
+More: docs/site/pages/forms.md
+
+## guard: a screen only for signed-in people
+names: sign-in, signin, login, log-in, sign-out, signout, logout, auth, protected route, route guard
+
+The sign-in is a route. `when … else redirect …` under another route opens it instead
+while nobody is signed in. The guarded screen draws nothing and makes no request.
+
+```contract
+routes nav
+  home "/" Home
+    when signedIn else redirect login
+  login "/login" Login
+
+component App
+  state me = "" persist
+  derive signedIn = me != ""
+  provide
+    signIn
+    signOut
+  action signIn(name: string)
+    me = name
+    nav = reset(nav, path("home"))
+  action signOut
+    me = ""
+    nav = reset(nav, path("login"))
+  view
+    main navigationKey=`${top(nav).id}` width="100%" height="100%"
+      outlet
+
+component Login
+  inject
+    signIn: action(string)
+  view
+    button press=signIn("Kit") testId="sign-in"
+      text "Sign in as Kit"
+
+component Home
+  inject
+    signOut: action()
+  view
+    button press=signOut testId="sign-out"
+      text "Sign out"
+```
+
+- A guard also covers the routes indented under its route.
+- `reset` ends every visit, so the browser's Back opens none of the last person's screens.
+
+More: docs/site/pages/sign-in.md
 
 ## swipe: a list row's swipe actions
 names: delete, swipe-actions, swipeActions, swipe-to-delete, swipeleft, swipeContent, swipeLeading, swipeTrailing, swipe actions
@@ -1169,6 +1259,8 @@ component App
   Windows a title row. The web draws the group as written, so to show the title there too,
   write it inside as `text "Your presets" id="mine"` and name it with `aria-labelledby="mine"`
   in place of `aria-label`: the native menus take that text as the title, not as a row.
+- A button that acts on a tap and shows a menu on a hold keeps its `press` and names the menu
+  in `contextPopover`, without `contextmenu`. iOS takes it in a `header` and in the page.
 - iOS puts the first row nearest the finger, so a menu opening upward from near the bottom
   of the screen shows its rows last first. `menuOrder="fixed"` on the trigger keeps them as
   written; `"priority"` always puts the first row nearest the finger.

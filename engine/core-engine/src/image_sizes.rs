@@ -186,6 +186,22 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         Ok(())
     }
 
+    /// Report what a web page in the current `iframe` did, as `frames::navigation` takes it.
+    #[cfg(feature = "document-reader")]
+    pub fn webview_told(
+        &mut self,
+        (session, target, resource, source): (u64, Target, u32, &str),
+        event: exact_plan::EventKind,
+        state: [bool; 3],
+        texts: [&str; 5],
+    ) -> Result<(), String> {
+        if self.webview_current(session, target, resource, source) {
+            let record = crate::input::frames::navigation(state, texts);
+            self.companion_event(target.node, event, Some(record))?;
+        }
+        Ok(())
+    }
+
     /// Report that the current document has ended its messages.
     #[cfg(feature = "document-reader")]
     pub fn webview_closed(

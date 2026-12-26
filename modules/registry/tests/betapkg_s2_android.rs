@@ -78,12 +78,6 @@ const SLICES: &[Slice] = &[
         kotlin: &["android/ExactSignIn.kt"],
     },
     Slice {
-        dir: "local-auth",
-        slice: "core",
-        schema: exact_pkg_local_auth::schema,
-        kotlin: &["android/ExactLocalAuth.kt"],
-    },
-    Slice {
         dir: "media",
         slice: "audio",
         schema: exact_pkg_media::schema,
@@ -183,7 +177,6 @@ const ADAPTER_LIBRARIES: &[(&str, &str)] = &[
     ("com.google.guava", "listenablefuture:1.0"),
     ("org.jspecify", "jspecify"),
     ("androidx.browser", "browser"),
-    ("androidx.biometric", "biometric"),
     ("androidx.fragment", "fragment"),
     ("androidx.lifecycle", "lifecycle-viewmodel-android"),
     ("androidx.lifecycle", "lifecycle-runtime-android"),

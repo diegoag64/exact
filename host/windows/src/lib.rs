@@ -20,7 +20,7 @@ pub use display::{Answer, Calls, Frame, Held};
 pub use display::{AudioEvent, AudioTrack};
 /// An off-thread interpreter for packaged TypeScript functions.
 #[cfg(feature = "script")]
-pub type Script = display::worker::Worker<false>;
+pub type Script<const HTTP: bool = false> = display::worker::Worker<false, HTTP>;
 use exact_core_plan::{app_source_names, vocab::NodeType, Admitted, IntoPlan, Links, StyleColumn};
 #[cfg(all(windows, feature = "screen-capture"))]
 pub use exact_pkg_screen_capture as screen_capture;
@@ -696,6 +696,8 @@ pub struct Targets {
     forms: Arc<std::sync::Mutex<win32::forms::Pending>>,
     #[cfg(all(windows, feature = "web"))]
     frames: Arc<std::sync::Mutex<win32::frames::Pending>>,
+    #[cfg(feature = "web")]
+    reports: frames::Reports,
     version: Arc<AtomicU64>,
     #[cfg(all(windows, feature = "shell"))]
     cursor: Arc<std::sync::atomic::AtomicU8>,
@@ -996,6 +998,12 @@ impl<C: Sources> Display<C> {
 
     fn read(&mut self, message: Message) -> Result<Option<Input>, String> {
         let input = self.view.accept(&message);
+        #[cfg(feature = "web")]
+        let input = {
+            let view = &mut self.view;
+            let told = view.frames.told(&mut self.host, &view.targets.reports)?;
+            input.or(told.then_some(Input::Tick))
+        };
         #[cfg(feature = "button-access")]
         if let (Some(_), Some(request)) = (input, message.button) {
             request.deliver(&mut self.host)?;

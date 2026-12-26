@@ -408,6 +408,7 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
         "ExactSceneScrollPosition",
         "NSWorkspace.shared.open(",
         "let macChoiceMask:",
+        "let macExpandedMask:",
         "MacDialogHost(",
         "MacMenuHost(",
         "MacToolbarHost(",

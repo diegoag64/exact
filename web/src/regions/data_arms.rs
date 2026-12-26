@@ -8,6 +8,10 @@
 //! A new visit retires both. If the field's module fails to load, the
 //! browser still owns the arrival, so the turn follows it without the field edit.
 //! An ordinary action stays refused until a new attempt (LLP 1177.022 I1).
+//! If the browser has already moved to the address, a failed fetch goes back to the visit that
+//! the page shows. If the server answers without the file, a new release has replaced it, and
+//! the page loads the document of the address (`view-failed.js`). A turn that ran before the
+//! server answered can hold newer state, and then the page stays.
 //! A document that a guard refuses is empty by then. It opens the page that the guard names as a
 //! document of its own.
 //! A document loads its own routes before activation.
@@ -24,7 +28,7 @@ pub(super) const ARM_EXPORT: &str = "export function regionArm($a){";
 pub(super) const ARM_BYTES: usize = 1_024;
 const HEAD: &str = "function regionLibrary($c){";
 /// The names the moved views add to the library and read from the runtime module.
-const NAMES: [&str; 9] = [
+const NAMES: [&str; 13] = [
     "regionTurn",
     "regionWait",
     "regionArm",
@@ -34,6 +38,10 @@ const NAMES: [&str; 9] = [
     "regionEntry",
     "regionLoaded",
     "regionModule",
+    "regionShown",
+    "regionTurns",
+    "regionSeen",
+    "regionFailed",
 ];
 
 pub(super) const GROUP: &str = "$group:";
@@ -467,6 +475,8 @@ pub(super) fn split(
             continue;
         }
         if i + 1 == a.statements.len() {
+            let failed = include_str!("view-failed.js");
+            out.extend(failed.lines().map(str::trim));
             let guards = !plan.route_guards.is_empty();
             if blur || guards {
                 // A guarded visit can outlive a session change even without a field.
@@ -478,11 +488,11 @@ pub(super) fn split(
                 out.push_str(concat!(
                     "function turn(...a){const o=routeTop(),v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;",
                     "if(routeTop()[0]!==o[0])regionVisit++;",
-                    "if(!p)return v;",
-                    "const t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;",
+                    "if(!p){regionSeen();return v;}",
+                    "const to=turn.error.to,t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;",
                     "p.then(()=>{if(t!==regionVisit||tr===true&&u!==location.href)return;",
                     "traversing=tr;try{if(turn(...a)!=='Accepted')return}finally{traversing=false}",
-                    "if(tr===true)routeRestore()},e=>console.error(e));",
+                    "if(tr===true)routeRestore()},e=>regionFailed(e,to,tr,()=>t===regionVisit&&u===location.href));",
                     "return 'Deferred'}",
                     "let regionScope,regionVisit=0,regionEntry;addEventListener('popstate',()=>{const k=historyEntry().key;if(!globalThis.navigation||k!==regionEntry){regionEntry=k;regionVisit++;}});",
                 ));
@@ -490,7 +500,7 @@ pub(super) fn split(
             out.push_str(concat!(
                 "const regionArms=new Map();",
                 "function regionArm(name){let f=regionArms.get(name);if(!f){const m=regionLoaded.get(name);",
-                "if(!m)throw{regionPending:regionModule(name)};",
+                "if(!m)throw{regionPending:regionModule(name),to:routeTop()[2]+(routeTop()[5]?'#'+routeTop()[5]:'')};",
             ));
             out.push_str(&format!(
                 "regionArms.set(name,f=m.regionArm(regionScope??={{{fields}}}));}}return f}}"

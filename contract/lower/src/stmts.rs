@@ -15,7 +15,9 @@ use exact_plan::{ActionsId, Opcode};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-const EFFECTS: &str = "@local/effects";
+/// The mutation that receives each operation of a local module called as a statement. No
+/// source can name it.
+pub const EFFECTS: &str = "@local/effects";
 
 /// The mutation that receives `name`, a local module's operation called as a statement.
 pub fn local_effect(plan: &exact_plan::Plan, name: &str) -> Option<exact_plan::MutationsId> {

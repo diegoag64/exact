@@ -14,6 +14,9 @@ pub(crate) struct LocalCalls {
     active: BTreeMap<u64, Capability>,
     sequences: BTreeMap<u64, u64>,
     account_change: Option<u64>,
+    /// The mount that each pressed call stays with, as a node and its generation.
+    #[cfg(feature = "app-modules")]
+    mounts: BTreeMap<u64, (u32, u32)>,
     pending: Vec<(u64, Vec<u8>)>,
     #[cfg(feature = "ibex-carrier")]
     scripts: BTreeMap<u64, (Capability, LocalCall)>,
@@ -104,10 +107,17 @@ impl Session {
             let _ = self
                 .loader
                 .pump(&mut self.engine, &mut self.transport, now_ms);
-            let calls = self.engine.released_calls();
+            #[cfg(feature = "app-modules")]
+            let calls = self.engine.take_module_calls(false);
+            #[cfg(not(feature = "app-modules"))]
+            let calls = self
+                .engine
+                .released_calls()
+                .into_iter()
+                .map(|c| (c, false, None));
             let activation = std::mem::take(&mut self.local_calls.activation);
             let mut progressed = false;
-            for call in calls {
+            for (call, _, _origin) in calls {
                 if self.engine.sync_auth_fence() {
                     progressed = true;
                     break;
@@ -149,6 +159,10 @@ impl Session {
                             &call.args,
                             activated,
                         );
+                        #[cfg(feature = "app-modules")]
+                        if let Some(mount) = _origin.and_then(|at| self.surviving_mount(at)) {
+                            self.local_calls.mounts.insert(id, mount);
+                        }
                         if row.live {
                             self.local_calls.sequences.insert(id, 0);
                         }
@@ -187,6 +201,18 @@ impl Session {
         }
     }
 
+    /// The nearest mount around a press that its own turn left in place. That turn can
+    /// replace the button with a spinner.
+    #[cfg(feature = "app-modules")]
+    fn surviving_mount(&self, at: exact_engine_api::ContentOwnerId) -> Option<(u32, u32)> {
+        let around = |&(node, _): &(u32, u32)| {
+            let parent = self.snapshot.parent(node)?;
+            Some((parent, self.snapshot.item(parent)?.node.generation))
+        };
+        std::iter::successors(Some((at.node, at.generation)), around)
+            .find(|&(node, generation)| self.engine.node_generation(node) == Some(generation))
+    }
+
     /// Pending local work, omitting calls whose owner retired before dispatch.
     pub fn take_local_calls(&mut self) -> Vec<u8> {
         self.engine.sync_auth_fence();
@@ -219,6 +245,17 @@ impl Session {
                 bytes.extend_from_slice(&frame);
             }
         }
+        // A second word says that the call lives but the screen that asked is gone.
+        #[cfg(feature = "app-modules")]
+        calls.mounts.retain(|id, &mut (node, generation)| {
+            let live = self.engine.node_generation(node) == Some(generation);
+            if !live && calls.active.contains_key(id) {
+                bytes.extend_from_slice(&16u32.to_le_bytes());
+                bytes.extend_from_slice(&(-(*id as i64)).to_le_bytes());
+                bytes.extend_from_slice(&1u64.to_le_bytes());
+            }
+            live && calls.active.contains_key(id)
+        });
         bytes
     }
 
@@ -251,6 +288,7 @@ impl Session {
     }
 
     /// Consume the ticket before delivering, including cancellation and decoding failures.
+    /// An empty reply clears the call without running a handler: its presenting screen is gone.
     pub fn complete_local_call(&mut self, id: u64, bytes: Option<Vec<u8>>, now_ms: u64) -> bool {
         let Some(cap) = self.local_calls.active.remove(&id) else {
             return false;
@@ -259,6 +297,12 @@ impl Session {
         self.engine.sync_auth_fence();
         if self.engine.check_reply_admitted(&cap).is_err() {
             return false;
+        }
+        #[cfg(feature = "app-modules")]
+        if bytes.as_ref().is_some_and(Vec::is_empty) {
+            let verdict = self.engine.retire_module_call(&cap);
+            self.pump_loader(now_ms);
+            return verdict == Verdict::Accepted;
         }
         let reply = bytes.map_or_else(unavailable, |b| Reply::Called(Ok(b)));
         #[cfg(feature = "ibex-carrier")]

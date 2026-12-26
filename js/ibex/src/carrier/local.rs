@@ -486,10 +486,14 @@ impl Host {
             #[cfg(debug_assertions)]
             None,
         )
-        .map_err(|e| match e {
+        .map_err(Self::encode_fault)
+    }
+
+    pub(crate) fn encode_fault(error: ReplyDecodeErr) -> RuntimeFault {
+        match error {
             ReplyDecodeErr::Shape(why) => RuntimeFault::runtime_error(why.to_string()),
             ReplyDecodeErr::Fault(fault) => fault,
-        })
+        }
     }
 }
 

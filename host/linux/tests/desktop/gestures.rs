@@ -21,7 +21,7 @@ const SOURCE: &str = r#"component App
       button press=act appearance="none" padding=0 width=240 height=60
         column width=240 height=60 gesture="photo-transform; tap(taps=2); simultaneous(0, 1)" transformrelease=place dblclick=act
           text "Photo"
-      column width=240 height=60 gesture="swipe(both, knee=40, commit=110)" swipeleft=act swiperight=act
+      column width=240 height=60 gesture="swipe(both, knee=20%, commit=110)" swipeleft=act swiperight=act
         button "Inside a swipe" press=act appearance="none" width=240 height=60
       column width=240 height=60 gesture="photo-transform; tap(taps=2); simultaneous(0, 1)" transformrelease=place dblclick=act
         button "Inside a photo" press=act appearance="none" width=240 height=60
@@ -100,7 +100,7 @@ fn seeded_a_gesture_inside_a_button_takes_its_press() {
     };
     let tap = [(0, "0.05")];
     let drag = [(0, "0.05"), (12, "0.05"), (30, "0.05"), (70, "0.05")];
-    let cases: [(i32, &[(i32, &str)], &[&str]); 16] = [
+    let cases: [(i32, &[(i32, &str)], &[&str]); 17] = [
         (0, &tap, &["press"]),
         (0, &drag, &["SwipeRight"]),
         // Short of the knee, the swipe calls no handler.
@@ -114,7 +114,9 @@ fn seeded_a_gesture_inside_a_button_takes_its_press() {
         (1, &tap, &["press"]),
         (2, &tap, &["press"]),
         (3, &tap, &["press"]),
+        // This knee is a fifth of the width, or 48.
         (3, &drag, &["SwipeRight"]),
+        (3, &[(0, "0.05"), (12, "0.05"), (55, "0.05")], &[]),
         (4, &tap, &["press"]),
         (4, &drag, &["TransformRelease"]),
         (4, &[(0, "0.05"), (3, "0.05")], &["press"]),

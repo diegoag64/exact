@@ -432,6 +432,15 @@ pub unsafe extern "C" fn exact_gesture_next_deadline(raw: *mut c_void) -> f64 {
         .unwrap_or(-1.0)
 }
 
+/// Gives the layout width of `node` before a contact begins on it.
+///
+/// # Safety
+/// `raw` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn exact_gesture_measure(raw: *mut c_void, node: u64, width: f64) {
+    gesture_session!(mut raw).runtime.measure(node, width);
+}
+
 /// Detaches all gestures on `node`.
 ///
 /// # Safety

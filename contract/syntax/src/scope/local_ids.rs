@@ -12,7 +12,7 @@ fn error(span: Span, message: impl Into<String>) -> SyntaxError {
 
 // Count placements per slot, including forwarded fills. Two means many.
 // Counts only increase, even when the file contains a component cycle.
-type Slots = BTreeMap<String, BTreeMap<String, u8>>;
+pub(super) type Slots = BTreeMap<String, BTreeMap<String, u8>>;
 
 fn placements(slots: &Slots, receiver: &str, child: &Node) -> u8 {
     let slot = match child {
@@ -26,18 +26,23 @@ fn placements(slots: &Slots, receiver: &str, child: &Node) -> u8 {
         .unwrap_or(0)
 }
 
-fn slot_counts(file: &File) -> Slots {
+/// How often each instance of `child` appears in one of `node`.
+pub(super) fn copies(node: &Node, child: &Node, slots: &Slots) -> u8 {
+    match node {
+        Node::Use { name, .. } => placements(slots, name, child),
+        Node::Each { .. } if !node.is_keyed_use() => 2,
+        _ => 1,
+    }
+}
+
+pub(super) fn slot_counts(file: &File) -> Slots {
     fn visit(node: &Node, count: u8, slots: &Slots, out: &mut BTreeMap<String, u8>) {
         let slot = match node {
             Node::Children { .. } => "",
             Node::Slot { name, .. } => name.as_deref().unwrap_or_default(),
             _ => {
                 for child in node.child_lists().flatten() {
-                    let copies = match node {
-                        Node::Use { name, .. } => placements(slots, name, child),
-                        Node::Each { .. } if !node.is_keyed_use() => 2,
-                        _ => 1,
-                    };
+                    let copies = copies(node, child, slots);
                     if copies != 0 {
                         visit(child, (count * copies).min(2), slots, out);
                     }
@@ -116,7 +121,7 @@ impl Rewriter<'_> {
     }
 }
 
-fn path(root: bool, at: Span, suffix: String) -> Expr {
+pub(super) fn path(root: bool, at: Span, suffix: String) -> Expr {
     if root {
         Expr::Str(format!("_exact_local{suffix}"), at)
     } else {
@@ -131,12 +136,20 @@ fn path(root: bool, at: Span, suffix: String) -> Expr {
 }
 
 pub(crate) fn expand(file: &mut File, whole: bool) -> R {
+    let mut needed = view_targets::qualify(file);
+    needed.extend(private_ids(file, whole)?);
+    pass_paths(file, needed);
+    Ok(())
+}
+
+/// Resolve each `localId`. Returns the components that declare one.
+fn private_ids(file: &mut File, whole: bool) -> Result<BTreeSet<String>, SyntaxError> {
+    let mut needed = BTreeSet::new();
     if file.fns.iter().any(|f| f.name == "localId")
         || file.shapes.iter().any(|s| s.name == "localId")
     {
-        return Ok(());
+        return Ok(needed);
     }
-    let mut needed = BTreeSet::new();
     let slots = std::cell::OnceCell::new();
     for i in 0..file.components.len() {
         let c = &mut file.components[i];
@@ -190,8 +203,13 @@ pub(crate) fn expand(file: &mut File, whole: bool) -> R {
         }
         needed.insert(c.name.clone());
     }
+    Ok(needed)
+}
+
+/// Give each instance of the `needed` components its path from the root.
+fn pass_paths(file: &mut File, mut needed: BTreeSet<String>) {
     if needed.is_empty() {
-        return Ok(());
+        return;
     }
     // A route's implicit component call needs a site just like a written call.
     if let Some(view) = crate::inline::routes::expand_outlets(file, &file.components[0].view) {
@@ -244,7 +262,6 @@ pub(crate) fn expand(file: &mut File, whole: bool) -> R {
             }
         }
     }
-    Ok(())
 }
 
 fn calls(

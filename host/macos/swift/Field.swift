@@ -174,10 +174,12 @@ extension NSTextField {
 
 extension MacInsetCell {
   func setAccessibleText(_ value: Any?, using write: (Any?) -> Void) {
-    guard isEnabled, isEditable, let text = value as? String,
-      let field = controlView as? MacSingleLine,
-      !macSameUTF8(text, field.draftText)
+    guard isEnabled, isEditable, let value = value as? String,
+      let field = controlView as? MacSingleLine
     else { return }
+    let draft = field.draftText
+    let text = fittingText(field, value, draft, NSRange(0..<draft.utf16.count))
+    guard !macSameUTF8(text, field.draftText) else { return }
     // AppKit notifies the delegate only when the shared field editor owns the edit.
     let editing = field.currentEditor() != nil
     if !editing { field.history.reset() }
@@ -422,7 +424,9 @@ extension MacSingleLine {
   }
 
   func lineChanged() {
-    guard !writingValue, !isComposing else { return }
+    guard !isComposing else { return }
+    cutCommittedLine(self)
+    guard !writingValue else { return }
     spaceMacEditor(self)
     publishDraftChange()
   }

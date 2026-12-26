@@ -259,7 +259,7 @@ pub(crate) struct TxnState {
     /// With `true` its height follows the box below, which changed its own: it is not laid
     /// out alone, and the box above it is next.
     walked: Option<(NodeKey, bool)>,
-    /// A box got another parent in this turn.
+    /// A box got another parent in this turn, or lost its own.
     moved: bool,
     /// Transient partial multi-question prefix matches during one revalidation pass.
     pub(crate) pending_obs: pending::PendingQuestions,
@@ -317,6 +317,11 @@ impl TxnState {
     }
     fn inserted(&self, key: NodeKey) -> bool {
         key.index as usize >= self.initial_slots || self.recycled.contains(&key)
+    }
+    /// Whether a rollback needs the earlier fields of `key`. Not for a box of this turn, unless
+    /// its parent went: that parent comes back with the counts the box gave it then.
+    fn saves_fields(&self, key: NodeKey) -> bool {
+        self.active && (self.moved || !self.inserted(key))
     }
 
     fn mark_dirty(&mut self, node: NodeKey) {
@@ -752,7 +757,7 @@ impl LayoutJob {
     }
 
     fn save_fields(&mut self, key: NodeKey, touches_parent: bool) {
-        if !self.state.txn.active || self.state.txn.inserted(key) {
+        if !self.state.txn.saves_fields(key) {
             return;
         }
         let parent_epoch = if touches_parent {
@@ -891,7 +896,7 @@ impl LayoutJob {
         });
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
-        if self.state.txn.active && !self.state.txn.inserted(key) {
+        if self.state.txn.saves_fields(key) {
             if !self.tree.has_measured_leaf(key) {
                 self.state.txn.undo.push(TxnUndo::TextField {
                     key,
@@ -937,7 +942,7 @@ impl LayoutJob {
         self.begin_edit();
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
-        if self.state.txn.active && !self.state.txn.inserted(key) {
+        if self.state.txn.saves_fields(key) {
             self.state.txn.undo.push(TxnUndo::TextField {
                 key,
                 field: crate::style::TextFieldUndo::Text(self.tree.stored_text(key)),
@@ -1062,6 +1067,7 @@ impl LayoutJob {
             return true;
         };
         for &c in self.tree.orphan_children(&mut removing.undo.removed) {
+            self.state.txn.moved = true;
             self.state.txn.mark_dirty(c);
         }
         if !removing.undo.removed.orphaned() {

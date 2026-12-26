@@ -3,28 +3,30 @@ function turn(...a){
   if(traversing==='link'&&turn.waits?.arrival)return 'Deferred';
   const v=regionTurn(...a),p=v==='CommitRefused'&&turn.error?.regionPending;
   /*field-retry{*/if(routeBlur.field&&(p||v==='Accepted'))routeBlur.steps.push(()=>turn(...a));/*}else{*//*}field-retry*/
-  if(!p)return v;
+  if(!p){regionSeen();return v;}
   /*field-retry{*/if(routeBlur.field){routeBlur.pending={regionPending:p,again:routeBlur.steps};return v;}/*}else{*//*}field-retry*/
   const slot=traversing?'arrival':'action',token=Symbol();
-  turn.waits={...turn.waits,[slot]:{token,a,/*field-retry{*/again:turn.error.again??routeBlur.retry,/*}else{*//*}field-retry*/href:location.href,tr:traversing}};
+  turn.waits={...turn.waits,[slot]:{token,a,/*field-retry{*/again:turn.error.again??routeBlur.retry,/*}else{*//*}field-retry*/href:location.href,tr:traversing,to:turn.error.to}};
   /*field-retry{*/delete turn.error.again;/*}else{*//*}field-retry*/
   regionWait(p,slot,token);
   return 'Deferred';
 }
 function regionWait(p,slot,token){
-  function resume(loaded){
+  function resume(loaded,error){
     const wait=turn.waits?.[slot];
     if(wait?.token!==token)return;
-    const {a,again,href,tr}=wait;
+    const {a,again,href,tr,to}=wait;
     delete turn.waits[slot];/*guards{*/
     if(!loaded&&!published&&routeTop()[2]!==location.pathname+location.search)return location.replace(routeTop()[2]);/*}else{*//*}guards*/
-    if(tr===true&&href!==location.href||!loaded&&!(tr&&again))return;
+    if(!loaded&&!(tr&&again))return regionFailed(error,to,tr,()=>!turn.waits?.[slot]&&href===location.href);
+    if(!loaded)console.error(error);
+    if(tr===true&&href!==location.href)return;
     /*field-retry{*/routeBlur.retry=loaded?again:[];/*}else{*/if(tr===true)return turn.receive({navigationType:'traverse'});/*}field-retry*/
     if(tr)traversing=tr;
     try{if(turn(...a)==='Deferred')return}finally{/*field-retry{*/routeBlur.retry=null;/*}else{*//*}field-retry*/if(tr)traversing=false}
     /*field-retry{*/if(tr===true&&historyEntry().key===routeBlur.restore)routeRestore();/*}else{*//*}field-retry*/
   }
-  p.then(()=>resume(true),e=>{resume(false);console.error(e)});
+  p.then(()=>resume(true),e=>resume(false,e));
 }
 if(globalThis.navigation)globalThis.navigation.addEventListener('currententrychange',e=>{
   if(/*guards{*/published&&/*}else{*//*}guards*/e.navigationType&&!(e.navigationType==='replace'&&e.from?.key===historyEntry().key&&(publishing||e.from.url===location.href)))turn.waits=null;

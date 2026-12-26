@@ -628,11 +628,15 @@ fn data_actor_requires_a_fetch_grant() {
     assert!(missing.contains("app.ts to own `load`"), "{missing}");
     for grant in ["", "net.fetch https://api.example.test/path"] {
         let source = source.replace("net.fetch https://api.example.test", grant);
-        let message = compile(&source, &actor).unwrap_err();
-        assert!(
-            message.contains("net.fetch") && message.contains("exact:http"),
-            "{message}"
-        );
+        for (actor, who) in [(&actor[..], "dataActor"), (&[], "app.ts")] {
+            let message = compile(&source, actor).unwrap_err();
+            assert!(
+                message.contains(&format!(
+                    "{who} needs valid `net.fetch` grants for `exact:http`"
+                )),
+                "{message}"
+            );
+        }
     }
 }
 

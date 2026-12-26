@@ -2,6 +2,7 @@ package exact.android
 
 import android.graphics.Canvas
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -24,6 +25,7 @@ internal class VideoProjection(
     val localClipBottomDp: Float,
     val alpha: Float,
     val scale: Float,
+    val scaleY: Float,
     val rotationDeg: Float,
 )
 
@@ -126,7 +128,6 @@ internal fun projectMediaGeometry(
     }
 
     val m = VideoAffine2D()
-    var effRotate = 0f
     var clipLeft = Float.NEGATIVE_INFINITY
     var clipTop = Float.NEGATIVE_INFINITY
     var clipRight = Float.POSITIVE_INFINITY
@@ -145,10 +146,9 @@ internal fun projectMediaGeometry(
         if (pgt != null && pgt.hasNonIdentity()) {
             if (pgt.rotateDeg != 0f) {
                 m.preRotate(pgt.rotateDeg, p.shownWidth * 0.5f, pH * 0.5f)
-                effRotate += pgt.rotateDeg
             }
-            if (pgt.scale != 1f) {
-                m.preScale(pgt.scale, pgt.scale, p.shownWidth * 0.5f, pH * 0.5f)
+            if (pgt.scaled) {
+                m.preScale(pgt.scale, pgt.scaleY, p.shownWidth * 0.5f, pH * 0.5f)
             }
         }
         if (col != null && col.colW > 0f) {
@@ -202,6 +202,9 @@ internal fun projectMediaGeometry(
     // Use the view's center pivot only for scale and rotation. Adding and subtracting
     // half a fractional size can shift a translated edge by a pixel.
     val effScale = hypot(m.a.toDouble(), m.b.toDouble()).toFloat().coerceAtLeast(0.0001f)
+    // A mirrored box has a negative determinant.
+    val effScaleY = (m.a * m.d - m.b * m.c) / effScale
+    val effRotate = Math.toDegrees(atan2(m.b.toDouble(), m.a.toDouble())).toFloat()
     val translated = m.a == 1f && m.b == 0f && m.c == 0f && m.d == 1f
     val halfW = node.shownWidth * 0.5f
     val halfH = effH * 0.5f
@@ -240,6 +243,7 @@ internal fun projectMediaGeometry(
         localClipBottomDp = localClipB,
         alpha = effAlpha.coerceIn(0f, 1f),
         scale = effScale,
+        scaleY = effScaleY,
         rotationDeg = effRotate,
     )
 }
@@ -294,7 +298,7 @@ internal fun punchMediaDescendants(
         if (cgt != null && cgt.hasNonIdentity()) {
             canvas.translate(cxPx + cgt.tx * density, cyPx + cgt.ty * density)
             if (cgt.rotateDeg != 0f) canvas.rotate(cgt.rotateDeg, cwPx * 0.5f, chPx * 0.5f)
-            if (cgt.scale != 1f) canvas.scale(cgt.scale, cgt.scale, cwPx * 0.5f, chPx * 0.5f)
+            if (cgt.scaled) canvas.scale(cgt.scale, cgt.scaleY, cwPx * 0.5f, chPx * 0.5f)
         } else {
             canvas.translate(cxPx, cyPx)
         }

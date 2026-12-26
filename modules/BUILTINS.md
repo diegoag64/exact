@@ -89,7 +89,7 @@ Every host accepts all eight fields of `exactTime()`.
 | `resolvedLocale` | `string` | Locale of the strings table that `t` reads. Without a table, the device's or browser's `locale` on every host |
 | `timeZone` | `string` | Time zone, such as `"Europe/Paris"` |
 | `firstDayOfWeek` | `number` | First day of the week, from 1 for Monday to 7 for Sunday |
-| `seed` | `number` | Random whole number for each launch on the web, Linux and Windows. Always 0 on iOS, Android and macOS |
+| `seed` | `number` | Random whole number below 2^32, new at each launch |
 
 On iOS, macOS and Windows, `firstDayOfWeek` follows the region and the
 person's own choice in system settings. Android, Linux and the web follow

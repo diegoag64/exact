@@ -10,7 +10,7 @@ A `style` block names a set of attribute rows, written as on an element. A line 
 - `style Badge(urgent: bool):` takes parameters, and a row can compute from them.
 - `style=[Card, Badge(true)]` applies several styles, with arguments for a parameterized one. A later style wins over an earlier one, and the element's own attributes win over every style.
 - `use Card from "./styles.contract"` brings in a style that another file declares.
-- `with style(...)` gives the elements inside it attributes that children inherit: `color`, `font-size`, `font-weight`, `font-family`, `font-style`, `line-height`, `letter-spacing`, `text-align`, `color-scheme`, `direction` and `accent-color`. As in a browser, an `input` or `textarea` does not inherit `letter-spacing`. Set it on the field itself.
+- `with style(...)` gives the elements inside it attributes that children inherit: `color`, `font-size`, `font-weight`, `font-family`, `font-style`, `line-height`, `letter-spacing`, `text-align`, `color-scheme`, `direction` and `accent-color`. As in a browser, an `input` or `textarea` does not inherit `letter-spacing`. Set it on the field itself. On the web, a `textarea` takes the font family around it but not the size. An `input`, a `select` and a button with the browser's look keep the browser's font. Give any of them `font-family` and `font-size` to change it.
 
 ```contract
 style Card:
@@ -130,7 +130,7 @@ This app passes `exact check` on the web, iOS, Android, macOS, Linux and Windows
 
 Use `class=(selected ? Selected : Plain)` to choose between two styles. For more choices, nest conditions in either arm. Each arm names a style or uses `none` to leave the element unstyled. An element's own attributes still apply.
 
-```contract
+```text
 text "Label" class=(size == "sm" ? Small : size == "md" ? Medium : none)
 ```
 
@@ -493,7 +493,7 @@ Declare the TTF or OTF file even if you have a WOFF2 copy. The web build encodes
 
 Keep the title visible. Give each sample its final font and put the fill on the surrounding column. Hiding the column would hide the fill too.
 
-```contract
+```text
 row align-items="baseline" gap=6:
   text "Distance"
   if loading:
@@ -512,7 +512,7 @@ On the web, iOS, Android and macOS, each sample keeps its width and baseline whi
 
 Name the titles a button can show in `-exact-sizing-titles`. It takes a list of one-line strings, written or computed.
 
-```contract
+```text
 button (revealed ? "Hide" : "Reveal character") press=toggle
   -exact-sizing-titles=["Hide", "Reveal character"]
 ```
@@ -529,6 +529,15 @@ The button is as wide as the longest of these titles and its own, in its current
 
 To change a symbol, write each one in the image's source, as in `image (liked ? "symbol:heart-fill" : "symbol:heart") alt=""`. Unless the app declares icons in `app.forma` or template images in `app.json`, an image on the web cannot take a changing symbol from a state or a function call, and cannot change between a symbol and a file. For the latter, use two images and an `if`.
 
+This `app.forma` declares the icon for the app below:
+
+```forma
+forma icons
+
+icons
+  icon.split = icon(sf "rectangle.split.2x1", svg "icons/split.svg")
+```
+
 ```contract
 component App:
   view:
@@ -538,7 +547,7 @@ component App:
       image "symbol:icon.split" aria-label="Split view" width=24 height=24 color="AccentColor"
 ```
 
-With that token in `app.forma` and a template SVG at `assets/icons/split.svg`, this app passes `exact check` on the web, iOS, Android, macOS and Linux. A template SVG holds filled `<path>` elements in one opaque colour under the `<svg>`'s `viewBox`, all with one `fill-rule` (`nonzero` or `evenodd`), and no stroke, transform, opacity or other element. It is at most 64 KiB. When `app.json` lists hosts under `host`, `exact check` refuses an icon that one of them cannot draw (`forma-icon-missing`): an icon with `sf` alone needs an `svg` for the web, Android and Linux.
+With a template SVG at `assets/icons/split.svg`, this app passes `exact check` on the web, iOS, Android, macOS and Linux. A template SVG holds filled `<path>` elements in one opaque colour under the `<svg>`'s `viewBox`, all with one `fill-rule` (`nonzero` or `evenodd`), and no stroke, transform, opacity or other element. It is at most 64 KiB. When `app.json` lists hosts under `host`, `exact check` refuses an icon that one of them cannot draw (`forma-icon-missing`): an icon with `sf` alone needs an `svg` for the web, Android and Linux.
 
 | Source | Web | iOS | macOS | Android | Linux |
 | --- | --- | --- | --- | --- | --- |

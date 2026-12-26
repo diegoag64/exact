@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const ROSTER_PACKAGE_COUNT: usize = 18;
+pub const ROSTER_PACKAGE_COUNT: usize = 19;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -81,6 +81,7 @@ pub fn all_roster_packages() -> Vec<RosterPackage> {
         entry(Tier1A, Wave2, exact_pkg_maps::schema()),
         entry(Tier1A, Wave2, exact_pkg_keyboard::schema()),
         entry(Tier1A, Wave2, exact_pkg_passkeys::schema()),
+        entry(Tier1A, Wave2, exact_module_schema::local::scanner::schema()),
         entry(
             Tier1B,
             Wave2,

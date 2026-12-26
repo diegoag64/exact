@@ -52,7 +52,7 @@ internal fun ExactCanvasView.previewConflictCheck(): ((Int) -> Boolean)? {
 internal fun ExactCanvasView.isRotatedOverlayChild(child: SceneNode, cgt: GestureController.TransformState?): Boolean =
     (EXACT_NATIVE_VIEWS_ENABLED || WEB_FRAMES) &&
         cgt != null &&
-        (cgt.rotateDeg != 0f || cgt.scale != 1f) &&
+        (cgt.rotateDeg != 0f || cgt.scaled) &&
         (child.kind == KIND_VIDEO ||
             videoAncestorCheck?.invoke(child.id) == true ||
             (nativeViewsEnabled && child.kind == KIND_NATIVE_VIEW))

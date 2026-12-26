@@ -961,6 +961,70 @@ test "{status}":
 }
 
 #[test]
+fn local_auth_answers_on_supported_hosts() {
+    let entry = include_bytes!("../../../modules/packages/local-auth/tests/unlock/app.contract");
+    let manifest = include_bytes!("../../../modules/packages/local-auth/tests/unlock/app.json");
+    let tests =
+        include_bytes!("../../../modules/packages/local-auth/tests/unlock/app.test.contract");
+    let files = [
+        ("app.json", &manifest[..]),
+        ("app.contract", &entry[..]),
+        ("app.test.contract", &tests[..]),
+    ];
+    for op in [
+        "exact check ios",
+        "exact check android",
+        "exact check macos",
+        "exact test",
+    ] {
+        let (out, _) = run(op, &files);
+        assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
+    }
+    for host in ["web", "linux", "windows"] {
+        let (out, _) = run(&format!("exact check {host}"), &files);
+        let id = "contract-module-target-unsupported";
+        // The web names the finding itself; the other hosts report the compiler's.
+        let refused =
+            out.findings.iter().any(|f| f.id == id) || finding(&out, &format!("[{id}]")).is_some();
+        assert!(refused, "{host}: {:?}", out.findings);
+    }
+    // Touch ID needs no explanation.
+    let silent = String::from_utf8_lossy(manifest)
+        .replace("NSFaceIDUsageDescription", "NSCameraUsageDescription");
+    let (out, _) = run(
+        "exact check macos",
+        &[("app.json", silent.as_bytes()), files[1]],
+    );
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    for (host, from, to, code) in [
+        ("ios", r#"["local-auth"]"#, "[]", "manifest-grant-missing"),
+        (
+            "ios",
+            "NSFaceIDUsageDescription",
+            "NSCameraUsageDescription",
+            "manifest-usage-description-missing",
+        ),
+        (
+            "android",
+            "android.permission.USE_BIOMETRIC",
+            "android.permission.CAMERA",
+            "manifest-android-permission-missing",
+        ),
+    ] {
+        let lacking = String::from_utf8_lossy(manifest).replace(from, to);
+        let (out, _) = run(
+            &format!("exact check {host}"),
+            &[("app.json", lacking.as_bytes()), files[1]],
+        );
+        assert!(
+            finding(&out, &format!("[{code}]")).is_some(),
+            "{host} {code}: {:?}",
+            out.findings
+        );
+    }
+}
+
+#[test]
 fn compositionend_requires_an_editor_with_a_commit_signal() {
     let app = include_bytes!("../../../apple/tool/tests/fields/composition.contract");
     for host in ["ios", "macos", "android", "linux", "web"] {

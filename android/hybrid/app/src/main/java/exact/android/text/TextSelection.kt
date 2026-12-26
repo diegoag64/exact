@@ -169,20 +169,22 @@ internal class TextSelection(
         if (!live()) return null
         var turned = false
         val on = place.resolve(scene, node, canvas.renderRootOverride, density) { id ->
-            canvas.gestureTransform(id).also { if (it != null && it.rotateDeg != 0f) turned = true }
+            canvas.gestureTransform(id).also {
+                if (it != null && (it.rotateDeg != 0f || it.scale < 0f || it.scaleY < 0f)) turned = true
+            }
         }
         if (!on || turned) return null
         val edges = node.fieldHints
         var left = (edges?.left ?: 0f) * density
         var top = (edges?.top ?: 0f) * density
         val layout = canvas.primitives.linesOf(node, canvas.ink()) { x, y -> left += x; top += y }
-        toView.setScale(place.scale, place.scale)
+        toView.setScale(place.scale, place.scaleY)
         toView.preTranslate(left, top)
         toView.postTranslate(place.x * density, place.y * density)
         clip.set(place.left, place.top, place.right, place.bottom)
         clip.set(
-            (clip.left * place.scale + place.x) * density, (clip.top * place.scale + place.y) * density,
-            (clip.right * place.scale + place.x) * density, (clip.bottom * place.scale + place.y) * density,
+            (clip.left * place.scale + place.x) * density, (clip.top * place.scaleY + place.y) * density,
+            (clip.right * place.scale + place.x) * density, (clip.bottom * place.scaleY + place.y) * density,
         )
         return layout.takeIf { toView.invert(toText) }
     }

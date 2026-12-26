@@ -72,3 +72,49 @@ fn a_style_whose_layout_is_unknown_is_named_where_it_is_written() {
         assert!(said.contains(part), "{part}: {said}");
     }
 }
+
+/// An app whose button takes its layout from `condition`.
+fn run_conditional(condition: &str) -> exact_op::Outcome {
+    let source = format!(
+        r#"type Page = {{ platform: string }}
+
+style Ask:
+  display="flex"
+  padding=8
+
+component App:
+  state open = false
+  resource page = exactPage() as shape Page
+  derive web = page.platform == "web"
+  action ask():
+    open = true
+  view:
+    column:
+      button "Ask" press=ask style=[{condition} ? Ask : none] testId="ask"
+      if open:
+        text "Sure?" testId="sure"
+"#
+    );
+    let test = "test \"asks\":\n  tap \"ask\"\n  expect text \"sure\" == \"Sure?\"\n";
+    run_fixture(&source, test)
+}
+
+#[test]
+fn a_style_for_one_platform_lets_the_test_run() {
+    for condition in ["web", "!web"] {
+        let outcome = run_conditional(condition);
+        let rows = failures(&outcome);
+        assert!(
+            outcome.findings.is_empty() && rows.len() == 1 && rows[0].1.is_empty(),
+            "{condition}: {:?} {rows:?}",
+            outcome.findings
+        );
+    }
+}
+
+#[test]
+fn a_layout_that_a_state_changes_is_named_where_it_is_written() {
+    let outcome = run_conditional("open");
+    let said = outcome.result["tests"][0].to_string();
+    assert!(said.contains("`display` (app.contract:15)"), "{said}");
+}

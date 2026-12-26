@@ -378,7 +378,7 @@ color-profile = "color-profile" "--" NAME row ;
   Linux and Windows refuse `sound` declarations and these commands, as do iOS and macOS apps with `worlds` or a `collection`, iOS apps with a `canvas` drawer, and the shared and prebuilt iOS hosts. To hear declared sounds on iOS, [build a standalone app](platforms/ios.md#build-a-standalone-simulator-app). Installed Android toolchains and the Windows builder refuse them too, so build the Android app from a source checkout or [install the audio module](../../@main/modules/AUTHORING.md#schedule-short-sounds).
 - `timeline Beat` names an animation clock. The compiler reads `animation-timeline=Beat` as `-exact-clock(Beat)`. All five hosts refuse that clock. The web accepts [CSS scroll and view timelines](../../@main/web/ELEMENTS-AND-STYLES.md) such as `animation-timeline="--feed"`, `animation-timeline="scroll()"` and `animation-timeline="view()"`. On iOS, give the scroller a name with `scroll-timeline="--feed y"` and set `animation-timeline="--feed"` on the animated view.
 - `decoration` [colours a range](#decorations) in a plain `textarea` on iOS.
-- `atom` shows part of a text as an inline label. On iOS and macOS a [`textarea` or a Markdown `text`](#atoms) draws it, and on the web a [`textarea`](../../@main/web/DATA.md#edit-plain-text-with-mentions) does. It takes `prefix="@"`, or `link="user:"` or `link="relative"` with `markup="markdown"`, and an optional `role` of `"button"`, `"link"` or `"none"`. The web takes an atom's colours from `atomFaces` and refuses style rows on the declaration.
+- `atom` shows part of a text as an inline label. On iOS and macOS a [`textarea` or a Markdown `text`](#atoms) draws it. So does the web, in a [`textarea`](../../@main/web/DATA.md#edit-plain-text-with-mentions) or a [Markdown `text`](../../@main/web/DATA.md#open-something-from-a-label-in-a-message). It takes `prefix="@"`, or `link="user:"` or `link="relative"` with `markup="markdown"`, and an optional `role` of `"button"`, `"link"` or `"none"`. The web takes an atom's colours from `atomFaces` and refuses style rows on the declaration.
 - `color-profile` registers an ICC profile with `src="assets/…"` and optional `rendering-intent` (`"relative-colorimetric"`, `"absolute-colorimetric"`, `"perceptual"` or `"saturation"`).
 
 ### decorations
@@ -437,7 +437,7 @@ A link with a declared scheme is a pill even without a face, so `atomFaces=[]` i
 
 The declaration takes `color`, `background-color`, `border`, `border-radius` in px, `text-decoration-line`, `padding-inline`, `gap` and `-exact-icon-size`. Both hosts refuse `outline` and do not use `:hover` or `:checked`.
 
-A line can break before or after a pill but not inside it. A pill wider than its line shortens its label. Copying from a text with `user-select="text"` gives the Markdown source of each pill. A press on a pill does nothing.
+A line can break before or after a pill but not inside it. A pill wider than its line shortens its label. Copying from a text with `user-select="text"` gives the Markdown source of each pill on iOS and macOS, and its label on the web.
 
 In a `textarea` the value stays the Markdown source. An arrow key passes a pill in one step. Backspace selects a pill, and a second Backspace deletes it. The pill stays while you edit the paragraph around it.
 
@@ -453,6 +453,32 @@ component Recipients:
   view:
     textarea value=to input=edit atoms="mention" atomFaces=[AtomFace(source="@ada", label="Ada", icon="", title="", color="", backgroundColor="", direction="", ariaLabel="")] aria-label="To"
 ```
+
+#### Press a pill
+
+On iOS and macOS, `atompress` on the `text` or the `textarea` runs an action when a person presses one of its pills. It needs `atoms` on the same element. The press does not reach a `press` around the text.
+
+```contract
+atom who link="who:"
+atom tag link="tag:" role="none"
+
+component App:
+  state open = ""
+  state draft = "Ask [Sam](who:1) about [new](tag:7)"
+  action pressed(e: AtomEvent):
+    open = e.href
+  view:
+    column:
+      text "By [Sam](who:1)" markup="markdown" atoms="who" atomFaces=[] atompress=pressed
+      textarea bind=draft markup="markdown" atoms="who tag" atomFaces=[] atompress=pressed aria-label="Message"
+      text open
+```
+
+The [`AtomEvent`](#event-records) names the pill. `kind` is its declaration and `source` its whole token. `href` is the link's address as the Markdown writes it, or `""` for a `prefix` token. `start` and `end` are the token's place in the Markdown when the person pressed, in UTF-16 units. A press opens nothing by itself, also not a web address. Call `openURL(e.href)` or go to a page in the action.
+
+The `role` of the declaration decides what a pill is. With `role="button"`, which it has when you leave `role` out, or `role="link"`, a person can press it, and VoiceOver reads it as a button or a link of its own. With `role="none"` it cannot be pressed. Give that role to a pill that only shows something.
+
+In a field a press leaves the selection and the focus as they are. For a pill that a person can remove, put the button beside the field: a pill has no part of its own to press. In a `text` on macOS, Tab stops at each of these pills where it [stops at a button](accessibility.md#focus), and Return presses one. Space also presses one whose role is `"button"`.
 
 iOS and macOS refuse `atoms` without `atomFaces`. The other native targets refuse them everywhere. An app that uses `atomFaces` also links the image loader, because an icon can be a picture.
 
@@ -1262,7 +1288,7 @@ On the vertical `text` itself, use physical sides such as `padding-top` and `mar
 | `fieldset`, `legend` | A group of controls and its caption. Put `legend` directly inside `fieldset`. The group’s `disabled` setting applies to every control except those inside its first legend. | All five |
 | `input`, `textarea` | A field. `type` chooses its kind. | All five. [Controls on each host](controls.md) lists the types. |
 | `select`, `option` | A choice from a list. | All five |
-| `details`, `summary` | A section that opens and closes. The `summary` comes first, names the section and opens it. Keep the state with `open` and `toggle`, or omit both and the browser keeps it. | Web. On the other hosts, use a `button` that changes a state, and an `if`. |
+| `details`, `summary` | A section that opens and closes. The `summary` comes first, names the section and opens it. Keep the state with `open` and `toggle`. On the web you can omit both, and the browser keeps it. | Web and macOS. On the other hosts, use a `button` that changes a state, and an `if`. |
 | `progress` | A progress bar with `value`, or a spinner without it. | All five. `start` with `end` runs on iOS, macOS and Android. |
 
 ### Media and embedded content
@@ -1423,7 +1449,7 @@ The web follows the document direction. On native hosts, give each button a fixe
 | Over the button | `center` |
 | Not set | `none` |
 
-On the web, use [`anchor-name` and `position-anchor`](interactions.md#popovers) to choose another box in place of the button. `span-right` starts the popover at the anchor’s left edge and extends it to the right. The other `span-` values follow the same pattern.
+On the web, iOS, macOS and Linux, use [`anchor-name` and `position-anchor`](interactions.md#popovers) to choose another box in place of the button. `span-right` starts the popover at the anchor’s left edge and extends it to the right. The other `span-` values follow the same pattern.
 
 ## Events
 
@@ -1466,7 +1492,8 @@ The tables give the values in order. **Hosts** lists the hosts whose `exact chec
 | `selectionchange` | A text field | | `InputEvent` | Web, iOS, macOS |
 | `selectionchange` | A `text` | | `Selection` | Web, macOS |
 | `selectionchange` | A [preview column with `data-markdown-source`](../../@main/web/DATA.md#quote-across-a-markdown-preview) | | `Selection` | Web |
-| `atompress` | Text or a field with `atoms` | | `AtomEvent` | None yet |
+| `atompress` | Text with `atoms` | | `AtomEvent` | [Web](../../@main/web/DATA.md#open-something-from-a-label-in-a-message), [iOS and macOS](#press-a-pill) |
+| `atompress` | A field with `atoms` | | `AtomEvent` | [iOS and macOS](#press-a-pill) |
 
 `select` on a text field always passes its record, so its action must take it.
 
@@ -1541,7 +1568,7 @@ Android accepts these events and does not send them. Linux sends only `keydown`,
 | `contextmenu` | Any element | | `PointerEvent` | All five. Android accepts it and does not send it. Only the web, iOS and macOS send the record. |
 | `dblclick` | Any element | | `TapEvent` | All five. The web and iOS need a matching `gesture`. macOS refuses the record. |
 | `longpress` | Any element | | | All five. The web and iOS need a matching `gesture`. |
-| `swipeleft`, `swiperight` | Any element | | | All five. The web and iOS need a matching `gesture`. |
+| `swipeleft`, `swiperight` | Any element | | | All five. The web, iOS and macOS need a matching `gesture`. |
 | `wheel` | Any element | | `WheelEvent` | Web, macOS |
 | `pan` | Any element | `dx: number`, `dy: number` | | Web, iOS, macOS, Android. Android refuses it beside `gesture`, `reorderFor`, `heightDragFor` or `transformDragFor`. |
 | `pancancel` | An element with `pan` | | | Web, iOS, macOS, Android |
@@ -1625,7 +1652,7 @@ To put text on the clipboard, call [`copyText`](#text-and-the-clipboard).
 | `close`, `cancel` | `dialog` | | | All five |
 | `close` | `iframe` | | | macOS and Windows with a local document, `sandbox="allow-scripts"` and a `message` handler. |
 | `toggle` | An element with `popover` | | `ToggleEvent` | Web, macOS |
-| `toggle` | A `details` with `open` | | `ToggleEvent` | Web |
+| `toggle` | A `details` with `open` | | `ToggleEvent` | Web, macOS |
 | `navigate` | The root with `navigationKey` | `location: string` (optional; no call-site arguments) | | All five |
 | `historyswipe` | The root with `navigationKey` | | `HistorySwipeEvent` | macOS |
 | `beforeunload` | Any element | | | Web |
@@ -1651,8 +1678,8 @@ To put text on the clipboard, call [`copyText`](#text-and-the-clipboard).
 | Event | On | Values | Record | Hosts |
 | --- | --- | --- | --- | --- |
 | `message` | `canvas`, `iframe` | `data: string` | | macOS and Android accept it on a bare `canvas`. Web, iOS and Linux accept it on a `canvas` with a drawing module or a game. A macOS or Windows `iframe` needs local HTML or `data:text/html` with `sandbox="allow-scripts"`. A web `iframe` needs `allow-scripts allow-same-origin` and a configured `web_previews` origin. |
-| `navigate` | `iframe` | | `FrameNavigation` | Android. macOS with `sandbox=""` |
-| `currententrychange`, `navigatesuccess`, `navigateerror` | `iframe` | | `FrameNavigation` | Android |
+| `navigate` | `iframe` | | `FrameNavigation` | Android. Windows with a web page. macOS with `sandbox=""` |
+| `currententrychange`, `navigatesuccess`, `navigateerror` | `iframe` | | `FrameNavigation` | Android. Windows with a web page |
 | `newwindow` | `iframe` | | `FrameNewWindow` | None yet |
 | `download` | `iframe` | | `FrameDownload` | None yet |
 | `capture` | `iframe` | | `FrameCapture` | None yet |
@@ -1660,7 +1687,7 @@ To put text on the clipboard, call [`copyText`](#text-and-the-clipboard).
 
 On Android, use `iframe id="credits" src="https://example.com/" width=300 height=200 load=loaded`. Omit `sandbox` or set `sandbox=""` to keep scripts off. Set `sandbox="allow-scripts"` to run the page’s JavaScript. The page scrolls inside its box. A failed request shows Android’s error page and leaves `loaded` uncalled. Call `reload("credits")` to try again.
 
-On Android, an `iframe` can be the page of a browser tab. Give it an `id`, keep its `src` at the first address and move it with commands. A new `src` starts a new page with an empty history.
+On Android and Windows, an `iframe` can be the page of a browser tab. Give it an `id`, keep its `src` at the first address and move it with commands. A new `src` starts a new page with an empty history.
 
 ```contract
 component App
@@ -1697,7 +1724,7 @@ component App
 | `navigateerror` | When a page fails to load. `e.error` is `NetworkError` for a failed request or an HTTP error status, `AbortError` after `stopLoading`, `InvalidStateError` when `traverseHistory` finds no entry, `NotSupportedError` for an address that has no host or is not HTTP, HTTPS or `about:blank`, and `crashed` when the page’s process ends. `e.message` gives the reason. |
 | `navigate` | When someone presses a link that opens in the page. `e.destination` is the link and `e.url` the page that holds it. The page goes there without waiting for the action, and `exact check` refuses `preventDefault()` in the action. |
 
-Each event has the page’s `url`, `title`, `canGoBack` and `canGoForward`. `loading` is true from when a document is shown until it has loaded. It stays false while the page waits for a server to answer. The `url` of a `data:text/html` page is `about:blank`. Android leaves the other fields empty.
+Each event has the page’s `url`, `title`, `canGoBack` and `canGoForward`. `loading` is true from when a document is shown until it has loaded. It stays false while the page waits for a server to answer. The `url` of a `data:text/html` page is `about:blank`. On Windows, `exact check` refuses these events on a document of the app. Both platforms leave the other fields empty.
 
 On macOS, `navigate=` requires a passive frame with `sandbox=""` and no `message=` or `close=` handler. When someone clicks an HTTP or HTTPS link that targets the same frame, the action receives the link in `e.destination`. The frame blocks the navigation even without `preventDefault()`. The message stays visible and the committed URL in `e.url` stays `about:blank`. To open the link in the default browser, call `openURL` in the action.
 

@@ -731,6 +731,14 @@ impl GestureArena {
             .is_some_and(|r| r.state.is_active())
     }
 
+    /// Whether a contact that is down belongs to recognizer `id`, which may still wait to begin.
+    pub(super) fn holds_contact(&self, id: GestureId) -> bool {
+        self.recognizers.get(&id).is_some_and(|r| {
+            let live = |key: &ContactKey| self.contacts.values().any(|c| c.key == *key);
+            r.bound.iter().any(live)
+        })
+    }
+
     /// Whether no recognizer on `node` can still begin for the present contacts.
     pub fn node_failed(&self, node: u64) -> bool {
         self.by_node.get(&node).is_some_and(|ids| {

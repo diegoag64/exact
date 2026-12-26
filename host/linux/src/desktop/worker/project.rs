@@ -444,7 +444,7 @@ pub(super) fn project<const MOTION: bool>(
                     && (!whole || meta.opacity == 1.);
                 // The root holds a page that has to scroll as a whole.
                 let holds = whole && scene.parent(node).is_none();
-                if passive && !holds && native::structure(role).is_none() {
+                if passive && !holds && !meta.anchor_name && native::structure(role).is_none() {
                     return false;
                 }
                 group = true;

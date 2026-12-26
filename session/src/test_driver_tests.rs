@@ -75,6 +75,8 @@ mod scrollend_tests;
 
 #[path = "test_driver_tests/authored_scroll_tests.rs"]
 mod authored_scroll_tests;
+#[path = "test_driver_tests/long_reply_tests.rs"]
+mod long_reply_tests;
 #[path = "test_driver_tests/refusal_tests.rs"]
 mod refusal_tests;
 #[path = "test_driver_tests/select_text_tests.rs"]

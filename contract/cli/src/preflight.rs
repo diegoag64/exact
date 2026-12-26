@@ -299,7 +299,7 @@ impl PackageRequirements {
 
 pub(crate) fn admits_source(package: &str, group: &str, name: &str) -> bool {
     package.starts_with("local/")
-        || (package, group, name) == (local::webview::PACKAGE_ID, "views", local::webview::VIEW)
+        || group == "views" && local::standard_view(package).is_some_and(|v| v.name == name)
         || group == "streams"
             && matches!(
                 (package, name),

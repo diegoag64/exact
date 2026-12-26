@@ -617,7 +617,7 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     // The closest action runs and the closest menu opens. They can belong to two elements.
     while at >= 0 && (listener == nil || context == nil) {
       let owner = UInt32(at)
-      if let node = snapshot.node(owner), !snapshot.inert(owner),
+      if let node = snapshot.node(owner), reachable(node, snapshot),
         node.flags & SceneFlag.disabled == 0
       {
         if listener == nil && node.flags & SceneFlag.nativeContextMenu != 0 { listener = owner }
@@ -656,11 +656,16 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     return true
   }
 
+  /// A toolbar item covers the button it stands for, and the button still takes its clicks.
+  private func reachable(_ node: ExactSceneNode, _ snapshot: Snapshot) -> Bool {
+    !snapshot.inert(node.node) || snapshot.acceptsTarget(node.node, generation: node.generation)
+  }
+
   private func liveContext(_ request: UInt64) -> Snapshot? {
     guard request == menuRequest, let context, let host, !host.retired,
       let snapshot = host.snapshot, let owner = snapshot.node(context.owner),
       owner.generation == context.generation, owner.flags & SceneFlag.disabled == 0,
-      !snapshot.inert(context.owner),
+      reachable(owner, snapshot),
       snapshot.node(context.menu)?.generation == context.version,
       snapshotContextMenuTarget(snapshot, context.owner) == context.menu
     else { return nil }

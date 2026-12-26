@@ -689,6 +689,7 @@ impl CoreLayoutDriver {
                 next
             }
         };
+        self.update_button_registration(key, kind, &next);
         self.set_solver_style(key, next);
         Ok(true)
     }

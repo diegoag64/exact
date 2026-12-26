@@ -38,11 +38,10 @@ fn reached(plan: &Plan) -> impl Iterator<Item = (&str, &str, &str, &str)> {
                     .strip_prefix(local::maps::CAMERA)
                     .or_else(|| extension.strip_prefix(local::maps::OVERLAYS)),
             ),
-            local::BROWSER_PROVIDER => (
-                local::webview::BROWSER,
-                extension.strip_prefix(local::webview::BROWSER_SCHEMA),
-            ),
-            _ => return None,
+            _ => {
+                let view = local::standard_view(provider)?;
+                (view.slice, view.digest(extension))
+            }
         };
         Some((
             local::provider_interface(provider),

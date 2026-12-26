@@ -370,7 +370,7 @@ fn android_links_a_range_and_refuses_the_inputs_it_cannot_draw() {
 }
 
 #[test]
-fn two_scale_factors_link_only_where_the_host_draws_them() {
+fn two_scale_factors_link_in_a_box_and_only_where_keyframes_play_them() {
     use AdmissionHost::{AndroidCanvas, AndroidHybrid, AppKit, UIKit};
 
     let keyframes = r#"keyframes shrink:
@@ -379,10 +379,8 @@ component App:
   view:
     box animation="shrink 200ms" -exact-exit-animation="shrink 200ms"
 "#;
-    for source in [
-        keyframes,
-        "component App:\n  view:\n    box scale=\"0.4 0.55\"\n",
-    ] {
+    let scaled = "component App:\n  view:\n    box scale=\"0.4 0.55\"\n";
+    for (source, everywhere) in [(keyframes, false), (scaled, true)] {
         let plan = contract::compile(source).unwrap();
         for (name, host, plays) in [
             ("iOS", UIKit, true),
@@ -395,7 +393,12 @@ component App:
                 scene_admission: plays.then_some(true),
             };
             let linked = emit_for(&plan, false, false, false, Some(target), plays, false);
-            assert_eq!(linked.is_ok(), plays, "{name}: {:?}", linked.err());
+            assert_eq!(
+                linked.is_ok(),
+                plays || everywhere,
+                "{name}: {:?}",
+                linked.err()
+            );
         }
     }
 }

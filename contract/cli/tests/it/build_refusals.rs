@@ -822,6 +822,89 @@ fn conditional_markers_with_action_flat() {
 }
 
 #[test]
+fn barcode_scanner_needs_ios_its_grant_and_known_formats() {
+    let app = App::new("barcode-scanner");
+    let manifest = |rest: &str| {
+        app.write(
+            "app.json",
+            &format!(r#"{{"app":{{"id":"example.scan","name":"Scan"}}{rest}}}"#),
+        );
+    };
+    let source = r#"use barcode-scanner, DetectedBarcode, ScannerRefusal from "@exact/barcode-scanner"
+component App:
+  state status = ""
+  action found(code: DetectedBarcode):
+    status = `${code.format} ${code.rawValue} ${code.boundingBox.x} ${code.cornerPoints.length}`
+  action refuse(refusal: ScannerRefusal):
+    status = refusal.message
+  view:
+    column:
+      barcode-scanner formats=["qr_code"] torch=true detect=found unavailable=refuse height=120
+      text status
+"#;
+    let build = || {
+        app.run(&[
+            "app.contract",
+            "--target",
+            "ios",
+            "--json",
+            "-o",
+            "out.plan",
+        ])
+    };
+    let package = r#","packages":["@exact/barcode-scanner"]"#;
+    let grant = r#","grants":["media.camera"]"#;
+    manifest(&format!("{package}{grant}"));
+    app.write("app.contract", source);
+    diagnostics(&build(), 0);
+    let file = app.0.join("out.plan");
+    let mut plan = exact_plan::Plan::decode(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(
+        contract::reached_module_slices(&plan),
+        [("@exact/barcode-scanner".into(), "core".into())]
+    );
+    contract::check_plan_target(&plan, "ios", None, &file).unwrap();
+    for target in ["android", "macos", "web", "linux", "windows", "tvos"] {
+        let errors = contract::preflight(&app.0, Some(target)).unwrap_err();
+        assert_eq!(errors.len(), 1, "{target}: {errors:?}");
+        assert_eq!(errors[0].code, "contract-module-target-unsupported");
+        assert!(
+            errors[0].remedy.contains("barcode-scanner") && errors[0].remedy.contains("text field"),
+            "{errors:?}"
+        );
+        assert_eq!(
+            contract::check_plan_target(&plan, target, None, &file).unwrap_err()[0].id,
+            "contract-module-target-unsupported"
+        );
+    }
+    plan.views[0].extension = plan.views[0].tag;
+    assert!(contract::check_plan_target(&plan, "ios", None, &file).is_err());
+
+    app.write("app.contract", &source.replace("qr_code", "qrcode"));
+    let refused = build();
+    assert!(
+        !refused.status.success() && String::from_utf8_lossy(&refused.stdout).contains("code_128"),
+        "{refused:?}"
+    );
+    app.write("app.contract", source);
+    manifest(package);
+    let errors = contract::preflight(&app.0, Some("ios")).unwrap_err();
+    assert!(
+        errors.iter().any(|e| e.remedy.contains("media.camera")),
+        "{errors:?}"
+    );
+
+    manifest("");
+    app.write(
+        "app.contract",
+        "component App:\n  view:\n    text \"No camera\"\n",
+    );
+    diagnostics(&build(), 0);
+    let plan = exact_plan::Plan::decode(&fs::read(&file).unwrap()).unwrap();
+    assert!(contract::reached_module_slices(&plan).is_empty());
+}
+
+#[test]
 fn browser_panel_selects_only_the_appkit_slice_and_checks_saved_plans() {
     let app = App::new("browser-panel");
     let source = r#"use Browser as browser-tab from "@exact/webview"

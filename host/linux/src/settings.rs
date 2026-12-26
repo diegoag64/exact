@@ -1,7 +1,7 @@
 //! Keep each persisted root state in a file of its own (LLP 1231.000 D4, LLP 1172.009 E3).
 use exact_core_plan::RootSettings;
 use exact_plan::{Plan, SlotsId, Value};
-use exact_plan_observe::{decode, encode, not_saved, restore, save, PERSIST_LIMIT};
+use exact_plan_observe::{decode, encode, not_saved, restore_state, save, PERSIST_LIMIT};
 use rustix::fs::{openat, renameat, unlinkat, AtFlags, Mode, OFlags};
 use std::{
     collections::BTreeMap,
@@ -123,7 +123,7 @@ impl RootSettings for Files {
         }
         let name = plan.str(slot.name);
         match self.folder()?.read(name) {
-            Ok(text) => restore(plan, slot.ty, &text),
+            Ok(text) => restore_state(plan, id, &text, |why| eprintln!("{why}")),
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 eprintln!("Could not read the saved {name}: {error}");
                 None

@@ -284,7 +284,7 @@ impl Active {
         let prop = prop.ok_or("active binding needs the script with turns")?;
         reject_if(
             prop == PropId::ImageSource
-                && crate::projection::props::artwork::reaches(plan, binding.expr),
+                && crate::projection::props::artwork::drawn(plan, node, &body.value),
             "a changing symbol needs the script with turns",
         )?;
         self.keep(plan, &slots)?;

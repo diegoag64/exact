@@ -72,6 +72,8 @@ pub struct ModuleDecl {
     /// Read only to type a package view, with no explicit Contract or data
     /// import. Its names enter the plan only if the expanded root uses it.
     pub view_only: bool,
+    /// The module tag whose mounted view this command goes to; `None` for any other name.
+    pub command_view: Option<String>,
     /// The agent's substitute as the package declares it, a JSON object
     /// (LLP 1133.002 §6): `default`, `from`, `ticket`, `short`, `fill`,
     /// `cancel`, `timeout`, and the interface's `permission`.

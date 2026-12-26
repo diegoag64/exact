@@ -384,7 +384,7 @@ component App:
     let page = folded.pagination(exact_plan::ResourcesId(0)).unwrap();
     assert_eq!(page.max_pages, 3);
     // Both title status reads fold to the same constant.
-    let mut key = instructions(folded.code(page.query_key_expr));
+    let mut key = exact_plan::bytecode::instructions(folded.code(page.query_key_expr));
     assert_eq!(key.next().unwrap().unwrap().op, Opcode::LoadDerive);
     assert_eq!(key.next().unwrap().unwrap().op, Opcode::List);
 

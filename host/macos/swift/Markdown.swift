@@ -64,7 +64,9 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
   if argument.isEmpty, let move = editor.moveBlock(command) {
     return area.window?.firstResponder === area ? move : nil
   }
-  guard markdownEdit(storage, macRanges(area), command, argument) != nil else { return nil }
+  guard let edit = markdownEdit(storage, macRanges(area), command, argument),
+    fitsLength(area, edit.text, edit.span)
+  else { return nil }
   return { _ = editor.edit(command, argument) }
 }
 
@@ -331,6 +333,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
   func apply(
     _ edit: MarkdownEdit, to area: SceneTextAreaView, as kind: String = "insertReplacementText"
   ) -> Bool {
+    guard fitsLength(area, edit.text, edit.span) else { return false }
     func select(_ area: SceneTextAreaView, _ ranges: [NSRange]) {
       area.setSelectedRanges(
         ranges.map { NSValue(range: $0) }, affinity: .downstream, stillSelecting: false)

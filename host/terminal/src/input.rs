@@ -9,6 +9,7 @@ use crate::ROW;
 use exact_core_engine::CoreEngine;
 use exact_engine_api::{Engine, Event, ScrollMotion, ScrollPosition};
 use exact_scene::Kind;
+use exact_stdlib::shortcut::same_chord;
 use unicode_segmentation::UnicodeSegmentation;
 
 impl<
@@ -67,11 +68,16 @@ impl<
             return Ok(After::Continue);
         }
 
-        // Check `aria-keyshortcuts` when not typing printable chars into an editable field.
+        // An editable field keeps the keys that can type a character.
         // Only armed controls (already flushed to screen in `commit_presented`) can fire,
         // preventing typed-ahead keys from prematurely activating newly mounted UI (LLP 1211 D3).
         let editing = self.focus.is_some_and(|f| self.is_editable(f));
-        if !editing || matches!(key, Key::Ctrl(_) | Key::Named("Escape")) {
+        let types = match &key {
+            Key::Ctrl(_) | Key::Named("Escape") => false,
+            Key::Chord(c) => !c.contains("Control+") && !c.contains("Meta+"),
+            _ => true,
+        };
+        if !(editing && types) {
             if let Some(target) = self.match_shortcut(&chord) {
                 if self.is_armed(target) {
                     self.press_node(target)?;
@@ -301,6 +307,12 @@ impl<
     }
 
     fn match_shortcut(&self, chord: &str) -> Option<u32> {
+        // Without the kitty protocol, Alt+Shift+S arrives as Alt and a capital S.
+        let shifted = chord
+            .strip_prefix("Alt+")
+            .filter(|key| matches!(key.as_bytes(), [b'A'..=b'Z']))
+            .map(|key| format!("Alt+Shift+{key}"));
+        let chord = shifted.as_deref().unwrap_or(chord);
         for nid in self.focusable_order() {
             if let Some(sc) = self
                 .companion
@@ -308,7 +320,10 @@ impl<
                 .get(&nid)
                 .and_then(|m| m.aria_keyshortcuts.as_deref())
             {
-                if sc.split_ascii_whitespace().any(|tok| tok == chord) {
+                if sc
+                    .split_ascii_whitespace()
+                    .any(|tok| same_chord(tok, chord))
+                {
                     return Some(nid);
                 }
             }

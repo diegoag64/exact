@@ -184,3 +184,24 @@ fn a_range_counts_whole_numbers_from_zero_and_names_a_count_that_is_not_finite()
     assert_eq!(range_count(f64::NAN), Err(true));
     assert_eq!(range_count(f64::INFINITY), Err(true));
 }
+
+#[test]
+fn a_chord_is_its_modifiers_in_any_order_and_its_key_without_case() {
+    use crate::shortcut::same_chord;
+    for (a, b) in [
+        ("Meta+Shift+S", "Shift+Meta+s"),
+        ("Mod+K", "Control+k"),
+        ("Control++", "Control+Plus"),
+        ("Shift+Shift+S", "Shift+S"),
+    ] {
+        assert!(same_chord(a, b) && same_chord(b, a), "{a} {b}");
+    }
+    for (a, b) in [
+        ("Control+S", "Control+Shift+S"),
+        ("Shift+Shift+S", "Shift+Control+S"),
+        ("Meta+S", "Control+S"),
+        ("Ctrl+S", "Ctrl+S"),
+    ] {
+        assert!(!same_chord(a, b) && !same_chord(b, a), "{a} {b}");
+    }
+}

@@ -9,7 +9,7 @@ use core_foundation_sys::{
 };
 use exact_core_plan::RootSettings;
 use exact_plan::{Plan, SlotsId, Value};
-use exact_plan_observe::{not_saved, restore, save, PERSIST_LIMIT};
+use exact_plan_observe::{not_saved, restore_state, save, PERSIST_LIMIT};
 use std::sync::Arc;
 
 #[cfg(all(exact_host_appkit, exact_root_settings))]
@@ -79,11 +79,12 @@ impl RootSettings for Preferences {
             }
             CFPropertyList::wrap_under_create_rule(raw)
         };
-        let string = value.downcast_into::<CFString>()?;
-        if string.char_len() as usize > PERSIST_LIMIT {
-            return None;
-        }
-        restore(plan, plan.slot(id).ty, string.to_string().as_bytes())
+        // No state takes an empty text, so another type and a longer value read as one.
+        let text = value
+            .downcast_into::<CFString>()
+            .filter(|s| s.char_len() as usize <= PERSIST_LIMIT)
+            .map_or_else(String::new, |s| s.to_string());
+        restore_state(plan, id, text.as_bytes(), log)
     }
 
     fn save(&self, plan: &Plan, id: SlotsId, value: &Value) {
@@ -91,9 +92,7 @@ impl RootSettings for Preferences {
             return;
         };
         let Some(text) = save(plan, plan.slot(id).ty, value) else {
-            let message = CFString::new(&not_saved(plan.str(plan.slot(id).name)));
-            // SAFETY: The string is live, and a state's name holds no format specifier.
-            return unsafe { NSLog(message.as_concrete_TypeRef()) };
+            return log(&not_saved(plan.str(plan.slot(id).name)));
         };
         let value = CFString::new(&text);
         // SAFETY: Both immutable strings live through Set. Preferences schedules
@@ -111,6 +110,12 @@ impl RootSettings for Preferences {
             exact_watch_state_saved();
         }
     }
+}
+
+fn log(message: &str) {
+    let message = CFString::new(message);
+    // SAFETY: The string is live, and a state's name holds no format specifier.
+    unsafe { NSLog(message.as_concrete_TypeRef()) }
 }
 
 #[link(name = "Foundation", kind = "framework")]

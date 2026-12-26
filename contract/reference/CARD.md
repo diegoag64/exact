@@ -203,7 +203,7 @@ reading and writing data: Draw rows while `current(x)`; `match` (`Ok`, `Pending`
       text(items.join(", "))
     if failed(items):
       text("Failed")
-a dated record: Log an `"iso"` day key. `formatDay` says Today/Yesterday, `utcOffsetAt(ms, time.timeZone)` for imported dates. Pin `epoch` and `time-zone` in tests.
+a dated record: Log an `"iso"` day key. `formatDay` says Today/Yesterday, `time.utcOffset` is now's: a stored time takes `utcOffsetAt(ms, time.timeZone)`. Pin `epoch` and `time-zone` in tests.
   state days = []
   resource time = exactTime()
   action log:
@@ -243,6 +243,6 @@ component App:
 - `type T = { ... }`, `enum E = A | B`, `x with { f: v }`, `T?`, `x?.f`, `x ?? d`, `.find`/`.some`/`.every`, `&&`/`||`/`!`, `elif`, `tag#id`, view `let`, `style=[...]`, `api`, `data x: T from "./f"`, `pages=…`, `assert`, `preview`.
 - `"symbol:<role>"`, or `symbol:sf/<name>` on Apple.
 - Not in Contract: abs sort reduce contains padStart parseInt.
-idioms (vocab <name>): scroll snap rich-text loading plural choice select screen notfound modal confirm date persist swipe task mutation resource source match for if let fn shape props inject derive action stepper native-stepper gradients menu search keyboard menubar selection-menu ::placeholder glass bar-buttons haptics status-bar toast titlebar share use members camera svg env safe-area var media css cache rtl data pages aria
+idioms (vocab <name>): scroll snap rich-text loading plural choice select screen notfound modal confirm date persist form guard swipe task mutation resource source match for if let fn shape props inject derive action stepper native-stepper gradients menu search keyboard menubar selection-menu ::placeholder glass bar-buttons haptics status-bar toast titlebar share use members camera svg env safe-area var media css cache rtl data pages aria
 symbol roles: back close compose add microphone send search copy select-text more delete forward home person messages notifications settings repeat activity bookmark document select reorder list cart sort filter heart reply share ellipsis photo play pause skip-back-15 skip-forward-15 skip-back-30 skip-forward-30 speaker speaker-mute moon pin link checkmark forward-chevron at hashtag follow sign-out quote feeds calendar book layers lock people stop circle alert minus-circle pencil waveform info camera star minus chart sparkles refresh menu adjust chooser download install open-app download-pending package mail emoji translate bag phone smartphone article radio history; with a <role>-fill: bookmark select heart home notifications person play pause stop star alert info bag
 ````

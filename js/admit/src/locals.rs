@@ -8,7 +8,7 @@ use oxc_ast::{
     AstKind,
 };
 use oxc_parser::{Parser, ParserReturn};
-use oxc_semantic::{NodeId, Semantic, SemanticBuilder, SymbolFlags, SymbolId};
+use oxc_semantic::{AstNodes, NodeId, Semantic, SemanticBuilder, SymbolFlags, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
 use std::collections::{HashMap, HashSet};
 
@@ -33,6 +33,8 @@ pub(crate) struct Locals {
     pub unproved_members: HashSet<usize>,
     // Ibex evaluates an asserted operand even in `typeof window!`.
     pub asserted_typeof: HashSet<usize>,
+    // Reads of an unbound host global in a function body.
+    pub function_reads: HashSet<usize>,
     // Erased spans in source order and whether they end a statement.
     types: Vec<(Span, bool)>,
 }
@@ -308,6 +310,16 @@ fn build_locals(src: &str, scope: Scope, parsed: &ParserReturn<'_>) -> Locals {
             {
                 id.span
             }
+            AstKind::IdentifierReference(id) if super::is_host_global(&id.name) => {
+                let read = id.reference_id.get().is_some_and(|r| {
+                    let reference = scoping.get_reference(r);
+                    reference.symbol_id().is_none() && reference.is_read() && !reference.is_write()
+                });
+                if read && in_function_body(nodes, node.id(), id.span) {
+                    locals.function_reads.insert(id.span.start as usize);
+                }
+                continue;
+            }
             _ => continue,
         };
         locals
@@ -323,6 +335,16 @@ fn build_locals(src: &str, scope: Scope, parsed: &ParserReturn<'_>) -> Locals {
         );
     }
     locals
+}
+
+/// Parameters and their defaults are outside the body. So are a class's computed names, static
+/// blocks and field initializers, unless a function holds the class.
+fn in_function_body(nodes: &AstNodes<'_>, id: NodeId, read: Span) -> bool {
+    nodes.ancestor_kinds(id).any(|kind| match kind {
+        AstKind::FunctionBody(_) => true,
+        AstKind::ArrowFunctionExpression(arrow) => arrow.body.span().contains_inclusive(read),
+        _ => false,
+    })
 }
 
 fn unmodified(sem: &Semantic<'_>, name: &str) -> bool {

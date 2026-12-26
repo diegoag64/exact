@@ -763,6 +763,18 @@ fn web_check_uses_the_selected_entry_and_unsaved_source() {
         .0
     );
     assert_eq!(unsaved["findings"][0]["range"]["file"], "new.contract");
+    // Without --stdin, a saved file would be checked in place of the text on stdin.
+    for args in [
+        &["app.contract", "--stdin-as", "editor.contract"][..],
+        &["editor.contract", "--stdin-as", "app.contract"],
+        &["--stdin-as", "app.contract"],
+    ] {
+        let (ok, unread) = run(args, "editor.contract");
+        assert!(!ok, "{unread}");
+        assert_eq!(unread["findings"][0]["id"], "cli.argument-malformed");
+        let message = unread["findings"][0]["message"].as_str().unwrap();
+        assert!(message.contains("Add --stdin"), "{unread}");
+    }
     let child = dir.join("sections");
     std::fs::create_dir(&child).unwrap();
     std::fs::write(

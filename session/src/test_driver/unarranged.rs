@@ -6,17 +6,17 @@ use crate::test_faults::{import_fetch, Faults, Hit};
 use exact_engine_api::Reply;
 
 #[derive(Default)]
-pub(super) struct Unarranged {
+pub(crate) struct Unarranged {
     checkpoint: Option<String>,
     last_refusal: Option<u64>,
     first_hit: usize,
     arrived: Vec<String>,
-    pub(super) refused: std::collections::BTreeSet<String>,
+    refused: std::collections::BTreeSet<String>,
 }
 
 impl Unarranged {
     /// Turn and ticket numbers start over. Unreported failures belong to the whole test.
-    pub(super) fn reload(&mut self, first_hit: usize) {
+    pub(crate) fn reload(&mut self, first_hit: usize) {
         self.checkpoint = None;
         self.last_refusal = None;
         self.first_hit = first_hit;
@@ -26,22 +26,7 @@ impl Unarranged {
         let Answer::TestFailures(failed) = call(client, Op::TestFailures)? else {
             return Err("the session did not return its failures".into());
         };
-        for failure in failed? {
-            // The case arranged this refusal: its store holds no secret to sign with.
-            let table = faults.lock();
-            let unsigned = table.unsigned.contains(&failure.ticket);
-            if !unsigned && !arranged(&table.hits[self.first_hit..], &failure) {
-                let kind = if failure.send { "send" } else { "resource" };
-                let (target, message) = (&failure.target, &failure.message);
-                let remedy = import_fetch(message);
-                self.arrived
-                    .push(format!("{kind} {target} failed: {message}{remedy}"));
-            }
-            // A supplied error is expected, but still proves the send failed.
-            if failure.send {
-                self.refused.insert(failure.target);
-            }
-        }
+        self.failed(failed?, faults);
 
         for turn in super::recorded(client, Range::Since(self.checkpoint.clone()))? {
             self.checkpoint = Some(turn.checkpoint);
@@ -60,7 +45,37 @@ impl Unarranged {
         Ok(())
     }
 
-    pub(super) fn report(&mut self, mut fail: impl FnMut(String)) {
+    /// Take the replies that failed a resource or a send, in the order they landed.
+    pub(crate) fn failed(&mut self, failures: Vec<TestFailure>, faults: &Faults) {
+        for failure in failures {
+            // The case arranged this refusal: its store holds no secret to sign with.
+            let table = faults.lock();
+            let unsigned = table.unsigned.contains(&failure.ticket);
+            if !unsigned && !arranged(&table.hits[self.first_hit..], &failure) {
+                let kind = if failure.send { "send" } else { "resource" };
+                let (target, message) = (&failure.target, &failure.message);
+                let remedy = import_fetch(message);
+                self.arrived
+                    .push(format!("{kind} {target} failed: {message}{remedy}"));
+            }
+            // A supplied error is expected, but still proves the send failed.
+            if failure.send {
+                self.refused.insert(failure.target);
+            }
+        }
+    }
+
+    /// The app refused a turn.
+    pub(crate) fn turn(&mut self, refusal: String) {
+        self.arrived.push(refusal);
+    }
+
+    pub(crate) fn refusal(&mut self, target: &str) -> Option<String> {
+        (!self.refused.remove(target))
+            .then(|| format!("expected a new refused send for {target:?}"))
+    }
+
+    pub(crate) fn report(&mut self, mut fail: impl FnMut(String)) {
         for failure in self.arrived.drain(..) {
             fail(format!("expected no failures, but {failure}"));
         }

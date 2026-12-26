@@ -100,7 +100,7 @@ private func startsFromRight(_ text: NSString, _ at: Int) -> Bool? {
 
 /// One pill of a text: the place of its label in UTF-16 units, its room and its paint.
 struct AtomRow {
-  let range: NSRange, room: AtomRoom, paint: AtomPaint
+  let range: NSRange, room: AtomRoom, paint: AtomPaint, press: PillPress
 }
 
 /// The pills of a text of this length. The answer is nil when a row cannot be read.
@@ -111,12 +111,13 @@ struct AtomRow {
   guard let start = wire.firstIndex(of: "\n") else { return [] }
   let json = try? JSONSerialization.jsonObject(with: Data(wire[start...].utf8))
   let rows = (json as? [[Any]])?.map { row -> AtomRow? in
-    guard row.count == 14, let start = row[0] as? Int, let count = row[1] as? Int,
+    guard row.count >= 14, let start = row[0] as? Int, let count = row[1] as? Int,
       let room = (row[2] as? String).flatMap({ AtomRoom($0) }), start >= 0, count > 0,
       count <= length - start
     else { return nil }
     let range = NSRange(location: start, length: count)
-    return AtomRow(range: range, room: room, paint: AtomPaint(row[3...]))
+    return AtomRow(
+      range: range, room: room, paint: AtomPaint(row[3...]), press: pillPress(row, id))
   }
   return rows.flatMap { $0.contains { $0 == nil } ? nil : $0.compactMap { $0 } }
 }

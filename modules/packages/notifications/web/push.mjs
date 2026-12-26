@@ -69,7 +69,7 @@ export function implementation(context) {
         active();
         const token = JSON.stringify(sub);
         if (new TextEncoder().encode(token).length > 4096) refusal("Unavailable", "Push token exceeds 4096 bytes");
-        return {token, apnsEnvironment: null};
+        return {token, apnsEnvironment: null, provider: null};
       } catch (error) {
         if (error.name === "NotAllowedError") refusal("PermissionDenied", error.message);
         if (error.name === "InvalidAccessError") refusal("InvalidVapidKey", error.message);

@@ -507,6 +507,9 @@ impl Staging<'_> {
 #[derive(Clone)]
 pub(super) enum Sample {
     Value(Value),
+    /// Show the placeholder. The request stays pending.
+    #[cfg(not(exact_core_product))]
+    Clear,
     #[cfg(not(exact_core_product))]
     End {
         failure: Option<Failure>,

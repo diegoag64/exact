@@ -625,31 +625,43 @@ fn interestfor_window() {
     );
 }
 
+/// Measures an app's popovers in a visible window, then in an offscreen one.
+fn measure_popovers(name: &str, id: &str, contract: &str, swift: &str) {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(app.path().join("app.contract"), contract).unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        format!(r#"{{"app":{{"name":"{name}","id":"org.example.{id}"}}}}"#),
+    )
+    .unwrap();
+    let target = workspace_root().join(format!("target/macos-{id}"));
+    let home = exercise_window(app.path(), &target, name, swift, true);
+    let frames = home.path().join("frames.txt");
+    eprintln!("{}", std::fs::read_to_string(&frames).unwrap());
+    super::run_window(&home, name, ["--exact-background"]);
+    eprintln!("{}", std::fs::read_to_string(frames).unwrap());
+}
+
 #[test]
 #[ignore = "measures native popover frames in a visible AppKit window"]
 fn popover_position_area() {
-    let app = tempfile::tempdir().unwrap();
-    std::fs::write(
-        app.path().join("app.contract"),
-        include_str!("sides.contract"),
-    )
-    .unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"name":"Definitions","id":"org.example.definitions"}}"#,
-    )
-    .unwrap();
-    let home = exercise_window(
-        app.path(),
-        &workspace_root().join("target/macos-definition"),
+    measure_popovers(
         "Definitions",
+        "definition",
+        include_str!("sides.contract"),
         include_str!("SidesWindow.swift"),
-        true,
     );
-    let frames = home.path().join("frames.txt");
-    eprintln!("{}", std::fs::read_to_string(&frames).unwrap());
-    super::run_window(&home, "Definitions", ["--exact-background"]);
-    eprintln!("{}", std::fs::read_to_string(frames).unwrap());
+}
+
+#[test]
+#[ignore = "measures native popover frames in a visible AppKit window"]
+fn a_popover_stands_at_its_named_box() {
+    measure_popovers(
+        "Anchors",
+        "anchors",
+        include_str!("anchors.contract"),
+        include_str!("AnchorsWindow.swift"),
+    );
 }
 
 #[test]
@@ -661,6 +673,19 @@ fn deferred_context_menus() {
             "ContextMenus",
             include_str!("context.contract"),
             include_str!("ContextWindow.swift"),
+        );
+    }
+}
+
+#[test]
+#[ignore = "clicks a toolbar button in offscreen AppKit windows"]
+fn a_toolbar_button_acts_on_a_click_and_opens_its_menu_on_a_right_click() {
+    for worker in [false, true] {
+        super::mail::exercise_list_fixture(
+            worker,
+            "ToolbarMenu",
+            include_str!("toolbar.contract"),
+            include_str!("ToolbarWindow.swift"),
         );
     }
 }

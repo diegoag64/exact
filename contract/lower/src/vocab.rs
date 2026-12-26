@@ -111,7 +111,7 @@ pub const COMPILE_ATTRS: &[CompileAttr] = &[
         name: "gesture",
         accepts: r#"a literal string of clauses separated by `;`, such as `gesture="tap(taps=2)"`: `swipe(...)`, `detents(...)`, `height-drag(...)`, `photo-transform(...)`, `tap(...)`, `long-press(...)` and `pan`, joined by `simultaneous(i, j)`, `exclusive(i, j)`, `sequence(i, j)` or `require-failure(i, j)`"#,
         only: "an element of the view",
-        note: "Moves the element under the finger. Handlers on the same element take the release: `swipeleft` and `swiperight`, `detentrelease`, `heightrelease`, `transformrelease`, `dblclick` for `tap(taps=2)`, and `longpress`. iOS needs a standalone build, Linux takes a few literal shapes, and macOS runs none. More: https://exact.expo.dev/docs/learn/motion#gestures",
+        note: "Moves the element under the finger. Handlers on the same element take the release: `swipeleft` and `swiperight`, `detentrelease`, `heightrelease`, `transformrelease`, `dblclick` for `tap(taps=2)`, and `longpress`. iOS needs a standalone build, Linux takes a few literal shapes, and macOS runs only `swipe(...)`. More: https://exact.expo.dev/docs/learn/motion#gestures",
     },
     CompileAttr {
         name: "open",

@@ -761,6 +761,7 @@ fn cases() -> serde_json::Value {
         include_str!("fixtures/gestures-extra.contract"),
         include_str!("fixtures/pointer-rows.contract"),
         include_str!("fixtures/selection-popover.contract"),
+        include_str!("fixtures/atom-press.contract"),
     ] {
         let (_, result) = build_source(source);
         assert_eq!(result.exit_code, 0, "{:?}", result.findings);

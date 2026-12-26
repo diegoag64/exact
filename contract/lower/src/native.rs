@@ -12,6 +12,7 @@
 
 use crate::tags::{self, Tag};
 use crate::{err, LowerError, Lowerer};
+use contract_syntax::scope::{is_view_address, VIEW_ADDRESS};
 use contract_syntax::{Attr, File, Node, Span};
 use contract_types::{Scope, Ty};
 use exact_kernel_style::{NodeType, PropId, StyleId};
@@ -102,22 +103,26 @@ pub(crate) fn split_declared(
     let cx = &lower.cx;
     let view = cx.declared_views.get(tag)?;
     // A literal id in the expanded view can still be a prop in a retained body.
+    let addressed = |a: &Attr| a.name == VIEW_ADDRESS;
+    let own = attrs.iter().any(addressed);
     let mount = attrs.iter().find(|a| {
-        a.name == "id"
+        !own && a.name == "id"
             && view.extension.starts_with("local/")
             && (lower.components.active_def.is_some()
                 || matches!(a.value, contract_syntax::Expr::Str(..)))
     });
-    if mount.is_none() && !attrs.iter().any(|a| declared(cx, tag, a)) {
+    if mount.is_none() && !own && !attrs.iter().any(|a| declared(cx, tag, a)) {
         return None;
     }
-    let (mut props, rest): (Vec<_>, Vec<_>) =
-        attrs.iter().cloned().partition(|a| declared(cx, tag, a));
+    let (mut props, rest): (Vec<_>, Vec<_>) = attrs
+        .iter()
+        .cloned()
+        .partition(|a| addressed(a) || declared(cx, tag, a));
     // Keep the box id and send the same value through the native prop
     // channel so hosts can resolve committed view commands.
     if let Some(id) = mount {
         props.push(Attr {
-            name: "@exact:id".into(),
+            name: VIEW_ADDRESS.into(),
             ..id.clone()
         });
     }
@@ -313,7 +318,7 @@ impl Lowerer<'_> {
             match view.events.get(&a.name) {
                 Some(args) => handlers.push(self.view_event(tag, args, local, a, scope, locals)?),
                 None if is_package_view
-                    && a.name != "@exact:id"
+                    && a.name != VIEW_ADDRESS
                     && !view.props.contains_key(&a.name) =>
                 {
                     return err(
@@ -459,7 +464,8 @@ pub fn names_tokens_outside_views(file: &File, root: &contract_types::ComponentT
 }
 
 /// A view command names a single placement by literal id. The host
-/// captures its current incarnation when the action commits.
+/// captures its current incarnation when the action commits. A command whose
+/// own component places the view already has an address for each instance.
 pub(crate) fn check_command(
     plan: &exact_plan::Plan,
     view: &[Node],
@@ -485,14 +491,17 @@ pub(crate) fn check_command(
             let Expr::NamedArg(key, value, _) = arg else {
                 return None;
             };
-            match value.as_ref() {
-                Expr::Str(id, _) if key == "target" && !id.is_empty() => Some(id.as_str()),
-                _ => None,
-            }
+            (key == "target").then_some(value.as_ref())
         }),
         _ => None,
     };
-    let Some(id) = target else {
+    if target.is_some_and(is_view_address) {
+        return Ok(());
+    }
+    let Some(id) = target.and_then(|t| match t {
+        Expr::Str(id, _) if !id.is_empty() => Some(id),
+        _ => None,
+    }) else {
         return err(
             "contract-view-command",
             "Give the view command a literal target id",
@@ -510,11 +519,12 @@ pub(crate) fn check_command(
                 if attrs
                     .iter()
                     .any(|a| a.name == "id" && matches!(&a.value, Expr::Str(s, _) if s == id))
+                    && !attrs.iter().any(|a| a.name == VIEW_ADDRESS)
                 {
                     if found || placed != tag || repeated {
                         return err(
                             "contract-view-command",
-                            format!("`{id}` must identify exactly one `{tag}`"),
+                            format!("`{id}` must identify exactly one `{tag}`. Declare the action in the component that has the view, and place the view there once, outside any `for`"),
                             span,
                         );
                     }

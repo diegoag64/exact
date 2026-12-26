@@ -413,22 +413,15 @@ synthesizes one from its border box. A line aligns an inline-flex or
 inline-grid box on its first baseline and an inline-block on its last. A
 tree without a button builds no such frame. A button that establishes columns fits its outer box to the intrinsic widths of its tracks and gaps. Each anonymous column uses its assigned track width. The style writer sets the control’s sizing mode to `LeafSizing::Button` without allocating a column style so an enclosing column break moves the control as one box. Its own forced break reaches the outer row. Breaks inside its formatting context stay inside. A supplied font permits automatic block, flex and grid labels. Compound labels across an intervening scroller or a dependent nested control retain the mixed-formatting refusal. A direct flex or grid label inside a percentage-height button needs its own sizing offer. A label with fixed lengths on one or both axes can use its button’s inner layout when the in-flow button has a fixed width and height. The outer block, flex or grid lays out the button, including any flex shrink. An empty button without columns reads its own style once to validate its contents. For a button with H ancestors and D visible or skipped descendant roots visited before reaching another button or a hidden subtree, each validation reads at most 1 + H + D styles. A sole non-inline child with no descendants or layout text needs no ancestor check unless the button establishes columns or may supply a shifted baseline. Its direct labels use the root cursor. A stack entry is needed only to descend into a label with children. A fitted frame validates once across its sizing passes. Only a button needing those passes retains its question and solver factory. It keeps the maximum width only when that width exceeds the offer and a minimum is needed. A reused frame needs no validation.
 
-In Tier 2, an in-flow block text leaf with a fixed width and automatic
-height can contribute to a button’s intrinsic size, even inside a row.
-The label’s width is known before the button is sized.
-The core layout test `tier2_reveals_an_auto_sized_button_with_a_fixed_width_label`
-checks that a press reveals the button and publishes the label’s width and glyphs.
-
-A fixed-width, fixed-height block button supplies a definite inner
-width to a direct Tier-2 block text leaf. An in-flow caption can use a
-percentage of this width with automatic height. For an absolute caption
-the button must itself be relatively positioned. Accept fixed top and
-left offsets and an automatic, fixed or percentage width with automatic
-height. Resolve the caption against that button even in the second and
-later cells of a row. Keep the refusal for a dependent button size,
-fragmentation, intervening scrollers and a missing containing block.
-Check the caption’s local origin, glyphs, reflow and rollback in the
-reviewed core layout tests.
+In Tier 2 the block solver lays out every text, so a label is an ordinary
+box of its button. It can have any width, height, position, overflow and line
+limit, in a button of any size, behind any wrapper. A percentage counts as
+automatic while the button's width is found from its contents and then
+resolves against the width found (CSS Sizing 3 §5.2.1). Only a label in a
+fragmented flow is refused. `inline_labels_in_buttons_match_the_browser`
+compares such buttons with the pinned browser, and the core layout test
+`tier2_reveals_a_button_with_sized_labels` checks that a press reveals them
+and publishes their widths and glyphs.
 
 **Host containing blocks.** A host supplies the outer size through an
 immutable `MeasureLeaf` snapshot. `HostBlock::measure` reads it once. Each

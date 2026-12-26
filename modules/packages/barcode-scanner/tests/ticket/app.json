@@ -1,0 +1,10 @@
+{
+  "app": { "id": "com.example.tickets", "name": "Tickets" },
+  "packages": ["@exact/barcode-scanner"],
+  "grants": ["media.camera"],
+  "apple": {
+    "permissions": {
+      "NSCameraUsageDescription": "Scan the code on a ticket."
+    }
+  }
+}

@@ -2,6 +2,8 @@ import ObjectiveC
 import UIKit
 
 let chromeReadoutFlag: UInt32 = 1 << 5
+/// A tap opens the item's menu, so the item has no action of its own.
+let barMenuTap: UInt32 = 1 << 30
 
 // A module can install a menu anywhere in the navigation item. Replace
 // only the buttons created here, in UIKit order from the outside edge.
@@ -608,7 +610,8 @@ extension SessionView {
         if readout && views[id] == nil { continue }
         let raw = chromeSideText(.chromeitem, id)
         let key = ChromeBarItemKey(
-          group: group, id: id, generation: node.generation, flags: search ? 1 << 6 : row.flags,
+          group: group, id: id, generation: node.generation,
+          flags: search ? 1 << 6 : row.flags | barMenuFlag(self, id),
           spec: readout ? decodeChromeItemSpec(raw).2 : raw,
           readout: readout ? WeakViewRef(view: views[id]) : nil, search: search)
         rows.append((row.ordinal, key))
@@ -662,7 +665,7 @@ extension SessionView {
           system.map { ProjectedBarButton(barButtonSystemItem: $0, target: nil, action: nil) }
           ?? ProjectedBarButton()
         barButton.menu = barMenu(self, id, barButton)
-        if barButton.menu == nil {
+        if item.flags & barMenuTap == 0 {
           barButton.primaryAction = UIAction { [weak self, weak barButton] _ in
             guard let self, let snap = snapshot, chromeItemRoute(id) == routeNode,
               let barButton, projectedBarItems[id] === barButton,

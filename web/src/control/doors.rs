@@ -39,7 +39,7 @@ pub(crate) fn cold_doors(
             && login.is_empty()
             && !retain_focus
         {
-            html.insert_str(0, &owned(&format!("{RECORDER}r._log=[];r.onclick=e=>e.target.closest('[inert]')||r._log.push([e.target.closest('button:enabled'),e]);s.remove()}}</script>")));
+            html.insert_str(0, &owned(&format!("{RECORDER}r._log=[];r.onclick=e=>{}||r._log.push([e.target.closest('button:enabled'),e]);s.remove()}}</script>", cold.inert.blocks("e.target"))));
             return;
         }
         let mut script = match &root {
@@ -169,6 +169,10 @@ pub(crate) fn cold_doors(
                     .replace(
                         "/*control.point*/",
                         &crate::active::events::hold_point(cold.press_point),
+                    )
+                    .replace(
+                        "e.target.closest('[inert]')",
+                        &cold.inert.blocks("e.target"),
                     )
                     .replace("/*control.button*/", &button)
                     .replace("/*control.event*/", event)

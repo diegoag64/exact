@@ -277,9 +277,7 @@ impl World {
                 work.calls.held.remove(&ticket);
                 work.calls.withheld.remove(&ticket);
             }
-            if self.answers.is_some() {
-                work.calls.cancelled.extend(cancelled);
-            }
+            work.calls.cancelled.extend(cancelled);
             let calls = engine.take_calls();
             if calls.is_empty() {
                 return Ok(());
@@ -314,14 +312,13 @@ impl World {
         Err(format!("the app's calls did not settle within {ROUNDS} rounds"))
     }
 
-    /// The reply an ordering schedule delivers. A call that waits for HTTP gets a refusal, as
-    /// a mutation's own request does.
-    pub fn arrival<C>(&mut self, call: &Call<C>, info: CapabilityInfo) -> Result<Reply, String> {
-        let refused = || {
-            let why = format!("{}: the HTTP reply is withheld", call.source);
+    /// The reply an ordering schedule delivers. A call that waits for HTTP or for native code
+    /// gets a refusal, as a mutation's own request does.
+    pub fn arrival<C>(&mut self, call: &Call<C>, info: CapabilityInfo) -> Reply {
+        self.answer(call, info).ok().flatten().unwrap_or_else(|| {
+            let why = format!("{}: the reply is withheld", call.source);
             Reply::Called(Err(CallFailure::new(CallFailureKind::Unavailable, why)))
-        };
-        Ok(self.answer(call, info)?.unwrap_or_else(refused))
+        })
     }
 
     /// `None` leaves the call waiting for HTTP.

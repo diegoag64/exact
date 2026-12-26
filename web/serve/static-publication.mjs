@@ -185,7 +185,10 @@ export function staticPublication(dist) {
     }
   }
   const reader = result.reader_policies;
-  if (reader && (result.regions || !routed && Object.keys(reader).join() !== 'index.html')) {
+  // A split client shell with a reader records the same policy under both names.
+  const split = result.regions, splitReader = !!reader && split?.client_shell === true;
+  if (reader && (split && (!splitReader || JSON.stringify(split.policies) !== JSON.stringify(reader))
+      || !routed && Object.keys(reader).join() !== 'index.html')) {
     throw Error('Live Markdown requires a standalone publication');
   }
   const worker = result.reader_worker;
@@ -201,6 +204,7 @@ export function staticPublication(dist) {
     throw Error('Invalid recorded local workers');
   }
   const policies = new Map(Object.entries(result.regions?.policies ?? reader ?? {}));
+  const gestures = [...files.keys()].some(file => /^motion\.[0-9a-f]{12}\.wasm$/.test(file));
   const shape = policyShape(!!result.head_policies);
   const plain = new Map(Object.entries(result.head_policies ?? {}));
   for (const [file, policy] of plain) {
@@ -211,7 +215,7 @@ export function staticPublication(dist) {
     if (!files.has(file) || !HTML.test(file) || typeof policy !== 'string' || !shape.test(policy)
         || policy.includes("; worker-src 'self';") !== (!!worker && !plain.has(file) || localWorkers || ['exact-offline.js', 'exact-pkg/notifications/push-worker.js'].some(file => files.has(file)))
         || (worker && policy.includes(" blob:"))
-        || policy.includes(" 'wasm-unsafe-eval'") !== (!!reader && !plain.has(file))) {
+        || policy.includes(" 'wasm-unsafe-eval'") !== ((!!reader || split?.client_shell === true && gestures) && !plain.has(file))) {
       throw Error('Invalid recorded policy for ' + file);
     }
   }
@@ -310,7 +314,7 @@ export function staticPublication(dist) {
     const maps = scripts.filter(({type}) => type === 'importmap');
     const source = 'The import map for ' + file;
     if (maps.length > 1) throw Error(source + ' must appear once');
-    if (maps[0]?.inHead && (plain.has(file) || reader)) {
+    if (maps[0]?.inHead && (plain.has(file) || reader && !splitReader)) {
       if (!validSiteMap(JSON.parse(maps[0].body))) throw Error(source + ' conflicts with reserved route modules');
       maps.pop();
     }
@@ -328,7 +332,7 @@ export function staticPublication(dist) {
         if (maps.length || sharedBoot || policy.includes(' blob:') || entries?.[file]) throw Error('Invalid page policy for ' + file);
         continue;
       }
-      if (reader) {
+      if (reader && !splitReader) {
         if (maps.length || sharedBoot || policy.includes(' blob:')) throw Error('Invalid standalone reader policy');
         continue;
       }

@@ -274,7 +274,7 @@ object VideoCanvasTest {
         val video = addNode(scene, 2, parentId = 1, kind = KIND_VIDEO, x = 120f, y = 40f, w = 20f, h = 20f)
         scene.roots = intArrayOf(1)
 
-        val scale2 = GestureController.TransformState().apply { scale = 2f }
+        val scale2 = GestureController.TransformState().apply { scale = 2f; scaleY = 2f }
         val pScale = ExactVideoHost.projectVideoGeometry(scene, video) { if (it == 1) scale2 else null }!!
         // Parent center = (100, 50). Video center = (130, 50).
         // Under scale=2 about (100, 50): center -> (160, 50), scaled bounds -> [140..180] x [30..70].
@@ -304,7 +304,7 @@ object VideoCanvasTest {
         addNode(nested, 2, parentId = 1, x = 50f, y = 50f, w = 100f, h = 100f, children = intArrayOf(3))
         val nVid = addNode(nested, 3, parentId = 2, kind = KIND_VIDEO, x = 60f, y = 40f, w = 20f, h = 20f)
         nested.roots = intArrayOf(1)
-        val gpTr = GestureController.TransformState().apply { tx = 10f; ty = 20f; scale = 2f }
+        val gpTr = GestureController.TransformState().apply { tx = 10f; ty = 20f; scale = 2f; scaleY = 2f }
         val pTr = GestureController.TransformState().apply { rotateDeg = 90f }
         val pNested = ExactVideoHost.projectVideoGeometry(nested, nVid) {
             when (it) {

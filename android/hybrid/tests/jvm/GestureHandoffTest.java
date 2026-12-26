@@ -99,8 +99,38 @@ public final class GestureHandoffTest {
         if (Native.liftY != 40) throw new AssertionError("expected local y=40, got " + Native.liftY);
     }
 
+    // A knee in percent takes the layout width in dp once, before the contact.
+    @SuppressWarnings("unchecked")
+    private static void measuredWidth() throws ReflectiveOperationException {
+        var scene = new SceneState();
+        var c = new GestureController(new View(new Context()), scene, 2f, 16f,
+                (id, kind, data) -> Unit.INSTANCE, (node, scroll) -> Unit.INSTANCE, () -> Unit.INSTANCE);
+        field("handle").setLong(c, 1L);
+        var bindings = (Map<Integer, MotionBinding>) field("registrations").get(c);
+        String[] knees = {"25%", "64"};
+        for (int id = 1; id <= 2; id++) {
+            var node = new SceneNode(id);
+            node.setWidth(320);
+            scene.getNodes().put(id, node);
+            bindings.put(id, new MotionBinding(1, "swipe(both, knee=" + knees[id - 1] + ")", 0, id, List.of(), 0));
+        }
+        Native.received.clear();
+        for (int width : new int[] {320, 600}) {
+            scene.getNodes().get(1).setWidth(width);
+            var event = MotionEvent.obtain(1L, 20L, ACTION_DOWN, 7, 40, 0);
+            event.setPointerIdForTest(7);
+            c.onTouchEvent(event, new int[] {2, 1}, 0);
+            event.recycle();
+            scene.getNodes().get(1).setWidth(40);
+            send(c, ACTION_MOVE, 7, 60, -1, 0);
+            send(c, ACTION_UP, 7, 60, -1, 0);
+        }
+        expect("width 1 320.0", "7:0:20", "7:1:30", "7:2:30", "width 1 600.0", "7:0:20", "7:1:30", "7:2:30");
+    }
+
     public static void main(String[] args) throws ReflectiveOperationException {
         movingCanvas();
+        measuredWidth();
         var c = begin();
         // The owner moved to index 1. Lifting it must finish the sheet exactly once.
         send(c, ACTION_MOVE, 11, 91, 7, 48);
@@ -148,6 +178,9 @@ final class Native {
         else handoff.remove(id);
         return 1;
     }
+    static void gestureMeasure(long handle, long id, double width) {
+        received.add("width " + id + " " + width);
+    }
     static boolean gestureSyncReorder(long handle, byte[] data, double now) { return false; }
 
     static boolean gestureHandoffBounds(long handle, long id, double[] bounds) {
@@ -178,7 +211,7 @@ final class Native {
             System.arraycopy(style, 0, sample, 0, style.length);
             return style[4] != 0;
         }
-        sample[2] = sample[4] = 1;
+        sample[2] = sample[4] = sample[8] = 1;
         sample[5] = Double.NaN;
         if (still) active = false;
         return active;

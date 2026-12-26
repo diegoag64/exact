@@ -319,10 +319,8 @@ impl NativePhotosHost {
                     .collect(),
             )),
             "queryLibrary" => Err(DoorError::Custom {
-                code: "OutOfBeta".into(),
-                message: "queryLibrary belongs to the `library` slice, outside the `picker` \
-                          Beta slice (LLP 1209.003 D1); use pickMedia"
-                    .into(),
+                code: "UnsupportedOperation".into(),
+                message: "This host cannot run `queryLibrary`. Use `pickMedia`.".into(),
             }),
             other => Err(DoorError::Custom {
                 code: "UnknownOperation".into(),

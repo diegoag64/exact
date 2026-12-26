@@ -101,6 +101,9 @@ fn inspect(app: &Path, name: &str, request: &Request) -> Result<Outcome, String>
     if release.background_audio {
         text.push_str("  UIBackgroundModes includes audio\n");
     }
+    for (key, value) in &release.info_keys {
+        text.push_str(&format!("  Info.plist sets {key} to {value}\n"));
+    }
     for grant in &release.grants {
         text.push_str(&format!("  requires {}\n", json!(grant)));
     }

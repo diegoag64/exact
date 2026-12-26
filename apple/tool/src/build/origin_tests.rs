@@ -1208,6 +1208,7 @@ fn origin_archives_select_their_readers_and_spacing_from_the_envelope() -> Resul
             press_detail: false,
             context_events: true,
             popover_side: false,
+            popover_anchor: false,
             background_layers: false,
             button_hints: false,
             live_options: false,

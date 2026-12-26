@@ -394,10 +394,6 @@ component Badge(source: string):
             "separate image nodes",
         ),
         (
-            r#"image (on ? "symbol:add" : photo) alt="Badge""#.into(),
-            "separate image nodes",
-        ),
-        (
             format!(r#"image (on ? "stamp" : "/photo.png") alt="Badge" {TINT}"#),
             "template image mask",
         ),

@@ -43,6 +43,7 @@ impl swift_hooks::SwiftHooks {
         if self.popover_side {
             *bridge += "#define EXACT_POPOVER_SIDE 1\n";
             sources.swift(self.alerts, "swift/PopoverSide");
+            sources.swift(self.alerts && self.popover_anchor, "controls/PopoverAnchor");
         }
     }
 
@@ -210,6 +211,7 @@ pub(super) fn text_sources(
     }
     let mut cache = Default::default();
     let mounts = Mounts::new(plan, &mut cache);
+    let pressed = exact_core_plan::atom_press(plan);
     if typography {
         let markdown = reloadable || selection::markdown_labels(plan);
         let trim = reloadable || plan.bindings.iter().any(|b| b.is_style(TextBoxTrim));
@@ -218,6 +220,7 @@ pub(super) fn text_sources(
         sources.swift(markdown, "fonts/MarkdownText");
         if exact_core_plan::atom_faces(plan) {
             sources.group("fonts", &["AtomPill", "AtomText"]);
+            sources.push(root().join(ATOM_PRESS[usize::from(pressed)]));
         }
         sources.swift(
             reloadable || needs_ink_edges(plan, &mounts),
@@ -226,7 +229,7 @@ pub(super) fn text_sources(
         sources.swift(trim, "swift/TextBox");
         sources.swift(reloadable || selection::line_room(plan), "fonts/LineRoom");
     }
-    let inline = reloadable || exact_core_link::plan_uses_inline_controls(plan);
+    let inline = reloadable || pressed || exact_core_link::plan_uses_inline_controls(plan);
     let text = exact_schema::NodeType::Text as u8;
     let standalone = reloadable
         || plan.nodes.iter().any(|node| {
@@ -241,11 +244,18 @@ pub(super) fn text_sources(
     let pills = reloadable || selection::appkit::inline_pills(plan);
     sources.swift(pills, "fonts/InlinePill");
     sources.swift(inline, "selection/InlineControls");
+    sources.swift(pressed, "selection/AtomControl");
     if inline || pills {
         link_label_layout(sources);
     }
     (inline, standalone)
 }
+
+/// What a pill's row says of a press, without and with an app that hears one.
+const ATOM_PRESS: [&str; 2] = [
+    "apple/fonts/NoAtomPress.swift",
+    "apple/fonts/AtomPress.swift",
+];
 
 fn link_label_layout(sources: &mut Vec<PathBuf>) {
     let layout = root().join("apple/swift/TextSelectionLayout.swift");
@@ -378,6 +388,7 @@ pub(super) fn select_opt_in_hosts(
         video,
         playback: own.config.playback,
         popover_side: own.config.popover_side,
+        popover_anchor: own.config.popover_anchor,
         background_layers: own.config.background_layers,
         button,
         app_accent,

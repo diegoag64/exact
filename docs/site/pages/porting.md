@@ -48,6 +48,7 @@ After the list works, open a detail screen from a row and save one edit. That ex
 | A sheet | A route with `modal` |
 | A pull-down menu | `column popover="auto" role="menu"`, opened by a [button's `popovertarget`](interactions.md#dialogs-menus-and-sheets) |
 | A long-press menu | The same menu, named by [`contextPopover`](interactions.md#dialogs-menus-and-sheets) with a `contextmenu` action (on routed `link` elements on iOS, not yet on Android) |
+| A button with an action on a tap and a menu on a hold | A `button` with `press` and [`contextPopover`](interactions.md#dialogs-menus-and-sheets) |
 
 ### Navigation, motion and storage
 

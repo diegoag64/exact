@@ -322,6 +322,7 @@ impl Host {
         let hooks = &mut self.hooks;
         hooks.layout_pan = swift_hooks::layout_pan(plan).or(hooks.layout_pan);
         hooks.tap_positions = plan.uses_tap_positions();
+        hooks.percent_knees = exact_core_plan::presentation::percent_knees(plan);
         hooks.field_length = selection::field_length(plan);
         hooks.smart_typing = hooks.field && selection::smart_typing(plan);
         hooks.middle_ellipsis = selection::middle_ellipsis(plan);

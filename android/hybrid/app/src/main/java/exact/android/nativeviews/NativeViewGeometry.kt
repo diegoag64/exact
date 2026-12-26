@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.widget.FrameLayout
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -31,6 +32,7 @@ internal class NativeViewProjection(
     val localClipQuadDp: FloatArray? = null,
     val alpha: Float,
     val scale: Float,
+    val scaleY: Float,
     val rotationDeg: Float,
     val isInert: Boolean,
     val isDisabled: Boolean = false,
@@ -386,7 +388,7 @@ internal fun punchNativeViewDescendantsGeometry(
         val isAncestor = ancestorCheck(child.id)
         if (!isNative && !isAncestor) continue
         val cgt = transformFor(child.id)
-        if (cgt != null && (cgt.opacity <= 0f || cgt.scale <= 0f)) continue
+        if (cgt != null && (cgt.opacity <= 0f || cgt.collapsed)) continue
         val colEntry = scene.columnOf(child.id)
         val cxPx = (child.shownX + scene.transforms.dx(child) + (colEntry?.colX ?: 0f)) * density
         val cyPx = (child.shownY + scene.transforms.dy(child)) * density
@@ -397,7 +399,7 @@ internal fun punchNativeViewDescendantsGeometry(
         if (cgt != null && cgt.hasNonIdentity()) {
             canvas.translate(cxPx + cgt.tx * density, cyPx + cgt.ty * density)
             if (cgt.rotateDeg != 0f) canvas.rotate(cgt.rotateDeg, cwPx * 0.5f, chPx * 0.5f)
-            if (cgt.scale != 1f) canvas.scale(cgt.scale, cgt.scale, cwPx * 0.5f, chPx * 0.5f)
+            if (cgt.scaled) canvas.scale(cgt.scale, cgt.scaleY, cwPx * 0.5f, chPx * 0.5f)
         } else {
             canvas.translate(cxPx, cyPx)
         }
@@ -661,7 +663,6 @@ internal fun projectNativeViewGeometryCore(
             }
         }
     }
-    var effRotate = 0f
     var clipLeft = Float.NEGATIVE_INFINITY
     var clipTop = Float.NEGATIVE_INFINITY
     var clipRight = Float.POSITIVE_INFINITY
@@ -693,7 +694,7 @@ internal fun projectNativeViewGeometryCore(
         val aid = chain[i]
         val p = scene.nodes[aid] ?: return null
         val pgt = transformFor(aid)
-        if (pgt != null && pgt.scale <= 0f) return null
+        if (pgt != null && pgt.collapsed) return null
         val col = scene.columnOf(aid)
         val pH = pgt.heightOr(p.shownHeight)
         val isOverrideRoot = rootOverride != 0 && aid == rootOverride
@@ -703,10 +704,9 @@ internal fun projectNativeViewGeometryCore(
         if (pgt != null && pgt.hasNonIdentity()) {
             if (pgt.rotateDeg != 0f) {
                 m.preRotate(pgt.rotateDeg, p.shownWidth * 0.5f, pH * 0.5f)
-                effRotate += pgt.rotateDeg
             }
-            if (pgt.scale != 1f) {
-                m.preScale(pgt.scale, pgt.scale, p.shownWidth * 0.5f, pH * 0.5f)
+            if (pgt.scaled) {
+                m.preScale(pgt.scale, pgt.scaleY, p.shownWidth * 0.5f, pH * 0.5f)
             }
         }
         if (!isOverrideRoot && col != null && col.colW > 0f) {
@@ -721,17 +721,16 @@ internal fun projectNativeViewGeometryCore(
     }
 
     val selfCol = scene.columnOf(node.id)
-    if (gtSelf != null && gtSelf.scale <= 0f) return null
+    if (gtSelf != null && gtSelf.collapsed) return null
     val selfX = if (rootOverride != 0 && node.id == rootOverride) 0f else node.shownX + scene.transforms.dx(node) + (selfCol?.colX ?: 0f)
     val selfY = if (rootOverride != 0 && node.id == rootOverride) 0f else node.shownY + scene.transforms.dy(node)
     m.preTranslate(selfX + (gtSelf?.tx ?: 0f), selfY + (gtSelf?.ty ?: 0f))
     if (gtSelf != null && gtSelf.hasNonIdentity()) {
         if (gtSelf.rotateDeg != 0f) {
             m.preRotate(gtSelf.rotateDeg, node.shownWidth * 0.5f, effH * 0.5f)
-            effRotate += gtSelf.rotateDeg
         }
-        if (gtSelf.scale != 1f) {
-            m.preScale(gtSelf.scale, gtSelf.scale, node.shownWidth * 0.5f, effH * 0.5f)
+        if (gtSelf.scaled) {
+            m.preScale(gtSelf.scale, gtSelf.scaleY, node.shownWidth * 0.5f, effH * 0.5f)
         }
     }
     if (rootOverride == 0 && selfCol != null && selfCol.colW > 0f) {
@@ -741,6 +740,9 @@ internal fun projectNativeViewGeometryCore(
     val centerX = m.mapX(node.shownWidth * 0.5f, effH * 0.5f)
     val centerY = m.mapY(node.shownWidth * 0.5f, effH * 0.5f)
     val effScale = hypot(m.a.toDouble(), m.b.toDouble()).toFloat().coerceAtLeast(0.0001f)
+    // A mirrored box has a negative determinant.
+    val effScaleY = (m.a * m.d - m.b * m.c) / effScale
+    val effRotate = Math.toDegrees(atan2(m.b.toDouble(), m.a.toDouble())).toFloat()
     m.mapRectBounds(0f, 0f, node.shownWidth, effH, bounds)
     var visLeft = max(bounds[0], clipLeft)
     var visTop = max(bounds[1], clipTop)
@@ -836,6 +838,7 @@ internal fun projectNativeViewGeometryCore(
         localClipQuadDp = localClipQuad,
         alpha = effAlpha.coerceIn(0f, 1f),
         scale = effScale,
+        scaleY = effScaleY,
         rotationDeg = effRotate,
         isInert = isInert,
         isDisabled = isDisabled,
@@ -896,21 +899,22 @@ internal fun pointHitsNativeContainerBox(
     heightPx: Float,
     scale: Float,
     rotationDeg: Float,
+    scaleY: Float = scale,
     isOutsideLocalClip: (Float, Float) -> Boolean,
 ): Boolean {
-    if (widthPx <= 0f || heightPx <= 0f || scale <= 0f) return false
+    if (widthPx <= 0f || heightPx <= 0f || scale == 0f || scaleY == 0f) return false
     val cx = widthPx * 0.5f
     val cy = heightPx * 0.5f
     val dx = xPx - (leftPx + cx)
     val dy = yPx - (topPx + cy)
     val lx: Float
     val ly: Float
-    if (scale != 1f || rotationDeg != 0f) {
+    if (scale != 1f || scaleY != 1f || rotationDeg != 0f) {
         val rad = -rotationDeg * (Math.PI / 180.0)
         val c = kotlin.math.cos(rad).toFloat()
         val s = kotlin.math.sin(rad).toFloat()
         lx = (dx * c - dy * s) / scale + cx
-        ly = (dx * s + dy * c) / scale + cy
+        ly = (dx * s + dy * c) / scaleY + cy
     } else {
         lx = dx + cx
         ly = dy + cy

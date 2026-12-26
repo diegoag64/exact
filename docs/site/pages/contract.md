@@ -186,7 +186,7 @@ A template string puts the value of each `${...}` expression into the text.
 
 A file can use only the names it declares and the names it imports. `use` names each import and the file it comes from.
 
-```contract parts.contract
+```text parts.contract
 type Station = {
   name: string,
   minutes: number,
@@ -468,16 +468,16 @@ Steps multiply when a list is read for each item of another. `items.filter(i => 
 ```contract
 fn among(terms: string[], text: string) -> string[] = terms.filter(t => text.includes(t))
 
+component App:
+  view:
+    Glossary(rows=["a blue house"], terms=["blue", "red"])
+
 component Glossary(rows: string[], terms: string[]):
   derive whole = rows.join(" ")
   // `terms.filter(t => whole.includes(t))` would charge the steps of `whole` for each term.
   derive found = among(terms, whole)
   view:
     text `${found.length}`
-
-component App:
-  view:
-    Glossary(rows=["a blue house"], terms=["blue", "red"])
 ```
 
 The compiler warns (`lower-termination-bound`) when it cannot prove that a derive or an action stays within the limit, for example when a state list has no maximum length. The warning says at about how many rows the page can stop, or how many times over the limit the worst case is, and names a derive that is charged for each item. Pass that derive's value as an argument of a `fn`, or cap the list. To cap it, give the state a bounded type, as in `state items: Item[256] = []`, or limit the list with `slice` before you iterate over it. `exact check` gives one warning for each such input, with every place it reaches, so one edit can clear many of them. `split` can make a piece of each character, so give its text an end too, as in `text.slice(0, 1024).split(" ")`. When the text is split once for each row, the warning gives an end that fits the rows.
@@ -771,7 +771,9 @@ component Recipe(name: string):
 
 - A route line is a name, a path and the component that draws it. A route indented under another is pushed on top of it. `:name` in a path is a parameter, which the route's component takes as a prop of the same name.
 - `outlet` in the root's view draws the current stack of screens. A pushed screen hides the screen below it. The hidden screen takes no room in the layout and keeps its state and scroll positions. `position="absolute"` and `inset=0` make a screen fill the box around the `outlet`.
-- Tab and a screen reader still reach a screen that you cover, for example with a sign-in drawn over the `outlet`. Neither an `if` nor an element with `inert` can hold the `outlet`, so [each screen turns itself off](sign-in.md#cover-the-screens-until-someone-signs-in).
+- `when signedIn else redirect login` under a route shows it, and the routes indented under it, [only to signed-in people](sign-in.md#show-screens-only-to-signed-in-people).
+- Tab and a screen reader still reach a screen that you cover, for example with a lock drawn over the `outlet`. Neither an `if` nor an element with `inert` can hold the `outlet`, so [each screen turns itself off](sign-in.md#cover-the-screens-until-someone-signs-in).
+- Keep what a person types in the state of its screen, so that [a reload keeps it and the next person does not see it](forms.md).
 - A screen can own `state`, a `mutation` and a `resource` that reads its parameters, its own state or the root's. To handle a save after the visit ends, declare the mutation in the root and [`provide` the action](#provide-and-inject) for the screen to `inject`. Keep tasks and resources that read another resource in the root (`syntax-child-request-place`, `syntax-child-request-state`).
 - `redirect "/old" -> route` sends an old path to a route. It is a `302` unless it says `status = 301`.
 - `notfound` is the screen for a path that no route matches (`notfound render=build MyNotFound` uses a custom component; without `notfound`, the compiler adds a "Page not found" screen). On the web, a `notfound` line needs `render=build`.
@@ -903,7 +905,7 @@ To switch servers without editing Contract, add `"env": ["API_BASE_URL"]` to `ap
 
 Until the new answer arrives, `name` still reads the last one, which answered the earlier arguments. (If another resource already holds the new answer, [`name` starts from that one](#keep-a-preview-while-the-selected-day-loads).) Where that would be wrong, as when one game opens after another, show the value only if `current(name)` is true:
 
-```contract
+```text
   resource game = store.game(id)
   view:
     if current(game):
@@ -1167,7 +1169,7 @@ test "A post that leaves the first page stays in the list":
 
 A diary loads the days beside the selected one. Call one function for both resources:
 
-```contract
+```text
 component App:
   state date = "2026-12-23"
   resource near = loadDay(account, d) for d in beside(date) key=`${account}:${d}` as shape Day
@@ -1236,12 +1238,12 @@ component App:
 
 The value of `feed` is a list of pages, empty until the first one arrives. `feed.map(page => page.items).flat()` joins their rows.
 
-In an action, `more feed` asks for the next page. It does nothing while a request is in flight, after a failure, at the end of the list or at the limit. `retry feed` repeats the request that failed and keeps the pages already loaded. `refresh feed` asks for the first page again and shows the old pages until it arrives.
+In an action, `more feed` asks for the next page. It does nothing while a page is already on its way, after a failure, at the end of the list or at the limit. During a `refresh`, the request for the next page waits and follows the new first page. If the refresh fails, that request is dropped. `retry feed` repeats the request that failed and keeps the pages already loaded. `refresh feed` asks for the first page again and shows the old pages until it arrives.
 
 | Function | Result |
 | --- | --- |
 | `pending(feed)`, `failed(feed)`, `failure(feed)` | The state of the request for the first page. |
-| `pendingMore(feed)`, `failedMore(feed)`, `failureMore(feed)` | The same for a later page. `failureMore` returns `Failure?`. |
+| `pendingMore(feed)`, `failedMore(feed)`, `failureMore(feed)` | The same for a later page. `pendingMore` is also true while that request waits for a `refresh`. `failureMore` returns `Failure?`. |
 | `hasMore(feed)` | True when there is another page and the limit is not reached. |
 | `capped(feed)` | True when the limit stopped the list before its end. |
 
@@ -1455,16 +1457,30 @@ component App:
 
 The middle line shows “Today” because `formatDay` compares `shown` with itself. The last line gives the same date as an ISO day key.
 
+`time.utcOffset` is the offset now. When the clocks change during the year, it is wrong for part of the year: seen from December, 2:00 PM in July would show as 1:00 PM in New York. For a time that your app stored or received, ask for the offset at that time:
+
+```contract
+component App:
+  state at = 1783000000000
+  resource time = exactTime()
+  derive offset = utcOffsetAt(at, time.timeZone) ?? time.utcOffset
+  view:
+    column:
+      text(formatDate(at, offset, "medium"))
+      text(formatTime(at, offset, "short"))
+```
+
 | Function | Result |
 | --- | --- |
 | `calendarAdd(day, n, unit)` | Shift a `YYYY-MM-DD` key by a signed whole number of `"days"`, `"months"` or `"years"` without a time zone. A missing day becomes the target month's last day. An invalid key, a fractional or non-finite count, or a result outside years 0000–9999 gives `none`. |
 | `calendarDiff(from, to, unit)` | Count whole `"days"`, `"months"` or `"years"` between two day keys. The count is negative for an earlier end date. An invalid key gives `none`. |
+| `utcOffsetAt(ms, timeZone)` | The offset of an IANA time zone at that time, in minutes east of UTC. `utcOffsetAt(at, time.timeZone) ?? time.utcOffset` uses the person’s zone. An unknown zone or an invalid time gives `none`. |
 | `timestampAt(day, "HH:MM", timeZone)` | The Unix milliseconds at which clocks in an IANA time zone show that 24-hour time on a `YYYY-MM-DD` day. `timestampAt(day, "05:00", time.timeZone) ?? 0` uses the person’s zone. An invalid argument, or a time that the clocks skip or show twice that day, gives `none`. |
 | `formatDate(msOrDayKey, offset, style)` | A timestamp uses the offset. A `YYYY-MM-DD` key keeps its day. Choose `"medium"`, `"month-year"`, `"month-day"` or `"iso"` (the day key). For a month menu, `formatDate("2026-12-24", 0, "month")` gives `December` in en-US and `prosinec` in Czech. Use `"month-short"` for `Dec` in en-US. For the same key, `"weekday"`, `"weekday-short"` and `"weekday-narrow"` give `Thursday`, `Thu` and `T` in en-US. Use `"full"` for the whole date with its weekday, `Thursday, December 24, 2026` in en-US. The app chooses the language. The offset is in minutes. |
 | `formatDateRange(start, end, style)` | Two day keys as one text: `"medium"` gives `Sep 3 – 9, 2026` in en-US and `2026/09/03～2026/09/09` with a `ja` table. Equal keys give one date. Styles: `"medium"`, `"month-year"` and `"month-day"`. |
 | `formatDuration(ms, style, units)` | A length of time in whole units. In en-US, `formatDuration(3660000, "short")` gives `1 hr 1 min` and `"long"` gives `1 hour, 1 minute`. Set `aria-label` to the long form of a short text. The optional units are `"hours-minutes"` (the default), `"hours-minutes-seconds"` and `"minutes"`. |
 | `formatDay(then, now, offset, style)` | "Today", "Yesterday", "Tomorrow" or the date. Styles: `"day"`, `"day-time"`, `"list"` and `"section"`. |
-| `formatTime(ms, offset, style)` | The time of day. Styles: `"short"` and `"2-digit"`. |
+| `formatTime(ms, offset, style)` | The time of day. The offset is `time.utcOffset` for the current time and `utcOffsetAt(ms, time.timeZone)` for any other. Styles: `"short"` and `"2-digit"`. |
 | `formatNumber(n, style, ...)` | `formatNumber(n, "decimal", 1)`, `formatNumber(n, "percent")`, `formatNumber(n, "compact")` or `formatNumber(n, "currency", "USD")`. `formatNumber(bytes, "file")` gives a file size: `42 bytes`, `1.5 MB`, and `1,5 Mo` with an `fr` table. Decimal and percent take an optional literal digit count from 0 to 100. In en-US, `formatNumber(249 / 250, "percent", 1)` gives `99.6%`. |
 
 In an app with [strings tables](#translated-text), every host writes dates, date ranges, times, lengths of time, day labels and numbers for the selected table.
@@ -1499,6 +1515,31 @@ Call `setLocale("de")` in an action to choose German. A native app keeps the cho
 
 If no table matches or the chosen table lacks a key, Exact uses the base text. The base is `en` unless `app.json` names another with `"strings": { "base": "de" }`. The compiler checks each `t` call against the base table. It rejects translations that add an unknown key (`strings-unknown-key`) or placeholder (`strings-placeholder`).
 
+A web page carries the base table and shows its text first. If the selected table differs from the base, the page fetches `exact-texts/<locale>.json`. The labels, `exactTime().resolvedLocale` and the document’s `lang` change together when the page accepts the table. If any table reads right to left, `dir` follows the selected table. Use `t` in the view. A root state initializer cannot read the browser locale at startup.
+
+`formatDate`, `formatDateRange`, `formatDay`, `formatDuration`, `formatTime` and `formatNumber` write in the language of the selected table. With a `ja` table, `formatDate("2026-12-24", 0, "weekday")` gives `木曜日`. A table can be empty: `{}` in `strings/ja.json` is enough for the formats. On iOS and macOS, times also follow the person’s 24-hour setting.
+
+If `strings/en.json` is the only table and the message has no placeholders, the compiler replaces a call such as `t("title")` with the text at build time.
+
+To add a language picker, use the same two tables with this `app.contract`. The buttons switch the text in place in a native app and on a live standalone web page. Web fragments, embedded web apps and snapshots cannot use `setLocale`.
+
+```contract app.contract
+component App:
+  action german:
+    setLocale("de")
+  action system:
+    setLocale("")
+  view:
+    column:
+      text(t("greeting", name="Exact"))
+      button("Deutsch", press=german)
+      button("Use system language", press=system)
+```
+
+When an action succeeds, a web page saves its last choice in local storage for this app. The document’s `lang` uses the matching table’s name even when the page has no live `t` calls. A page that ships without a script keeps the manifest language. On reload, that choice takes precedence over the browser language. If storage is blocked, the choice lasts for the current session. An empty string clears the choice and follows the browser again. If a table fails to load, choose the language again to retry.
+
+If the page reads `clock.resolvedLocale`, keep `resource clock = exactTime()` active. When all clocks are idle, the language switch waits for one to open.
+
 #### Plural forms
 
 When a text depends on a number, give one text for each form that the language has. `.input` declares the argument as a number, and `.match` chooses by it.
@@ -1531,28 +1572,3 @@ The app shows “2 cards due”, then “1 card due” and “0 cards due”. Ja
 Before each text in `{{…}}` stands the number it is for: one of [CLDR’s plural categories](https://cldr.unicode.org/index/cldr-spec/plural-rules) (`zero`, `one`, `two`, `few`, `many`, `other`) or a whole number such as `0`. `*` is required and stands for every other number. The language of the table decides which category a number has: in Russian, 21 is `one`. Exact looks for the whole number first. You can also put each form on a line of its own with `\n`.
 
 Without `.input` a message chooses by the printed value: `.match $role admin {{Administrator}} * {{Member}}`.
-
-A web page carries the base table and shows its text first. If the selected table differs from the base, the page fetches `exact-texts/<locale>.json`. The labels, `exactTime().resolvedLocale` and the document’s `lang` change together when the page accepts the table. If any table reads right to left, `dir` follows the selected table. Use `t` in the view. A root state initializer cannot read the browser locale at startup.
-
-`formatDate`, `formatDateRange`, `formatDay`, `formatDuration`, `formatTime` and `formatNumber` write in the language of the selected table. With a `ja` table, `formatDate("2026-12-24", 0, "weekday")` gives `木曜日`. A table can be empty: `{}` in `strings/ja.json` is enough for the formats. On iOS and macOS, times also follow the person’s 24-hour setting.
-
-If `strings/en.json` is the only table and the message has no placeholders, the compiler replaces a call such as `t("title")` with the text at build time.
-
-To add a language picker, use the same two tables with this `app.contract`. The buttons switch the text in place in a native app and on a live standalone web page. Web fragments, embedded web apps and snapshots cannot use `setLocale`.
-
-```contract app.contract
-component App:
-  action german:
-    setLocale("de")
-  action system:
-    setLocale("")
-  view:
-    column:
-      text(t("greeting", name="Exact"))
-      button("Deutsch", press=german)
-      button("Use system language", press=system)
-```
-
-When an action succeeds, a web page saves its last choice in local storage for this app. The document’s `lang` uses the matching table’s name even when the page has no live `t` calls. A page that ships without a script keeps the manifest language. On reload, that choice takes precedence over the browser language. If storage is blocked, the choice lasts for the current session. An empty string clears the choice and follows the browser again. If a table fails to load, choose the language again to retry.
-
-If the page reads `clock.resolvedLocale`, keep `resource clock = exactTime()` active. When all clocks are idle, the language switch waits for one to open.

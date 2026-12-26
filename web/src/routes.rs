@@ -362,7 +362,8 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
             || scalar_session(plan)
             || crate::static_pages::is_scalar_session(plan)
             || local_move(plan)
-            || keyed_stack(plan))
+            || keyed_stack(plan)
+            || one_document(plan))
 }
 type DocumentResult =
     Result<(Vec<(String, String)>, Vec<u8>, BTreeSet<String>), Box<exact_diag::Diagnostic>>;
@@ -593,10 +594,15 @@ pub(crate) fn encoder(plan: &Plan, encodes: bool) -> &'static str {
     let missing = plan.facts.route_encode.get() && !encodes;
     pick(missing, ROUTE_ENCODER.trim_end())
 }
+/// Whether the document of an embedded app has to show more than one route.
+fn one_document(plan: &Plan) -> bool {
+    plan.facts.route_options.embedded && plan.routes.len() > 1
+}
 /// Whether a document's URL can differ from the one the build settled: a pattern with a parameter,
 /// the not-found page, a declared query or a location read. Any other stateless document ships no script.
 pub(crate) fn varies(plan: &Plan, sample: &str) -> bool {
     stateful(plan)
+        || one_document(plan)
         || sample.contains("__exact_")
         || !plan.query_params.is_empty()
         || crate::url_inputs::needed(plan)
@@ -622,6 +628,7 @@ pub(crate) fn stateful(plan: &Plan) -> bool {
     session_state(plan)
         || !plan.route_guards.is_empty()
         || crate::page_scroll::offset(plan)
+        || one_document(plan) && !only_router(plan)
         || enabled(plan) && {
             let reads = reached(plan);
             reads.alias_top || only_router(plan) && (reads.stack || reads.tab || reads.record)
@@ -774,19 +781,35 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         prelude(plan, page.covered, split::active(plan, census),)
     );
     let reads_depth = reached(plan).depth;
-    js.push_str("let nav;const routeTop=()=>nav;try{const d=routeURL(location.pathname+location.search,true);let depth=0,row=d.row;");
+    let own = census.embed.as_ref().map(|embed| embed.history);
+    let [open, fragment, stamp, follow] = own.map_or_else(
+        || {
+            [
+                "try{const d=routeURL(location.pathname+location.search,true);",
+                "location.hash.slice(1)",
+                "if(location.pathname+location.search!==d.url)history.replaceState(history.state,'',d.url+location.hash);",
+                "addEventListener('hashchange',()=>{nav[5]=location.hash.slice(1);patch(r,view());});",
+            ]
+            .map(String::from)
+        },
+        crate::route_embed::own_address,
+    );
+    js.push_str("let nav;const routeTop=()=>nav;");
+    js.push_str(&open);
+    js.push_str("let depth=0,row=d.row;");
     if reads_depth && plan.facts.route_options.reserve_literals {
         js.push_str(ROUTE_ANCESTOR);
         js.push_str("while(row.parent!==null){row=routeRows[row.parent];if(routeAncestor(row,d.params))depth++;}");
     } else {
         js.push_str("while(row.parent!==null){depth++;row=routeRows[row.parent];}");
     }
-    js.push_str("nav=[d.row.notfound?1:depth,d.row.name,d.url,routeRows.find(r=>!r.notfound&&r.parent===null).name,paramNames.map(n=>d.params[n]),location.hash.slice(1)];");
-    js.push_if(
-        reads_depth,
-        "var visitCount=d.row.notfound||d.ctx?2:depth+1;",
-    );
-    js.push_str("if(location.pathname+location.search!==d.url)history.replaceState(history.state,'',d.url+location.hash);}catch(refusal){r.textContent=JSON.stringify(refusal);return;}const k='';");
+    js.push_str("nav=[d.row.notfound?1:depth,d.row.name,d.url,routeRows.find(r=>!r.notfound&&r.parent===null).name,paramNames.map(n=>d.params[n]),");
+    js.push_str(&fragment);
+    js.push_str("];");
+    js.push_if(reads_depth && own.is_none(), "var ");
+    js.push_if(reads_depth, "visitCount=d.row.notfound||d.ctx?2:depth+1;");
+    js.push_str(&stamp);
+    js.push_str("}catch(refusal){r.textContent=JSON.stringify(refusal);return;}const k='';");
     if expanded(plan) {
         js=js.replace("let nav;", "const roots=routeRows.filter(r=>!r.notfound&&r.parent===null);let nav;")
             .replace("d.row.notfound?1:depth", "d.row.notfound?roots.length:depth?roots.length+depth-1:roots.findIndex(r=>r.name===row.name)")
@@ -833,7 +856,9 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     js.push_str(&census.view_functions.take());
     js.push_str("const view=()=>");
     js.push_str(&view);
-    js.push_str(";patch(r,view());addEventListener('hashchange',()=>{nav[5]=location.hash.slice(1);patch(r,view());});})();</script>");
+    js.push_str(";patch(r,view());");
+    js.push_str(&follow);
+    js.push_str("})();</script>");
     page.activation = crate::expr::script(plan, js, false, prelude_encodes(plan), census, &[])?;
     Ok(())
 }
@@ -1132,10 +1157,10 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     source = source.replace("/*frame*/", frame);
     source = select_template(&source, "pane-frame", pane_frames);
     let embed = plan.facts.embed_non_doc.get();
-    // The fragment of the page around an embedded app must not decide a guard.
     let guarded = !plan.route_guards.is_empty();
+    // The page around an embedded app has a fragment of its own.
     let own = format!("const location={{hash:{}}};", requests::OWN_HASH);
-    let source = source.replace("/*own-hash*/", pick(embed && guarded, &own));
+    let source = source.replace("/*own-hash*/", pick(embed, &own));
     let source = select_template(&source, "embed", embed);
     let waits = options.data_module && (redirects || guarded);
     let source = split_hooks(&source, waits);

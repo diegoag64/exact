@@ -31,7 +31,7 @@ internal interface RippleHost {
     val left: Int
     val top: Int
     fun layout(l: Int, t: Int, r: Int, b: Int)
-    fun setTransform(pivotX: Float, pivotY: Float, rotation: Float, scale: Float)
+    fun setTransform(pivotX: Float, pivotY: Float, rotation: Float, scale: Float, scaleY: Float)
     /** Draw a frame. [queued] runs once it is queued for the display, unless the frame is lost. */
     fun invalidate(queued: Runnable)
     fun postOnAnimation(action: Runnable)
@@ -43,12 +43,12 @@ internal class ViewRippleHost(private val view: View) : RippleHost {
     override val left: Int get() = view.left
     override val top: Int get() = view.top
     override fun layout(l: Int, t: Int, r: Int, b: Int) = view.layout(l, t, r, b)
-    override fun setTransform(pivotX: Float, pivotY: Float, rotation: Float, scale: Float) {
+    override fun setTransform(pivotX: Float, pivotY: Float, rotation: Float, scale: Float, scaleY: Float) {
         view.pivotX = pivotX
         view.pivotY = pivotY
         view.rotation = rotation
         view.scaleX = scale
-        view.scaleY = scale
+        view.scaleY = scaleY
     }
     override fun invalidate(queued: Runnable) {
         view.invalidate()
@@ -99,6 +99,7 @@ internal class PressRipple(
     private var touchY = 0f
     private var rotation = 0f
     private var scale = 1f
+    private var scaleY = 1f
     private var colour = 0
     private var startMs = UNSET_MS
     private var releaseMs = UNSET_MS
@@ -137,6 +138,7 @@ internal class PressRipple(
         cancel()
         rotation = transform?.rotateDeg ?: 0f
         scale = transform?.scale ?: 1f
+        scaleY = transform?.scaleY ?: 1f
         touchX = x
         touchY = y
         rect.set(left, top, left + width, top + height)
@@ -241,7 +243,7 @@ internal class PressRipple(
         // Keep the fractional centre when the layer rounds out to whole pixels.
         rect.roundOut(bounds)
         layout()
-        host.setTransform(rect.centerX() - bounds.left, rect.centerY() - bounds.top, rotation, scale)
+        host.setTransform(rect.centerX() - bounds.left, rect.centerY() - bounds.top, rotation, scale, scaleY)
         // Invalidate directly so touch-down joins the current frame's traversal instead of waiting an extra vsync.
         frames.draw()
     }

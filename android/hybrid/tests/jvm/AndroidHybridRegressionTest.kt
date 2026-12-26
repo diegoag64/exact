@@ -156,6 +156,7 @@ object AndroidHybridRegressionTest {
         testKeyboardMotion()
         testFieldPlacement()
         testSlidingField()
+        testScaleForEachAxis()
         testFieldBackgroundAndAutofocus()
         testWholeDeltaPreservesScrollAcrossSameGenAndDropsOnRenewal()
         testKeptSnapshotReplacement()
@@ -245,8 +246,9 @@ object AndroidHybridRegressionTest {
         } as android.content.SharedPreferences
         val store = SettingsNative(preferences)
         check(store.setting("missing", null, 4) == null)
-        check(store.setting("wrong", null, 4) == null)
-        check(store.setting("large", null, 4) == null)
+        // An empty text says that the saved value was not read.
+        check(store.setting("wrong", null, 4) == "")
+        check(store.setting("large", null, 4) == "")
         check(applied == 0)
         store.setting("value", "null", 4)
         check(applied == 1)

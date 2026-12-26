@@ -53,6 +53,45 @@ fn insertion_owns_the_fields_of_both_recycled_and_appended_boxes() {
     assert_eq!(extra, 0, "field records for the two insertions");
 }
 
+/// A removed box comes back with what its child counted for when the box went, so an edit of the
+/// child since then is undone first, also where the turn has inserted the child.
+#[test]
+fn a_new_box_edited_after_its_parent_went_counts_as_before_on_rollback() {
+    let percent = |axis: usize| {
+        let mut style = BoxStyle::default();
+        style.size[axis] = LengthValue::Percent(0.5);
+        style
+    };
+    let edits: [fn(&mut LayoutJob, NodeKey, BoxStyle); 2] = [
+        |job, child, style| job.txn_set_style(child, style),
+        |job, child, _| job.txn_set_text(child, "new".into()),
+    ];
+    for edit in edits {
+        for moves in [false, true] {
+            let mut tree = SimpleTree::default();
+            let parent = tree.insert(None, BoxStyle::default());
+            let other = tree.insert(None, BoxStyle::default());
+            let mut job = LayoutReleases::default().into_job(
+                1,
+                1,
+                tree,
+                SolverRegistry::new(|_, _| unreachable!("rollback needs no solver")),
+            );
+            let original = job.state_text();
+            job.begin_txn();
+            let child = job.txn_insert(Some(parent), percent(0));
+            job.txn_remove_begin(parent);
+            while !job.txn_remove_step() {}
+            if moves {
+                job.txn_reparent(child, other, 0);
+            }
+            edit(&mut job, child, percent(1));
+            while job.rollback_txn(&mut Budget::new(1)).is_none() {}
+            assert_eq!(job.state_text(), original, "moves {moves}");
+        }
+    }
+}
+
 #[test]
 fn rollback_restoring_wide_parents_renumbers_only_one_per_charge() {
     for size in [128, 1_024] {

@@ -1,6 +1,6 @@
 //! The paint order of a projected tree and the inputs that can change it (LLP 1172.023.000 R15).
 use crate::{PaintOrder, Side, Tables};
-use exact_schema::paint_order::{contribution, decide, rank, Child, Own, Potentials};
+use exact_schema::paint_order::{contribution, place, place_by_order, Child, Own, Potentials};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -30,7 +30,8 @@ impl Stacking {
     }
 
     /// Install the sparse ranks and return the number of child comparisons.
-    pub fn publish(mut self, tables: &mut Tables) -> u64 {
+    /// `ORDER` says whether the product links CSS `order`.
+    pub fn publish<const ORDER: bool>(mut self, tables: &mut Tables) -> u64 {
         let mut comparisons = 0;
         let rows = PaintOrder::of_mut(&mut tables.sides);
         rows.clear();
@@ -47,13 +48,16 @@ impl Stacking {
             }
             let end = first + item.children.len();
             let children = &self.0[first..end];
-            let mut pot = Potentials::default();
-            for ((&node, &(own, potentials)), isolated) in
-                item.children.iter().zip(children).zip(decide(children))
+            let ordered = ORDER && children.iter().any(|(own, _)| own.order != 0);
+            let mut pot = Potentials { ordered, ..Potentials::default() };
+            let placed = if ordered { place_by_order(children) } else { place(children) };
+            for ((&node, &(own, potentials)), placed) in
+                item.children.iter().zip(children).zip(placed)
             {
-                let rank = rank(&own, isolated);
-                if rank != 0 || isolated || own.policy {
-                    let row = PaintOrder::new(node, rank, isolated.into(), own.policy.into());
+                let (rank, isolated) = (placed.rank, placed.isolated);
+                let holds = isolated || potentials.ordered && !own.outside;
+                if rank != 0 || holds || own.policy {
+                    let row = PaintOrder::new(node, rank, holds.into(), own.policy.into());
                     rows.insert(row.key(), (row, String::new()));
                 }
                 let exports = contribution(&Child { own, isolated, potentials });

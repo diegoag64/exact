@@ -494,7 +494,7 @@ impl Shapes {
     fn group_data(&self) -> String {
         serde_json::to_string(&self.groups).unwrap()
     }
-    pub fn runtime(&self, slots: usize, inline: bool) -> String {
+    pub fn runtime(&self, plan: &Plan, slots: usize, inline: bool) -> String {
         if self.groups.is_empty() {
             return String::new();
         }
@@ -511,7 +511,8 @@ impl Shapes {
         } else {
             "const shapeData=document.currentScript.previousElementSibling,shapeSites=JSON.parse(shapeData.textContent);shapeData.remove();".into()
         };
-        js.push_str(&format!("function shapeSlot(i){{switch(i){{{cases}}}throw Error('Unknown shape slot; rebuild the page')}}function shapeDoor(e){{const row=this._row;if((this._k??this.dataset.k)!==row.key||this.disabled||this.closest('[inert]'))return 'Dropped';return row.action(e,row.site,row.instance)}}"));
+        let blocked = crate::control::Inert::for_plan(plan).blocks("this");
+        js.push_str(&format!("function shapeSlot(i){{switch(i){{{cases}}}throw Error('Unknown shape slot; rebuild the page')}}function shapeDoor(e){{const row=this._row;if((this._k??this.dataset.k)!==row.key||this.disabled||{blocked})return 'Dropped';return row.action(e,row.site,row.instance)}}"));
         js.push_if(
             self.sites.values().any(|site| site.fast),
             "const shapeEnv=[];",

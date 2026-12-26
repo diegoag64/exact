@@ -12,6 +12,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[path = "native_bar_identifiers/holds.rs"]
+mod holds;
 #[path = "native_bar_identifiers/menus.rs"]
 mod menus;
 #[path = "native_bar_identifiers/outlet.rs"]

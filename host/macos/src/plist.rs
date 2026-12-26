@@ -1,6 +1,7 @@
 //! `Info.plist` generation for native macOS `.app` bundles (`LLP 1252` D1/D3).
 
 use crate::MacosAppConfig;
+use exact_apple_stamp::plist::{write_info_keys, write_transport_security};
 use exact_apple_tool::build::native_views::local::Packages;
 use exact_apple_tool::build::xml_escape;
 use std::fmt::Write;
@@ -152,6 +153,12 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
         xml.push_str("      </array>\n    </dict>\n  </array>\n");
     }
     xml.push_str(menus);
+    write_transport_security(
+        &mut xml,
+        config.transport_security.allows_local_networking,
+        config.transport_security.allows_arbitrary_loads,
+    );
+    write_info_keys(&mut xml, &config.info_keys);
     string_entry(&mut xml, "ExactStartURL", &config.start_url);
     xml.push_str("  <key>ExactWindow</key>\n  <dict>\n");
     let window = &config.window;
@@ -171,13 +178,8 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
 pub(crate) fn module_entitlements(packages: &Packages) -> String {
     let mut xml =
         String::from(r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>"#);
-    for (usage, name) in [
-        ("NSCameraUsageDescription", "camera"),
-        ("NSMicrophoneUsageDescription", "audio-input"),
-    ] {
-        if packages.purposes.contains_key(usage) {
-            write!(xml, "<key>com.apple.security.device.{name}</key><true/>").unwrap();
-        }
+    for name in &packages.entitlements {
+        write!(xml, "<key>{name}</key><true/>").unwrap();
     }
     if packages.apple_sign_in {
         xml.push_str(

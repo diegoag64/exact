@@ -2030,8 +2030,8 @@
             },
             "infoPlist": {
               "type": "object",
-              "description": "Raw Info.plist dictionaries are refused (use typed manifest fields).",
-              "x-ios-impact": "native-binary"
+              "description": "Literal Info.plist keys, such as the ones a native SDK asks for. A key that a setting or a grant decides is refused with its name.",
+              "x-ios-impact": "stamp-plist"
             },
             "entitlements": {
               "type": "object",
@@ -2046,6 +2046,19 @@
           "description": "The macos host's settings.",
           "properties": {
             "keychainGroups": { "$ref": "#/$defs/keychainGroupsOutsideIos" },
+            "infoPlist": {
+              "type": "object",
+              "description": "Literal Info.plist keys, such as the ones a native SDK asks for. A key that a setting or a grant decides is refused with its name."
+            },
+            "appTransportSecurity": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "allowsArbitraryLoads": { "type": "boolean" },
+                "allowsLocalNetworking": { "type": "boolean" }
+              },
+              "description": "Typed NSAppTransportSecurity settings."
+            },
             "resources": {
               "description": "Copy app-relative files or directories under Resources/. A signed direct release can also place one self-contained arm64 macOS executable at Helpers/<name>.",
               "type": "array",

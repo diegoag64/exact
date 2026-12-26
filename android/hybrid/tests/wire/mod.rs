@@ -466,7 +466,7 @@ impl Mirror {
             r.take(4);
             let count = r.u32() as usize;
             for _ in 0..count {
-                r.take(28);
+                r.take(32);
                 let timing = r.u32();
                 for _ in 0..(1 + (timing & 14).count_ones()) {
                     let curve = r.u32();

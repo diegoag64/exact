@@ -278,7 +278,10 @@ pub fn node_has(plan: &Plan, kind: NodeType, prop: PropId) -> bool {
 
 /// The ordered list keys of a mounted node. The frame address also contains
 /// position, branch and component indices, which are local to each declaration.
-#[cfg(all(exact_native, exact_invokers))]
+#[cfg(any(
+    all(exact_native, any(exact_invokers, exact_popover_anchor)),
+    not(exact_core_no_std)
+))]
 pub fn invocation_scope(
     core: &exact_core::CoreSession,
     slot: exact_core::SlotId,
@@ -319,17 +322,34 @@ pub fn is_popover_hide_action(action: &str) -> bool {
     action.eq_ignore_ascii_case("hide")
 }
 
-/// UIKit owns menu placement. Only a panel can use a preferred side.
-pub fn uikit_popover_side(plan: &Plan) -> bool {
+/// Whether a popover stands beside a box that `position-anchor` names.
+pub fn popover_anchor(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.is_prop(PropId::PositionAnchor))
+}
+
+/// UIKit owns menu placement. Only a panel can use a preferred side or a named anchor.
+fn uikit_panel_has(plan: &Plan, placed: impl Fn(&BindingsRow) -> bool) -> bool {
     plan.nodes.iter().any(|node| {
         let bindings = || node_bindings(plan, &node);
-        bindings().any(|b| b.is_style(exact_schema::StyleId::PositionArea))
+        bindings().any(|b| placed(&b))
             && bindings().any(|b| b.is_prop(PropId::Popover))
             && bindings().all(|b| {
                 !b.is_prop(PropId::AccessibilityRole)
                     || crate::code::word_domain::<true>(plan, &b, uikit_panel_role)
             })
     })
+}
+
+pub fn uikit_popover_anchor(plan: &Plan) -> bool {
+    uikit_panel_has(plan, |b| b.is_prop(PropId::PositionAnchor))
+}
+
+/// The presenter of a named anchor is built on the one of a side.
+pub fn uikit_popover_side(plan: &Plan) -> bool {
+    uikit_popover_anchor(plan)
+        || uikit_panel_has(plan, |b| b.is_style(exact_schema::StyleId::PositionArea))
 }
 
 pub fn uikit_panel_role(role: &str) -> bool {
@@ -704,9 +724,12 @@ impl NativeTables {
             #[cfg(feature = "kept-window")]
             "command.hideWindow" => self.kept_window,
             #[cfg(feature = "frame-moves")]
-            "command.navigate" | "command.traverseHistory" | "command.stopLoading" => {
-                self.frame_moves
-            }
+            "command.navigate"
+            | "command.traverseHistory"
+            | "command.stopLoading"
+            | "handlers.event.currententrychange"
+            | "handlers.event.navigatesuccess"
+            | "handlers.event.navigateerror" => self.frame_moves,
             _ => false,
         }
     }
@@ -799,7 +822,7 @@ impl NativeTables {
         self
     }
 
-    /// A portable presenter that moves the page of an `iframe`.
+    /// A portable presenter that moves the page of an `iframe` and hears what it does.
     #[cfg(feature = "frame-moves")]
     pub const fn with_frame_moves(mut self) -> Self {
         self.frame_moves = true;
@@ -1006,8 +1029,14 @@ impl CommandTargets {
     }
 }
 
+mod media;
+pub use media::*;
 #[cfg(exact_native)]
 mod rows;
+#[cfg(any(not(exact_core_product), exact_core_dynamic, exact_mac_table))]
+mod workspace;
+#[cfg(any(not(exact_core_product), exact_core_dynamic, exact_mac_table))]
+pub use workspace::*;
 
 /// Resolve scroll spacing for both reveal and snap, in 1/64 points.
 /// Percentages use the settled scrollport, before native insets.
@@ -1063,361 +1092,6 @@ pub fn binding_is_refreshing(p: &Plan, id: exact_plan::BindingsId) -> bool {
     let b = p.binding(id);
     b.is_prop(crate::vocab::PropId::Refreshing)
         && p.code_at(b.expr) != [Opcode::None as u8, Opcode::Return as u8]
-}
-
-/// Contract lowers audio to a video leaf with a fixed semantic tag (LLP 1042).
-pub fn is_audio(plan: &Plan, node: &NodesRow) -> bool {
-    node.node_type == crate::vocab::NodeType::Video as u8
-        && crate::sites::literal_text(plan, node, crate::vocab::PropId::SemanticTag)
-            == Some("audio")
-}
-
-pub fn uses_audio(plan: &Plan) -> bool {
-    plan.nodes.iter().any(|node| is_audio(plan, &node))
-}
-
-#[cfg(feature = "desktop-audio")]
-pub(crate) fn desktop_media(plan: &Plan, n: &NodesRow, tables: &NativeTables) -> bool {
-    use crate::vocab::PropId::*;
-    use EventKind::*;
-    (tables.desktop_video || is_audio(plan, n))
-        && node_bindings(plan, &n).all(|b| {
-            b.kind != BindingKind::Prop
-                || match crate::vocab::PropId::from_wire(b.id) {
-                    Some(SemanticTag | Src | Paused | Id | TestId) => true,
-                    Some(Volume | Muted) => tables.media_volume,
-                    Some(PlaybackRate) => tables.media_rate,
-                    _ => false,
-                }
-        })
-        && n.handlers.iter().all(|id| match plan.handler(id).event {
-            Error => true,
-            event => tables.media_target_error(event).is_some(),
-        })
-}
-
-/// A carried column alone cannot configure the native player (LLP 1258.003 D4).
-#[cfg(not(exact_core_product))]
-pub(crate) fn check_video(
-    plan: &Plan,
-    node: NodesId,
-    host: crate::AdmissionHost,
-    admission: &mut crate::Admission,
-    site: &mut impl FnMut(crate::AdmissionSite, &str),
-) {
-    use crate::AdmissionHost::{AndroidCanvas, AppKit, UIKit};
-    use PropId::*;
-    if !matches!(host, UIKit | AppKit | AndroidCanvas) {
-        return;
-    }
-    for id in plan.node(node).bindings.iter() {
-        let b = plan.binding(id);
-        if b.kind != BindingKind::Prop {
-            continue;
-        }
-        match PropId::from_wire(b.id) {
-            Some(Disablepictureinpicture) if matches!(host, UIKit | AppKit) => continue,
-            Some(
-                Poster
-                | Preload
-                | Crossorigin
-                | Controlslist
-                | Disableremoteplayback
-                | Disablepictureinpicture
-                | PreservesPitch
-                | PlaybackVisibilityThreshold
-                | PreferredPeakBitRate
-                | PreferredForwardBufferDuration
-                | AutomaticallyWaitsToMinimizeStalling
-                | RequiresLinearPlayback
-                | ShowsTimecodes
-                | AllowsVideoFrameAnalysis
-                | ExitsFullScreenWhenPlaybackEnds
-                | CanStartPictureInPictureAutomaticallyFromInline
-                | PreventsDisplaySleepDuringVideoPlayback,
-            ) => {
-                let key = crate::ordinal("video", crate::catalog::PROPS, b.id);
-                site(crate::AdmissionSite::NodeBinding(node, id), &key);
-                admission.count(key, 1, false);
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Target checks and prebuilt hosts explain the same player restriction.
-#[cfg(not(exact_core_product))]
-pub fn video_repair(key: &str) -> Option<alloc::string::String> {
-    let name = key.strip_prefix("video.")?;
-    Some(alloc::format!("Remove `{name}` from the video."))
-}
-
-pub fn requests_playback_controls(plan: &Plan, binding: &BindingsRow) -> bool {
-    binding.is_prop(crate::vocab::PropId::Controls)
-        && crate::literal_value(plan, binding) != Some(exact_plan::Value::Bool(false))
-}
-
-/// The events of a player, with their handler keys.
-pub(crate) const PLAYER_EVENTS: [(EventKind, &str); 5] = [
-    (EventKind::Play, "handlers.event.play"),
-    (EventKind::Pause, "handlers.event.pause"),
-    (EventKind::Ended, "handlers.event.ended"),
-    (EventKind::Timeupdate, "handlers.event.timeupdate"),
-    (EventKind::Durationchange, "handlers.event.durationchange"),
-];
-
-pub(crate) fn player_event(event: EventKind) -> bool {
-    PLAYER_EVENTS.iter().any(|row| row.0 == event)
-}
-
-/// The events of a video that floats above other apps, with their handler keys.
-pub const PICTURE_EVENTS: [(EventKind, &str); 3] = [
-    (
-        EventKind::Enterpictureinpicture,
-        "handlers.event.enterpictureinpicture",
-    ),
-    (
-        EventKind::Leavepictureinpicture,
-        "handlers.event.leavepictureinpicture",
-    ),
-    (
-        EventKind::Pictureinpictureerror,
-        "handlers.event.pictureinpictureerror",
-    ),
-];
-
-pub(crate) fn picture_event(event: EventKind) -> bool {
-    PICTURE_EVENTS.iter().any(|row| row.0 == event)
-}
-
-/// Whether the app floats a video itself or hears of it.
-#[cfg(not(any(exact_core_product, exact_core_no_std)))]
-pub fn drives_picture(plan: &Plan) -> bool {
-    plan.handlers.iter().any(|h| picture_event(h.event))
-        || crate::any_command(plan, |name, _| {
-            matches!(name, "requestPictureInPicture" | "exitPictureInPicture")
-        })
-}
-
-/// Whether the system's controls of a video can float it. `named` asks for a video that names
-/// `disablepictureinpicture` itself.
-#[cfg(not(exact_core_product))]
-pub fn picture_button(plan: &Plan, named: bool) -> bool {
-    plan.nodes.iter().any(|node| {
-        let last = |id| node_bindings(plan, &node).filter(|b| b.is_prop(id)).last();
-        let off = last(PropId::Disablepictureinpicture).map(|b| crate::literal_value(plan, &b));
-        !is_audio(plan, &node)
-            && last(PropId::Controls).is_some_and(|b| requests_playback_controls(plan, &b))
-            && off != Some(Some(exact_plan::Value::Bool(true)))
-            && (!named || off.is_some())
-    })
-}
-
-/// Whether the app listens to the player of this video or audio.
-pub fn hears_player(plan: &Plan, node: &NodesRow) -> bool {
-    let mut events = node.handlers.iter().map(|id| plan.handler(id).event);
-    node.node_type == NodeType::Video as u8
-        && events.any(|event| event == EventKind::Error || player_event(event))
-}
-
-/// Whether a video or an audio of the app has a handler.
-pub fn uses_player_events(plan: &Plan) -> bool {
-    plan.nodes.iter().any(|node| hears_player(plan, &node))
-}
-
-/// Whether the app moves no playhead of this audio. Android has no player that it can move.
-pub(crate) fn unmoved_audio(plan: &Plan, node: &NodesRow) -> bool {
-    !node_bindings(plan, node).any(|b| b.is_prop(crate::vocab::PropId::CurrentTime))
-}
-
-/// Only an app that is built for this plan can carry the foreground player.
-pub fn foreground_audio(plan: &Plan, node: &NodesRow) -> bool {
-    use crate::vocab::PropId::*;
-    let portable = cfg!(not(any(target_os = "ios", target_os = "android")));
-    (portable || cfg!(exact_audio))
-        && node
-            .handlers
-            .iter()
-            .map(|id| plan.handler(id).event)
-            .all(|event| event == EventKind::Error || player_event(event))
-        && node_bindings(plan, node).all(|b| {
-            b.kind != BindingKind::Prop
-                || match crate::vocab::PropId::from_wire(b.id) {
-                    Some(
-                        SemanticTag | Src | Paused | Autoplay | Loop | Muted | Volume
-                        | PlaybackRate | CurrentTime | Id | TestId | AccessibilityLabel
-                        | MediaTitle | MediaArtist | MediaAlbum | MediaArtwork,
-                    ) => true,
-                    Some(Controls) => !requests_playback_controls(plan, &b),
-                    _ => false,
-                }
-        })
-}
-
-/// A rectangular workspace page (LLP 1115.002). A scroll keeps the button-list
-/// projection. A table has a fixed header and one keyed row template.
-#[cfg(any(not(exact_core_product), exact_core_dynamic, exact_mac_table))]
-#[derive(Default)]
-pub struct WorkspaceTable {
-    pub columns: alloc::vec::Vec<alloc::string::String>,
-    button: Option<NodesId>,
-}
-
-#[cfg(any(not(exact_core_product), exact_core_dynamic, exact_mac_table))]
-impl WorkspaceTable {
-    pub fn unsupported_type_select(&self, p: &Plan, enabled: bool) -> Option<NodesId> {
-        p.nodes.iter().enumerate().find_map(|(i, node)| {
-            let id = NodesId(i as u32);
-            ((!enabled || Some(id) != self.button)
-                && node_bindings(p, &node).any(|b| b.is_prop(PropId::TypeSelect)))
-            .then_some(id)
-        })
-    }
-
-    pub fn unsupported_double_click(&self, p: &Plan, enabled: bool) -> Option<NodesId> {
-        listeners(p, EventKind::Dblclick)
-            .find(|(id, _)| !enabled || Some(*id) != self.button)
-            .map(|(id, _)| id)
-    }
-}
-
-#[cfg(any(not(exact_core_product), exact_core_dynamic, exact_mac_table))]
-fn may_hide(p: &Plan, id: NodesId) -> bool {
-    node_bindings(p, &p.node(id)).any(|b| {
-        let mut hides = false;
-        b.is_style(exact_schema::StyleId::Display)
-            && (!crate::code::closed_words(p, &b, |word| hides |= word == "none") || hides)
-    })
-}
-
-#[cfg(any(not(exact_core_product), exact_core_dynamic, exact_mac_table))]
-pub fn workspace_table(
-    p: &Plan,
-    table: NodesId,
-) -> Result<WorkspaceTable, (NodesId, &'static str)> {
-    use crate::sites::{enclosing_row, literal_text};
-    use alloc::vec::Vec;
-    let root = p.node(table);
-    if root.node_type == NodeType::ScrollView as u8 {
-        return Ok(WorkspaceTable::default());
-    }
-    let tag = |id| literal_text(p, &p.node(id), PropId::SemanticTag);
-    let mut children = alloc::vec![Vec::new(); p.nodes.len()];
-    for (index, node) in p.nodes.iter().enumerate() {
-        if let Some(parent) = enclosing_row(p, &node) {
-            children[parent.0 as usize].push(NodesId(index as u32));
-        }
-    }
-    for siblings in &mut children {
-        siblings.sort_by_key(|&id| p.node(id).order);
-    }
-    let children = |parent: NodesId| children[parent.0 as usize].as_slice();
-    let Some(scroll) = root
-        .parent
-        .filter(|&id| p.node(id).node_type == NodeType::ScrollView as u8)
-    else {
-        return Err((table, "name a scroll or a table directly inside a scroll"));
-    };
-    if tag(table) != Some("table") || children(scroll) != [table] {
-        return Err((table, "give the workspace table its own scroll"));
-    }
-    let &[head, body] = children(table) else {
-        return Err((table, "supply one thead and one tbody"));
-    };
-    let &[header] = children(head) else {
-        return Err((head, "supply one header row in thead"));
-    };
-    let &[row] = children(body) else {
-        return Err((body, "supply one keyed row template in tbody"));
-    };
-    if tag(head) != Some("thead")
-        || tag(body) != Some("tbody")
-        || tag(header) != Some("tr")
-        || tag(row) != Some("tr")
-        || [table, head, body, header, row]
-            .iter()
-            .any(|&id| crate::has_press_action(p, &p.node(id)))
-        || [head, body, header]
-            .iter()
-            .any(|&id| p.node(id).arm != root.arm)
-        || !p.node(row).arm.is_some_and(|a| {
-            let region = p.region(p.arm(a).region);
-            region.kind == exact_plan::RegionKind::Each
-                && region.parent == Some(body)
-                && region.key.len != 0
-        })
-    {
-        return Err((
-            table,
-            "use a fixed thead and a keyed for directly inside tbody",
-        ));
-    }
-    let headers = children(header);
-    let cells = children(row);
-    if headers.is_empty() || cells.len() != headers.len() {
-        return Err((row, "give each header one matching body cell"));
-    }
-    let mut button = None;
-    let mut buttons = |cell, body| {
-        let mut count = 0;
-        let mut pending = children(cell).to_vec();
-        while let Some(child) = pending.pop() {
-            let node = p.node(child);
-            if crate::has_press_action(p, &node) {
-                if node.parent != Some(cell) || !crate::sites::press_handler(p, &node) {
-                    return Err((child, "put each button directly inside its cell"));
-                }
-                if body
-                    && (crate::sites::button(p, &node)
-                        || node.node_type == NodeType::Pressable as u8
-                            && !node_bindings(p, &node).any(|b| b.is_prop(PropId::Href)))
-                {
-                    button = Some(child);
-                }
-                count += 1;
-            }
-            pending.extend_from_slice(children(child));
-        }
-        Ok(count)
-    };
-    let mut ids = Vec::new();
-    let mut actions = 0;
-    for (&th, &td) in headers.iter().zip(cells) {
-        for (id, parent, kind) in [(th, header, "th"), (td, row, "td")] {
-            let cell = p.node(id);
-            if cell.parent != Some(parent)
-                || tag(id) != Some(kind)
-                || crate::has_press_action(p, &cell)
-                || node_bindings(p, &cell)
-                    .any(|b| b.is_prop(PropId::ColSpan) || b.is_prop(PropId::RowSpan))
-            {
-                return Err((id, "use fixed th and td cells without spans"));
-            }
-        }
-        let name = literal_text(p, &p.node(th), PropId::Id)
-            .filter(|s| !s.trim().is_empty() && !s.contains(char::is_control) && !ids.contains(s))
-            .ok_or((th, "give each th a distinct, nonempty literal id"))?;
-        ids.push(name);
-        if buttons(th, false)? > 1 {
-            return Err((th, "give a sortable th a single button"));
-        }
-        let selects = buttons(td, true)?;
-        if may_hide(p, th) && !may_hide(p, td) {
-            return Err((td, "give the td the `display` of its th"));
-        }
-        // AppKit takes the rows of the page from the buttons that show.
-        if let Some(&id) = [th, td].iter().find(|&&id| selects > 0 && may_hide(p, id)) {
-            return Err((id, "keep the column with the selection button displayed"));
-        }
-        actions += selects;
-    }
-    if actions != 1 {
-        return Err((row, "put one selection button in a body cell"));
-    }
-    Ok(WorkspaceTable {
-        columns: ids.into_iter().map(alloc::string::String::from).collect(),
-        button,
-    })
 }
 
 /// An intrinsic bound can need the image ratio even with two definite dimensions.

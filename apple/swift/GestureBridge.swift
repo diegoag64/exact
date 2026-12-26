@@ -590,7 +590,12 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
         continue
       }
       var hit: [UInt64] = []
-      if phase == 0 { held.target?.forEachBridge { hit.append($0.nodeId) } }
+      if phase == 0 {
+        held.target?.forEachBridge {
+          hit.append($0.nodeId)
+          measureKnee(raw, $0)
+        }
+      }
       let winPt = touch.location(in: window)
       var rawPt = winPt
       if !registration.handoff, let view = visual, let parent = view.superview {

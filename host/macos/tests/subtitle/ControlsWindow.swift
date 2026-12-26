@@ -39,13 +39,23 @@ extension ExactMacAppDelegate {
     precondition(host.performAccessiblePress(find("peek")))
     RunLoop.main.run(until: Date().addingTimeInterval(0.2))
     guard !dialogs.isOpenDialog(tips) else { fatalError("a dimmed button opened the tips") }
-    press("Keys", in: window)
-    until("the keys stay closed") { dialogs.isOpenDialog(keys) }
-    press("Tips", in: window)
     let background = ProcessInfo.processInfo.arguments.contains("--exact-background")
     func frame(_ view: NSView) -> NSRect {
       view.window?.convertToScreen(view.convert(view.bounds, to: nil)) ?? .null
     }
+    press("Keys", in: window)
+    until("the keys stay closed") { dialogs.isOpenDialog(keys) }
+    let count = frame(host.views[find("count")]!)
+    func keysAt() -> NSRect { frame(host.views[keys]!) }
+    until("the keys are at \(keysAt()), not at \(count)") {
+      keysAt().minX < count.maxX && keysAt().maxX > count.minX && keysAt().maxY <= count.minY
+    }
+    press("Review", in: window)
+    until("without the count the keys are at \(keysAt())") {
+      dialogs.isOpenDialog(keys) && (background || host.views[keys]!.window?.isVisible == true)
+        && keysAt().maxX > window.frame.maxX - 40 && keysAt().maxY > window.frame.maxY - 100
+    }
+    press("Tips", in: window)
     until("the tips stay closed") {
       dialogs.isOpenDialog(tips) && (background || panel.window?.isVisible == true)
     }
@@ -67,7 +77,7 @@ extension ExactMacAppDelegate {
     until("no sheet") { host.routeSheets.front != nil }
     let sheet = host.routeSheets.front
     until("the sheet is called \(sheet?.title ?? "nothing")") { sheet?.title == "Note" }
-    guard window.subtitle == "11 left"
+    guard window.subtitle == "10 left"
     else { fatalError("under the sheet the subtitle is \(window.subtitle)") }
     press("Done", in: sheet)
     until("the sheet stays") { host.routeSheets.front == nil }

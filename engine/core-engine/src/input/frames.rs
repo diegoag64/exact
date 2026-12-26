@@ -1,8 +1,32 @@
-//! What an Android `iframe` reports of its page (LLP 1020.002 D2).
+//! What an `iframe` reports of its page (LLP 1020.002 D2).
 use super::*;
 use exact_plan::Value;
+#[cfg(all(exact_native, exact_android_frames))]
 use exact_scene::NativeEvent;
 
+/// A `FrameNavigation`. `state` says whether the page can go back, can go forward and is loading.
+pub(crate) fn navigation(state: [bool; 3], texts: [&str; 5]) -> Value {
+    let [url, destination, title, error, message] = texts.map(Value::str);
+    let [back, forward, loading] = state.map(Value::Bool);
+    Value::record(vec![
+        url,
+        destination,
+        Value::Number(0.),
+        Value::str(""),
+        title,
+        Value::list(vec![]),
+        back,
+        forward,
+        loading,
+        Value::Bool(false),
+        Value::str(""),
+        error,
+        message,
+        Value::Bool(false),
+    ])
+}
+
+#[cfg(all(exact_native, exact_android_frames))]
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
@@ -34,6 +58,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
 /// Eight lines: the row of `FRAME_EVENTS`, the state bits, the address, the destination, the
 /// title, the error, its message and the declared source, which can hold line breaks.
+#[cfg(all(exact_native, exact_android_frames))]
 fn report(value: &str) -> Option<(EventKind, &str, Value)> {
     let mut lines = value.splitn(8, '\n');
     let mut line = || lines.next();
@@ -41,22 +66,7 @@ fn report(value: &str) -> Option<(EventKind, &str, Value)> {
     let state: u8 = line()?.parse().ok()?;
     let [url, destination, title, error, message] = [line()?, line()?, line()?, line()?, line()?];
     let source = line()?;
-    let flag = |bit: u8| Value::Bool(state & bit != 0);
-    let record = vec![
-        Value::str(url),
-        Value::str(destination),
-        Value::Number(0.),
-        Value::str(""),
-        Value::str(title),
-        Value::list(vec![]),
-        flag(1),
-        flag(2),
-        flag(4),
-        Value::Bool(false),
-        Value::str(""),
-        Value::str(error),
-        Value::str(message),
-        Value::Bool(false),
-    ];
-    Some((event, source, Value::record(record)))
+    let state = [1, 2, 4].map(|bit| state & bit != 0);
+    let record = navigation(state, [url, destination, title, error, message]);
+    Some((event, source, record))
 }

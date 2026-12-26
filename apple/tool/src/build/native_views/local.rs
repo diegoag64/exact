@@ -37,6 +37,9 @@ pub struct Packages {
     pub(super) legacy_root: Option<PathBuf>,
     pub purposes: BTreeMap<String, String>,
     background_modes: BTreeSet<String>,
+    flags: BTreeSet<&'static str>,
+    /// Entitlements that a signed Mac app needs for its device grants.
+    pub entitlements: BTreeSet<&'static str>,
     live_activities: bool,
     pub(super) routes: BTreeMap<String, String>,
     pub callbacks: BTreeSet<String>,
@@ -284,6 +287,7 @@ fn resolve_packages(
             exact_pkg_notifications::schema,
             exact_pkg_in_app_browser::schema,
             exact_pkg_device::schema,
+            exact_pkg_local_auth::schema,
             exact_pkg_location::schema,
             exact_pkg_passkeys::schema,
         );
@@ -318,8 +322,11 @@ fn resolve_packages(
         result.picked_files |= provider.picked_files;
         result.safari_services |=
             target == Target::Ios && schema.package_id == local::browser::PACKAGE_ID;
+        result.purposes.extend(access.optional_purposes);
         result.purposes.extend(access.purposes);
         result.background_modes.extend(access.background_modes);
+        result.flags.extend(access.flags);
+        result.entitlements.extend(access.entitlements);
         result.live_activities |= access.live_activities;
         result.passkey_domain = result.passkey_domain.or(access.passkey_domain);
         result.callbacks.extend(access.schemes);
@@ -484,6 +491,9 @@ enum Product {
     InstalledRegistration,
 }
 
+/// The flags of the SDK modules and of each provider that links with them. Swift copies
+/// `withCheckedContinuation` into both. The linker can pair the code of one copy with the
+/// frame size of the other, and unoptimized code needs a larger frame.
 fn development_flags(sdk: &str, cache: &Path, help: &str) -> Vec<String> {
     if sdk == "macosx" {
         let mut flags = strings(&["-Onone"]);
@@ -747,7 +757,7 @@ impl Packages {
             "the installed host supports only local providers without temporary files");
         fs::create_dir_all(ctx.out).map_err(|e| e.to_string())?;
         let mode = Composition::Installed(sdk_dir);
-        let mut flags = strings(&["-Onone"]);
+        let mut flags = development_flags(ctx.sdk_name, ctx.cache, "");
         // Swift otherwise embeds absolute provider paths in runtime diagnostics.
         if let Some(root) = self.lock.parent().and_then(Path::parent) {
             for arg in ["-file-prefix-map", "-debug-prefix-map"] {
@@ -772,6 +782,7 @@ impl Packages {
     pub(in crate::build) fn apply_plist(&self, opts: &mut exact_apple_stamp::plist::PlistOptions) {
         opts.usage_descriptions.extend(self.purposes.clone());
         opts.add_background_modes(self.background_modes.iter().cloned());
+        opts.flags.extend(&self.flags);
         opts.live_activities |= self.live_activities;
         opts.authentication_schemes = self.callbacks.iter().cloned().collect();
         for scheme in self.url_schemes() {

@@ -626,6 +626,111 @@ component App:
 }
 
 #[test]
+fn a_component_commands_the_view_of_its_own_instance() {
+    let app = meters();
+    app.write(
+        "modules/one/module.contract",
+        "module:\n  view camera-view:\n    command focus(scale: number) once\n",
+    );
+    app.manifest(&json!({"app":{"id":"example.camera","name":"Camera"},"packages":["local/one"]}));
+    let camera = r#"camera-view id="camera" height=90"#;
+    let routed = format!(
+        r#"use camera-view from "local/one"
+routes nav:
+  home "/" Home:
+    global "/scan" Scan
+    deck "/deck/:id" Scan
+  notfound NotFound
+component App:
+  view:
+    main navigationKey=`${{top(nav).id}}`:
+      outlet
+component Home:
+  view:
+    link "Scan" href=path("global")
+component Scan:
+  action aim:
+    camera-view.focus(target="camera", scale=2)
+  view:
+    column:
+      {camera}
+      button "Aim" press=aim
+component NotFound:
+  view:
+    text "Not found"
+"#
+    );
+    let own_loop = routed.replace(
+        camera,
+        "for i in [1, 2] key=i:\n        camera-view id=\"camera\" height=90",
+    );
+    let twice = routed.replace(camera, &format!("{camera}\n      {camera}"));
+    let arms = routed.replace(
+        camera,
+        &format!("if true:\n        {camera}\n      else:\n        {camera}"),
+    );
+    let one_route = routed.replace("    deck \"/deck/:id\" Scan\n", "");
+    let rows = format!(
+        r#"use camera-view from "local/one"
+component App:
+  view:
+    column:
+      for i in [1, 2] key=i:
+        Card()
+component Card:
+  action aim:
+    camera-view.focus(target="camera", scale=2)
+  view:
+    column:
+      {camera}
+      button "Aim" press=aim
+"#
+    );
+    // The app's command and the card's name the one placed card.
+    let shared = rows
+        .replace(
+            "for i in [1, 2] key=i:\n        Card()",
+            "Card()\n      button \"Aim\" press=start",
+        )
+        .replace(
+            "component App:\n",
+            "component App:\n  action start:\n    camera-view.focus(target=\"camera\", scale=1)\n",
+        );
+    let outside = one_route.replace(
+        "component App:\n  view:\n    main ",
+        "component App:\n  action start:\n    camera-view.focus(target=\"camera\", scale=1)\n  view:\n    main click=start ",
+    );
+    for source in [&one_route, &routed, &rows, &shared] {
+        app.write("app.contract", source);
+        app.run(BUILD, 0);
+    }
+    // An element of another kind has the same id.
+    let other_tag = routed.replace(
+        camera,
+        &format!("{camera}\n      text \"Lens\" id=\"camera\""),
+    );
+    for source in [&own_loop, &twice, &arms, &outside, &other_tag] {
+        app.write("app.contract", source);
+        let errors = app.run(BUILD, 1);
+        assert!(
+            errors.iter().any(|e| e["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("must identify exactly one"))),
+            "{source}\n{errors:?}"
+        );
+    }
+    let empty = routed.replace("\"camera\"", "\"\"");
+    app.write("app.contract", &empty);
+    let errors = app.run(BUILD, 1);
+    assert!(
+        errors.iter().any(|e| e["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("a literal target id"))),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn local_unreached_packages_do_not_need_providers_and_names_still_validate() {
     let app = meters();
     app.write(

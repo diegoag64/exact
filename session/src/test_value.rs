@@ -2,8 +2,47 @@
 use crate::api::{Op, TestComparison, TestFailure, TestValue};
 use contract_syntax::{Expr, StateComparison, Step};
 use exact_core_engine::CoreEngine;
-use exact_plan::{TypeKind, Value};
+use exact_plan::{Plan, StrId, TypeKind, TypesId, Value};
 use std::borrow::Cow;
+
+/// The committed values that an assertion reads, from the engine or from a browser page.
+pub(crate) trait Committed {
+    fn plan(&self) -> &Plan;
+    /// A root state, derive or resource.
+    fn root(&self, name: &str) -> Option<&Value>;
+    /// How often the app sent to this source, and the last arguments.
+    fn sent(&self, source: StrId) -> (u64, &[Value]);
+}
+
+impl Committed for CoreEngine {
+    fn plan(&self) -> &Plan {
+        self.plan()
+    }
+
+    fn root(&self, name: &str) -> Option<&Value> {
+        self.slot_by_name(name)
+            .or_else(|| self.derive_by_name(name))
+            .or_else(|| self.resource_by_name(name))
+    }
+
+    fn sent(&self, source: StrId) -> (u64, &[Value]) {
+        self.sent(source)
+    }
+}
+
+/// The type of a root state, settled derive or resource.
+pub(crate) fn root_type(plan: &Plan, name: &str) -> Option<TypesId> {
+    let slot = (plan.slots.iter()).find(|s| s.owner.is_none() && plan.str(s.name) == name);
+    let derive = || {
+        (plan.derives.iter())
+            .find(|d| d.owner.is_none() && !d.unsettled && plan.str(d.name) == name)
+            .map(|d| d.ty)
+    };
+    let resource = || (plan.resources.iter()).find(|r| plan.str(r.name) == name);
+    (slot.map(|s| s.ty))
+        .or_else(derive)
+        .or_else(|| resource().map(|r| r.ty))
+}
 
 enum Observed<'a> {
     Found(Cow<'a, Value>),
@@ -17,14 +56,14 @@ fn unwrapped(mut value: &Value) -> &Value {
     value
 }
 
-pub(super) fn read(engine: &CoreEngine, path: &str) -> Result<TestValue, String> {
+pub(super) fn read(engine: &impl Committed, path: &str) -> Result<TestValue, String> {
     Ok(match resolve(engine, path, false)? {
         Observed::Found(v) => leaf(unwrapped(&v)).unwrap_or_else(TestValue::Unavailable),
         Observed::Missing(why) => TestValue::Unavailable(why),
     })
 }
 
-fn resolve<'a>(engine: &'a CoreEngine, path: &str, sent: bool) -> Result<Observed<'a>, String> {
+fn resolve<'a>(engine: &'a impl Committed, path: &str, sent: bool) -> Result<Observed<'a>, String> {
     let plan = engine.plan();
     let mut parts = path.split('.').peekable();
     let root = parts.next().unwrap_or_default();
@@ -50,20 +89,8 @@ fn resolve<'a>(engine: &'a CoreEngine, path: &str, sent: bool) -> Result<Observe
             .get(index)
             .ok_or_else(|| format!("no committed send to {root}"))?;
         (plan.source_params[param.0 as usize].ty, Some(value))
-    } else if let Some(row) = plan
-        .slots
-        .iter()
-        .find(|s| s.owner.is_none() && plan.str(s.name) == root)
-    {
-        (row.ty, engine.slot_by_name(root))
-    } else if let Some(row) = plan
-        .derives
-        .iter()
-        .find(|d| d.owner.is_none() && !d.unsettled && plan.str(d.name) == root)
-    {
-        (row.ty, engine.derive_by_name(root))
-    } else if let Some(row) = plan.resources.iter().find(|r| plan.str(r.name) == root) {
-        (row.ty, engine.resource_by_name(root))
+    } else if let Some(ty) = root_type(plan, root) {
+        (ty, engine.root(root))
     } else {
         return Err(format!("no root observation named {root:?}"));
     };
@@ -237,7 +264,8 @@ fn matches_literal(actual: &Value, expected: &TestValue) -> bool {
     }
 }
 
-pub(super) fn request(step: &Step) -> Result<(String, Op), String> {
+/// The name, path and comparison of a check on a committed value.
+pub(super) fn assertion(step: &Step) -> Result<(String, String, TestComparison), String> {
     let (label, path, comparison) = match step {
         Step::ExpectSent { path, value, .. } => {
             ("sent", path, TestComparison::Sent(literal(value)?))
@@ -250,11 +278,12 @@ pub(super) fn request(step: &Step) -> Result<(String, Op), String> {
         } => ("state", name, state_comparison(*comparison, value)?),
         _ => return Err("expected a state or send assertion".into()),
     };
-    let request = Op::TestMatches {
-        path: path.clone(),
-        comparison,
-    };
-    Ok((format!("{label} {path}"), request))
+    Ok((format!("{label} {path}"), path.clone(), comparison))
+}
+
+pub(super) fn request(step: &Step) -> Result<(String, Op), String> {
+    let (label, path, comparison) = assertion(step)?;
+    Ok((label, Op::TestMatches { path, comparison }))
 }
 
 fn state_comparison(comparison: StateComparison, value: &Expr) -> Result<TestComparison, String> {
@@ -271,7 +300,7 @@ fn state_comparison(comparison: StateComparison, value: &Expr) -> Result<TestCom
 }
 
 pub(super) fn compare(
-    engine: &CoreEngine,
+    engine: &impl Committed,
     path: &str,
     comparison: &TestComparison,
 ) -> Result<(), String> {

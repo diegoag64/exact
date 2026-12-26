@@ -86,6 +86,44 @@ fn both_displays_publish_busy_state_tab_order_and_menu_action_independently() {
 }
 
 #[test]
+fn a_bound_type_takes_the_limit_away_and_gives_it_back() {
+    let plan = contract::compile(
+        r#"component App:
+  state mode = ""
+  action change(k: string):
+    mode = k
+  view:
+    column(keydown=change, aria-label="Form", tabindex=0):
+      input type=(mode == "n" ? "number" : "text") maxlength=12 aria-label="Code" testId="code"
+"#,
+    )
+    .unwrap();
+    let mut engine = open_display(plan, desktop(), 300., 120.);
+    let mut previous = None;
+    for (key, limit) in [("", Some(12)), ("n", None), ("t", Some(12))] {
+        if previous.is_some() {
+            assert!(engine.dispatch_terminal_key(None, None, key).unwrap());
+        }
+        let (rev, next) = engine
+            .take_revision_with_display(previous.as_ref())
+            .unwrap()
+            .unwrap_or_else(|| panic!("key {key:?} failed to publish"));
+        let code = next
+            .nodes
+            .values()
+            .find(|m| m.test_id.as_deref() == Some("code"));
+        let prefs = code.unwrap().preferences.as_deref();
+        assert_eq!(prefs.and_then(|p| p.max_length), limit, "key {key:?}");
+        let h = rev.header;
+        assert_eq!(
+            engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation)),
+            Verdict::Accepted
+        );
+        previous = Some(next);
+    }
+}
+
+#[test]
 fn a_placeholder_colour_survives_with_or_without_authored_preferences() {
     let plan = contract::compile(
         r##"component App:
@@ -98,6 +136,7 @@ fn a_placeholder_colour_survives_with_or_without_authored_preferences() {
       input placeholder="Hint" aria-label="Email" testId="both" inputmode="email" maxlength=12:
         ::placeholder:
           color="#ff000080"
+      input type="number" maxlength=12 aria-label="Count" testId="number"
 "##,
     )
     .unwrap();
@@ -124,6 +163,7 @@ fn a_placeholder_colour_survives_with_or_without_authored_preferences() {
     assert_eq!(both.placeholder_colour, tint.placeholder_colour);
     assert_eq!(both.input_mode.as_deref(), Some("email"));
     assert_eq!(both.max_length, Some(12));
+    assert_eq!(prefs("number").and_then(|p| p.max_length), None);
 }
 
 #[cfg(target_os = "linux")]

@@ -388,12 +388,17 @@ fn holding_attr(name: &str) -> bool {
         )
         || matches!(
             name,
-            "tabindex" | "contenteditable" | "autofocus" | "popover"
+            "tabindex"
+                | "contenteditable"
+                | "autofocus"
+                | "popover"
+                | "overflow"
+                | "overflow-x"
+                | "overflow-y"
         )
         || name.contains("transition")
         || name.contains("animation")
         || name.ends_with("effect")
-        || name.starts_with("overflow")
         || name.starts_with("scroll-snap")
 }
 

@@ -1,4 +1,5 @@
 //! Focus uses the same site and row identities as the DOM projection.
+use crate::control::Inert;
 use crate::control_emission::choose;
 use crate::events::Template;
 use crate::{expr, plan::Plan, projection::props};
@@ -153,7 +154,7 @@ pub(crate) struct Pages {
     /// A page below the one on top. The list of a wide split stays visible there.
     under: &'static str,
     /// A page below another that is inert.
-    covered: &'static str,
+    pub(crate) covered: &'static str,
 }
 pub(crate) fn pages(plan: &Plan) -> Option<Pages> {
     let split = crate::routes::split::selected(plan);
@@ -186,6 +187,7 @@ pub(crate) fn runtime(
     metrics: bool,
     target_action: bool,
     pages: Option<Pages>,
+    inert: Inert,
 ) -> Result<String, String> {
     const APPLY: &str = "if(apply)return apply(node);";
     let covers = pages.is_some();
@@ -214,6 +216,12 @@ pub(crate) fn runtime(
             .replace("COVERED", pages.covered)
             .replace("UNDER", pages.under)
             .replace("PAGE", pages.page);
+    }
+    if let Inert::Modal(covered) = inert {
+        const INERT: &str = "parent.hasAttribute('inert')";
+        let covers = covered.map_or_else(String::new, |c| format!("||parent.matches('{c}')"));
+        let blocks = format!("{INERT}&&(parent===node.closest('[inert],dialog:modal'){covers})");
+        target = target.replace(INERT, &blocks);
     }
     let mut script = crate::control_emission::parts(
         target,

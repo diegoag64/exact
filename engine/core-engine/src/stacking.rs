@@ -18,10 +18,11 @@ pub(super) type Retained = exact_scene::stacking::Retained<exact_core::SlotId>;
 pub(super) fn can_change(plan: &exact_plan::Plan, site: Site) -> bool {
     use exact_plan::{BindingKind, NodesId};
     use exact_schema::{PropId as P, StyleId as S};
-    const STYLES: [u16; 8] = [
+    const STYLES: [u16; 9] = [
         S::PositionType as u16,
         S::Display as u16,
         S::ZIndex as u16,
+        S::Order as u16,
         S::Opacity as u16,
         S::TintColor as u16,
         S::Translate as u16,
@@ -55,10 +56,15 @@ pub(super) fn can_change(plan: &exact_plan::Plan, site: Site) -> bool {
 
 /// True if a direct child's stacking depends on whether its parent is a flex/grid container.
 pub(super) fn child_reads_item(core: &Reader<'_>, row: &TextNode, site: Site) -> bool {
-    !row.layout.is_some_and(|l| l.relative)
-        && core
-            .paint(site.declaration, row, [0.; 2])
-            .is_some_and(|p| p.z_index.is_some())
+    order(row) != 0
+        || !row.layout.is_some_and(|l| l.relative)
+            && core
+                .paint(site.declaration, row, [0.; 2])
+                .is_some_and(|p| p.z_index.is_some())
+}
+
+fn order(row: &TextNode) -> i32 {
+    row.layout.map_or(0, |l| l.order())
 }
 
 pub(super) fn read(core: &Reader<'_>, row: &TextNode, site: Site, button: bool) -> Inputs {
@@ -119,6 +125,7 @@ pub(super) fn read(core: &Reader<'_>, row: &TextNode, site: Site, button: bool) 
             stacks: authored || host_policy,
             policy: host_policy && !authored,
             outside,
+            order: if item { order(row) } else { 0 },
         }
     };
     Inputs(

@@ -196,8 +196,7 @@ fn lower<
         } else {
             SampleKind::None
         };
-        if (!sampled && !same_type(plan, signature.ty, ty)) || signature.params.len != row.args.len
-        {
+        if (!sampled && !answers(plan, signature.ty, ty)) || signature.params.len != row.args.len {
             return Err(format!("declare {name} with its source's signature"));
         }
         if !stand_in_fits_cached(plan, ty, &mut fit_cache, &mut fit_stack) {

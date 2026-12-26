@@ -142,7 +142,7 @@ component App:
 
 ## Find elements by a word
 
-On the web, `querySelectorAll` lists the elements that carry a `data-*` word. Declare the word in `app.json` with `"data": ["paint"]`, and select it with `[data-paint~="accent"]`, the only form of selector it takes:
+On the web, `querySelectorAll` lists the elements that carry a `data-*` word. Select the word with `[data-paint~="accent"]`, the only form of selector it takes:
 
 ```contract
 component App:
@@ -157,13 +157,22 @@ component App:
       text found.toString() testId="found"
 ```
 
+Declare the word in `app.json`:
+
+```json app.json
+{
+  "app": { "id": "com.example.accents", "name": "Accents" },
+  "data": ["paint"]
+}
+```
+
 It returns the `id`s of the elements on screen, in page order, and skips an element that has no `id`.
 
 ## Test it
 
 Save this test in `app.test.contract` beside the scrolling example. Run `exact test` to lay out the rows and check when the action scrolls.
 
-```contract
+```contract-test
 test "a row below the fold scrolls into view, and a visible one stays put":
   tap "show-9"
   clock settle

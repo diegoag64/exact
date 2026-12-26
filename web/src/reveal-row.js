@@ -13,7 +13,7 @@ function seek([id,item,block,inline,behavior,,offset],key){
       if(offset)node.scrollBy({top:offset,behavior:'instant'});
       return;
     }
-    const i=state.next.findIndex(row=>match(row.key));
+    let i=state.next.findIndex(row=>match(row.key));
     if(i<0)return/*development{*/ console.warn(`scrollIntoView: the list ${id} has no row ${expected}.`)/*}else{*//*}development*/;
     windowBand(node,state);
     const {port,rail,offsetAt}=state;
@@ -22,6 +22,7 @@ function seek([id,item,block,inline,behavior,,offset],key){
     // the position ends a smooth scroll. Bands leave the position alone until this one rests. It
     // turns to the row's current place near its destination and once the row is measured: a turn in
     // every frame would hold it at its slow start.
+    const cut=state.glide;
     state.glide=null;
     if(state.resize&&(behavior&&behavior!=='auto'?behavior:getComputedStyle(port).scrollBehavior)==='smooth'){
       const {key}=state.next[i];
@@ -87,5 +88,12 @@ function seek([id,item,block,inline,behavior,,offset],key){
         place();
       }
     }
+    /*glides{*/
+    // Chromium adds the next frame of a smooth scroll to a jump that ends it.
+    if(cut)requestAnimationFrame(()=>{
+      i=state.next.findIndex(row=>match(row.key));
+      if(i>=0&&!state.glide&&node.isConnected)place();
+    });
+    /*}else{*//*}glides*/
   });
 }

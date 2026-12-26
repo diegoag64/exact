@@ -36,6 +36,8 @@ pub(super) struct Stack {
     active: u64,
     serial: u64,
     bindings: Vec<Binding>,
+    /// The boxes that the menus of `bindings` name.
+    anchors: Vec<Option<Target>>,
     hint: Option<Binding>,
 }
 
@@ -50,9 +52,18 @@ impl Stack {
         let Some(menus) = surface.view.menus else {
             return Self::default();
         };
+        let anchor = |b: &Binding| {
+            let node = surface.view.companion.anchor(b.root.node)?;
+            Some(Target {
+                visit: active,
+                node,
+                generation: surface.view.snapshot.item(node)?.node.generation,
+            })
+        };
         Self {
             active,
             serial: menus.serial,
+            anchors: menus.stack.iter().map(anchor).collect(),
             bindings: menus.stack.clone(),
             hint: menus.hint.as_deref().cloned(),
         }
@@ -138,6 +149,17 @@ fn bounds(widget: &Widget, within: &impl IsA<Widget>) -> Option<[i32; 4]> {
     Some([b.x(), b.y(), b.width(), b.height()].map(|v| v.round() as i32))
 }
 
+/// Where `widget` lies in `root`, while some of it shows in every port around it.
+fn showing(widget: &Widget, root: &Widget) -> Option<[i32; 4]> {
+    let around = std::iter::successors(widget.parent(), |w| w.parent()).take_while(|w| w != root);
+    let ports = around.filter(|w| w.overflow() == gtk4::Overflow::Hidden);
+    let mut shown = widget.compute_bounds(root)?;
+    for port in ports.chain([root.clone()]) {
+        shown = shown.intersection(&port.compute_bounds(root)?)?;
+    }
+    (widget.is_mapped() && shown.area() > 0.).then(|| bounds(widget, root))?
+}
+
 /// Give the focus back, with the caret where it was in a field.
 pub(super) fn refocus(widget: &Widget) {
     match widget.downcast_ref::<gtk4::Text>() {
@@ -150,6 +172,8 @@ struct Layer {
     root: Widget,
     /// A context menu belongs to a place in the window, not to a button.
     opener: Option<Widget>,
+    /// The box that stands in for the opener's place.
+    anchor: Option<Widget>,
     items: Vec<(Widget, bool)>,
 }
 
@@ -220,8 +244,12 @@ impl Display {
         root.connect_get_child_position(move |root, child| {
             let shown = state.borrow();
             let i = shown.layers.iter().position(|layer| &layer.root == child)?;
-            let rect = match (&shown.layers[i].opener, shown.stack.bindings[i].anchor) {
-                (Some(opener), _) => bounds(opener, root)?,
+            let Layer { opener, anchor, .. } = &shown.layers[i];
+            let rect = match (opener, shown.stack.bindings[i].anchor) {
+                (Some(opener), _) => anchor
+                    .as_ref()
+                    .and_then(|anchor| showing(anchor, root.upcast_ref()))
+                    .or_else(|| bounds(opener, root))?,
                 (None, at) => {
                     let ([x, y, w, h], [left, top, ..]) =
                         (at?, bounds(root.upcast_ref(), &root.root()?)?);
@@ -334,7 +362,7 @@ impl Display {
                 })
                 .map(|n| n.widget.clone())
         };
-        for b in &stack.bindings {
+        for (b, anchor) in stack.bindings.iter().zip(&stack.anchors) {
             let opener = lookup(b.opener).filter(|_| b.anchor.is_none());
             let Some(root) = lookup(b.root).filter(|_| opener.is_some() || b.anchor.is_some())
             else {
@@ -375,9 +403,11 @@ impl Display {
             if let Some(opener) = &opener {
                 opener.update_state(&[gtk4::accessible::State::Expanded(Some(true))]);
             }
+            let anchor = anchor.as_ref().and_then(|t| widgets.get(t));
             layers.push(Layer {
                 root,
                 opener,
+                anchor: anchor.map(|n| n.widget.clone()),
                 items,
             });
         }

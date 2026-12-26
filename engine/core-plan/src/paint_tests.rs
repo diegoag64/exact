@@ -1287,6 +1287,10 @@ fn computed_position_checks_each_choice_before_selecting_stacking() {
             "{parent} {badge}"
         );
     }
+    let ordered = plan("component App:\n  view:\n    column:\n      view order=1\n");
+    assert!(needs_paint_order(&admit(&ordered).unwrap().used));
+    let refused = unlinked.admit(&ordered).unwrap().missing;
+    assert!(refused.contains_key("layout.positioned-paint-order-unlinked"));
 }
 
 #[test]

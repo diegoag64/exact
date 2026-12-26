@@ -18,6 +18,7 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
     var flags: UInt32 = 0
     var searchFlags: UInt32 { flags & ~macHeaderDefaultFlag }
     var scopeContents: String?
+    var hasMenu = false
   }
 
   struct Action: Equatable {
@@ -137,10 +138,12 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
     let icon = spec.symbolName.flatMap {
       macTemplateIcon($0, 17) ?? NSImage(systemSymbolName: $0, accessibilityDescription: spec.title)
     }
-    if let icon, spec.flags == 0, !MacShare.anchorsItems {
+    let press = #selector(handleItem(_:))
+    let menuButton = spec.hasMenu ? toolbarMenuButton(spec.title, self, press) : nil
+    if let icon, spec.flags == 0, !MacShare.anchorsItems, menuButton == nil {
       item.image = icon
     } else {
-      let btn = NSButton(title: spec.title, target: self, action: #selector(handleItem(_:)))
+      let btn = menuButton ?? NSButton(title: spec.title, target: self, action: press)
       btn.bezelStyle = .texturedRounded
       if let icon, spec.searchFlags == 0 {
         // The button that AppKit makes for an image item has these values.
@@ -186,15 +189,22 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
     guard
       let tag = (sender as? NSToolbarItem)?.tag ?? (sender as? NSControl)?.tag
         ?? (sender as? NSMenuItem)?.tag,
-      // An open popover leaves the title bar of the window under it usable.
-      let host, !host.routeSheets.transitioning, macModalDialog(host) == nil,
+      let host = accepting(sender)
+    else { return }
+    _ = host.performAccessiblePress(UInt32(clamping: tag))
+  }
+
+  /// The page, if a click on this item reaches it.
+  func accepting(_ sender: AnyObject?) -> SessionView? {
+    // An open popover leaves the title bar of the window under it usable.
+    guard let host, !host.routeSheets.transitioning, macModalDialog(host) == nil,
       (host.routeSheets.front ?? host.window)?.toolbar === toolbar,
       toolbar.items.contains(where: {
         $0.isEnabled
           && ($0 === sender || $0.view === sender || $0.menuFormRepresentation === sender)
       })
-    else { return }
-    _ = host.performAccessiblePress(UInt32(clamping: tag))
+    else { return nil }
+    return host
   }
 }
 

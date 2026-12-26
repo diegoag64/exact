@@ -209,6 +209,142 @@ fn ios_device_grants_select_only_the_approved_purpose() {
     }
 }
 
+/// What Apple's documentation asks of each host, written out so that a lost row or column fails.
+#[test]
+fn seeded_device_grants_reach_both_apple_hosts() {
+    const BLUETOOTH: &str = "NSBluetoothAlwaysUsageDescription";
+    const CALENDAR: &str = "NSCalendarsFullAccessUsageDescription";
+    const PHOTOS: &str = "NSPhotoLibraryUsageDescription";
+    const LAN: &str = "NSLocalNetworkUsageDescription";
+    const PERSONAL: &str = "com.apple.security.personal-information";
+    let app = App::new();
+    for (names, ios, macos, flag, mode, entitlement) in [
+        (
+            vec!["device.bluetooth"],
+            Some(BLUETOOTH),
+            Some(BLUETOOTH),
+            None,
+            None,
+            Some("com.apple.security.device.bluetooth".to_owned()),
+        ),
+        (
+            vec!["device.bluetooth", "device.bluetooth-background"],
+            Some(BLUETOOTH),
+            Some(BLUETOOTH),
+            None,
+            Some("bluetooth-central"),
+            Some("com.apple.security.device.bluetooth".to_owned()),
+        ),
+        (
+            vec!["device.calendar"],
+            Some(CALENDAR),
+            Some(CALENDAR),
+            None,
+            None,
+            Some(format!("{PERSONAL}.calendars")),
+        ),
+        (
+            vec!["device.photos"],
+            Some(PHOTOS),
+            Some(PHOTOS),
+            Some("PHPhotoLibraryPreventAutomaticLimitedAccessAlert"),
+            None,
+            Some(format!("{PERSONAL}.photos-library")),
+        ),
+        // The older name keeps the alert that iOS shows by itself.
+        (
+            vec!["photos.library"],
+            Some(PHOTOS),
+            Some(PHOTOS),
+            None,
+            None,
+            Some(format!("{PERSONAL}.photos-library")),
+        ),
+        (
+            vec!["device.local-network"],
+            Some(LAN),
+            Some(LAN),
+            None,
+            None,
+            None,
+        ),
+        (
+            vec!["device.tracking"],
+            Some("NSUserTrackingUsageDescription"),
+            None,
+            None,
+            None,
+            None,
+        ),
+        (vec!["device.motion"], None, None, None, None, None),
+        // Scheduled work has its own setting, and an app may name a device of its own.
+        (vec!["device.background-sync"], None, None, None, None, None),
+        (vec!["device.meter"], None, None, None, None, None),
+    ] {
+        let required: Vec<_> = names
+            .iter()
+            .map(|name| GrantSpec::Capability {
+                name: (*name).into(),
+            })
+            .collect();
+        for (target, key) in [(Target::Ios, ios), (Target::Macos, macos)] {
+            let mut doc = serde_json::json!({ "grants": names });
+            let access = |doc: &Value| {
+                app.file("app.json", &doc.to_string());
+                apple_access(&app.0, "local/scanner", target, &required)
+            };
+            if let Some(key) = key {
+                let error = access(&doc).err().expect("a purpose is missing");
+                assert_eq!(error.missing_purpose, Some(key), "{names:?}");
+                doc["apple"]["permissions"][key] = " Talk to the strap. ".into();
+            }
+            let access = access(&doc).unwrap();
+            let phone = target == Target::Ios;
+            assert_eq!(
+                access.purposes,
+                key.map(|key| (key.into(), "Talk to the strap.".into()))
+                    .into_iter()
+                    .collect(),
+                "{names:?}"
+            );
+            assert!(access.flags.iter().eq(flag.iter().filter(|_| phone)));
+            assert!(access
+                .background_modes
+                .iter()
+                .eq(mode.iter().filter(|_| phone)));
+            assert!(access
+                .entitlements
+                .iter()
+                .eq(entitlement.iter().filter(|_| !phone)));
+        }
+    }
+}
+
+#[test]
+fn background_bluetooth_needs_the_foreground_grant_in_the_module_and_the_app() {
+    let app = App::new();
+    let mut doc = serde_json::json!({
+        "packages": ["local/scanner"],
+        "grants": ["device.bluetooth", "device.bluetooth-background"],
+        "apple": {"permissions": {"NSBluetoothAlwaysUsageDescription": "Read your heart rate."}}
+    });
+    let alone = provider_release(&app, "device.bluetooth-background", &doc).unwrap_err();
+    assert!(alone.contains("requires device.bluetooth "), "{alone}");
+    let both = "device.bluetooth\n  requires device.bluetooth-background";
+    let linked = provider_release(&app, both, &doc).unwrap();
+    // Only iOS has the mode. The same module still serves the other hosts.
+    app.file("modules/scanner/macos/Scanner.swift", "");
+    app.file("modules/scanner/android/Scanner.kt", "");
+    for target in [Target::Macos, Target::Android] {
+        load(&app.0, "local/scanner", target).unwrap();
+    }
+    let plain = provider_release(&app, "device.bluetooth", &doc).unwrap();
+    assert!(plain.check(&linked).is_err());
+    doc["grants"] = serde_json::json!(["device.bluetooth"]);
+    let error = provider_release(&app, both, &doc).unwrap_err();
+    assert!(error.contains("Add device.bluetooth-background"), "{error}");
+}
+
 #[test]
 fn apple_photo_reader_needs_a_declared_purpose_and_tracks_changes() {
     let app = App::new();
@@ -297,7 +433,7 @@ fn seeded_ios_calls_reject_unowned_modes_and_push_wake() {
     ] {
         assert!(error.contains("Remove device.calls-push"), "{error}");
     }
-    for mode in ["audio", "voip"] {
+    for mode in ["audio", "voip", "bluetooth-central"] {
         let doc = serde_json::json!({"host":{"ios":{"backgroundModes":[mode]}},"grants":["device.calls"]});
         let error = check_ios_background(&doc, &BTreeSet::new()).unwrap_err();
         assert!(
@@ -305,6 +441,9 @@ fn seeded_ios_calls_reject_unowned_modes_and_push_wake() {
             "{error}"
         );
     }
+    let doc = serde_json::json!({"host":{"ios":{"backgroundModes":["audio","bluetooth-central"]}}});
+    let error = ios_background_audio(&doc, ["local/scanner"], false).unwrap_err();
+    assert!(error.contains("device.bluetooth-background"), "{error}");
     for grant in [
         "device.calls",
         "device.calls purpose.calls",
@@ -382,5 +521,59 @@ fn apple_picked_files_require_a_temporary_read_grant() {
             let result = apple_access(&app.0, "local/scanner", target, &required);
             assert_eq!(result.is_ok(), allowed, "{} {grant}", target.as_str());
         }
+    }
+}
+
+#[test]
+fn seeded_a_grant_writes_an_optional_text_only_if_the_app_gives_one() {
+    let app = App::new();
+    let access = |target, grant: &str, permissions: Value| {
+        let doc = serde_json::json!({"grants":[grant],"apple":{"permissions":permissions}});
+        app.file("app.json", &doc.to_string());
+        let required = [GrantSpec::Capability { name: grant.into() }];
+        apple_access(&app.0, "local/scanner", target, &required).unwrap()
+    };
+    let photos = "com.apple.security.personal-information.photos-library";
+    let location = "com.apple.security.personal-information.location";
+    for (target, grant, key, entitlement) in [
+        (
+            Target::Ios,
+            "device.motion",
+            "NSMotionUsageDescription",
+            None,
+        ),
+        (
+            Target::Macos,
+            "device.motion",
+            "NSMotionUsageDescription",
+            None,
+        ),
+        (
+            Target::Macos,
+            "device.health-read",
+            "NSHealthShareUsageDescription",
+            None,
+        ),
+        (
+            Target::Macos,
+            "device.photos-add",
+            "NSPhotoLibraryAddUsageDescription",
+            Some(photos),
+        ),
+        (
+            Target::Macos,
+            "geolocation",
+            "NSLocationUsageDescription",
+            Some(location),
+        ),
+    ] {
+        let without = access(target, grant, serde_json::json!({}));
+        assert!(without.optional_purposes.is_empty() && without.entitlements.is_empty());
+        let with = access(target, grant, serde_json::json!({(key):" Why. "}));
+        assert_eq!(with.optional_purposes[key], "Why.", "{grant}");
+        assert_eq!(with.entitlements.first().copied(), entitlement, "{grant}");
+        // An app that shipped before the build wrote the text keeps its updates.
+        let record = |access| serde_json::to_string::<AppleAccess>(access).unwrap();
+        assert_eq!(record(&with), record(&without));
     }
 }

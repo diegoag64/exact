@@ -116,10 +116,10 @@ const SLICE3_SPECS: &[BetaSlice3Spec] = &[
         slice: "core",
         swift_protocol: Some("ExactLocalAuthCoreSlice"),
         kotlin_package: "exact.modules.exact_local_auth",
-        kotlin_interface: Some("ExactLocalAuthCoreSlice"),
+        kotlin_interface: None,
         rust_native_rel: "src/native.rs",
         swift_rel: Some("swift/ExactLocalAuth.swift"),
-        kotlin_rel: Some("android/ExactLocalAuth.kt"),
+        kotlin_rel: Some("android/LocalAuth.kt"),
         web_rel: Some("web/local-auth.mjs"),
         web_test_rel: "web/local-auth.test.mjs",
         web_forbidden_symbol: None,
@@ -554,12 +554,6 @@ fn build_impl_inputs(
                     spec.package_id, spec.slice
                 )
             });
-            let kotlin_interface = spec.kotlin_interface.unwrap_or_else(|| {
-                panic!(
-                    "missing Kotlin interface for {}:{}",
-                    spec.package_id, spec.slice
-                )
-            });
             let kt_bytes = read_non_empty(&pkg_dir.join(kotlin_rel));
             let kt_src = String::from_utf8(kt_bytes.clone()).unwrap();
             assert!(
@@ -567,13 +561,16 @@ fn build_impl_inputs(
                 "{kotlin_rel} must declare generated package {}",
                 spec.kotlin_package
             );
-            assert!(
-                kt_src.contains(kotlin_interface),
-                "{kotlin_rel} must implement generated interface {kotlin_interface}"
-            );
             inputs.impl_files.insert(kotlin_rel.into(), kt_bytes);
             let gen = generate_kotlin(schema, spec.slice).unwrap();
-            assert!(gen.content.contains(kotlin_interface));
+            // The hybrid host calls an adapter without an interface by its generated bindings.
+            if let Some(interface) = spec.kotlin_interface {
+                assert!(
+                    kt_src.contains(interface),
+                    "{kotlin_rel} must implement generated interface {interface}"
+                );
+                assert!(gen.content.contains(interface));
+            }
             inputs
                 .generated_bindings
                 .insert(gen.relative_path, gen.content.into_bytes());

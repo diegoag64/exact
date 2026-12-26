@@ -3,6 +3,7 @@
 
 use crate::host_manifest::{RequiredPrivacyApi, SdkMetadata};
 use crate::{SdkTarget, StampError};
+pub use exact_module_schema::{local::info_keys, Target};
 use exact_plan::Plan;
 use serde::Deserialize;
 use serde_json::Value;
@@ -404,6 +405,10 @@ pub struct PlistOptions {
     pub alternate_icons: Vec<String>,
     pub app_fonts: Vec<String>,
     pub live_activities: bool,
+    /// Keys that a module's device grants set to true.
+    pub flags: BTreeSet<&'static str>,
+    /// Literal keys from `host.ios.infoPlist`.
+    pub info_keys: BTreeMap<String, Value>,
     pub background_modes: Vec<String>,
     pub background_task_identifiers: Vec<String>,
     pub sdk: Option<SdkMetadata>,
@@ -458,6 +463,7 @@ impl PlistOptions {
                 })
                 .collect::<Result<_, _>>()?,
         };
+        self.info_keys = info_keys(&manifest.json, Target::Ios).map_err(invalid_manifest)?;
         let ats = &ios["appTransportSecurity"];
         self.local_network_usage = ios["localNetworking"].as_str().map(str::to_owned);
         if let Some(text) = &self.local_network_usage {
@@ -619,6 +625,52 @@ impl XmlPlist {
     }
 }
 
+/// Write the exceptions of `appTransportSecurity`, if the app sets any.
+pub fn write_transport_security(xml: &mut String, local: bool, arbitrary: bool) {
+    // The system ignores NSAllowsArbitraryLoads when NSAllowsLocalNetworking is present.
+    let key = match (arbitrary, local) {
+        (true, _) => "NSAllowsArbitraryLoads",
+        (_, true) => "NSAllowsLocalNetworking",
+        _ => return,
+    };
+    let _ = write!(
+        xml,
+        "<key>NSAppTransportSecurity</key><dict><key>{key}</key><true/></dict>"
+    );
+}
+
+/// Append the literal keys of app.json to a property list dictionary.
+pub fn write_info_keys(xml: &mut String, keys: &BTreeMap<String, Value>) {
+    fn write_value(xml: &mut String, value: &Value) {
+        let _ = match value {
+            // `info_keys` refuses null.
+            Value::Null => Ok(()),
+            Value::Bool(on) => write!(xml, "<{on}/>"),
+            Value::Number(n) if n.is_f64() => write!(xml, "<real>{n}</real>"),
+            Value::Number(n) => write!(xml, "<integer>{n}</integer>"),
+            Value::String(text) => write!(xml, "<string>{}</string>", xml_escape(text)),
+            Value::Array(items) => {
+                xml.push_str("<array>");
+                items.iter().for_each(|item| write_value(xml, item));
+                xml.write_str("</array>")
+            }
+            Value::Object(entries) => {
+                xml.push_str("<dict>");
+                for (key, value) in entries {
+                    let _ = write!(xml, "<key>{}</key>", xml_escape(key));
+                    write_value(xml, value);
+                }
+                xml.write_str("</dict>")
+            }
+        };
+    }
+    for (key, value) in keys {
+        let _ = write!(xml, "<key>{}</key>", xml_escape(key));
+        write_value(xml, value);
+        xml.push('\n');
+    }
+}
+
 pub fn render_info_plist(opts: &PlistOptions) -> String {
     let mut w = XmlPlist(String::new());
     w.str_line("CFBundleIdentifier", &opts.bundle_id);
@@ -725,6 +777,9 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     if opts.live_activities {
         w.bool_entry("NSSupportsLiveActivities", true);
     }
+    for flag in &opts.flags {
+        w.bool_entry(flag, true);
+    }
     w.str_array("UIBackgroundModes", &opts.background_modes);
     w.str_array(
         "BGTaskSchedulerPermittedIdentifiers",
@@ -752,18 +807,17 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
         w.strings(&opts.icon_files);
         w.0.push_str("</array></dict></dict>\n");
     }
-    if opts.allows_local_networking || opts.allows_arbitrary_loads {
-        w.0.push_str("<key>NSAppTransportSecurity</key><dict>");
-        // iOS ignores NSAllowsArbitraryLoads when NSAllowsLocalNetworking is present.
-        if opts.allows_arbitrary_loads {
-            w.bool_entry("NSAllowsArbitraryLoads", true);
-        } else {
-            w.bool_entry("NSAllowsLocalNetworking", true);
-        }
-        w.0.push_str("</dict>");
-    }
-    if let Some(desc) = &opts.local_network_usage {
-        w.str_entry("NSLocalNetworkUsageDescription", desc);
+    write_transport_security(
+        &mut w.0,
+        opts.allows_local_networking,
+        opts.allows_arbitrary_loads,
+    );
+    let local_network = "NSLocalNetworkUsageDescription";
+    // A module's own purpose replaces the one for the app's requests.
+    if let Some(desc) = (opts.local_network_usage.as_ref())
+        .filter(|_| !opts.usage_descriptions.contains_key(local_network))
+    {
+        w.str_entry(local_network, desc);
     }
     for (k, v) in &opts.usage_descriptions {
         w.str_entry(k, v);
@@ -774,6 +828,7 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     if opts.game_mode {
         w.bool_entry("LSSupportsGameMode", true);
     }
+    write_info_keys(&mut w.0, &opts.info_keys);
     format!("{PLIST_HEADER}<dict>\n{}</dict></plist>\n", w.0)
 }
 

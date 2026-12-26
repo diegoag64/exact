@@ -539,22 +539,24 @@ must be listed. An import used only for its type brings in no provider.
   An adapter for a push API must bound its own buffering and honor the
   declared delivery policy. Choose `latest-value`, `lossless(n)` or
   `loss-tolerant(n)`. Use a lossless source when every sample matters.
-  On iOS, macOS and Windows a stream can take arguments, as in
+  On every host but Linux and tvOS a stream can take arguments, as in
   `stream observeDeck(deck: string, search: string): DeckPage latest-value`.
 - A view has typed props, events with zero or one payload, and commands.
-  Give each command target a stable, unique `id`. Call
+  Give each command target a literal `id`. Call
   `meter-view.focus(target="first")` from an action after mounting
   `meter-view id="first" label="Meter" height=60`. The view owns cleanup.
   Commands targeting a hidden or retired instance can fail.
+- Declare the action in the component that places the view. Place the view there
+  once, outside any `for`, and give no other element of the component its `id`.
+  The command then goes to the view of the same component instance, so the
+  component can be a [routed screen](#translate-inside-a-routed-screen), serve
+  several routes or be repeated in a `for`. If the check says that the ID
+  `must identify exactly one` view, move the view and its action into a
+  component of their own.
 - A view can send its events while another page covers it, for example to
   report a count after a prop changed there. The standard input events, such as
   `press` and `change`, are dropped on a covered page. All events are dropped
   when the view is `disabled` or the app sets `inert` on it or around it.
-- A command cannot target a view inside a `for`, including
-  `for e in stack(nav)`. The check says that the ID `must identify exactly one`
-  view. Pass the request as a prop instead: declare `prop zoomed: number = 0`, add
-  one to a state from the action, bind `zoomed` to that state, and act in the
-  provider when the number changes.
 
 In an async function in `app.ts`, you can await an `async` or `present`
 operation. For example, add `import { describe as describeMeter } from "local/meter"`
@@ -1214,6 +1216,10 @@ with `androidx.core.app.CoreComponentFactory`.
 </application>
 ```
 
+A `<uses-library>` names a library that some devices have, such as
+`androidx.window.extensions` on foldables. Copy it with its `android:required`.
+Without the value `false`, only devices with that library can install the app.
+
 An exported service, receiver, activity alias or enabled provider needs an
 explicit permission. If you have not approved a component, or your copy
 differs, the error prints the element to add. Several libraries can declare
@@ -1257,10 +1263,14 @@ operation.
 Run `exact check android` or `exact build android --plan` to check selected
 module manifests and adjacent AARs and JARs. Archive inspection requires
 `python3`. Neither command runs Gradle. A full build also checks the libraries
-Gradle produces and resolves any remaining removals. Choose libraries
-without embedded assets. An AAR can hold AIDL files that only declare its
-own classes as parcelable, not interfaces. The builder leaves out a
-library’s baseline profile, which speeds up launches but changes no behavior.
+Gradle produces and resolves any remaining removals. An AAR can hold AIDL
+files that only declare its own classes as parcelable, not interfaces. The
+builder leaves out a library’s baseline profile, which speeds up launches but
+changes no behavior.
+
+The files that an AAR has under `assets/` go into the app at the same paths and
+need no approval. The build refuses two libraries with different files at one
+path, and a path that Exact uses itself, such as `assets/app.plan`.
 
 ### Approve native code in an Android library
 
@@ -1291,12 +1301,16 @@ It can load the [NDK libraries](https://developer.android.com/ndk/guides/stable_
 of Android 10 and other approved files. Two libraries can include the same
 file, such as `libc++_shared.so`, only if the bytes match.
 
-In an app with approved native code, the shrinker keeps `native` methods and
-everything marked `@Keep` from `androidx.annotation` in all Android libraries,
-as Android's default rules do. If native code finds another class or method by
-name, keep it with a consumer rule.
+The shrinker keeps `native` methods in every Android library. If native code
+finds another class or method by name, keep it with a consumer rule.
 
 ### Keep Android classes used through reflection
+
+Every Android library gets the rules of Android's default configuration. They
+keep `values()` and `valueOf` of enums, `CREATOR` of parcelables, the setters
+and getters of views, methods for `onClick` in layouts, methods marked
+`@JavascriptInterface`, and everything marked `@Keep` from
+`androidx.annotation`.
 
 Ship consumer rules in the AAR’s `proguard.txt` or under `META-INF/proguard/`
 in a JAR. For example, a library that calls `Bridge.ping` by name can keep
@@ -1727,6 +1741,45 @@ final class CardsModule: ExactModule {
 }
 ```
 
+On the web and Android the query lives in the provider of that host, and the
+page stays the same. Exact ends a call that no resource reads any more, for
+example after the search changed, and drops a value or an error that still comes
+from it.
+
+In `modules/cards/web/index.mjs`, `deckPages` stands for a query of your own that
+is an async iterable and ends when `signal` aborts.
+
+```js
+export async function* observeDeck({deck, search}, {signal}) {
+  for await (const page of deckPages(deck, search, signal)) {
+    yield {rows: page.rows, count: page.count}
+  }
+}
+```
+
+In `modules/cards/android/Cards.kt`, `openPages` stands for a query of your own.
+Its `next` suspends until the rows change and returns `null` at the end. The
+providers of an app share one thread, so a query that blocks it holds up the next
+search too.
+
+```kotlin
+package exact.local.cards
+
+import exact.android.ExactModuleContext
+
+suspend fun observeDeck(
+    context: ExactModuleContext, deck: String, search: String, emit: suspend (DeckPage) -> Unit,
+): DeckPage {
+    val pages = openPages(deck, search)
+    context.onStop { pages.close() }
+    var last = checkNotNull(pages.next())
+    while (true) {
+        emit(last)
+        last = pages.next() ?: return last
+    }
+}
+```
+
 Give each part of the page its own resource.
 
 ```contract
@@ -1925,7 +1978,8 @@ to inspect the host selection without producing an APK.
 For streams, return an async iterator on web. On Apple, return an `AsyncStream`,
 or an `AsyncThrowingStream` if the source can fail.
 The Kotlin function takes a final suspending `emit` callback and returns
-its terminal value. Keep work scoped to the supplied context. Never route
+its terminal value. A stream receives its arguments as a `read` does. On web, a
+stream without arguments receives `{signal}` alone. Keep work scoped to the supplied context. Never route
 a result to whichever screen happens to be current.
 
 ### Sign a development build for your iPhone
@@ -2676,6 +2730,50 @@ Press **Translate second**, dismiss the [system translation view](https://develo
 and press **Translate first**. On iPad or Mac, check the popover's
 sentence and attachment each time. Both paragraphs should stay unchanged.
 
+#### Translate inside a routed screen
+
+Declare the action in the component that places the anchor. Each visit to a
+route is an instance of its component, so the command goes to the anchor of the
+visit that ran the action. Two routes can share the component, and a visit
+further down the stack keeps its own anchor.
+
+```contract
+use translation-anchor from "local/stats"
+
+routes nav:
+  home "/" Home:
+    review "/review/:id" Study
+    deck "/deck/:id" Study
+  notfound NotFound
+
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      outlet
+
+component Home:
+  view:
+    column:
+      link "Review" href=path("review", "today")
+      link "Animals" href=path("deck", "animals")
+
+component Study(id: string):
+  state sentence = "猫がいます。"
+  action show:
+    translation-anchor.show(target="anchor", sentence=sentence)
+  view:
+    column:
+      text id
+      column position="relative":
+        text sentence
+        translation-anchor id="anchor" position="absolute" inset=0 pointer-events="none" sentence=sentence
+      button "Translate" press=show
+
+component NotFound:
+  view:
+    text "Not found"
+```
+
 ### Tell the system which rows are selected
 
 On iOS and macOS, a list with `bind` keeps the keys of selected rows after
@@ -2993,8 +3091,8 @@ can still deny access.
 
 On iOS, macOS and Android, check, module inspection and build preflight
 refuse `requires notifications.push` in a selected app-owned module.
-Registration events for these modules are deferred to 1.0. For one iOS
-registration result, remove the requirement, keep the app grant and call
+Registration events for these modules are deferred to 1.0. For one
+registration result on iOS or Android, remove the requirement, keep the app grant and call
 `subscribePush()` from [`@exact/notifications`](PACKAGES.md#exactnotifications).
 
 Local reminders need no push grant. On iOS and macOS, use `scheduleLocal`
@@ -3048,15 +3146,31 @@ Embed a Mac development or Mac App Store provisioning profile that sets
 externally with the generated entitlements. A
 [Developer ID profile cannot authorize Sign in with Apple](https://developer.apple.com/help/account/reference/supported-capabilities-macos/).
 
-For these local iOS providers, use the bare grant in both `module.contract`
-and `app.json`. Put the purpose text in `apple.permissions`.
+For a protected device, use the bare grant in both `module.contract` and
+`app.json`. Put the purpose text in `apple.permissions`.
 
-| Grant | Purpose key |
-|---|---|
-| `device.photos-add` | `NSPhotoLibraryAddUsageDescription` |
-| `device.health-read` | `NSHealthShareUsageDescription` |
-| `device.health-write` | `NSHealthUpdateUsageDescription` |
-| `local-auth` | [`NSFaceIDUsageDescription`](https://developer.apple.com/documentation/bundleresources/information-property-list/nsfaceidusagedescription) |
+| Grant | Purpose key | Hosts |
+|---|---|---|
+| `device.bluetooth` | [`NSBluetoothAlwaysUsageDescription`](https://developer.apple.com/documentation/bundleresources/information-property-list/nsbluetoothalwaysusagedescription) | iOS, macOS |
+| `device.calendar` | `NSCalendarsFullAccessUsageDescription` | iOS, macOS |
+| `device.calendar-write-only` | `NSCalendarsWriteOnlyAccessUsageDescription` | iOS, macOS |
+| `device.local-network` | `NSLocalNetworkUsageDescription` | iOS, macOS |
+| `device.photos` | `NSPhotoLibraryUsageDescription` | iOS, macOS |
+| `device.photos-add` | `NSPhotoLibraryAddUsageDescription`, on macOS also `NSPhotoLibraryUsageDescription` | iOS, macOS (optional) |
+| `device.health-read` | `NSHealthShareUsageDescription` | iOS, macOS (optional) |
+| `device.health-write` | `NSHealthUpdateUsageDescription` | iOS, macOS (optional) |
+| `device.motion` | [`NSMotionUsageDescription`](https://developer.apple.com/documentation/bundleresources/information-property-list/nsmotionusagedescription) (optional) | iOS, macOS |
+| `device.tracking` | `NSUserTrackingUsageDescription`, and [`NSUserTrackingMarkdownUsageDescription`](https://developer.apple.com/documentation/bundleresources/information-property-list/nsusertrackingmarkdownusagedescription) (optional) | iOS |
+| `geolocation` | `NSLocationUsageDescription` or `NSLocationWhenInUseUsageDescription` (optional) | macOS |
+| `local-auth` | [`NSFaceIDUsageDescription`](https://developer.apple.com/documentation/bundleresources/information-property-list/nsfaceidusagedescription) | iOS |
+
+The builder writes the text to `Info.plist`. It refuses to build without one,
+unless the table says optional. Give an optional text if the provider uses an
+API that asks for it: step counts need the motion text, for example, and the
+accelerometer does not. A signed Mac app also gets the entitlement for the
+device: Bluetooth, calendars, contacts, photos, camera, microphone or location.
+A grant does not ask the person. Your provider does, through the
+platform's own API.
 
 Use `device.photos-add` alone to save photos without requesting library
 read access. When a selected iOS provider requires either health grant,
@@ -3073,7 +3187,43 @@ The builder then writes
 to `Info.plist`. This needs no purpose text. The widget extension that draws the activity
 is not part of the build: add it to the finished app and sign the app again.
 
-Changing a selected purpose requires a new native release.
+For a heart rate strap or another Bluetooth device, the provider calls
+[Core Bluetooth](https://developer.apple.com/documentation/corebluetooth)
+itself. To keep receiving on iOS while the screen is locked, add the second
+grant in both files:
+
+```contract
+module:
+  requires device.bluetooth
+  requires device.bluetooth-background
+  async heartRate() -> string
+```
+
+```json
+{
+  "packages": ["local/strap"],
+  "grants": ["device.bluetooth", "device.bluetooth-background"],
+  "apple": {
+    "permissions": {
+      "NSBluetoothAlwaysUsageDescription": "Reads your heart rate from the strap."
+    }
+  }
+}
+```
+
+On iOS, the second grant adds `bluetooth-central` to
+[`UIBackgroundModes`](https://developer.apple.com/documentation/bundleresources/information-property-list/uibackgroundmodes).
+Exact does not restore Bluetooth state after iOS ends the app. A Linux module
+cannot require these grants. On Android, declare
+[`android.permission.BLUETOOTH_CONNECT` and `android.permission.BLUETOOTH_SCAN`](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions)
+in the module's `android/AndroidManifest.xml` and approve them in
+`android.permissions`.
+
+Changing a selected purpose requires a new native release. An update that only
+changes an optional text is accepted, but the installed app keeps its old one.
+
+If an SDK asks for another `Info.plist` key,
+[set it in `app.json`](https://github.com/expo/exact/blob/main/docs/site/pages/platforms/ios.md#set-a-key-that-an-sdk-asks-for).
 
 Run `exact check ios` to see which keys in `apple.permissions` the selected
 providers leave out of `Info.plist`. Use `--strict` to fail the check on a
@@ -3123,8 +3273,9 @@ the host returns a fixed code without the URL or any parameter values.
   Other address differences give `CallbackMismatch`.
 
 On Android, `context.present(intent)` returns an `ExactActivityResult`
-with a result code and optional data. Use `context.onStop` to release
-observers. For a widget with a separate drawing surface, declare
+with a result code and optional data. If the screen with the pressed button
+goes away, the call ends and its activity finishes. Use `context.onStop` to
+release observers. For a widget with a separate drawing surface, declare
 `separateSurface = true` on the factory. See the
 [scanner trial](../android/hybrid/tests/fixtures/scanner/DEVICE.md)
 for the tested placements and the retry behavior.

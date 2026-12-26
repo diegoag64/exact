@@ -3,8 +3,11 @@ use super::*;
 use crate::hosts::journal::TestJournal;
 use crate::state::CALL;
 use crate::test_driver::{
+    clock::{unsettled, SETTLE_ROUNDS},
     fetch::{mismatch, selector},
-    launch as launching, undeclared_call, Request as Issued, TestResult,
+    interval, launch as launching,
+    unarranged::Unarranged,
+    undeclared_call, Request as Issued, TestResult,
 };
 use crate::test_faults::{
     browser_calls, sends, DeferredReplies, DeferredSends, Faults, Hit, Release,
@@ -16,6 +19,8 @@ pub use exact_plan::Plan;
 use exact_session_host::Host;
 use std::collections::BTreeMap;
 
+mod checks;
+
 /// Enough for a page that asks again after each reply, which would never come to rest.
 const REQUESTS_PER_STEP: usize = 1000;
 
@@ -26,6 +31,10 @@ enum Action<'a> {
     /// Holds the replies to later requests, or delivers those it held.
     Defer(&'a Step),
     Requests(&'a Step),
+    Clock(&'a str),
+    Reload(&'a str),
+    Resize(f64, f64),
+    Check(&'a Step),
     Input(Record, String),
     Text(&'a str, &'a str),
     Tree(&'a str, bool),
@@ -37,6 +46,8 @@ pub trait Browser: Host {
     /// The storage key of a persisted state, whether it belongs to the window, and its text.
     fn stored(&self, name: &str, value: &str) -> Result<(String, bool, String), Problem>;
     fn configure(&mut self, launch: &Value) -> Result<(), Unset>;
+    /// Put a record to the page's own helper: a check, a move of the clock, a resize or a reload.
+    fn ask(&mut self, record: &Value) -> Result<Value, String>;
     /// The oldest request the case has not read. With `rest`, wait for the page to settle first.
     fn next_request(&mut self, rest: bool) -> Result<Option<PageRequest>, String>;
     /// Give the page a reply and wait until the app has it. `false` if the app no longer waits.
@@ -118,6 +129,17 @@ fn preflight<'a>(source: &str, test: &'a TestDecl) -> Result<Vec<(Span, Action<'
             | Step::ReleaseFetch { .. }
             | Step::DeferCall { .. }
             | Step::ReleaseCall { .. } => Action::Defer(step),
+            Step::Clock { arg, .. } if clock(arg).is_some() => Action::Clock(arg),
+            Step::Reload { .. } => Action::Reload("/"),
+            Step::Resize { width, height, .. } => Action::Resize(*width, *height),
+            Step::ExpectState { .. }
+            | Step::ExpectSent { .. }
+            | Step::ExpectLayout { .. }
+            | Step::ExpectName { .. }
+            | Step::ExpectFocused { .. }
+            | Step::ExpectDisabled { .. }
+            | Step::ExpectRefusal { .. }
+            | Step::ExpectNoFailures { .. } => Action::Check(step),
             Step::ExpectFetch { .. }
             | Step::ExpectRequest { .. }
             | Step::ExpectNoRequests { .. } => Action::Requests(step),
@@ -199,8 +221,34 @@ fn preflight<'a>(source: &str, test: &'a TestDecl) -> Result<Vec<(Span, Action<'
             opening = steps.len();
         }
     }
+    if let (_, Action::Open(url)) = open {
+        for (_, action) in &mut steps {
+            if let Action::Reload(at) = action {
+                *at = url;
+            }
+        }
+    }
     steps.insert(opening, open);
     Ok(steps)
+}
+
+/// A move of the test clock.
+enum Move {
+    Data,
+    Settle,
+    By(f64),
+}
+
+/// `None` for the moves that need real time.
+fn clock(arg: &str) -> Option<Move> {
+    match arg {
+        "data" => Some(Move::Data),
+        "settle" => Some(Move::Settle),
+        _ => match interval(arg)? {
+            (ms, false) => Some(Move::By(ms)),
+            _ => None,
+        },
+    }
 }
 
 /// A request of the page and its reply. A call without one has the result of its own function.
@@ -214,6 +262,7 @@ struct Requests {
     held: Vec<Answered>,
     replies: DeferredReplies<Answered>,
     sends: DeferredSends<Answered>,
+    watch: Unarranged,
 }
 
 impl Requests {
@@ -227,6 +276,7 @@ impl Requests {
             held: Vec::new(),
             replies: Default::default(),
             sends: Default::default(),
+            watch: Default::default(),
         }
     }
 
@@ -289,7 +339,7 @@ impl Requests {
         // The page asks for its session even if the app reads no account.
         let data = match &reply {
             None => work.url != "exactAccount",
-            Some(reply) => matches!(reply, Reply::Response { .. }),
+            Some(reply) => !matches!(reply, Reply::Failed { .. }),
         };
         if data && self.faults.lock().before_data {
             self.held.push((work, reply));
@@ -321,7 +371,7 @@ impl Requests {
         Ok(())
     }
 
-    /// The first input ends `before data`. The app then gets the held responses in order.
+    /// The first input or clock step ends `before data`. The app then gets the held replies.
     fn release(
         &mut self,
         browser: &mut dyn Browser,
@@ -330,7 +380,8 @@ impl Requests {
         if !std::mem::take(&mut self.faults.lock().before_data) {
             return Ok(());
         }
-        for held in std::mem::take(&mut self.held) {
+        let live = live(browser)?;
+        for held in std::mem::take(&mut self.held).into_iter().filter(live) {
             self.pass(browser, journal, held)?;
         }
         self.serve(browser, journal, true)
@@ -343,8 +394,7 @@ impl Requests {
         step: &Step,
     ) -> Result<(), Problem> {
         use Problem::Failed;
-        let live = (browser.live()).map_err(|e| Problem::browser("requests", e))?;
-        let live = |(work, _): &Answered| live.contains(&work.capability.ticket);
+        let live = live(browser)?;
         let held = match step {
             Step::DeferSend { slot, .. } | Step::ReleaseSend { slot, .. } => {
                 let plan = browser.plan().map_err(Problem::Incomplete)?;
@@ -361,7 +411,7 @@ impl Requests {
                     self.faults.lock().defers(selector, step.span());
                     return Ok(());
                 };
-                self.replies.retain(live);
+                self.replies.retain(&live);
                 self.replies.release(&selector, times)
             }
         };
@@ -369,6 +419,71 @@ impl Requests {
             self.land(browser, journal, held)?;
         }
         self.serve(browser, journal, true)
+    }
+
+    /// Run a clock step, and land the replies on the way.
+    fn clock(
+        &mut self,
+        browser: &mut dyn Browser,
+        journal: &mut TestJournal,
+        by: Move,
+    ) -> Result<(), Problem> {
+        if let Move::By(ms) = by {
+            let Clock { now, .. } = ask_clock(browser, json!("read"))?;
+            return self.advance(browser, journal, now, now + ms);
+        }
+        self.serve(browser, journal, true)?;
+        self.release(browser, journal)?;
+        if let Move::Data = by {
+            return Ok(());
+        }
+        for round in 0.. {
+            let Clock { now, next, .. } = ask_clock(browser, json!("read"))?;
+            let Some(next) = next.filter(|at| *at <= now + 1.) else {
+                return Ok(());
+            };
+            if round == SETTLE_ROUNDS {
+                break;
+            }
+            self.advance(browser, journal, now, next)?;
+        }
+        Err(Problem::Failed(unsettled()))
+    }
+
+    /// Go from deadline to deadline, so that a reply lands before time passes it.
+    fn advance(
+        &mut self,
+        browser: &mut dyn Browser,
+        journal: &mut TestJournal,
+        mut now: f64,
+        until: f64,
+    ) -> Result<(), Problem> {
+        let mut fired = 0;
+        loop {
+            let clock = ask_clock(browser, json!({"until":until,"fired":fired}))?;
+            journal.clocked(clock.now - now);
+            (now, fired) = (clock.now, clock.fired);
+            if let Some(why) = clock.refused {
+                return Err(Problem::Failed(why));
+            }
+            self.serve(browser, journal, true)?;
+            self.release(browser, journal)?;
+            if clock.done {
+                return Ok(());
+            }
+        }
+    }
+
+    /// A reload drops the page's requests, the deferrals and `before data`. The rules and the
+    /// counts belong to the whole test.
+    fn reload(&mut self) {
+        let mut table = self.faults.lock();
+        table.failed_call = None;
+        table.before_data = false;
+        self.watch.reload(table.hits.len());
+        self.held.clear();
+        self.replies = Default::default();
+        self.sends = Default::default();
     }
 
     fn check(&mut self, step: &Step) -> Result<(), Problem> {
@@ -391,6 +506,30 @@ impl Requests {
         result.failures = found;
         result.hits = std::mem::take(&mut table.hits);
     }
+}
+
+#[derive(serde::Deserialize)]
+struct Clock {
+    now: f64,
+    /// The next deadline.
+    next: Option<f64>,
+    fired: usize,
+    done: bool,
+    /// Why the app refused the turn of a timer, or why the step ran too many.
+    refused: Option<String>,
+}
+
+fn ask_clock(browser: &mut dyn Browser, request: Value) -> Result<Clock, Problem> {
+    let found = browser.ask(&json!({ "clock": request }));
+    found
+        .and_then(|found| serde_json::from_value(found).map_err(|why| why.to_string()))
+        .map_err(|why| Problem::browser("clock", why))
+}
+
+/// Whether the app still waits for a reply.
+fn live(browser: &mut dyn Browser) -> Result<impl Fn(&Answered) -> bool, Problem> {
+    let live = (browser.live()).map_err(|e| Problem::browser("requests", e))?;
+    Ok(move |(work, _): &Answered| live.contains(&work.capability.ticket))
 }
 
 /// The reply that the app took, if it still waited for one.
@@ -578,7 +717,7 @@ pub(super) fn run(
             requests.faults.lock().active_step = span;
             let browser = &mut **browser;
             let input = matches!(step, Action::Input(..));
-            let turn = input || matches!(step, Action::Open(_));
+            let turn = input || matches!(step, Action::Open(_) | Action::Reload(_));
             let done = requests
                 .serve(browser, &mut journal, false)
                 .and_then(|()| {
@@ -690,14 +829,36 @@ impl<'a> Action<'a> {
             Self::Defer(step) => requests.defer(browser, journal, step)?,
             Self::Requests(step) => requests.check(step)?,
             Self::Open(url) => match send(Record::Open(url.into()), "open")? {
-                Hosted::Opened(Ok(actual)) if same_location(url, &actual) => {
-                    inputs.push(format!("open {url}"))
-                }
+                Hosted::Opened(Ok(_)) => inputs.push(format!("open {url}")),
                 Hosted::Opened(Err(e)) => {
                     return Err(Failed(format!("open {url}: {}. {}", e.detail, e.fix)))
                 }
                 _ => return Err(Incomplete(format!("the browser did not open {url}"))),
             },
+            Self::Clock(arg) => {
+                inputs.push(format!("clock {arg}"));
+                let by = clock(arg).expect("preflight admits only these moves");
+                requests.clock(browser, journal, by)?;
+            }
+            Self::Check(step) => checks::check(browser, requests, step)?,
+            Self::Resize(width, height) => {
+                browser
+                    .ask(&json!({"resize":{"width":width,"height":height}}))
+                    .map_err(|why| Problem::browser("resize", why))?;
+                inputs.push(format!("resize {width}x{height}"));
+                requests.serve(browser, journal, true)?;
+            }
+            Self::Reload(url) => {
+                if requests.faults.lock().watch_failures {
+                    checks::observe(browser, requests)?;
+                }
+                browser
+                    .ask(&json!({"reload":true}))
+                    .map_err(|why| Problem::browser("reload", why))?;
+                requests.reload();
+                inputs.push("reload".into());
+                Self::Open(url).execute(browser, journal, requests, inputs, screenshots)?;
+            }
             Self::Input(record, name) => match send(record, &name)? {
                 Hosted::Input {
                     verdict: Verdict::Accepted,
@@ -783,14 +944,6 @@ fn rgba(encoded: &str, width: u32, height: u32) -> Result<Vec<u8>, Box<dyn std::
     reader.next_frame(&mut pixels)?;
     reader.finish()?;
     Ok(pixels)
-}
-
-fn same_location(requested: &str, actual: &str) -> bool {
-    fn key(url: &str) -> Option<(std::borrow::Cow<'_, str>, &str)> {
-        let (path, suffix) = url.split_at(url.find(['?', '#']).unwrap_or(url.len()));
-        Some((exact_location::url::web_path_key(path, false)?, suffix))
-    }
-    requested == actual || key(requested).is_some_and(|k| Some(k) == key(actual))
 }
 
 // A development publication reads app.contract. Keep the selected component

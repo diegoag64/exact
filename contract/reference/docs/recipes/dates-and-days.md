@@ -113,7 +113,9 @@ test "an entry made 30 s after midnight, before the tick, is the new day's":
 - Count calendar days with `calendarDiff(start, end, "days")`. March 7 to March 9
   spans two days even when the clocks move forward. Reversing the keys gives
   `some(-2)`. An invalid key gives `none`.
-- `utcOffset` is the current offset. Subtracting 86400000 milliseconds can miss a local day
+- `utcOffset` is the current offset. Print the time of a stored entry with
+  `utcOffsetAt(at, time.timeZone) ?? time.utcOffset`, or a time in July reads an hour
+  wrong in December. Subtracting 86400000 milliseconds can miss a local day
   when clocks change. Pin `epoch` and `time-zone` in tests. Without them the date is 1970-01-01 UTC.
 
 ## Start the week on the person’s first day

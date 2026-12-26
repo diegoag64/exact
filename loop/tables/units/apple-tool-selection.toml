@@ -36,6 +36,7 @@ paths = [
     "delivery/tests/common",
     "engine/core-link",
     "kernel/tables/schema.json",
+    "modules/packages/barcode-scanner",
     "modules/packages/maps",
     "modules/packages/webview",
     "modules/packages/translation",

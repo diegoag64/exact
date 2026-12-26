@@ -24,7 +24,7 @@ height. On iOS, it opens in a medium or large sheet.
 
 The app declares the feed as a remote `X3RS` source:
 
-```contract
+```text
 source showcaseScreen(section: string) as remote X3RS:
   url "https://sdui-demo.example/api/screen?section={section}"
 ```

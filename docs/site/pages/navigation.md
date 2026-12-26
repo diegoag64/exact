@@ -454,7 +454,7 @@ component App:
 
 Save this test in `app.test.contract` beside the mail app and run `exact test`. The `size` step sets the window width and height.
 
-```contract
+```contract-test
 test "a wide window shows the list, then the message beside it":
   size 1200x800
   clock settle

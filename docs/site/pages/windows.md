@@ -142,7 +142,7 @@ component App:
 
 - While there is something to send, every window runs `takeTurn` each second. The keeper extends its turn by five seconds. If the keeper closes, its turn runs out and another window takes over.
 - A window that has just become the keeper sends a second later. If two windows take the turn at the same moment, both see by then which of them has it.
-- `me` names the window. It needs `time.seed` because two browser tabs can ask at the same instant. The seed is a random number on the web and 0 on the other hosts.
+- `me` names the window. It needs `time.seed` because two windows can ask at the same instant. The seed is a random number that is new in each window.
 - `confirm` clears `unsent` only if the text is still the one that was sent.
 
 This works on macOS and in web tabs, where a change reaches the other windows at once. On an iPad and Android, a window that is already open does not see the change. Linux refuses `exactTime()` in an app that sends requests.

@@ -21,12 +21,15 @@ fn factors_differ(value: &Expr, text: bool) -> bool {
 impl Lowerer<'_> {
     /// A gesture's spring moves `scale` as one factor on every host.
     pub(super) fn check_factors(
-        &mut self,
+        &self,
         scale: &Attr,
         ty: &Ty,
         siblings: &[Attr],
         scope: &Scope,
     ) -> Result<(), LowerError> {
+        if !siblings.iter().any(|a| a.name == "gesture") {
+            return Ok(());
+        }
         let text = match &scale.value {
             // An optional value is matched against `none`, which leaves its type open.
             Expr::Match { subject, .. } if *ty == Ty::Unknown => scope
@@ -34,18 +37,12 @@ impl Lowerer<'_> {
                 .is_ok_and(|t| matches!(t, Ty::Option(inner) if inner.is_string())),
             _ => ty.is_string(),
         };
-        if !factors_differ(&scale.value, text) {
-            return Ok(());
-        }
-        if siblings.iter().any(|a| a.name == "gesture") {
+        if factors_differ(&scale.value, text) {
             return err(
                 "lower-attr-value",
                 "a `gesture` moves `scale` with one factor for both axes: write a number, or put the two factors on a box inside or around this one",
                 scale.span,
             );
-        }
-        if let Some(sites) = self.sites.as_mut() {
-            sites.scale_axes.get_or_insert(scale.span);
         }
         Ok(())
     }

@@ -188,7 +188,7 @@ internal fun CanvasHitResult.pressToggle(
         if (!place.resolve(scene, toggle, root, 1f, transformFor) || place.alpha <= 0f) continue
         if (label == 0) {
             val atX = (x - place.x) / place.scale
-            val atY = (y - place.y) / place.scale
+            val atY = (y - place.y) / place.scaleY
             val away = hypot(maxOf(-atX, atX - toggle.shownWidth, 0f), maxOf(-atY, atY - toggle.shownHeight, 0f))
             if (away >= nearest || scene.isTurned(toggle, transformFor) || place.right <= place.left || place.bottom <= place.top ||
                 !reaches(atX, place.left, place.right, toggle.shownWidth) ||

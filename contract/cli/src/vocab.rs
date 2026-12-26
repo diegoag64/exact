@@ -684,7 +684,7 @@ const MIDI_SOURCE: &str = "reserved source, `resource midi = exactMIDI() as shap
 /// See `modules/registry/declarations/notifications.json` (LLP 1209.003 D1/D2).
 const NOTIFICATIONS: &str = "On the web, on Linux and in standalone iOS, macOS and Android apps without collections, use `scheduleLocal` from `@exact/notifications` with the `notifications.deliver` grant. Pass `body` for detail and `requestPermission=true` from a button press. \
     Linux supports device-local collections and an app worker built from `app.ts`. Pass `tapUrl` on Android and Linux to open a local route on click. There, use `cancelLocal(id=...)` to dismiss a reminder. On Android, `group` bundles reminders under the one that passes `groupSummary=true`. On Linux, omit `app.ibc`, `rust.module.package`, `host.linux.updates`, `host.linux.drawing`, kept secrets and live activity calls such as `startActivity`. The desktop controls visibility without a permission prompt. \
-    Grant `notifications.push` for `subscribePush()` and `unsubscribePush()`. Standalone iOS apps need an APNs provisioning profile. \
+    Grant `notifications.push` for `subscribePush()` and `unsubscribePush()`. Standalone iOS apps need an APNs provisioning profile. Android apps need `google-services.json` from Firebase beside app.json. \
     On the web, set `config[\"@exact/notifications\"][\"web.vapidPublicKey\"]` in app.json and subscribe from a button press. \
     With the same grant, open web pages can read receipts and clicks through `resource alert = pushEvents() as shape PushEvent`.";
 
@@ -790,9 +790,9 @@ const APPEARANCE: &str = "Explicit none on a header or root tablist keeps the au
 fn only_on(name: &str) -> Option<&'static str> {
     if name == "atoms" || name == "atomFaces" {
         return Some(
-            "a `textarea` on the web, iOS and macOS, or a Markdown `text` on iOS and macOS. Use `atoms=\"mention\"` with \
+            "a `textarea` or a Markdown `text` on the web, iOS and macOS. Use `atoms=\"mention\"` with \
              `atom mention prefix=\"@\" role=\"none\"` to read the label inline on the web. A prefix token needs a matching \
-             `atomFaces` entry and trailing whitespace. Omit `markup` for literal text. Link atoms require `markup=\"markdown\"`. \
+             `atomFaces` entry and trailing whitespace. Omit `markup` for literal text in a `textarea`. Link atoms require `markup=\"markdown\"`. \
              iOS and macOS need a standalone app and `atomFaces`. \
              Other native targets refuse `atoms` and `atomFaces`.",
         );

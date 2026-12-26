@@ -1068,9 +1068,9 @@ internal object NativeViewHostLifecycleTest {
             "collectAx hides button fully covered by overflowing opaque child of zero-height wrapper: ${ax1.exposedVirtualIds()}"
         }
 
-        // 2. gt.scale <= 0f (0f and -1f) rejected consistently across hitTest, collectAx, hitVirtualAt,
+        // 2. A zero factor rejected consistently across hitTest, collectAx, hitVirtualAt,
         // NativeViewGeometry, and resolveNativeBackdropPlan.
-        for (badScale in listOf(0f, -1f)) {
+        for (badScale in listOf(0f to 1f, 1f to 0f)) {
             val s2 = SceneState()
             val g2 = GestureController()
             addNode(s2, 1, w = 200f, h = 200f, children = intArrayOf(2, 3))
@@ -1079,7 +1079,7 @@ internal object NativeViewHostLifecycleTest {
             val nv = addNode(s2, 3, parentId = 1, kind = KIND_NATIVE_VIEW, x = 10f, y = 60f, w = 80f, h = 40f)
             s2.roots = intArrayOf(1)
             val tf: (Int) -> GestureController.TransformState? = { id ->
-                if (id == 2 || id == 3) GestureController.TransformState().apply { scale = badScale } else null
+                if (id == 2 || id == 3) GestureController.TransformState().apply { scale = badScale.first; scaleY = badScale.second } else null
             }
             g2.testTransforms = mapOf(2 to tf(2)!!, 3 to tf(3)!!)
             requireEquals(0, hitTestScene(s2, 0, tf, 50f, 30f).pressableId, "hitTest rejects scale=$badScale")
@@ -1191,7 +1191,7 @@ internal object NativeViewHostLifecycleTest {
         nvUpper.bgColor = 0
         requireEquals(0, resolveNativeBackdropPlan(sOvl, 2, cache = OcclusionSyncCache()).finalCutouts.size, "transparent upper native view never cuts out lower native view")
 
-        // 6. canCull parity (overflow-aware), scale<=0 punch-hole skip, and flush right/bottom rounded fullCoverage.
+        // 6. canCull parity (overflow-aware), zero-factor punch-hole skip, and flush right/bottom rounded fullCoverage.
         val sCull = SceneState()
         val nonClipWrapper = addNode(sCull, 1, w = 100f, h = 100f, children = intArrayOf(2))
         val leafChild = addNode(sCull, 2, parentId = 1, w = 50f, h = 50f)
@@ -1221,10 +1221,10 @@ internal object NativeViewHostLifecycleTest {
             hiddenReorderRowId = 0,
             ancestorCheck = { it == 1 },
             isVisible = { true },
-            transformFor = { id -> if (id == 2) GestureController.TransformState().apply { scale = -1f } else null },
+            transformFor = { id -> if (id == 2) GestureController.TransformState().apply { scaleY = 0f } else null },
             punchLeaf = { _, _, _, _ -> punched++ },
         )
-        requireEquals(0, punched, "punchNativeViewDescendantsGeometry skips gt.scale <= 0f native views")
+        requireEquals(0, punched, "punchNativeViewDescendantsGeometry skips native views of no height")
 
         val sFlush = SceneState()
         val ancFlush = addNode(sFlush, 1, w = 100f, h = 100f, children = intArrayOf(2))

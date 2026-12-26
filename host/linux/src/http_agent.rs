@@ -1,13 +1,20 @@
 use std::time::Duration;
 #[cfg(feature = "http-tls")]
 use ureq::tls::{RootCerts, TlsConfig};
-use ureq::RequestBuilder;
 
 const CONNECT: Duration = Duration::from_secs(5);
 const TOTAL: Duration = Duration::from_secs(15);
 
 /// Give a request at least the milliseconds that its source's `timeout` allows.
-pub(crate) fn allow<B>(request: RequestBuilder<B>, limit: Option<u32>) -> RequestBuilder<B> {
+#[cfg(any(
+    feature = "loopback",
+    feature = "web-reads",
+    all(target_os = "linux", feature = "reads")
+))]
+pub(crate) fn allow<B>(
+    request: ureq::RequestBuilder<B>,
+    limit: Option<u32>,
+) -> ureq::RequestBuilder<B> {
     let Some(limit) = limit else { return request };
     let limit = Duration::from_millis(limit.into());
     let config = request.config().timeout_connect(Some(limit.max(CONNECT)));

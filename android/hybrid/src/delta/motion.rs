@@ -55,7 +55,10 @@ pub(super) fn encode_motion(
         for word in [id, kind, depth, t.map_or(0, |t| t.touch_action)] {
             push_u32(buf, word);
         }
-        push_floats(buf, t.map_or([0., 0., 1.], |t| [t.tx, t.ty, t.scale]));
+        push_floats(
+            buf,
+            t.map_or([0., 0., 1., 1.], |t| [t.tx, t.ty, t.scale, t.scale_y]),
+        );
         let timed = |bit| t.filter(|t| t.transitions & bit != 0);
         let style = |bit| timed(bit).filter(|_| !cfg!(exact_no_gestures));
         // A bound transition keeps its property bits when the selected arm is none.

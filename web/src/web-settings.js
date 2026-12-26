@@ -44,11 +44,12 @@ function persistOpen(name) {
   }
   /*}else{*//*}account*//*origin{*/row.initial = initial;/*}else{*//*}origin*/
   const key = row[1];
-  let value;
+  let value, why;
   try {
     const storage = /*window{*/row[4] ? globalThis.sessionStorage : /*}else{*//*}window*/globalThis.localStorage;
     const current = storage.getItem(key);
     value = persistDecode(row, current);
+    if (current !== null && value === undefined) why = "What was saved is too long or does not fit the state's type.";
     /*settings{*/if (current === null && row[3]) {
       value = persistDecode(row, storage.getItem(key + ':import'));
       /*legacy{*/if (value === undefined) {
@@ -61,7 +62,8 @@ function persistOpen(name) {
         }
       }/*}else{*//*}legacy*/
     }/*}else{*//*}settings*/
-  } catch {}
+  } catch (error) { why = error; }
+  if (why) console.warn(key + ' was not read, so the state starts from its declared value. ' + why);
   if (value === undefined) value = initial;
   row.saved = persistSnapshot(value);
   return value;

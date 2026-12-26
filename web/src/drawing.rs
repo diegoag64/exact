@@ -5,6 +5,7 @@ use crate::{
     expr::Scope,
     plan::Plan,
     resource::quote,
+    route_loading::{holding, DRAWING, MODULE_POLICY, SURFACE},
 };
 use exact_kernel_style::NodeType;
 use exact_plan::{Code, NodesRow};
@@ -157,8 +158,19 @@ impl Drawings {
         Self::has_other_surface(plan) || plan.facts.modules.enabled()
     }
 
-    pub(crate) fn can_share_data(plan: &Plan) -> bool {
-        !Self::has_other_surface(plan) && plan.facts.modules.can_share_data()
+    /// The surfaces that keep an app off the data split. A client shell records a policy that
+    /// admits its motion program, and refuses the held presses that a module cannot answer.
+    pub(crate) fn data_blockers(plan: &Plan) -> Vec<&'static str> {
+        let facts = &plan.facts;
+        if !facts.route_options.client_shell {
+            let whole = Self::has_other_surface(plan) || !facts.modules.can_share_data();
+            return holding([(whole, SURFACE)]);
+        }
+        let draws = facts.drawings.enabled() || facts.worlds.enabled();
+        holding([
+            (draws, DRAWING),
+            (!facts.modules.fits_policy(plan), MODULE_POLICY),
+        ])
     }
 
     fn has_other_surface(plan: &Plan) -> bool {

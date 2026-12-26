@@ -452,6 +452,9 @@ fn debian_dependencies(app: &api::App, plan: &exact_plan::Plan, camera: bool) ->
         ]);
     }
     let world = app.world;
+    if app.provider(plan).app_http() {
+        packages.push("ca-certificates");
+    }
     if app.provider(plan).base() == api::Provider::Account {
         packages.extend(["libsecret-1-0", "desktop-file-utils", "libglib2.0-bin"]);
     }

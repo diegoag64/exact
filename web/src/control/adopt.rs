@@ -42,9 +42,9 @@ impl Hooks {
                 ("capture", &capture),
                 (
                     "disabled",
-                    &closed.map_or_else(String::new, |closed| {
-                        format!("disabled=n.matches('{closed}'),")
-                    }),
+                    &closed
+                        .as_ref()
+                        .map_or_else(String::new, |closed| format!("disabled={closed},")),
                 ),
                 ("or-disabled", pick(closed.is_some(), "||disabled")),
                 (

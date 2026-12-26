@@ -125,7 +125,9 @@ final class LinkMenu: UIContextMenuInteraction {
 func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {
   guard view is UIControl else { return }
   let current = view.interactions.first { $0 is LinkMenu } as? LinkMenu
-  let binding: ExactSceneContextMenu? = node.flatMap { host.snapshot?.row($0.node, .contextmenu) }
+  let binding: ExactSceneContextMenu? = node.flatMap { node in
+    host.snapshot.flatMap { holdMenu($0, node.node) == nil ? $0.row(node.node, .contextmenu) : nil }
+  }
   let sameLink = current?.id == node?.node && current?.generation == node?.generation
   if binding != nil && sameLink && current?.delegate === host { return }
   if let current { view.removeInteraction(current) }

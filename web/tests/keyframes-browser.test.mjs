@@ -231,6 +231,136 @@ component App:
         text row.name
 `;
 
+// Each frame keeps its size, so the first frame of the exit must repaint the page as it was.
+// Half turns keep the edges of the boxes on whole pixels.
+const frames = `keyframes fade:
+  to opacity=0
+component App:
+  state shown = true
+  action hide:
+    shown = false
+  action show:
+    shown = true
+  view:
+    column width=400 position="relative":
+      button "Hide" testId="hide" press=hide
+      button "Show" testId="show" press=show
+${[
+  'overflow="hidden" border-radius=12',
+  'overflow="hidden" border-radius=12 opacity=0.6',
+  'clip-path="inset(4px)"',
+  'filter="hue-rotate(90deg)"',
+  'mask-image="linear-gradient(#000, transparent)"',
+  'backgroundMaterial="regular"',
+  'scale=0.5 rotate=90',
+  'overflow="scroll"',
+].map(style => `      row width=120 height=40 padding=8 background-color="#00f" ${style}:
+        row:
+          if shown:
+            box width="100%" max-width="100%" min-width=90 height=48 padding="10%" background-color="#ff0" rotate=180 translate="4px 2px" testId="page" -exact-exit-animation="fade 200ms linear both":
+              scroll height=20 testId="inner":
+                box width=20 height=10 background-color="#f00"
+                box width=20 height=60 background-color="#0f0"
+`).join('')}`;
+
+async function checkFrames(page) {
+  const shot = async () => (await page.screenshot({clip:{x:0, y:40, width:140, height:460}})).toString('base64');
+  // The largest difference in a color channel. An animating box has a layer of its own, which rounds differently.
+  const difference = (...shots) => page.evaluate(async shots => {
+    const [a, b] = await Promise.all(shots.map(async shot => {
+      const image = await createImageBitmap(await (await fetch('data:image/png;base64,' + shot)).blob());
+      const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d');
+      canvas.drawImage(image, 0, 0);
+      return canvas.getImageData(0, 0, image.width, image.height).data;
+    }));
+    return a.reduce((most, value, i) => Math.max(most, Math.abs(value - b[i])), 0);
+  }, shots);
+  await page.evaluate(() => {
+    for (const inner of document.querySelectorAll('[data-testid=inner]')) inner.scrollTop = 12;
+  });
+  const before = await shot();
+  const count = await page.getByTestId('hide').evaluate(button => {
+    button.click();
+    const animations = document.getAnimations();
+    for (const a of animations) { a.pause(); a.currentTime = 0; }
+    return animations.length;
+  });
+  expect(count).toBe(8);
+  expect(await page.getByTestId('page').count()).toBe(0);
+  expect(await difference(before, await shot())).toBeLessThan(32);
+  // A patch that keeps the exits puts the copies back where they were.
+  await page.getByTestId('hide').evaluate(button => button.click());
+  expect(await difference(before, await shot())).toBeLessThan(32);
+  await page.evaluate(() => { for (const a of document.getAnimations()) a.currentTime = 199.99; });
+  expect(await difference(before, await shot())).toBeGreaterThan(100);
+  await page.getByTestId('show').evaluate(button => button.click());
+  expect(await page.locator('[inert]').count()).toBe(0);
+}
+
+// The holder of a copy stands after the last row. The `max-height` leaves the list without a window.
+// Only a scroll to the last row reports the end.
+const edge = `keyframes fade:
+  to opacity=0
+component App:
+  state shown = true
+  state ends = 0
+  action hide:
+    shown = false
+  action more:
+    ends = ends + 1
+  view:
+    column width=300:
+      button "Hide" testId="hide" press=hide
+      text \`\${ends} ends\` testId="ends"
+      list virtualized=true listStyle="none" height=144 reachend=more testId="pane":
+        for i in range(shown ? 40 : 39) key=i:
+          text i.toString() height=48 max-height=48 -exact-exit-animation="fade 200ms linear both"
+`;
+
+const grouped = `keyframes fade:
+  to opacity=0
+component App:
+  state shown = true
+  action hide:
+    shown = false
+  view:
+    column width=300:
+      button "Hide" testId="hide" press=hide
+      list listStyle="inset-grouped":
+        section:
+          row testId="first" padding=8:
+            text "First"
+          row testId="last" padding=8:
+            text "Last"
+          if shown:
+            row padding=8 -exact-exit-animation="fade 200ms linear both":
+              text "Leaves"
+        section:
+          if shown:
+            row testId="only" padding=8 -exact-exit-animation="fade 200ms linear both":
+              text "Only"
+`;
+
+// A parent with no area leaves no place to put the copy, also when it grows again.
+const collapsed = `keyframes fade:
+  to opacity=0
+component App:
+  state shown = true
+  state folded = false
+  action hide:
+    shown = false
+    folded = true
+  action unfold:
+    folded = false
+  view:
+    column width=300:
+      button "Hide" testId="hide" press=hide
+      button "Unfold" testId="unfold" press=unfold
+      box height=200 padding=60 scale=(folded ? 0 : 1):
+        if shown:
+          box width=40 height=40 background-color="#f00" -exact-exit-animation="fade 60s linear both"
+`;
+
 async function checkFade(page, scrolled) {
   const box = await page.getByTestId('banner').boundingBox();
   const hide = page.getByTestId('hide');
@@ -537,7 +667,8 @@ test('the browser runs the document’s selected keyframes and changes animation
       ['bottom', shortList('', 5).replace('n = 0', 'n = n - 1')], ['split', split], ['request', request],
       ['guarded', guarded], ['timing', timing], ['shifts', shifts], ['lazy', lazy],
       ['loading', loading], ['live', live], ['still', still], ['swap', swap], ['passive', passive],
-      ['scroll', scroll], ['factors', factors], ['view', view], ['fields', fields], ['paint', paint]]) {
+      ['scroll', scroll], ['factors', factors], ['view', view], ['fields', fields], ['paint', paint],
+      ['frames', frames], ['grouped', grouped], ['edge', edge], ['collapsed', collapsed]]) {
       const manifest = JSON.parse(config);
       if (name === 'routed') manifest.web_routes = {client_shell:true};
       if (name === 'slide') manifest.web_routes = {client_shell:true, transition:'slide'};
@@ -658,6 +789,33 @@ theme
                 css.boxShadow, css.fontWeight, css.fontStretch, css.strokeDashoffset, css.fontVariationSettings];
             })).toEqual(['25% 10px', '45deg', '0.75', 'rgb(128, 128, 128)', '0.5', 'rgb(128, 128, 128)',
               'rgba(255, 0, 0, 0.5) 2px 4px 3px 0px', '600', '110%', '10px', '"wdth" 100, "wght" 500']);
+          } else if (name === 'frames') {
+            await checkFrames(page);
+          } else if (name === 'edge') {
+            const frames = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+            const ends = () => page.getByTestId('ends').textContent();
+            await frames();
+            const before = await ends();
+            await page.getByTestId('hide').evaluate(button => { button.click(); document.getAnimations()[0]?.pause(); });
+            await page.getByTestId('pane').evaluate(el => { el.scrollTop = 1; });
+            await frames();
+            expect(await ends()).toBe(before);
+            await page.getByTestId('pane').evaluate(el => { el.scrollTop = el.scrollHeight; });
+            await frames();
+            expect(await ends()).not.toBe(before);
+          } else if (name === 'grouped') {
+            const line = id => page.getByTestId(id).evaluate(row => getComputedStyle(row).backgroundImage !== 'none');
+            expect([await line('first'), await line('last')]).toEqual([true, true]);
+            const card = await page.getByTestId('only').evaluateHandle(row => row.parentElement);
+            const border = () => card.evaluate(el => getComputedStyle(el).borderTopStyle);
+            expect(await border()).toBe('solid');
+            await page.getByTestId('hide').evaluate(button => { button.click(); for (const a of document.getAnimations()) a.pause(); });
+            expect(await page.locator('[inert]').count()).toBe(2);
+            expect([await line('first'), await line('last')]).toEqual([true, false]);
+            expect(await border()).toBe('none');
+          } else if (name === 'collapsed') {
+            for (const id of ['hide', 'unfold']) await page.getByTestId(id).evaluate(button => button.click());
+            expect(await page.locator('[inert]').count()).toBe(0);
           } else if (name === 'batch') {
             await checkBatch(page);
           } else if (['fade','routed','rows','list','embed','retained'].includes(name)) {

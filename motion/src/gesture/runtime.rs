@@ -17,6 +17,8 @@ use crate::gesture::types::{
 use crate::property::{Property, Value};
 use std::collections::BTreeMap;
 
+mod measure;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HapticSide {
     Below,

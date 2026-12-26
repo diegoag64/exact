@@ -249,15 +249,73 @@ async fn use_context_menus() {
     hand.0.close();
 }
 
+async fn use_named_anchors() {
+    let hand = Hand::opened().await;
+    let place = |text: &str| {
+        let label = labelled(hand.0.upcast_ref(), text).unwrap_or_else(|| panic!("no {text}"));
+        bounds(&label.parent().unwrap(), &hand.0).unwrap()
+    };
+    let stands = async |item: &str, x: i32, y: i32| {
+        let mut at = [0; 2];
+        for _ in 0..250 {
+            at.copy_from_slice(&place(item)[..2]);
+            if at == [x, y] {
+                return;
+            }
+            glib::timeout_future(Duration::from_millis(20)).await;
+        }
+        panic!("{item} is at {at:?}, not at {:?}", [x, y]);
+    };
+    // A name changes neither the clicks nor the clip of its box.
+    let row = labelled(hand.0.upcast_ref(), "Row A").unwrap().parent();
+    assert_eq!(row.unwrap().overflow(), gtk4::Overflow::Visible);
+    for row in ["A", "B"] {
+        let [x, y, _, h] = place(&format!("Row {row}"));
+        let (open, item) = (format!("Open {row}"), format!("Pick {row}"));
+        hand.click("1", &open).await;
+        hand.focused(&item).await;
+        stands(&item, x, y + h).await;
+        hand.key("Escape").await;
+        hand.focused(&open).await;
+    }
+    let [x, y, w, h] = place("Open late");
+    hand.click("1", "Open late").await;
+    hand.focused("Drop").await;
+    stands("Drop", x + w, y + h).await;
+    hand.click("1", "Drop").await;
+    stands("Drop", x, y + h).await;
+    hand.key("Escape").await;
+    hand.focused("Open late").await;
+    // A box outside its scroll port does not show.
+    let [x, y, _, h] = place("Open below");
+    hand.click("1", "Open below").await;
+    hand.focused("Stay").await;
+    stands("Stay", x, y + h).await;
+    hand.0.close();
+}
+
 #[test]
 #[ignore = "requires an isolated X11 display with xdotool"]
 fn seeded_a_context_menu_answers_a_real_pointer_and_keyboard() {
-    let name = "desktop::layers::tests::seeded_a_context_menu_answers_a_real_pointer_and_keyboard";
+    let name = "seeded_a_context_menu_answers_a_real_pointer_and_keyboard";
+    in_window(name, WINDOW, use_context_menus());
+}
+
+#[test]
+#[ignore = "requires an isolated X11 display with xdotool"]
+fn a_menu_opens_at_its_named_box_in_a_real_window() {
+    let name = "a_menu_opens_at_its_named_box_in_a_real_window";
+    let source = include_str!("../../tests/desktop/anchors.contract");
+    in_window(name, source, use_named_anchors());
+}
+
+fn in_window(name: &str, source: &str, hand: impl std::future::Future<Output = ()> + 'static) {
     // GTK belongs to one thread, and the window runs the main loop of its process.
     if std::env::var_os("EXACT_TEST_LAUNCH").is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([name, "--exact", "--ignored", "--nocapture"])
-            .env("EXACT_TEST_LAUNCH", "context")
+            .arg(format!("desktop::layers::tests::{name}"))
+            .args(["--exact", "--ignored", "--nocapture"])
+            .env("EXACT_TEST_LAUNCH", "window")
             .status()
             .unwrap();
         return assert!(status.success());
@@ -268,10 +326,10 @@ fn seeded_a_context_menu_answers_a_real_pointer_and_keyboard() {
         report(info);
         std::process::exit(1);
     }));
-    let plan = contract::compile(WINDOW).unwrap();
+    let plan = contract::compile(source).unwrap();
     let root = tempfile::tempdir().unwrap();
     let mut app = api::describe(root.path(), &plan, false).unwrap();
-    app.name = format!("Context-{}", std::process::id());
-    glib::MainContext::default().spawn_local(use_context_menus());
-    show::<false, ()>(app, plan, LaunchUrl::default(), false, |_| Ok(())).unwrap();
+    app.name = format!("Menus-{}", std::process::id());
+    glib::MainContext::default().spawn_local(hand);
+    start::show::<false, ()>(app, plan, LaunchUrl::default(), false, |_| Ok(())).unwrap();
 }

@@ -4,14 +4,15 @@
 use crate::{Host, Sources};
 use display::{
     frame::Grid,
-    host::pages::{Ask, Entry, Page},
+    host::pages::{Ask, Entry, Page, Told},
     Rect,
 };
+use exact_plan::EventKind;
 use std::{
     collections::{hash_map::RandomState, HashMap},
     hash::BuildHasher,
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 /// What an app's own program gives its frames.
@@ -59,6 +60,8 @@ pub struct Shown {
     pub document: u64,
     pub content: Content,
     pub scripts: bool,
+    /// The app listens to what this page of the web does.
+    pub listens: bool,
     /// How the keyboard came to it, while it has the focus of the page.
     pub entry: Option<Entry>,
     /// Its box inside the border. It is empty while a dialog or the page hides it.
@@ -87,6 +90,27 @@ pub enum Heard {
     Said(u64, String),
     /// It says and hears nothing more.
     Closed(u64),
+}
+
+/// What the web pages did since the engine's thread last looked, by the number of the document. A
+/// page can change its title and its address faster than the app follows, so the last of such
+/// changes in a row counts.
+#[derive(Clone, Default)]
+pub(crate) struct Reports(Arc<Mutex<Vec<(u64, Told)>>>);
+
+impl Reports {
+    /// Whether this is the first one that waits.
+    pub fn add(&self, document: u64, told: Told) -> bool {
+        let mut waiting = self.0.lock().unwrap();
+        let first = waiting.is_empty();
+        let changes = |told: &Told| told.event == EventKind::Currententrychange;
+        let last = waiting.iter_mut().rfind(|(of, _)| *of == document);
+        match last {
+            Some((_, last)) if changes(last) && changes(&told) => *last = told,
+            _ => waiting.push((document, told)),
+        }
+        first
+    }
 }
 
 /// The height that a loaded document needs at a width of its frame.
@@ -193,6 +217,7 @@ impl Frames {
                 document: open.document,
                 content: open.content.clone(),
                 scripts: open.scripts(),
+                listens: open.page.listens && matches!(open.content, Content::Web(_)),
                 entry: host.page_entry(*node),
                 area: Rect::default(),
                 clip: Rect::default(),
@@ -226,7 +251,7 @@ impl Frames {
             let web = matches!(open.content, Content::Web(_));
             match ask {
                 Ask::Post(_) if web || !open.scripts() => (),
-                Ask::Navigate(_) | Ask::Traverse(_) | Ask::Stop if !web => (),
+                Ask::Navigate(_) | Ask::Traverse(_) | Ask::Stop | Ask::Refused if !web => (),
                 Ask::Reload { .. } if !web => {
                     let page = open.page.clone();
                     self.open[at].1 = self.open(page, false);
@@ -235,6 +260,25 @@ impl Frames {
             }
         }
         sent
+    }
+
+    /// Run what the web pages did, unless the app has moved on. Say whether there was anything.
+    pub fn told<C: Sources>(
+        &mut self,
+        host: &mut Host<C>,
+        reports: &Reports,
+    ) -> Result<bool, String> {
+        let reports = std::mem::take(&mut *reports.0.lock().unwrap());
+        if reports.is_empty() {
+            return Ok(false);
+        }
+        self.read(host);
+        for (document, told) in &reports {
+            if let Some((_, open)) = self.open.iter().find(|(_, o)| o.document == *document) {
+                host.page_told(&open.page, told)?;
+            }
+        }
+        Ok(true)
     }
 
     /// Apply what the window heard of a document, unless the page has moved on.

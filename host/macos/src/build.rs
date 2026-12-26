@@ -250,6 +250,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
         (s.form_controls && s.native_hints, "FormControls"),
         (shadow, "BoxShadow"),
         (chrome, "Chrome"),
+        (s.toolbar_menus(), "ToolbarMenu"),
         (s.field, "DragDrop"),
         (s.origin && s.account.is_none(), "OriginStartup"),
         (s.video, "VideoView"),
@@ -620,6 +621,7 @@ pub fn record_signing_plan(
     options: &MacosBuildOptions,
     blockers: &mut Vec<String>,
 ) -> Result<Option<&'static str>, String> {
+    result["info_plist"] = serde_json::json!(MacosAppConfig::load(app_dir)?.info_keys);
     // Plans inspect destinations without opening any resource files.
     if crate::resources::declares_helper(app_dir)? && !permits_helper(options) {
         blockers.push(HELPER_SIGNING.into());
@@ -1050,7 +1052,7 @@ fn build_compiled(
     let signed = !options.unsigned;
     let identity = package::identity(options.signing_identity.as_deref());
     let hardened_runtime = signed && identity.is_some();
-    let capture = hardened_runtime && !packages.purposes.is_empty();
+    let capture = hardened_runtime && !packages.entitlements.is_empty();
     if capture || external {
         fs::write(&entitlements, crate::plist::module_entitlements(packages))
             .map_err(|e| e.to_string())?;

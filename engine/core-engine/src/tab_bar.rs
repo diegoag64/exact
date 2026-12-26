@@ -27,7 +27,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         tables: &mut Tables,
         tabbed: bool,
     ) {
-        publish(tabbed, reader, numbers, tables, !self.drawn_bars);
+        // Only UIKit replaces the row with a bar of its own.
+        let covers = !self.drawn_bars && !cfg!(exact_host_appkit);
+        publish(tabbed, reader, numbers, tables, covers);
     }
 
     /// Whether rows edited in place leave every native bar as `last` published it.

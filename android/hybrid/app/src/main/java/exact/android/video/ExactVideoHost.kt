@@ -91,6 +91,7 @@ internal class ExactVideoHost(
         var radiusPx: Float = -1f
         var alpha: Float = 1f
         var scale: Float = 1f
+        var scaleY: Float = 1f
         var rotation: Float = 0f
         var clipRect: Rect? = null
         var surfaceReady: Boolean = false
@@ -600,10 +601,11 @@ internal class ExactVideoHost(
             binding.alpha = projection.alpha
             binding.view.alpha = projection.alpha
         }
-        if (binding.scale != projection.scale) {
+        if (binding.scale != projection.scale || binding.scaleY != projection.scaleY) {
             binding.scale = projection.scale
+            binding.scaleY = projection.scaleY
             binding.view.scaleX = projection.scale
-            binding.view.scaleY = projection.scale
+            binding.view.scaleY = projection.scaleY
         }
         if (binding.rotation != projection.rotationDeg) {
             binding.rotation = projection.rotationDeg

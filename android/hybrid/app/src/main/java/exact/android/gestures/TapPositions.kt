@@ -65,7 +65,7 @@ internal fun SceneState.tapPositions(
         }
         val gt = transformFor(node.id)
         if (gt != null && gt.hasNonIdentity()) {
-            if (gt.scale <= 0f) break
+            if (gt.collapsed) break
             gt.localPoint(x, y, node.shownWidth, gt.heightOr(node.shownHeight)) { nx, ny ->
                 x = nx
                 y = ny

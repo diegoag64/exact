@@ -72,6 +72,7 @@ pub(crate) fn native_kind(kind: exact_scene::NativeEvent) -> Option<EventKind> {
         NativeEvent::Paste => EventKind::Paste,
         NativeEvent::Refresh => EventKind::Refresh,
         NativeEvent::CompositionEnd => EventKind::Compositionend,
+        NativeEvent::AtomPress => EventKind::Atompress,
         NativeEvent::Play => EventKind::Play,
         NativeEvent::Pause => EventKind::Pause,
         NativeEvent::Ended => EventKind::Ended,

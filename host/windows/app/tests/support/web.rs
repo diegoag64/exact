@@ -1,5 +1,5 @@
-//! The fixtures `frame`, `talk` and `pages` in the packaged program, with the WebView2 of this
-//! computer. Its pages ask nothing of the network but of this test.
+//! The fixtures `frame`, `talk`, `pages` and `browse` in the packaged program, with the WebView2
+//! of this computer. Its pages ask nothing of the network but of this test.
 use super::*;
 use std::{
     io::{BufRead, BufReader, Write},
@@ -252,6 +252,12 @@ struct Served {
     dropped: AtomicU32,
 }
 
+const PAGE_ONE: &str = r#"<p>Page one<p id="ran"></p><a href="/two">Two</a> <a href="/gone">Gone</a>
+<a href="nosuch:page">Elsewhere</a> <button onclick="turn()">Turn</button><script>
+  ran.textContent = "A script ran";
+  const turn = () => { history.pushState(null, "", "?turned"); document.title = "Turned"; };
+</script>"#;
+
 /// Answer for `pages.test` on this computer alone, at the port that this returns.
 fn serve() -> (u16, Arc<Served>) {
     let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pages");
@@ -300,15 +306,18 @@ fn answer(
     }
     // The browser asks for a password after this answer.
     let members = "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"members\"";
-    let (status, body) = match asked.split(' ').nth(1) {
-        Some("/one") => (
-            "200 OK",
-            r#"<p>Page one<p id="ran"></p><a href="/two">Two</a><script>ran.textContent = "A script ran"</script>"#.to_owned(),
-        ),
+    let (status, body) = match asked.split([' ', '?']).nth(1) {
+        Some("/one") => ("200 OK", PAGE_ONE.to_owned()),
         Some("/two") => {
             let visit = served.visits.fetch_add(1, Ordering::Relaxed) + 1;
-            ("200 OK", format!(r#"<p>Page two, visit {visit}</p><a href="/one">One</a>"#))
+            (
+                "200 OK",
+                format!(
+                    r#"<title>Second page</title><p>Page two, visit {visit}</p><a href="/one">One</a>"#
+                ),
+            )
         }
+        Some("/gone") => ("404 Not Found", "<p>Nothing here".to_owned()),
         Some("/late") => ("200 OK", "<p>Page late".to_owned()),
         _ => (members, "<p>Members only".to_owned()),
     };
@@ -365,28 +374,33 @@ unsafe fn end_browser(window: &Window) -> Result<()> {
     Ok(())
 }
 
+/// How the browser reaches [`serve`] and nothing else.
+fn mapped(port: u16) -> String {
+    let rules = format!("MAP pages.test:443 127.0.0.1:{port}, MAP * ~NOTFOUND");
+    format!(
+        r#"{} --ignore-certificate-errors --host-resolver-rules="{rules}""#,
+        QUIET.1
+    )
+}
+
+unsafe fn follow(window: &Window, link: &str) -> Result<()> {
+    let link: IUIAutomationInvokePattern = window.pattern(link, UIA_InvokePatternId);
+    link.Invoke()
+}
+
 #[test]
 #[ignore = "requires a signed-in Windows session for UI Automation"]
-fn seeded_a_web_page_loads_moves_and_starts_again() -> Result<()> {
+fn seeded_a_web_page_loads_and_starts_again() -> Result<()> {
     unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
-        let (name, quiet) = QUIET;
-        // Every other name leads nowhere.
-        let (port, served) = serve();
-        let rules = format!("MAP pages.test:443 127.0.0.1:{port}, MAP * ~NOTFOUND");
-        let arguments =
-            format!(r#"{quiet} --ignore-certificate-errors --host-resolver-rules="{rules}""#);
-        let window = Window::open_with(desktop, program, Some(&[(name, &arguments)]))?;
+        let (port, _) = serve();
+        let window = Window::open_with(desktop, program, Some(&[(QUIET.0, &mapped(port))]))?;
         window.shows("Page one");
         window.shows("A script ran");
         window.shows("Loaded 1");
         window.shows("Notes 1");
         // Nobody is asked for a password.
         window.shows("Members only");
-        let follow = |name: &str| -> Result<()> {
-            let link: IUIAutomationInvokePattern = window.pattern(name, UIA_InvokePatternId);
-            link.Invoke()
-        };
-        follow("Two")?;
+        follow(&window, "Two")?;
         window.shows("Page two, visit 1");
         window.shows("Loaded 2");
         // The app loads the page again that the person went to.
@@ -410,39 +424,59 @@ fn seeded_a_web_page_loads_moves_and_starts_again() -> Result<()> {
         window.press("Second")?;
         window.shows("Page two, visit 4");
         window.shows("Loaded 5");
-        follow("One")?;
+        follow(&window, "One")?;
         window.shows("Loaded 6");
         window.press("Again")?;
         window.shows("Loaded 7");
         window.shows("Page one");
 
         // A reload in the action that names another page does not bring back the last one.
-        follow("Two")?;
+        follow(&window, "Two")?;
         window.shows("Page two, visit 5");
         window.shows("Loaded 8");
         window.press("First")?;
         window.shows("Loaded 9");
         window.shows("Page one");
+        close(window)
+    }
+    packaged("pages", check)
+}
+
+#[test]
+#[ignore = "requires a signed-in Windows session for UI Automation"]
+fn seeded_the_app_moves_a_web_page() -> Result<()> {
+    unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
+        let (port, served) = serve();
+        let window = Window::open_with(desktop, program, Some(&[(QUIET.0, &mapped(port))]))?;
+        window.shows("Page one");
+        window.shows("Notes 1");
+        // The history of another source.
+        window.press("Second")?;
+        window.shows("Page two, visit 1");
+        window.shows("Loaded 2");
+        window.press("First")?;
+        window.shows("Loaded 3");
+        window.shows("Page one");
 
         // The app moves the page. Its history starts with the source that the app has just named.
         window.press("Go")?;
-        window.shows("Page two, visit 6");
-        window.shows("Loaded 10");
+        window.shows("Page two, visit 2");
+        window.shows("Loaded 4");
         window.press("Back")?;
-        window.shows("Loaded 11");
+        window.shows("Loaded 5");
         window.shows("Page one");
         window.press("Back")?;
         window.press("Far back")?;
         window.press("Forward")?;
-        window.shows("Page two, visit 7");
-        window.shows("Loaded 12");
-        follow("One")?;
-        window.shows("Loaded 13");
+        window.shows("Page two, visit 3");
+        window.shows("Loaded 6");
+        follow(&window, "One")?;
+        window.shows("Loaded 7");
         window.press("Far back")?;
-        window.shows("Loaded 14");
+        window.shows("Loaded 8");
         window.press("Forward")?;
-        window.shows("Page two, visit 8");
-        window.shows("Loaded 15");
+        window.shows("Page two, visit 4");
+        window.shows("Loaded 9");
         // The page there stays when the app stops the next one, and a place in it is no other page.
         let halt = |after: &str, times: u32| -> Result<()> {
             let reaches =
@@ -456,40 +490,127 @@ fn seeded_a_web_page_loads_moves_and_starts_again() -> Result<()> {
         halt("Wait", 1)?;
         window.press("Place")?;
         window.press("Again")?;
-        window.shows("Page two, visit 9");
-        window.shows("Loaded 16");
+        window.shows("Page two, visit 5");
+        window.shows("Loaded 10");
         // The last command of an action counts.
         window.press("Leap")?;
-        window.shows("Page two, visit 10");
-        window.shows("Loaded 17");
+        window.shows("Page two, visit 6");
+        window.shows("Loaded 11");
         // An empty page is a page too.
         window.press("Blank")?;
-        window.shows("Loaded 18");
+        window.shows("Loaded 12");
         halt("Wait", 2)?;
         window.press("Back")?;
-        window.shows("Page two, visit 11");
-        window.shows("Loaded 19");
+        window.shows("Page two, visit 7");
+        window.shows("Loaded 13");
         // A new source has no history before its page comes, and `reload` loads it after a stop.
         halt("Late", 3)?;
         window.press("Back")?;
         window.press("Again")?;
         window.shows("Page late");
-        window.shows("Loaded 20");
+        window.shows("Loaded 14");
         window.press("Back")?;
         window.press("Go")?;
-        window.shows("Page two, visit 12");
-        window.shows("Loaded 21");
+        window.shows("Page two, visit 8");
+        window.shows("Loaded 15");
         window.press("Back")?;
         window.shows("Page late");
-        window.shows("Loaded 22");
+        window.shows("Loaded 16");
         // No page ran `load` twice, and one that failed did not run it.
         window.press("Renote")?;
-        window.shows("Notes 3");
-        window.shows("Loaded 22");
+        window.shows("Notes 2");
+        window.shows("Loaded 16");
         window.shows("Entered 0");
         close(window)
     }
     packaged("pages", check)
+}
+
+#[test]
+#[ignore = "requires a signed-in Windows session for UI Automation"]
+fn seeded_the_app_hears_what_a_web_page_does() -> Result<()> {
+    unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
+        let (port, served) = serve();
+        let window = Window::open_with(desktop, program, Some(&[(QUIET.0, &mapped(port))]))?;
+        let at = |page: &str, title: &str, back: bool, forward: bool| {
+            window.shows(&format!(
+                "At https://pages.test/{page} \"{title}\" back {back} forward {forward} loading false"
+            ));
+        };
+        // A page without a title has none, whatever the browser calls it.
+        at("one", "", false, false);
+        follow(&window, "Two")?;
+        at("two", "Second page", true, false);
+        window.shows("Link https://pages.test/two from https://pages.test/one");
+        window.press("Back")?;
+        at("one", "", false, true);
+        // The page changes its title and its address, and stays the same page.
+        window.press("Turn")?;
+        at("one?turned", "Turned", true, false);
+        // A link that no web page has leads nowhere and says nothing.
+        follow(&window, "Elsewhere")?;
+        // What the app asks for is no link.
+        window.press("Refuse")?;
+        window
+            .shows("Problem NotSupportedError: navigate takes an http or https address, back true");
+        at("one?turned", "Turned", true, false);
+        window.press("Go to two")?;
+        at("two", "Second page", true, false);
+        window.press("Far")?;
+        window.shows("Problem InvalidStateError: no history entry at 9, back true");
+        window.press("Wait")?;
+        until("the server to hold a page", || {
+            (served.held.load(Ordering::Relaxed) == 1).then_some(())
+        });
+        window.press("Halt")?;
+        window.shows("Problem AbortError: stopLoading, back true");
+        at("two", "Second page", true, false);
+        // It stops nothing now, nor after a move within the page.
+        window.press("Clear")?;
+        window.press("Halt")?;
+        window.press("Place")?;
+        at("two#place", "Second page", true, false);
+        window.press("Halt")?;
+        follow(&window, "One")?;
+        at("one", "", true, false);
+        window.shows("Link https://pages.test/one from https://pages.test/two#place");
+        window.press("Back")?;
+        at("two#place", "Second page", true, true);
+        window.press("Back")?;
+        at("two", "Second page", true, true);
+        window.press("Halt")?;
+        window.press("Back")?;
+        at("one?turned", "", true, true);
+        window.shows("Problem none");
+        window.shows("2 links");
+        follow(&window, "Gone")?;
+        window.shows("Problem NetworkError: HTTP 404, back true");
+        window.shows("3 links");
+        window.press("Nowhere")?;
+        window.shows("Problem NetworkError: no server has this name, back true");
+        window.shows("At https://nowhere.test/ \"\" back true forward false loading false");
+        // The history of the last source is gone before the app hears of the new page.
+        window.press("Second")?;
+        at("two", "Second page", false, false);
+        window.press("Back")?;
+        window.shows("Problem InvalidStateError: no history entry at -1, back false");
+        let trail = window
+            .names()?
+            .iter()
+            .map(BSTR::to_string)
+            .find(|n| n.starts_with("Trail"));
+        let trail = trail.unwrap();
+        assert!(!trail.contains('+'), "{trail}");
+        window.shows("3 links");
+        end_browser(&window)?;
+        window.shows("Page: This page stopped working.");
+        window.shows("Problem crashed: the page's process ended, back false");
+        // The app hears of the page that starts it again.
+        window.press("Place")?;
+        at("two#place", "Second page", false, false);
+        close(window)
+    }
+    packaged("browse", check)
 }
 
 /// The window that takes the keys of the document in the `iframe` with this name. The search

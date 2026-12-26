@@ -67,6 +67,43 @@ failure. Reconnect explicitly with `refresh last`. Each new connection runs
 `opened` again. Closing the resource gate or leaving the page also closes
 the connection.
 
+## Follow one market at a time
+
+The URL can take arguments. When `market` changes, Exact closes the first
+connection with code 1000, `last` returns to `none`, and an `on_open` action
+runs on the new connection. No later price of the first market arrives.
+
+```contract
+type Book = { price: number }
+source book(market: string) -> Book:
+  url "wss://stream.example.com/ws/{market}"
+
+component App:
+  state market = "SOL_USDC"
+  state prices = 0
+  resource last = book(market) as shape Book?
+  action record:
+    prices = prices + 1
+  action choose(next: string):
+    market = next
+  view:
+    column:
+      text (match last { case some(book) => book.price.toString(), case none => "No price" })
+      button "BTC" press=choose("BTC_USDC")
+```
+
+```json app.json
+{
+  "app": {"id": "dev.example.feed", "name": "Feed"},
+  "grants": ["net.websocket wss://stream.example.com"],
+  "event_streams": {"last": {"on_event": "record"}}
+}
+```
+
+If the service has one URL for all markets, pass the market in an argument that
+the URL does not use. Name an action in `on_open` that subscribes to it on each
+new connection.
+
 ## Authenticate the connection
 
 If the service selects a subprotocol, add
@@ -76,8 +113,8 @@ you can authenticate in the first JSON message.
 
 If the service requires a single-use ticket in the upgrade URL, use a
 [trusted browser source](../../../../web/DATA.md#trusted-browser-sources).
-A declared stream has a fixed URL. Never bake a ticket into it. Request a
-fresh ticket over authenticated HTTPS for each connection, consume it once
+A refresh of a declared stream sends the same URL again, which would reuse the
+ticket. Request a fresh ticket over authenticated HTTPS for each connection, consume it once
 on the server and redact it from logs.
 
 `exact check web` and release builds require `wss:`. To test a loopback

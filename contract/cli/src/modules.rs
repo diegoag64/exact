@@ -1131,6 +1131,7 @@ mod tests {
             data_only: false,
             imported: false,
             view_only: false,
+            command_view: None,
             substitute: r#"{"literal":["items"],"declares":{"items":"id"}}"#.into(),
             span,
         };

@@ -175,7 +175,7 @@ theme
 
 A component can declare design parameters under `params:`, each with a token as its default, and read them as `param.<name>`. This component uses two tokens from the `pulse` design above.
 
-```contract
+```text
 component App:
   view:
     PostButton(label="Post")
@@ -193,7 +193,7 @@ component PostButton:
 
 Append this block to `app.forma` to give `PostButton` a 20 px radius while other elements keep using `radius.card`.
 
-```forma
+```text
 params
   PostButton.radius = 20px
 ```

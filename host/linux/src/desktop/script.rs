@@ -18,13 +18,26 @@ use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 
 #[cfg(feature = "script")]
-pub fn run<const MOTION: bool>() -> Result<(), String> {
-    let provider = api::MotionWindow::Script.presenter(MOTION);
+pub fn run<const MOTION: bool, const HTTP: bool>() -> Result<(), String> {
+    let window = match HTTP {
+        true => api::MotionWindow::ScriptHttp,
+        false => api::MotionWindow::Script,
+    };
+    let provider = window.presenter(MOTION);
     let Some((bundle, dev, entry)) = entry::package_for::<MOTION>(provider)? else {
         return Ok(());
     };
-    let (mut app, plan) =
-        bundle.decode(|data| api::script::decode_window::<MOTION>(data, provider))?;
+    let (mut app, plan) = bundle.decode(|data| match HTTP {
+        true => api::script::decode_sending::<MOTION>(data, provider),
+        false => api::script::decode_window::<MOTION>(data, provider),
+    })?;
+    if HTTP
+        && std::env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == "--verify")
+    {
+        return Ok(());
+    }
     if dev && !app.dev {
         return Err("Use a development build for --dev".into());
     }
@@ -33,7 +46,7 @@ pub fn run<const MOTION: bool>() -> Result<(), String> {
         return Err("Missing app.ts module".into());
     };
     windows::run::<MOTION, _>(app, plan, entry, dev, move |plan| {
-        Worker::<false>::open(plan.clone(), module.clone(), None)
+        Worker::<false, HTTP>::open(plan.clone(), module.clone(), None)
     })
 }
 
@@ -76,7 +89,7 @@ impl<C> CollectionCalls<C> {
 
     #[cfg(feature = "script")]
     fn attach(worker: Worker<false>, input: Sender<Action>) -> Self {
-        let live = Arc::downgrade(&worker._owner);
+        let live = Arc::downgrade(&worker.owner);
         Self::new(Destination::Script(worker), move || {
             if live.upgrade().is_some() {
                 let _ = input.send(Action::Wake);

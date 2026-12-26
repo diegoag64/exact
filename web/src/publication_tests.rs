@@ -15,6 +15,7 @@ fn appending_tab_keys_does_not_double_a_large_document() {
         press: false,
         menu: false,
         fieldset: false,
+        inert: Default::default(),
         replace: false,
         ends: false,
     };

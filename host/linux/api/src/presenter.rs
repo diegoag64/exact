@@ -109,6 +109,8 @@ pub enum MotionWindow {
     #[cfg(feature = "script")]
     Script,
     #[cfg(feature = "script")]
+    ScriptHttp,
+    #[cfg(feature = "script")]
     Documents,
 }
 
@@ -140,6 +142,12 @@ impl MotionWindow {
                 Provider::Script,
                 "script-motion-v4",
                 "exact-linux-script-motion",
+            ),
+            #[cfg(feature = "script")]
+            Self::ScriptHttp => (
+                Provider::ScriptHttp,
+                "script-http-motion-v1",
+                "exact-linux-script-http-motion",
             ),
             #[cfg(feature = "script")]
             Self::Documents => (
@@ -203,6 +211,15 @@ impl Provider {
         matches!(self, Self::Transfer | Self::DataTransfer(_))
     }
 
+    /// Whether the presenter links the client of `exact:http`.
+    #[cfg(feature = "script")]
+    pub fn app_http(self) -> bool {
+        matches!(
+            self,
+            Self::ScriptHttp | Self::MotionWindow(MotionWindow::ScriptHttp)
+        )
+    }
+
     pub fn base(self) -> Self {
         match self {
             #[cfg(feature = "script")]
@@ -214,9 +231,11 @@ impl Provider {
             Self::AccountCommands => Self::Account,
             #[cfg(feature = "wall-clock")]
             Self::TimedCommands => Self::TimedFacts,
+            #[cfg(feature = "script")]
+            Self::ScriptHttp => Self::Script,
             Self::Transfer => Self::Commands,
             Self::DataTransfer(window) => window.identity().0.presenter(false),
-            Self::MotionWindow(window) => window.identity().0,
+            Self::MotionWindow(window) => window.identity().0.base(),
             provider => provider,
         }
     }
@@ -350,6 +369,8 @@ impl Provider {
             #[cfg(feature = "script")]
             Self::Script => "script-v7",
             #[cfg(feature = "script")]
+            Self::ScriptHttp => "script-http-v1",
+            #[cfg(feature = "script")]
             Self::Documents => "documents-v5",
             Self::Motion => "motion-v3",
             Self::MotionWindow(window) => window.identity().1,
@@ -409,6 +430,8 @@ impl Provider {
             #[cfg(feature = "script")]
             Self::Script => "exact-linux-script",
             #[cfg(feature = "script")]
+            Self::ScriptHttp => "exact-linux-script-http",
+            #[cfg(feature = "script")]
             Self::Documents => "exact-linux-documents",
             Self::Motion => "exact-linux-motion",
             Self::MotionWindow(window) => window.identity().2,
@@ -463,8 +486,12 @@ impl App {
             #[cfg(feature = "queries")]
             Some(Payload::Queries(_)) => return live::provider(plan),
             #[cfg(feature = "script")]
-            Some(Payload::Script(_)) => {
-                return MotionWindow::Script.presenter(interactions(plan, false).motion)
+            Some(Payload::Script(module)) => {
+                let window = match super::script::sends(module) {
+                    true => MotionWindow::ScriptHttp,
+                    false => MotionWindow::Script,
+                };
+                return window.presenter(interactions(plan, false).motion);
             }
             #[cfg(feature = "script")]
             Some(Payload::Documents(..)) => {

@@ -218,6 +218,13 @@ struct StyleHitTestMain {
     host.style(2)
     check(lower.layer.zPosition == 1, "positioned wrapper lost its paint rank")
     check(host.hitTest(CGPoint(x: 60, y: 60), with: nil) === lower, "nested input lost its tap")
+    // A box that holds the `order` of its children has a row of rank 0.
+    scene.ranks[2] = .init(node: 2, rank: 0)
+    host.paintOrderNodes.insert(2)
+    host.applyPaintOrder(2, scene)
+    check(lower.layer.zPosition == 1, "a row of rank 0 hid the rank of its positioned wrapper")
+    scene.ranks[2] = nil
+    host.paintOrderNodes.remove(2)
     let backing = CALayer()
     host.layers[2] = backing
     host.applyPaintOrder(2, scene)

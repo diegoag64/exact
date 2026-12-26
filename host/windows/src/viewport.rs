@@ -110,6 +110,13 @@ impl Targets {
         message.heard = Some(heard);
         message
     }
+
+    /// A page of the web did something. The first report that waits needs this message. The
+    /// engine's thread reads them all with each message, so a full queue loses none.
+    pub fn told(&self, document: u64, told: display::host::pages::Told) -> Option<Message> {
+        let first = self.reports.add(document, told);
+        first.then(|| self.capture(Input::Tick))
+    }
 }
 
 #[cfg(feature = "text-drag")]

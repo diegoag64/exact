@@ -43,6 +43,8 @@ final class Observe: XCTestCase {
     }
     open()
     let right = app.frame.maxX - 10
+    // Two ninths of the width stay short of a knee at a quarter of it.
+    drag(-90, 100, to: 100 + app.frame.width * 2 / 9, 200)
     // At 8,000 points a second, one move passes the thresholds of both recognizers.
     let swipes: [(CGFloat, CGFloat, XCUIGestureVelocity)] = [
       (100, right, 200), (100, right, 8000), (right, 100, 1000),

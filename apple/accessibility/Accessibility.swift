@@ -292,6 +292,9 @@ import UIKit
             setAutomationElements(
               element, role.control ? children() : [], modal: modal as? NSObject)
           }
+          if let pills = atomElements(self, id) {
+            return [element] + (role.hidesChildren ? [] : children()) + pills
+          }
           return [element] + (role.hidesChildren ? [] : children())
         }
       }
@@ -664,6 +667,7 @@ private func coveredArrangementRoots(_: some UIView) -> Set<UInt32>? { nil }
 private func syncSeparatorHook(_: some UIView, _: UIView, _: UInt32, _: Bool) {}
 private func isNativeViewHook(_: some UIView, _: UIView) -> Bool { false }
 private func spokenByParagraph(_: some UIView, _: UInt32, _: Bool) -> Bool { false }
+@inline(__always) private func atomElements(_: some UIView, _: UInt32) -> [Any]? { nil }
 
 private func isSystemPicker(_: some UIView, _: UIView) -> Bool { false }
 

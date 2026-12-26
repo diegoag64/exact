@@ -11,6 +11,7 @@ contract = { path = "../../contract/cli" }
 contract-analyze = { path = "../../contract/analyze" }
 contract-certify = { path = "../../contract/certify" }
 contract-certify-validator = { path = "../../contract/certify-validator" }
+contract-lower = { path = "../../contract/lower" }
 contract-syntax = { path = "../../contract/syntax" }
 contract-validate = { path = "../../contract/validate" }
 exact-module-door = { path = "../../modules/door" }

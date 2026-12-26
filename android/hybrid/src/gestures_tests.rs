@@ -66,31 +66,25 @@ fn android_style_codes_select_transform_channels() {
 #[test]
 fn ordinary_scale_interrupts_without_a_recognizer() {
     let mut s = HybridGestureSession::new(8.0);
-    let set = |s: &mut HybridGestureSession, value, curve, now| {
-        assert!(s.set_style(
-            4,
-            Scale,
-            [value, 0., 0., 0.],
-            BOX,
-            curve,
-            0.15,
-            0.,
-            [0.; 4],
-            now
-        ))
+    let set = |s: &mut HybridGestureSession, [x, y]: [f64; 2], curve, now| {
+        assert!(s.set_style(4, Scale, [x, y, 0., 0.], BOX, curve, 0.15, 0., [0.; 4], now))
     };
-    set(&mut s, 1., 1, 0.);
-    set(&mut s, 1.25, 1, 0.01);
-    let (mid, active) = s.sample_transform(4, 0.08);
-    assert!(active && mid[2] > 1. && mid[2] < 1.25);
-    set(&mut s, 1., 1, 0.08);
-    assert!((s.sample_transform(4, 0.08).0[2] - mid[2]).abs() < 1e-5);
-    let (end, active) = s.sample_transform(4, 1.);
-    assert!(!active && end[2] == 1.);
+    let factors = |s: &mut HybridGestureSession, now| {
+        let (sample, active) = s.sample_transform(4, now);
+        ([sample[2], sample[8]], active)
+    };
+    set(&mut s, [1., 1.], 1, 0.);
+    set(&mut s, [1.25, 0.5], 1, 0.01);
+    let (mid, active) = factors(&mut s, 0.08);
+    assert!(active && mid[0] > 1. && mid[0] < 1.25 && mid[1] > 0.5 && mid[1] < 1.);
+    set(&mut s, [1., 1.], 1, 0.08);
+    let (turned, _) = factors(&mut s, 0.08);
+    assert!((turned[0] - mid[0]).abs() < 1e-5 && (turned[1] - mid[1]).abs() < 1e-5);
+    assert_eq!(factors(&mut s, 1.), ([1., 1.], false));
     assert!(s.set_style(
         4,
         Scale,
-        [2., 0., 0., 0.],
+        [2., 1., 0., 0.],
         BOX,
         6,
         1.,
@@ -98,12 +92,28 @@ fn ordinary_scale_interrupts_without_a_recognizer() {
         [0.25, 0., 0.75, 0.],
         1.
     ));
-    let (cubic, active) = s.sample_transform(4, 1.5);
-    assert!(active && (cubic[2] - 1.125).abs() < 1e-5);
-    set(&mut s, 1.25, -1, 1.5);
-    assert_eq!(s.sample_transform(4, 1.5).0[2], 1.25);
+    let (cubic, active) = factors(&mut s, 1.5);
+    assert!(active && (cubic[0] - 1.125).abs() < 1e-5 && cubic[1] == 1.);
+    set(&mut s, [1.25, 1.], -1, 1.5);
+    assert_eq!(factors(&mut s, 1.5).0, [1.25, 1.]);
     s.detach_node(4);
-    assert_eq!(s.sample_transform(4, 1.).0[2], 1.);
+    assert_eq!(factors(&mut s, 1.).0, [1., 1.]);
+}
+
+#[test]
+fn a_scale_moves_only_the_factor_that_changes() {
+    let mut s = HybridGestureSession::new(8.0);
+    for x in [0., 1.] {
+        assert!(s.set_style(4, Scale, [x, 1., 0., 0.], BOX, 0, 0.2, 0., [0.; 4], 0.));
+    }
+    let factors = |s: &mut HybridGestureSession, now| {
+        let pose = s.sample_transform(4, now).0;
+        [pose[2], pose[8]]
+    };
+    assert_eq!(factors(&mut s, 0.), [0., 1.]);
+    let half = factors(&mut s, 0.1);
+    assert!((half[0] - 0.5).abs() < 1e-5 && half[1] == 1., "{half:?}");
+    assert_eq!(factors(&mut s, 0.2), [1., 1.]);
 }
 
 #[test]
@@ -212,13 +222,13 @@ fn opacity_translate_and_rotate_timings_reach_the_canvas() {
     let word =
         |at: usize| u32::from_le_bytes(bytes[start + at..start + at + 4].try_into().unwrap());
     let float = |at| f32::from_bits(word(at));
-    assert_eq!((word(4), word(36)), (1, 4 | 8 | 64));
+    assert_eq!((word(4), word(40)), (1, 4 | 8 | 64));
     // The untimed scale keeps its 24-byte slot. Each timing that follows has its own.
-    assert_eq!((word(64), float(68)), (0, 0.3));
-    assert_eq!((word(88), float(92)), (3, 0.6));
-    assert_eq!((float(24), float(112), float(116)), (4., 0., 25.));
+    assert_eq!((word(68), float(72)), (0, 0.3));
+    assert_eq!((word(92), float(96)), (3, 0.6));
+    assert_eq!((float(24), float(116), float(120)), (4., 0., 25.));
     // More than one turn stays as it is written.
-    assert_eq!((word(120), float(124), float(144)), (1, 0.2, -450.));
+    assert_eq!((word(124), float(128), float(148)), (1, 0.2, -450.));
 }
 
 #[test]
@@ -268,7 +278,7 @@ fn none_disables_every_canvas_timing_until_the_next_choice() {
       button "Toggle" press=toggle
       Badge(label="First")
       Badge(label="Second")
-      column opacity=(still ? 0 : 1) translate=(still ? "40px 25%" : "0px 0px") scale=(still ? 0.5 : 1) rotate=(still ? "90deg" : "0deg") transition=(still ? "none" : "opacity 200ms ease, scale 300ms, translate 400ms, rotate 500ms")
+      column opacity=(still ? 0 : 1) translate=(still ? "40px 25%" : "0px 0px") scale=(still ? "0.5 0.25" : "1 1") rotate=(still ? "90deg" : "0deg") transition=(still ? "none" : "opacity 200ms ease, scale 300ms, translate 400ms, rotate 500ms")
 component Badge(label: string):
   view:
     text label
@@ -294,18 +304,18 @@ component Badge(label: string):
         let bytes = session.take_and_acknowledge_delta().unwrap();
         let start = bytes.windows(4).position(|w| w == b"MOTN").unwrap();
         let word = |i| u32::from_le_bytes(bytes[start + i..start + i + 4].try_into().unwrap());
-        assert_eq!((word(4), word(36)), (1, flags), "scale curve {}", word(40));
+        assert_eq!((word(4), word(40)), (1, flags), "scale curve {}", word(44));
         if flags == immediate {
             assert_eq!(
-                (f32::from_bits(word(24)), f32::from_bits(word(32))),
-                (40., 0.5)
+                [24, 32, 36].map(|at| f32::from_bits(word(at))),
+                [40., 0.5, 0.25]
             );
-            assert_eq!(word(40), 0, "the unused scale slot must still decode");
+            assert_eq!(word(44), 0, "the unused scale slot must still decode");
             assert_eq!(
-                (f32::from_bits(word(64)), f32::from_bits(word(68))),
+                (f32::from_bits(word(68)), f32::from_bits(word(72))),
                 (0., 25.)
             );
-            assert_eq!(f32::from_bits(word(72)), 90.);
+            assert_eq!(f32::from_bits(word(76)), 90.);
         }
     };
     let timed = 1 | 4 | 8 | 64;

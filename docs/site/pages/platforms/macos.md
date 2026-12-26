@@ -42,6 +42,8 @@ Buttons in a page's `header` go in the window's toolbar. If the first of them ap
 
 Set the oldest macOS the app supports in `host.macos.minimumOS`. The default is macOS 14.0.
 
+Put an `Info.plist` key that a native SDK asks for in `host.macos.infoPlist`, as [on iOS](ios.md#set-a-key-that-an-sdk-asks-for). To load plain HTTP from local hosts, set `host.macos.appTransportSecurity.allowsLocalNetworking` to `true`, or `allowsArbitraryLoads` for any host.
+
 ```json
 {
   "host": {
@@ -850,7 +852,7 @@ public func setArchived(_ archived: Bool, ids: [Int]) async throws {
 
 If a row is missing or already has the requested state, throwing rolls back the whole batch. Add `async archive() -> bool` to `module.contract` and import `archive` with the other operations in `app.contract`. Add a mutation and an action to `App`.
 
-```contract
+```text
   mutation archived as shape bool
   action archiveWords:
     send archived = archive()
@@ -858,7 +860,7 @@ If a row is missing or already has the requested state, throwing rolls back the 
 
 Under `main`, add the button and a place to try text undo.
 
-```contract
+```text
       button "Archive" press=archiveWords disabled=pending(archived) testId="archive"
       if failed(archived):
         text "Archive failed" testId="archive-error"
@@ -971,7 +973,7 @@ Return `false` on `.cancel`. If the destination is missing or the write fails, t
 
 ## Save a package from a Swift document writer
 
-A Swift module can give its window an [`NSDocument`](https://developer.apple.com/documentation/appkit/nsdocument) that saves a folder which Finder shows as one file. The page edits the text and Swift owns the media files. AppKit supplies Save, Save As, autosave, the window title and the question on closing an unsaved document.
+A Swift module can give its window an [`NSDocument`](https://developer.apple.com/documentation/appkit/nsdocument) that saves a folder which Finder shows as one file. The page edits the text and Swift owns the media files. AppKit supplies Save, Save As, autosave, the window title and the question on closing an unsaved document. A lesson that has no name yet comes back if the app stops.
 
 Name one document type in `app.json`. `type` is a reverse-DNS name that your app owns.
 
@@ -1001,7 +1003,7 @@ import AppKit
 import ExactAppModules
 import ExactModules
 
-final class LessonModule: ExactModule, ExactDocumentWriter {
+final class LessonModule: ExactModule, ExactDocumentWriter, ExactDocumentReader {
   struct Lesson: Sendable {
     var text = ""
     var audio: [String: URL] = [:]
@@ -1031,6 +1033,17 @@ final class LessonModule: ExactModule, ExactDocumentWriter {
     return url.lastPathComponent
   }
 
+  func read(from package: URL) throws {
+    var saved = Lesson()
+    saved.text = try String(contentsOf: package.appending(path: "text.txt"), encoding: .utf8)
+    for file in try FileManager.default.contentsOfDirectory(
+      at: package.appending(path: "media"), includingPropertiesForKeys: nil)
+    {
+      saved.audio[file.lastPathComponent] = file
+    }
+    lesson = saved
+  }
+
   func snapshot() throws -> Lesson { lesson }
 
   nonisolated func write(_ lesson: Lesson, to package: ExactDocumentPackage) async throws {
@@ -1050,13 +1063,19 @@ use open, edit, addAudio from "local/lesson"
 
 component App:
   state body = ""
-  mutation opened as shape string
+  mutation opened as shape string then show
   mutation edited as shape string
   mutation added as shape string
   task start mount:
     after(1, load)
   action load:
     send opened = open()
+  action show:
+    match opened:
+      some(text):
+        body = text
+      none:
+        body = ""
   action type(text: string):
     body = text
     send edited = edit(text=text)
@@ -1077,9 +1096,16 @@ For each save, autosaves included, Exact first commits the field being edited an
 - `write` must not wait for the main actor, because AppKit can block it until a save ends.
 - Keep the source of each new media file until a save has written it.
 
-To show a package that is already saved, read its text and the names of its media files in `open`, then pass its location: `openDocument(self, at: url)`. Calling `openDocument` again replaces the window's document. It throws while the current one has unsaved edits or is saving.
+To show a package that is already saved, pass its location: `openDocument(self, at: url)` calls `read(from:)` with it if the module has one. Calling `openDocument` again replaces the window's document. It throws while the current one has unsaved edits or is saving.
 
-A document that was never saved has no autosaved draft. Closing its window or quitting asks whether to save it. If an edit takes more than two seconds to reach Swift, the window stays open.
+Closing the window of an unsaved document or quitting asks whether to save it. If an edit takes more than two seconds to reach Swift, the window stays open.
+
+AppKit also autosaves a document that was never saved, media included, to a draft in its Autosave Information folder. If the app stops, the next launch gives the draft to `read(from:)` when `open` calls `openDocument(self)`, and the document is again unsaved and has no name. Saving or discarding it removes the draft. Where macOS is set to keep windows when an app quits, quitting keeps the draft too, and does not ask.
+
+- The files of the document are in `document.fileURL`, or in `document.autosavedContentsFileURL` before the first save. Play a recording from there, because its place changes with the first save.
+- Each call of `openDocument(self)` takes one draft, first the one edited last. Others wait for another call or another launch.
+- If `read` throws, `openDocument` throws too. That draft stays for the next launch, and another call goes on without it.
+- A module that is only an `ExactDocumentWriter` keeps no draft.
 
 An app declares one document type. **File** offers Save and Save As. Opening a package from Finder, **New**, **Duplicate** and **Revert** are not supported.
 

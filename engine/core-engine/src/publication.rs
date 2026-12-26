@@ -301,6 +301,11 @@ impl<const SELECT: u32> Sites<SELECT> {
             defects: Defects::default(),
         })
     }
+    #[cfg(exact_atom_press)]
+    fn hears_atoms(&self, site: Site) -> bool {
+        let node = self.plan.node(exact_plan::NodesId(site.declaration));
+        exact_core_plan::handles(&self.plan, &node, exact_plan::EventKind::Atompress)
+    }
     #[cfg(feature = "development")]
     pub(super) fn has_unsupported_colour(&self, decl: u32) -> bool {
         self.unsupported_colours.iter().any(|(d, _, _)| *d == decl)
@@ -505,7 +510,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         if SELECT & exact_core_plan::PAINT_ORDER != 0 {
             if let Some(stacking) = stacking {
-                let compared = stacking.publish(tables);
+                let compared = stacking.publish::<{ exact_core::style_ir::ITEM_ORDER }>(tables);
                 core.table_work().count(|c| c.entries_compared += compared);
             }
         }
@@ -637,7 +642,14 @@ impl<const SELECT: u32> Sites<SELECT> {
                 #[cfg(exact_field_decorations)]
                 crate::native::decorations::publish(sides, node, &row.properties, self.columns)?;
                 #[cfg(exact_inline_atoms)]
-                self.atoms.publish_field(&self.plan, row, node, sides);
+                self.atoms.publish_field(
+                    &self.plan,
+                    row,
+                    node,
+                    sides,
+                    #[cfg(exact_atom_press)]
+                    self.hears_atoms(site),
+                );
             }
             if kind == Kind::Box && SELECT & exact_core_plan::STYLE_MASK != 0 {
                 helpers::mount_view_reader(core, row.id, node, sides);
@@ -1286,9 +1298,14 @@ impl<const SELECT: u32> Sites<SELECT> {
                     #[cfg(not(exact_inline_atoms))]
                     let pieces = exact_markdown::pieces(&text);
                     #[cfg(exact_inline_atoms)]
-                    let (pieces, pills) =
-                        self.atoms
-                            .read(&self.plan, &row.properties, &text, transform);
+                    let (pieces, pills) = self.atoms.read(
+                        &self.plan,
+                        &row.properties,
+                        &text,
+                        transform,
+                        #[cfg(exact_atom_press)]
+                        self.hears_atoms(site),
+                    );
                     #[cfg(exact_inline_atoms)]
                     if let Some(name) = pills.spoken.clone().filter(|_| !labelled) {
                         insert(sides, exact_scene::Label::new(node), name);

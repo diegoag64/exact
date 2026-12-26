@@ -273,6 +273,7 @@ pub(super) struct SwiftHooks {
     pub shortcuts: bool,
     pub press_detail: bool,
     pub popover_side: bool,
+    pub popover_anchor: bool,
     pub background_layers: bool,
     pub menu_commands: bool,
     pub button_hints: bool,
@@ -281,9 +282,11 @@ pub(super) struct SwiftHooks {
     pub smart_typing: bool,
     pub field_decorations: bool,
     pub field_atoms: bool,
+    pub field_presses: bool,
     pub decoration_checks: bool,
     pub atom_checks: bool,
     pub field_atom_checks: bool,
+    pub atom_press_checks: bool,
     pub growing_textarea: bool,
     pub markdown: bool,
     pub native_hints: bool,
@@ -416,6 +419,7 @@ pub(super) struct SwiftHooks {
     pub gestures: bool,
     pub gesture_commits: bool,
     pub tap_positions: bool,
+    pub percent_knees: bool,
     pub layout_pan: Option<LayoutPan>,
     pub window_host: bool,
     pub back_history: bool,
@@ -524,6 +528,7 @@ impl SwiftHooks {
             decoration_checks, "decorations", "DecorationChecks";
             atom_checks, "atoms", "AtomChecks";
             field_atom_checks, "field-atoms", "FieldAtomChecks";
+            atom_press_checks, "press-atoms", "AtomPressChecks";
             fields_acceptance, "fields", "FieldChecks";
             image_acceptance, "image", "ImageProductChecks";
             list_acceptance, "list", "ListChecks";

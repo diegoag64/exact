@@ -34,7 +34,10 @@ private final class Registration: NSObject {
       let hex = token.map { String(format: "%02x", $0) }.joined()
       finish(
         .success(
-          PushSubscription(token: hex, apnsEnvironment: event.userInfo?["environment"] as? String)))
+          PushSubscription(
+            token: hex, apnsEnvironment: event.userInfo?["environment"] as? String, provider: "apns"
+          )
+        ))
     } else {
       finish(.failure(event.userInfo?["error"] as? Error ?? URLError(.badServerResponse)))
     }

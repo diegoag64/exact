@@ -511,7 +511,7 @@ fn queued_calls_resume_once_cancel_cleanly_and_push_is_refused_in_real_host() {
         request_id: cancelled
     }));
 
-    // The push slice is deferred to 1.0 GA: the Real host refuses it loudly.
+    // The native host serves local notifications only.
     for op in ["subscribePush", "unsubscribePush"] {
         let refused = host.call_through_door(
             &mut door,
@@ -523,7 +523,7 @@ fn queued_calls_resume_once_cancel_cleanly_and_push_is_refused_in_real_host() {
         );
         assert!(
             matches!(&refused, Err(DoorError::Custom { code, message })
-                if code == "DeferredToGa" && message.contains("1.0 GA")),
+                if code == "UnsupportedOperation" && message.contains(op)),
             "{op}: {refused:?}"
         );
     }

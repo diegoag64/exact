@@ -1,11 +1,25 @@
 import UIKit
 
 func menuTarget(_ scene: Snapshot?, _ id: UInt32) -> UInt32? {
+  guard let scene else { return nil }
+  if let hold = holdMenu(scene, id) { return hold.target }
   // Ordinary panels use the same toggle command.
-  guard let scene, let binding: ExactSceneInvocation = scene.row(id, .invocation),
+  guard let binding: ExactSceneInvocation = scene.row(id, .invocation),
     binding.command == 6, scene.role(binding.target) == .menu
   else { return nil }
   return binding.target
+}
+
+/// The menu that a hold opens on a button with an action of its own. A link's `contextmenu`
+/// action runs before its menu opens, so `LinkMenu` shows that one.
+func holdMenu(_ scene: Snapshot, _ id: UInt32) -> ExactSceneContextMenu? {
+  let link: ExactSceneHref? = scene.row(id, .href)
+  return link == nil ? scene.row(id, .contextmenu) : nil
+}
+
+func menuElementOrder(_ scene: Snapshot, _ id: UInt32) -> UIContextMenuConfiguration.ElementOrder {
+  let opener: ExactSceneInvocation? = scene.row(id, .invocation)
+  return menuElementOrder(holdMenu(scene, id)?.menu_order ?? opener?.menu_order)
 }
 
 private func materialMountTargetHook(_: some UIView, _ view: UIView) -> UIView { view }
@@ -34,7 +48,7 @@ extension UIMenu {
 // The title can change while the menu is closed, and UIKit asks a deferred menu only for its rows.
 @MainActor
 private func titleButtonMenu(_ host: SessionView?, _ control: UIControl?, _ button: UIButton) {
-  guard button.showsMenuAsPrimaryAction, let menu = button.menu,
+  guard let menu = button.menu,
     let title = buttonMenuTitle(host, control)
   else { return }
   let titled = menu.titled(title)
@@ -87,10 +101,22 @@ final class ControlMenuButton: UIButton {
     let down = UIAction { [weak control] _ in control?.sendActions(for: .touchDown) }
     addAction(down, for: [.touchDown, .touchDragEnter])
     let up = UIAction { [weak control] _ in control?.sendActions(for: .touchCancel) }
-    addAction(up, for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
+    addAction(up, for: [.touchUpOutside, .touchCancel, .touchDragExit])
+    addTarget(self, action: #selector(tap), for: .touchUpInside)
     objc_setAssociatedObject(control, Self.key, self, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
   required init?(coder: NSCoder) { nil }
+
+  /// A tap that opens no menu belongs to the control, which reads the touch from the event.
+  @objc private func tap(_: UIButton, event: UIEvent?) {
+    guard let control else { return }
+    if showsMenuAsPrimaryAction { return control.sendActions(for: .touchCancel) }
+    control.enumerateEventHandlers { action, target, events, _ in
+      guard events.contains(.touchUpInside) else { return }
+      if let action { control.sendAction(action) }
+      if let target { control.sendAction(target.1, to: target.0, for: event) }
+    }
+  }
 
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
     control.map { $0.point(inside: convert(point, to: $0), with: event) } ?? false
@@ -147,10 +173,8 @@ final class OpenMenu {
 @MainActor
 func bindButtonMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {
   guard let control = view as? UIControl else { return }
-  guard let node, let scene = host.snapshot, let target = menuTarget(scene, node.node),
-    let opener: ExactSceneInvocation = scene.row(node.node, .invocation)
-  else {
-    if let button = control as? SceneButton, button.showsMenuAsPrimaryAction {
+  guard let node, let scene = host.snapshot, let target = menuTarget(scene, node.node) else {
+    if let button = control as? SceneButton, button.menu != nil {
       button.showsMenuAsPrimaryAction = false
       button.menu = nil
       button.preferredMenuElementOrder = .automatic
@@ -167,14 +191,14 @@ func bindButtonMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?
       mount.addSubview(button)
     }
   }
-  button.preferredMenuElementOrder = menuElementOrder(opener.menu_order)
-  if button.showsMenuAsPrimaryAction { return }
+  button.preferredMenuElementOrder = menuElementOrder(scene, node.node)
+  button.showsMenuAsPrimaryAction = holdMenu(scene, node.node) == nil
+  if button.menu != nil { return }
   let deferred = UIDeferredMenuElement.uncached {
     [weak host, weak control, weak button] complete in
     complete(OpenMenu(host, control, button).items)
   }
   button.menu = UIMenu(title: menuTitle(scene, target), children: [deferred])
-  button.showsMenuAsPrimaryAction = true
 }
 
 // UIKit calls back only while the menu is open.

@@ -400,6 +400,7 @@ pub(crate) fn project_plan<'p>(
             None,
         );
     }
+    page.cold.inert = crate::control::Inert::for_plan(plan);
     if crate::control::admission::outside(plan) {
         page.cold.leave(context.census.large);
     } else {
@@ -787,6 +788,7 @@ fn open(
             plan,
             site.0 as usize,
             node.props.str(PropId::Text).unwrap_or_default(),
+            node.props.str(PropId::AtomFaces),
             *live,
             *row_markup,
         )?

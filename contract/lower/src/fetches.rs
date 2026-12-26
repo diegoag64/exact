@@ -665,7 +665,7 @@ impl crate::Lowerer<'_> {
             let same = used.len() == params.len()
                 && used.iter().zip(&params).all(|(u, d)| fits(u, d))
                 && (answers == &shape
-                    || decl.is_socket()
+                    || (decl.streamed || decl.is_socket())
                         && matches!(answers, Ty::Option(inner) if **inner == shape));
             if !same {
                 let list = |ts: &[Ty]| {

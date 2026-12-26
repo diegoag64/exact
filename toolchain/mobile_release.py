@@ -304,12 +304,13 @@ def android_debug_files(root, libraries, files):
 
 
 def archive_libraries(base, names):
-    """The digest of each approved native library that comes from an Android archive."""
+    """The digest of each native library and asset that comes from an Android archive."""
     if "assets/ExactKeep.json" not in names:
         return {}
     with ZipFile(base) as z:
         receipt = json.loads(z.read("assets/ExactKeep.json"))
-    return {"lib/arm64-v8a/" + name: sha for name, sha in dict(*receipt[3:]).items()}
+    return {name if name.startswith("assets/") else "lib/arm64-v8a/" + name: sha
+            for name, sha in dict(*receipt[3:]).items()}
 
 
 def android_input(root, world):
@@ -344,7 +345,7 @@ def android_input(root, world):
     with ZipFile(base) as z:
         check(all(z.getinfo(n).file_size for n in required), "empty base module entry")
         for name, sha in archives.items():
-            check(name in names and digest(z.read(name)) == sha, f"{name} is not the approved native library")
+            check(name in names and digest(z.read(name)) == sha, f"{name} is not the file of the selected Android library")
         if world:
             check(z.read("assets/world.name") == world.encode(), "wrong Android world name")
         result = {"plan": digest(z.read("assets/app.plan"))}

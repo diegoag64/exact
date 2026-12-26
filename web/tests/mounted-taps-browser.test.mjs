@@ -132,6 +132,16 @@ test('mounted gestures preserve photo paging and child clicks through keyed and 
         // The first move can already be outside the container.
         await drag(400,510);
         await counter(9,'swipe');
+        // A quarter of the layout width is 90 px, then 150.
+        await drag(52,135);
+        const resize = css => page.getByTestId('swipe').evaluate((el, css) => {
+          el.style.width = css;
+          el.parentElement.style.scale = css ? '.9' : '';
+        }, css);
+        await resize('600px');
+        await drag(52,150);
+        await resize('');
+        await counter(9,'swipe');
         const motion = scriptIn(site,'exact-motion.*.mjs').slice(site.length);
         const results = await page.evaluate(async motion => {
           const box = id => document.querySelector('[data-testid="'+id+'"]');

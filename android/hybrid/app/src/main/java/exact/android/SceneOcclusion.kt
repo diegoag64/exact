@@ -207,8 +207,8 @@ internal fun SceneState.coveredByLaterSiblingWithScanner(
             if (gt.rotateDeg != 0f) {
                 parentMatrix.preRotate(gt.rotateDeg, cur.shownWidth * 0.5f, curH * 0.5f)
             }
-            if (gt.scale != 1f) {
-                parentMatrix.preScale(gt.scale, gt.scale, cur.shownWidth * 0.5f, curH * 0.5f)
+            if (gt.scaled) {
+                parentMatrix.preScale(gt.scale, gt.scaleY, cur.shownWidth * 0.5f, curH * 0.5f)
             }
         }
         if (cur.isScrollable) {
@@ -298,7 +298,7 @@ private fun SceneState.subtreeCovers(
     val canDescend = depth < nodes.size && depth < MAX_SCENE_DEPTH && (skipInert || nonInertDepth < maxNonInertDepth)
     if (!solid && (n.children.isEmpty() || !canDescend)) return false
     val gt = transformFor(id)
-    if (EXACT_NATIVE_VIEWS_ENABLED && gt != null && gt.scale <= 0f) return false
+    if (gt != null && gt.collapsed) return false
     // Even a nearly finished fade still shows the surface underneath.
     if (!forAccessibility && gt != null && gt.opacityOverride < 1f) return false
     val effAlpha = parentAlpha * gt.occlusionAlpha(n, forAccessibility)
@@ -325,8 +325,8 @@ private fun SceneState.subtreeCovers(
         if (gt.rotateDeg != 0f) {
             nodeMatrix.preRotate(gt.rotateDeg, n.shownWidth * 0.5f, effH * 0.5f)
         }
-        if (gt.scale != 1f) {
-            nodeMatrix.preScale(gt.scale, gt.scale, n.shownWidth * 0.5f, effH * 0.5f)
+        if (gt.scaled) {
+            nodeMatrix.preScale(gt.scale, gt.scaleY, n.shownWidth * 0.5f, effH * 0.5f)
         }
     }
     if (column != null && !rectInsideLocalBox(

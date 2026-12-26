@@ -13,7 +13,7 @@ use super::{compiler_call, digest, name_error, unknown, ByLocal, Import, Loader,
 use crate::CompileError;
 use crate::RelatedLocation;
 use contract_syntax::scope::{Elsewhere, Kind, Missing, Scope};
-use exact_module_schema::local::{maps, webview, BROWSER_PROVIDER, MAPS, MAPS_PROVIDER};
+use exact_module_schema::local::{maps, standard_view, MAPS, MAPS_PROVIDER};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -676,9 +676,11 @@ impl Loader<'_, '_> {
             };
             let provider = match id.as_str() {
                 MAPS => MAPS_PROVIDER,
-                webview::PACKAGE_ID => BROWSER_PROVIDER,
                 name if name.starts_with("local/") => name,
-                _ => continue,
+                name => match standard_view(name) {
+                    Some(view) => view.provider,
+                    None => continue,
+                },
             };
             let error = |why| {
                 vec![name_error(
@@ -713,8 +715,8 @@ impl Loader<'_, '_> {
                 let digest = &self.sources.digests[index];
                 if provider == MAPS_PROVIDER {
                     view.extension = format!("{}{digest}", maps::CAMERA);
-                } else if provider == BROWSER_PROVIDER {
-                    view.extension = format!("{}{digest}", webview::BROWSER_SCHEMA);
+                } else if let Some(standard) = standard_view(provider) {
+                    view.extension = standard.request(digest);
                 }
                 for ((kind, name), to) in names.iter_mut() {
                     if *kind == Kind::Call

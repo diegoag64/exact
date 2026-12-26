@@ -268,6 +268,8 @@ export function publicationScopeTests({ test, tab, afterAll }) {
     }});
   }
   async function at(page, path) {
+    // A second tab can hide this one and suspend its animation frames.
+    if (await page.evaluate('document.hidden')) await page.call('Page.bringToFront');
     await fixtureReady(page, 'route view and URL settle at '+path,
       `location.pathname===${JSON.stringify(path)}&&${button('route')}?.textContent===location.pathname`);
     await frames(page);

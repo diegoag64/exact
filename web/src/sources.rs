@@ -25,7 +25,7 @@ pub(crate) use pages::page_helpers;
 pub(crate) use pages::row as paginated_row;
 pub(crate) use platform_sources::{
     guard_sources, guards_read, guards_wait, omit_unread_viewport, platform, platforms,
-    renumber_guards, subscription_only, viewport_placeholder,
+    renumber_guards, steps_in_use, subscription_only, viewport_placeholder,
 };
 use platform_sources::{viewport_size, VIEWPORT_PLACEHOLDER_REFUSAL};
 pub(crate) use topology::paint_guard;
@@ -631,10 +631,7 @@ pub(crate) fn wire(
         } else if plan.resources.iter().any(|row| {
             row.each.is_empty()
                 && !crate::app_data::esm::resource(plan, row)
-                && row
-                    .args
-                    .iter()
-                    .any(|arg| crate::active::depends(plan, plan.arg(arg).expr))
+                && (row.args.iter()).any(|arg| changes(plan, plan.arg(arg).expr))
         }) {
             // A changed prop can resolve to the same request. Keep its ticket
             // until delivery unless the owner requested a fresh read.
@@ -754,14 +751,15 @@ pub(crate) fn wire(
         let args = args.collect::<Checked<Vec<_>>>()?.join(",");
         asked += &format!("{id}:()=>[{args}],");
     }
+    runtime = crate::live_replies::reopen(plan, runtime)?;
     if !asked.is_empty() {
         let current = crate::live_replies::current(plan).replace("/*asked*/", &asked);
-        runtime = runtime.replace("prepared=view()", "$settled();prepared=view()");
         runtime += &crate::events::compact_script(&current);
     }
-    if plan.shares_answers() {
+    if shares_answers(plan) {
         runtime = share_answers(plan, runtime, !asked.is_empty())?;
     }
+    runtime = before_scenes(plan, runtime, !asked.is_empty())?;
     if !extended {
         if !has_record(plan) {
             replace_section(&mut runtime, "function field(", "function snapshot(", "")?;
@@ -778,28 +776,73 @@ pub(crate) fn wire(
     Ok(runtime)
 }
 
+/// The resources whose answer resource `index` can start from. An event belongs to the connection
+/// that delivered it, so no stream gives or takes one.
+fn answer_peers<'a>(plan: &'a Plan, index: usize) -> impl Iterator<Item = usize> + 'a {
+    let streams = |id: usize| plan.facts.replies.streams(plan.resources[id].name);
+    let peers = plan.answer_peers(index);
+    peers.filter(move |&peer| !streams(index) && !streams(peer))
+}
+
+pub(crate) fn shares_answers(plan: &Plan) -> bool {
+    (0..plan.resources.len()).any(|index| answer_peers(plan, index).next().is_some())
+}
+
 /// Whether a sign-out must keep the answers before it from other resources. A login change, a
 /// reset of the router and a sign-out in another window can each be one.
 pub(crate) fn drops_answers(plan: &Plan) -> bool {
-    plan.shares_answers()
+    shares_answers(plan)
         && (crate::admission::auth::declared(plan)
             || !plan.route_guards.is_empty()
             || plan.router.is_some() && crate::routes::operations(plan).reset)
 }
 
-/// Let a changed resource start from the answer of another that calls the same function.
-fn share_answers(plan: &Plan, mut runtime: String, current: bool) -> Checked<String> {
-    let gates = choose(
+/// The call that asks what the turn needs.
+fn gate_call(runtime: &str) -> &'static str {
+    choose(
         runtime.contains("routeGates();"),
         "routeGates();",
         "gates();",
-    );
+    )
+}
+
+/// Before a scene, share the answers that the gates of its turn asked for and settle `current`.
+/// A repaint after a refused turn restores its rows and has no answer to share.
+fn before_scenes(plan: &Plan, runtime: String, current: bool) -> Checked<String> {
+    let settle = pick(current, "$settled();");
+    let share = pick(shares_answers(plan), "$shareAnswers();");
+    if settle.is_empty() && share.is_empty() {
+        return Ok(runtime);
+    }
+    let gates = gate_call(&runtime);
+    let others = |text: &str| {
+        text.replace(
+            &format!("{gates}prepared=view()"),
+            &format!("{gates}{share}prepared=view()"),
+        )
+        .replace("prepared=view()", &format!("{settle}prepared=view()"))
+    };
+    let turn = "function turn(body";
+    let scene = crate::leaf_updates::scene(plan);
+    let (before, body) = runtime.split_once(turn).ok_or("The page has no turn")?;
+    let (gated, after) = (body.split_once(scene)).ok_or("The turn prepares no scene")?;
+    Ok(format!(
+        "{}{turn}{}{share}{settle}{scene}{}",
+        others(before),
+        others(gated),
+        others(after)
+    ))
+}
+
+/// Let a changed resource start from the answer of another that calls the same function.
+fn share_answers(plan: &Plan, mut runtime: String, current: bool) -> Checked<String> {
+    let gates = gate_call(&runtime);
     let mut peers = String::new();
     let mut fixed = String::new();
     // Every other page asks again when arguments change, so its rows keep them.
     let unkept = !keyed(plan) && plan.resource_pages.is_empty() && !crate::routes::enabled(plan);
     for (index, row) in plan.resources.iter().enumerate() {
-        let of = plan.answer_peers(index).map(|peer| peer.to_string());
+        let of = answer_peers(plan, index).map(|peer| peer.to_string());
         let of = of.collect::<Vec<_>>().join(",");
         if of.is_empty() {
             continue;
@@ -810,16 +853,6 @@ fn share_answers(plan: &Plan, mut runtime: String, current: bool) -> Checked<Str
         }
     }
     runtime.patch("resources:resources.map(", "resources:$held=$hold().map(")?;
-    let first = choose(current, "$settled();prepared=view()", "prepared=view()");
-    // The repaint after a refused turn restores its rows and has no answer to share.
-    let turn = "function turn(body){";
-    let (before, body) =
-        (runtime.split_once(turn)).ok_or("The page has no turn to share answers")?;
-    let body = body.replacen(first, &format!("$shareAnswers();{first}"), 1);
-    runtime = format!("{before}{turn}{body}").replace(
-        &format!("{gates}{first}"),
-        &format!("{gates}$shareAnswers();{first}"),
-    );
     let source = include_str!("shared-answers.js");
     let source = select_template(source, "current", current);
     let source = select_template(&source, "esm", crate::app_data::esm::enabled(plan));
@@ -1124,6 +1157,13 @@ pub(crate) fn keyed(plan: &Plan) -> bool {
                     .iter()
                     .any(|arg| !crate::bindings::settled(plan, plan.arg(arg).expr, None));
             }
+            // A stream also follows what other resources and mutations answer.
+            if plan.facts.replies.streams(row.name)
+                && !(row.args.iter())
+                    .all(|arg| crate::bindings::settled(plan, plan.arg(arg).expr, None))
+            {
+                return true;
+            }
             let Some(fetch) = plan.fetch_named(plan.str(row.source)) else {
                 return false;
             };
@@ -1132,11 +1172,16 @@ pub(crate) fn keyed(plan: &Plan) -> bool {
             let literal_url = !carried(plan, fetch) && plan.str(fetch.body).is_empty();
             row.args.iter().any(|arg| {
                 let code = plan.arg(arg).expr;
-                crate::active::depends(plan, code)
-                    || literal_url && crate::active::reads_state(plan, code)
+                changes(plan, code) || literal_url && crate::active::reads_state(plan, code)
             })
         })
     })
+}
+
+/// Whether an argument can change with a state or with what another resource answers.
+fn changes(plan: &Plan, code: exact_plan::Code) -> bool {
+    crate::active::depends(plan, code)
+        || plan.any_instruction(vec![code], |i| crate::active::reads_request_state(i.op))
 }
 
 pub(crate) fn family_member(
@@ -1162,6 +1207,15 @@ pub(crate) fn fetch_index(plan: &Plan, name: &str) -> Option<usize> {
 
 fn request_context(row: &exact_plan::ResourcesRow) -> String {
     crate::control_emission::optional(row.context != 0, || format!("context:{},", row.context))
+}
+
+/// What a reply holds. A stream can start as `none`, which its events never are.
+fn event_type(plan: &Plan, row: &exact_plan::ResourcesRow, source: usize) -> exact_plan::TypesId {
+    if plan.facts.replies.streams(row.name) {
+        plan.source(plan.fetches[source].source).ty
+    } else {
+        row.ty
+    }
 }
 
 pub(crate) fn scalar_row(
@@ -1195,11 +1249,7 @@ pub(crate) fn scalar_row(
         crate::mutation::resource_gate(&gates, &initial),
         decode(
             plan,
-            if plan.facts.replies.socket(row.name) {
-                plan.source(plan.fetches[source].source).ty
-            } else {
-                row.ty
-            },
+            event_type(plan, row, source),
             &selected(plan, plan.fetches[source].pointer, "v"),
             Some(plan.str(row.name)),
         )?,
@@ -1220,6 +1270,7 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
         "[[\"\",undefined]]".into()
     };
     let initial = resource(plan, &member)?;
+    let mut ty = member.ty;
     let (args, carrier, input, origin) = if crate::modules::resource(plan, row) {
         (
             arguments(plan, row)?,
@@ -1246,6 +1297,9 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
         let args = arguments(plan, row)?;
         let request = choose(plan.resource_pages.is_empty(), "requestFor", "pageRequest");
         let context = request_context(row);
+        if row.each.is_empty() {
+            ty = event_type(plan, row, source);
+        }
         (
             args,
             format!("{context}request:args=>{request}({source},args)"),
@@ -1260,7 +1314,7 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
         choose(row.each.is_empty(), initial.as_str(), "[]"),
         decode(
             plan,
-            member.ty,
+            ty,
             &input,
             Some(plan.str(row.name))
         )?,

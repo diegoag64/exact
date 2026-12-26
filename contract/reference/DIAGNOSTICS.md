@@ -6016,11 +6016,17 @@ an arrow function is only the argument of `xs.map(…)` or `xs.filter(…)`
 
 ### `lower-atom-field`
 
+```contract
+component App:
+  state open = ""
+  action pressed(e: AtomEvent):
+    open = e.href
+  view:
+    text "By [Sam](who:1)" markup="markdown" atompress=pressed
+```
+
 ```text
-`atomFaces` needs `atoms` on the same field. Name the declared kinds in `atoms`.
-`…` cannot draw inline atoms. Remove `atoms` and `atomFaces` to show the source or target web.
-`…` draws inline atoms only with `atomFaces`. Add it, with `[]` for no faces, or remove `atoms` to show the source.
-`…` needs a plain `textarea` or a `text` or `textarea` with `markup="markdown"`
+6:46 [lower-atom-field] `atompress` needs `atoms` on the same text. Name the declared kinds in `atoms`.
 ```
 
 ### `lower-atom-style`
@@ -9811,7 +9817,7 @@ Give the view command a literal target id
 Missing view command declaration
 Missing view command target
 No `…` has id `…`
-`…` must identify exactly one `…`
+`…` must identify exactly one `…`. Declare the action in the component that has the view, and place the view there once, outside any `for`
 ```
 
 ### `contract-view-prop`

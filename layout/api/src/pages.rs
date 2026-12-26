@@ -374,7 +374,7 @@ impl<V> Pages<V> {
                 .unwrap_or_else(|| self.push_page(pnum));
             let page = &mut *self.pages[i];
             if at == page.slots.len() {
-                page.make_room(at, PAGES_PER_CHUNK);
+                page.make_room(at, 32);
                 page.slots.push(Some(make()));
             } else {
                 page.reach(at);

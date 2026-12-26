@@ -4,8 +4,8 @@
 pub mod http;
 
 use crate::{
-    carrier::local::Host, turn_host, ArgsInput, CachedBytes, IbexAppCarrier, IbexEngine,
-    LocalRequest, ModuleRef,
+    carrier::local::Host, turn_host, wire::rows::Rows, ArgsInput, CachedBytes, IbexAppCarrier,
+    IbexEngine, LocalRequest, ModuleRef,
 };
 use exact_engine_api::{CallFailure, Reply};
 use exact_grants::{origin_of, Origin};
@@ -91,6 +91,7 @@ struct Diagnostics {
 struct Realm {
     module: CachedBytes,
     exports: usize,
+    rows: Rows,
     clock: bool,
     fixed: Rc<Cell<Option<i64>>>,
     local: Option<Rc<RefCell<Host>>>,
@@ -238,7 +239,8 @@ impl IbexActorRuntime {
             .and_then(|(install, app)| install(engine, app));
         let initial = engine.evaluate_fresh(verified.ibc, grants, state, callbacks)?;
         let vm = engine.pooled_vm.as_mut().unwrap();
-        // Keep the fetch promise below the contiguous roots for pending calls.
+        // Keep these roots below the contiguous roots for pending calls.
+        let rows = Rows::new(vm);
         if let Some(exchange) = &http {
             exchange.lock().unwrap().open(vm);
         }
@@ -246,6 +248,7 @@ impl IbexActorRuntime {
         self.realm = Some(Realm {
             module: module.cache_key(),
             exports,
+            rows,
             clock: grants.clock,
             fixed,
             local,
@@ -454,7 +457,12 @@ impl IbexActorRuntime {
                     None => 0,
                 };
                 let call = &realm.pending[i];
-                let result = turn.encode(base + i, &call.source, call.result.as_ref());
+                let result = turn.encode(
+                    base + i,
+                    &call.source,
+                    call.result.as_ref(),
+                    &mut realm.rows,
+                );
                 a.replies
                     .push(Pending::finish(&mut realm.pending, i, result)?);
                 turn.vm.roots.handles.swap_remove(base + i);
@@ -512,7 +520,8 @@ impl IbexActorRuntime {
             return self.guarded(|a| {
                 a.prepare(ModuleRef::Borrowed(module), None)?;
                 let engine = a.engine.as_mut().unwrap();
-                let exports = a.realm.as_ref().unwrap().exports;
+                let realm = a.realm.as_mut().unwrap();
+                let exports = realm.exports;
                 let mut turn = Turn {
                     vm: engine.pooled_vm.as_mut().unwrap(),
                     config: &engine.config,
@@ -522,7 +531,8 @@ impl IbexActorRuntime {
                 let bytes = turn
                     .invoke(exports, export, ArgsInput::Values(args), signature)
                     .and_then(|root| {
-                        turn.encode(root, export, signature.and_then(|s| s.result.as_ref()))
+                        let shape = signature.and_then(|s| s.result.as_ref());
+                        turn.encode(root, export, shape, &mut realm.rows)
                     });
                 turn.vm.pop_roots(exports + 1);
                 if !bytes.as_ref().is_err_and(|fault| fault.retires_vm()) {
@@ -678,11 +688,17 @@ impl Turn<'_> {
         root: usize,
         source: &str,
         shape: Option<&Shape>,
+        rows: &mut Rows,
     ) -> Result<Vec<u8>, RuntimeFault> {
         let value = self.vm.root_at(root);
         self.vm.mark_promise_rejection_observed(value);
-        let result = crate::unwrap_promise(self.vm, value, source, self.config)
-            .and_then(|v| Host::encode(self.vm, self.config, v, shape));
+        let result =
+            crate::unwrap_promise(self.vm, value, source, self.config).and_then(|v| match shape {
+                Some(shape) => rows
+                    .encode(self.vm, source, v, shape, self.config.memory_limit_bytes)
+                    .map_err(Host::encode_fault),
+                None => Host::encode(self.vm, self.config, v, None),
+            });
         self.drain(result)
     }
 
@@ -790,4 +806,36 @@ fn runtime_panic_retires_the_live_instance() {
         .call_turn(&actor.instance(), &module, "count", &[], None)
         .unwrap();
     assert_eq!(result.value_bytes, PlanValue::Number(1.).to_bytes());
+}
+
+#[test]
+fn an_actor_copies_the_rows_it_answered_before() {
+    let source = r#"
+        let rows = ["a", "b", "c"].map((id) => Object.freeze({ id, price: 1 }));
+        export function quotes() { return rows; }
+        export function rise() {
+            rows = rows.map((row) => row.id === "b" ? Object.freeze({ ...row, price: 2 }) : row);
+            return rows;
+        }
+    "#;
+    let module = exact_js_ibex_compile::compile_module("actor.ts", source).unwrap();
+    let fields = vec![
+        ("id".to_owned(), Shape::String),
+        ("price".into(), Shape::Number),
+    ];
+    let row = Shape::Record(exact_js_value::RecordFields::new(fields));
+    let signature = CallSignature {
+        args: vec![],
+        result: Some(Shape::List(Arc::new(row))),
+    };
+    let mode = ExecutionMode::StatefulActor;
+    let mut actor = IbexActorRuntime::new(EngineConfig::default(), 1, mode, []).unwrap();
+    let mut copied = |name: &str| {
+        let instance = actor.instance();
+        let turn = actor.call_turn(&instance, &module, name, &[], Some(&signature));
+        turn.unwrap();
+        actor.realm.as_ref().unwrap().rows.copied
+    };
+    assert_eq!(["quotes"; 3].map(&mut copied), [0, 0, 3]);
+    assert_eq!(["rise", "quotes"].map(&mut copied), [0, 2]);
 }

@@ -1285,3 +1285,118 @@ fn installed_audio_and_midi_check_on_each_playback_host() {
         out.result
     );
 }
+
+#[test]
+fn typescript_reads_local_auth_and_leaves_the_prompt_to_contract() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let write = |name: &str, text: &str| fs::write(app.join(name), text).unwrap();
+    write(
+        "app.json",
+        include_str!("../../modules/packages/local-auth/tests/unlock/app.json"),
+    );
+    write(
+        "app.contract",
+        r#"type Lock = { text: string }
+component App:
+  mutation lock as shape Lock
+  action read:
+    send lock = lockState()
+  view:
+    column:
+      button "Check" press=read testId="read"
+      text (match lock { case some(l) => l.text, case none => "unread" }) testId="lock"
+"#,
+    );
+    write(
+        "app.test.contract",
+        r#"test "no passcode":
+  answer call "canAuthenticate" with {"available":false,"biometry":"none"}
+  tap "read"
+  expect text "lock" == "Set a passcode"
+"#,
+    );
+    write(
+        "app.ts",
+        r#"import { canAuthenticate } from "@exact/local-auth"
+export async function lockState(): Promise<{ text: string }> {
+  const { available, biometry } = await canAuthenticate()
+  return { text: available ? biometry : "Set a passcode" }
+}
+"#,
+    );
+    if exact_js_ts_build::Tools::resolve().is_err() {
+        return;
+    }
+    let run = |args: &[&str]| {
+        let args: Vec<_> = args.iter().map(|a| a.to_string()).collect();
+        exact_cli::run(&args, app)
+    };
+    for args in [
+        &["test"][..],
+        &["check", "ios"],
+        &["check", "android"],
+        &["check", "macos"],
+    ] {
+        let result = run(args);
+        assert_eq!(
+            result.verdict,
+            Verdict::Pass,
+            "{args:?}: {:?}",
+            result.findings
+        );
+    }
+    write(
+        "app.ts",
+        r#"import { authenticate } from "@exact/local-auth"
+export async function lockState(): Promise<{ text: string }> {
+  return { text: (await authenticate({ reason: "Unlock" })).status }
+}
+"#,
+    );
+    let result = run(&["check", "ios"]);
+    assert!(
+        format!("{:?}", result.findings).contains("contract-ts-press"),
+        "{:?}",
+        result.findings
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_plan_lists_the_info_plist_keys_of_the_app_or_refuses_them() {
+    let app = tempfile::tempdir().unwrap();
+    let source = "component App:\n  view:\n    text \"Hello\"\n";
+    fs::write(app.path().join("app.contract"), source).unwrap();
+    for host in ["ios", "macos"] {
+        let plan = |keys: serde_json::Value| {
+            let doc = serde_json::json!({
+                "app":{"id":"org.example.demo","name":"Demo"},"host":{(host):{"infoPlist":keys}}
+            });
+            fs::write(app.path().join("app.json"), doc.to_string()).unwrap();
+            exact_cli::run(&["build".into(), host.into(), "--plan".into()], app.path())
+        };
+        let keys = serde_json::json!({"SdkAppId":"a1"});
+        assert_eq!(plan(keys.clone()).result["info_plist"], keys, "{host}");
+        if host == "ios" {
+            // An app with this setting takes the standalone build.
+            let doc = serde_json::json!({
+                "app":{"id":"org.example.demo","name":"Demo"},"frame_health":{"mode":"core"},
+                "host":{"ios":{"minimumOS":"18.0","infoPlist":keys}}
+            });
+            fs::write(app.path().join("app.json"), doc.to_string()).unwrap();
+            let args = ["build", "ios", "--plan", "--sdk", "simulator"].map(String::from);
+            let result = exact_cli::run(&args, app.path());
+            assert_eq!(result.result["info_plist"], keys, "{:?}", result.findings);
+        }
+        let refused =
+            plan(serde_json::json!({"NSAppTransportSecurity":{"NSAllowsArbitraryLoads":true}}));
+        let setting = format!("host.{host}.appTransportSecurity");
+        assert_ne!(refused.exit_code, 0);
+        assert!(
+            format!("{:?}", refused.findings).contains(&setting),
+            "{:?}",
+            refused.findings
+        );
+    }
+}

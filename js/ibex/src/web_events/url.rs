@@ -212,13 +212,16 @@ impl Parsed {
             {
                 url.set_host(base.url.host_str())?;
             }
+            // A host that the text names itself stays the same on another base.
             if ascii.is_none()
                 && base.ascii.is_some()
-                && !authority
                 && url.host_str() == base.url.host_str()
-                && Url::parse(text).is_err()
             {
-                ascii = base.ascii.clone();
+                let mut other = base.url.clone();
+                other.set_host(Some("other"))?;
+                if other.join(input)?.host_str() != url.host_str() {
+                    ascii = base.ascii.clone();
+                }
             }
         }
         Ok(Self { url, ascii })

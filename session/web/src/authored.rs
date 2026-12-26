@@ -96,9 +96,6 @@ impl Browser for Web {
         let live = self.ask(&json!({"live_requests":true}))?["live"].take();
         serde_json::from_value(live).map_err(|e| e.to_string())
     }
-}
-
-impl Web {
     fn ask(&mut self, record: &Value) -> Result<Value, String> {
         let reply = self.transact(format!("{record}\n").as_bytes())?;
         match reply["error"].as_str() {
@@ -106,7 +103,9 @@ impl Web {
             None => Ok(reply),
         }
     }
+}
 
+impl Web {
     pub fn launch_test(app: &Path, dir: &Path, cancel: Arc<AtomicBool>) -> Result<Self, String> {
         if cancel.load(Ordering::Relaxed) {
             return Err("Test interrupted".into());

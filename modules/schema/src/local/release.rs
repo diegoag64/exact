@@ -19,6 +19,8 @@ pub struct Release {
     pub protocol_routes: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background_audio: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub info_keys: BTreeMap<String, Value>,
 }
 
 impl Release {
@@ -54,6 +56,9 @@ impl Release {
         if self.background_audio {
             add("UIBackgroundModes", serde_json::json!("audio"));
         }
+        for item in &self.info_keys {
+            add("Info.plist", serde_json::json!(item));
+        }
         for item in &self.protocol_routes {
             add("route", serde_json::json!(item));
         }
@@ -85,6 +90,13 @@ impl Release {
             return Err(format!(
                 "{id}: adding audio to host.ios.backgroundModes requires a new binary"
             ));
+        }
+        for (key, value) in &candidate.info_keys {
+            if self.info_keys.get(key) != Some(value) {
+                return Err(format!(
+                    "{id}: changed infoPlist.{key} requires a new binary"
+                ));
+            }
         }
         for (scheme, route) in &candidate.protocol_routes {
             if self.protocol_routes.get(scheme) != Some(route) {
@@ -462,6 +474,7 @@ fn selected_release(
         swift_pins,
         protocol_routes,
         background_audio,
+        info_keys: info_keys(&manifest, target)?,
     })
 }
 
@@ -493,7 +506,7 @@ pub fn release_record(
     target: Target,
     providers: LinkedCalls,
 ) -> Result<Option<Release>, String> {
-    if recorded_providers(plan, target).next().is_none() {
+    if providers.is_empty() && recorded_providers(plan, target).next().is_none() {
         if target == Target::Ios {
             let manifest = read_manifest(app)?;
             check_ios_background(&manifest, &BTreeSet::new())?;

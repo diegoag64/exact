@@ -378,6 +378,14 @@ pub(crate) fn local(
 ) -> Result<Vec<(String, PackageView)>, String> {
     use contract_syntax::scope::Kind;
     use exact_module_schema::TypeRef;
+    let enums: BTreeMap<String, Vec<String>> = match &declaration["enums"] {
+        Value::Null => BTreeMap::new(),
+        rows => serde_json::from_value(rows.clone()).map_err(|e| e.to_string())?,
+    };
+    let enums = enums
+        .iter()
+        .map(|(name, members)| (name.as_str(), members.as_slice()))
+        .collect();
     let ty = |mut ty: TypeRef| -> Result<String, String> {
         let mut inner = &mut ty;
         while let TypeRef::Option { inner: t } | TypeRef::List { item: t, .. } = inner {
@@ -395,7 +403,7 @@ pub(crate) fn local(
                 name.clone_from(unique);
             }
         }
-        exact_module_schema::export::type_string(&ty, &Default::default())
+        exact_module_schema::export::type_string(&ty, &enums)
     };
     let mut exported = Vec::new();
     for (name, value) in declaration["views"].as_object().into_iter().flatten() {

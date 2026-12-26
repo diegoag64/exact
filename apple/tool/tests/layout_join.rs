@@ -257,6 +257,14 @@ fn layout_join_verifies_real_paint_containers_and_ack_reentry() {
             "outer shadow path snapped to final width",
         ),
         (
+            "snap_outer_shadow_cutout",
+            2,
+            &shadow_src,
+            "joinLayout(session, mask, [\"path\"]) { mask.path = outside }",
+            "mask.path = outside",
+            "outer shadow cutout snapped to final width",
+        ),
+        (
             "snap_inset_shadow_path",
             2,
             &shadow_src,

@@ -47,6 +47,22 @@ const SMALL_DISCLOSURE: &str = r##"component App:
       text "Body"
 "##;
 
+const GROUPED_DISCLOSURE: &str = r##"component App:
+  state expanded = false
+  action changed:
+    expanded = !expanded
+  view:
+    list listStyle="inset-grouped":
+      section:
+        row id="row":
+          text "Name"
+        details open=expanded toggle=changed id="note":
+          summary "Add note" id="cell"
+          textarea aria-label="Note" height=60
+        row:
+          text "After"
+"##;
+
 #[test]
 fn only_a_page_with_a_script_holds_the_disclosure_listener() {
     let listener = "dataset.exactOpen";
@@ -141,6 +157,7 @@ fn a_disclosure_publishes_html_that_state_opens_and_closes() {
         !html.contains("<script"),
         "the browser keeps the state: {html}"
     );
+    publish("disclosure-grouped", GROUPED_DISCLOSURE, false);
     // A large page starts its script with the first press. The split of a routed one has its own
     // list of what a press can start from.
     let (state, view) = DISCLOSURE

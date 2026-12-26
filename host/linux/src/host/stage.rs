@@ -329,9 +329,10 @@ impl<
                 let address = arguments.get(1).and_then(Value::as_str).unwrap_or_default();
                 match exact_core_link::reader::page_address(address) {
                     Some(address) => self.asks.push((id.into(), pages::Ask::Navigate(address))),
-                    None => eprintln!(
-                        "navigate takes an http or https address or about:blank, not {address:?}"
-                    ),
+                    None => {
+                        eprintln!("navigate takes an http or https address or about:blank, not {address:?}");
+                        self.asks.push((id.into(), pages::Ask::Refused));
+                    }
                 }
             }
             #[cfg(feature = "pages")]

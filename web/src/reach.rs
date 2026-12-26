@@ -102,7 +102,17 @@ pub(crate) fn runtime(
     start: bool,
     margin: bool,
     uniform: Option<EdgeMargin>,
+    exits: bool,
 ) -> String {
+    // The copy of a departing row is not one of the rows.
+    let (tail, count) = if exits {
+        (
+            "n.querySelector(':scope>:nth-last-child(1 of :not([data-exact-leaving]))')",
+            "n.querySelectorAll(':scope>:not([data-exact-leaving])').length",
+        )
+    } else {
+        ("n.lastElementChild", "n.children.length")
+    };
     let start_only = matches!(uniform, Some(EdgeMargin::StartOnly(_)));
     let uniform = uniform.and_then(EdgeMargin::uniform).filter(|_| !contained);
     let state = if start_only { "window" } else { "w" };
@@ -140,7 +150,7 @@ pub(crate) fn runtime(
     let origin = format!("{ready}({state}.port===n?{ordinary}:0)");
     let (init, geometry, owns, bounds, top, listen) = match (window_rows, contained) {
         (false, _) => (
-            String::new(), "last=n.lastElementChild,len=n.children.length,port=n.clientHeight".into(),
+            String::new(), format!("last={tail},len={count},port=n.clientHeight"),
             String::new(), "last.getBoundingClientRect()".into(), format!("{ready}{ordinary}"),
             "n.addEventListener('scroll',n._edgeQueue,{passive:true});",
         ),
@@ -151,7 +161,7 @@ pub(crate) fn runtime(
         ),
         (true, true) => (
             format!("const {state}=windowLists.get(n);if({state}&&{state}.rows!=={state}.next)return;"),
-            format!("last={state}?{last}:n.lastElementChild,len={state}?.next.length??n.children.length,port={state}?{state}.height:n.clientHeight"),
+            format!("last={state}?{last}:{tail},len={state}?.next.length??{count},port={state}?{state}.height:n.clientHeight"),
             format!("({state}||n.contains(end))&&"), format!("{state}?{bounds}:last.getBoundingClientRect()"),
             format!("{state}?{origin}:{ordinary}"),
             "if(!windowLists.has(n))n.addEventListener('scroll',n._edgeQueue,{passive:true});",

@@ -1,7 +1,7 @@
 //! HTML's `details` and its `summary`. State holds `open`, so the summary is a pressable that
 //! runs the `toggle` action with the event's record. A browser hides the content of a closed
 //! disclosure itself. Elsewhere a column that `open` displays holds the content, which stays
-//! mounted while it is closed, as in HTML.
+//! mounted while it is closed, as in HTML, and the summary shows the platform's symbol.
 
 use super::*;
 
@@ -31,6 +31,39 @@ fn attr(name: &str, value: Expr, span: Span) -> Attr {
     }
 }
 
+/// The platform's indicator: a chevron that points along the line and turns down when the
+/// content shows. The symbol mirrors by writing direction. As in a browser, a summary that its
+/// author lays out with `display` shows none. AppKit's form draws the same symbol at this size,
+/// and its label starts 2 points after it, closer than the `gap` that the row sets.
+fn indicator(open: &Expr, gap: f64, span: Span, instance: u32) -> Node {
+    let word = |s: &str| Expr::Str(s.into(), span);
+    let number = |name: &str, value| attr(name, Expr::Number(value, span), span);
+    let symbol = Expr::Ternary(
+        Box::new(open.clone()),
+        Box::new(word("symbol:sf/chevron.down")),
+        Box::new(word("symbol:sf/chevron.forward")),
+        span,
+    );
+    Node::Element {
+        tag: "image".into(),
+        positional: vec![symbol],
+        attrs: vec![
+            attr("alt", word(""), span),
+            number("width", 11.0),
+            number("height", 11.0),
+            number("font-size", 10.0),
+            number("font-weight", 600.0),
+            number("margin-inline-end", 2.0 - gap),
+            attr("object-fit", word("contain"), span),
+            number("flex-shrink", 0.0),
+            attr("color", word("-exact-tertiary-label"), span),
+        ],
+        children: Vec::new(),
+        span,
+        instance,
+    }
+}
+
 /// What `a` is on the disclosure itself: nothing where the summary carries it, and the
 /// expanded state in a browser, which draws from it.
 pub(super) fn own(tag: &str, a: &Attr, native: bool) -> Option<Option<Attr>> {
@@ -53,7 +86,7 @@ impl Lowerer<'_> {
         attrs: &[Attr],
         children: &[Node],
         scope: &Scope,
-        span: Span,
+        (span, instance): (Span, u32),
     ) -> Result<Option<Vec<Node>>, LowerError> {
         if tag == "summary" && parent != Some("details") {
             return refuse("Put `summary` directly inside a `details`.".into(), span);
@@ -61,8 +94,9 @@ impl Lowerer<'_> {
         if tag != "details" {
             return Ok(None);
         }
+        let host = self.cx.shortcut_platform;
         if self.profile == Profile::Terminal
-            || self.cx.shortcut_platform.is_some_and(|host| host != "web")
+            || host.is_some_and(|host| !matches!(host, "web" | "macos"))
         {
             return refuse(
                 "This host has no `details`. Keep `open` in state, toggle it from a `button` with `aria-expanded=open`, show the content `if open`, and call `focus(\"id\")` for the button when it closes.".into(),
@@ -98,7 +132,13 @@ impl Lowerer<'_> {
         let last = |name: &str| attrs.iter().rev().find(|a| a.name == name);
         let (open, toggle) = match (last("open"), last("toggle")) {
             (Some(open), Some(toggle)) => (open, toggle),
-            (None, None) => return Ok(None),
+            (None, None) if matches!(host, None | Some("web")) => return Ok(None),
+            (None, None) => {
+                return refuse(
+                    format!("Only a browser keeps the state of a `details`. Here the app holds it: {FORM}."),
+                    span,
+                )
+            }
             (open, toggle) => {
                 return refuse(
                     format!("`open` and `toggle` of a `details` come together, so that state follows the disclosure: {FORM}."),
@@ -133,14 +173,30 @@ impl Lowerer<'_> {
         }
         let expanded = attr(EXPANDED, open.value.clone(), open.span);
         let press = Expr::Call(name.to_owned(), args, toggle.span);
+        let class = self.class_rows(label)?;
+        let mut own = class.iter().flat_map(|(_, rows)| rows).chain(label);
+        let laid_out = own.any(|a| a.name == "display");
         let mut children = children.to_vec();
         if let Node::Element { attrs, .. } = &mut children[0] {
             attrs.push(expanded);
             attrs.push(attr("press", press, toggle.span));
         }
         if self.cx.native_scene {
-            if let Node::Element { attrs, .. } = &mut children[0] {
+            if let Node::Element {
+                attrs, children, ..
+            } = &mut children[0]
+            {
                 attrs.push(attr("role", Expr::Str("button".into(), span), span));
+                if host == Some("macos") {
+                    // As in a browser, Return opens it too. AppKit leaves Return to the window.
+                    let itself = Expr::Str("descendants".into(), span);
+                    attrs.push(attr("-exact-return-presses", itself, span));
+                }
+                let drawn = host.is_some_and(|h| h != "web") && !laid_out;
+                let gap = grouped::summary(attrs, drawn, span);
+                if drawn {
+                    children.insert(0, indicator(&open.value, gap, open.span, instance));
+                }
             }
             let word = |s: &str| Box::new(Expr::Str(s.into(), span));
             let shown = Expr::Ternary(
@@ -156,7 +212,7 @@ impl Lowerer<'_> {
                 attrs: vec![attr("display", shown, span)],
                 children: content,
                 span,
-                instance: 0,
+                instance,
             });
         }
         Ok(Some(children))

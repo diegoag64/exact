@@ -706,7 +706,7 @@ component App:
 }
 
 #[test]
-fn a_box_takes_two_scale_factors_where_its_host_draws_them() {
+fn a_box_takes_two_scale_factors_where_its_host_scales() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../corpus/keyframes.contract");
     for scale in ["\"1 0.5\"", "`${tall ? 1 : 0.5} 1`"] {
         let source = format!(
@@ -716,13 +716,7 @@ fn a_box_takes_two_scale_factors_where_its_host_draws_them() {
         session.set_contract_overlay(&path, source);
         for target in ["web", "ios", "macos", "android"] {
             let result = session.check_target(&path, Some(target), &mut Default::default());
-            if target != "android" {
-                result.unwrap_or_else(|errors| panic!("{target} {scale}: {errors:?}"));
-                continue;
-            }
-            let errors = result.err().expect(target);
-            assert!(errors[0].message.contains("by one factor"), "{errors:?}");
-            assert_eq!(errors[0].span.line, 7);
+            result.unwrap_or_else(|errors| panic!("{target} {scale}: {errors:?}"));
         }
     }
 }

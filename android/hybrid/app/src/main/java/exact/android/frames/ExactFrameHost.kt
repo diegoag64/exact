@@ -258,7 +258,7 @@ internal class ExactFrameHost(
             translationX = (p.leftDp + n.borderLeft) * d
             translationY = (p.topDp + n.borderTop) * d
             scaleX = p.scale
-            scaleY = p.scale
+            scaleY = p.scaleY
             rotation = p.rotationDeg
             clip.set(
                 ((p.localClipLeftDp - n.borderLeft) * d).roundToInt().coerceIn(0, w),

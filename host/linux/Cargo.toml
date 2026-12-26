@@ -209,7 +209,10 @@ world-provider = ["world-trial"]
 swarm-trial = ["world-trial"]
 plant-trial = ["world-trial"]
 script-worker = ["dep:exact-js-ibex"]
+# Send what app.ts asks of `exact:http` (LLP 1209.001 D1).
+app-http = ["script-worker", "http-tls"]
 script = ["commands", "exact-linux-api/script", "script-worker"]
+script-http = ["script", "app-http"]
 documents = ["script", "dep:sha2"]
 account = ["exact-linux-api/account", "exact-secrets/linux-service", "dep:url", "origin", "reads", "dep:exact-auth-door", "dep:exact-auth-oauth", "dep:exact-secrets"]
 origin = ["desktop", "dep:exact-store-api", "dep:exact-engine-origin", "dep:exact-origin-start", "dep:exact-origin-state", "dep:exact-partition-writer", "dep:exact-store-file-host", "dep:exact-collection-door", "dep:getrandom"]
@@ -254,6 +257,18 @@ test = false
 name = "exact-linux-script-motion"
 path = "src/script_motion_main.rs"
 required-features = ["script"]
+test = false
+
+[[bin]]
+name = "exact-linux-script-http"
+path = "src/script_http_main.rs"
+required-features = ["script-http"]
+test = false
+
+[[bin]]
+name = "exact-linux-script-http-motion"
+path = "src/script_http_motion_main.rs"
+required-features = ["script-http"]
 test = false
 
 [[bin]]

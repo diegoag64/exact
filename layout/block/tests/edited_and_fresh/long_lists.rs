@@ -75,6 +75,38 @@ fn a_row_that_grows_after_a_contained_edit_does_not_lay_out_the_others() {
     assert!(work[5] * 4 < work[1], "{work:?}");
 }
 
+/// A row of a column that grows or shrinks, alone or with another far from it, has the boxes
+/// of a fresh layout. The others are not laid out again for one row.
+#[test]
+fn a_row_of_a_long_column_that_changes_its_height_leaves_the_others() {
+    for boxed in [0, 1] {
+        let edited = |rows: usize| {
+            let row = || match boxed {
+                0 => text(style(Display::Block), 9),
+                _ => node(
+                    flex(FlexDirection::Row),
+                    vec![text(style(Display::Block), 9)],
+                ),
+            };
+            let column = flex(FlexDirection::Column);
+            let list = node(column, (0..rows).map(|_| row()).collect());
+            let page = node(style(Display::Block), vec![list]);
+            let root = node(style(Display::Block), vec![page]);
+            let words = |row: usize, words| Edit::Text(3 + row * (1 + boxed) + boxed, words);
+            let last = rows - 1;
+            let edits = [
+                words(last, 60),
+                words(last, 9),
+                Edit::AtOnce(vec![words(0, 60), words(last, 30)]),
+                words(rows / 2, 60),
+            ];
+            let [work, _] = assert_fresh(root, &edits);
+            [work[1], work[2]]
+        };
+        assert_eq!(edited(16), edited(80), "{boxed}");
+    }
+}
+
 /// The absolute child keeps its place, as in a fresh layout, when an item before it grows.
 #[test]
 fn an_absolute_child_at_the_end_of_a_long_list_does_not_move_with_the_items() {

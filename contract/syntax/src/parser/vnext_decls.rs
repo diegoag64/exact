@@ -969,6 +969,7 @@ impl Parser<'_> {
                 profile: SourceProfile::Shape,
                 shape,
                 lines: merged_lines,
+                streamed: false,
                 span: sspan,
             });
         }

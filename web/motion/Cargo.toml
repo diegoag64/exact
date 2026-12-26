@@ -18,4 +18,4 @@ crate-type = ["rlib"]
 tap-position = []
 
 [dependencies]
-exact-motion = { path = "../../motion" }
+exact-motion = { path = "../../motion", default-features = false }

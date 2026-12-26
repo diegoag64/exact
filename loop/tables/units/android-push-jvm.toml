@@ -1,0 +1,17 @@
+check = "cargo test -p exact-android-tool --lib -- --ignored --nocapture --exact native_views_tests::push_through_generated_calls"
+
+builds = "Cargo compiles the Android tool. The test resolves Firebase's archives with Gradle and compiles the staged Kotlin."
+exclusive = ["build-directory"]
+hourly_seconds = 60.0
+
+unavailable_exit = 77
+
+gate = false
+
+package = "exact-android-tool"
+
+paths = ["android/tool", "android/hybrid/app/src/main/java/exact/android/localcalls", "android/hybrid/app/src/main/java/exact/android/nativeviews/ExactNativeApi.kt", "modules/packages/notifications/android", "modules/packages/notifications/tests/alarm", "modules/packages/notifications/tests/android", "modules/packages/notifications/tests/firebase", "modules/schema"]
+
+requires = ["command -v gradle"]
+
+reason = "Run the staged push calls and the message service against doubles of Firebase's classes: a refused permission, a missing token, messages in the open app and in a process without an activity, a repeated message and one with a tag. Staging links Firebase from the package's locked project."

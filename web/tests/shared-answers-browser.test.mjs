@@ -53,6 +53,22 @@ source notes(after: string) -> Page:
 const single='near = loadDay(account, date + 1)';
 const apps={
   list:{contract:types+http+save+app({extra:write,more:'      button "Save" press=save\n'})},
+  // The page can update the text of these rows without the rows.
+  rows:{contract:types+http+app({near:single,extra:`  state draft = "x"
+  action edit(text: string):
+    draft = text
+`,more:`      input value=draft input=edit aria-label="Draft"
+      for name in ["one", "two"] key=name:
+        row:
+          text draft
+          Counter()
+component Counter():
+  state seen = 0
+  action look:
+    seen = seen + 1
+  view:
+    button seen.toString() press=look
+`})},
   routed:{contract:`${types}${http}routes nav:\n  home "/"\n  other "/other"\n${app({near:single})}`},
   paged:{contract:types+http+paged.sources+app({near:single,extra:paged.extra,more:'      text log.length.toString()\n'})},
 };

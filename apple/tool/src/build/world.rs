@@ -678,15 +678,18 @@ fn isolate_symbols(
 
 // macOS releases keep line tables for dsymutil. Run LTO before ld -r
 // force-loads the archive so unused crate code never reaches the prelink.
+// Every world unwinds, whatever the app's Cargo configuration says, so that a
+// panic ends its session and not the app.
 fn world_release_cargo_configs(target: &str, debug_info: bool) -> &'static [&'static str] {
     const LINES: &str = "profile.release.debug=\"line-tables-only\"";
     const KEEP_SYMBOLS: &str = "profile.release.strip=false";
+    const UNWIND: &str = "profile.release.panic=\"unwind\"";
     if !debug_info {
-        &[]
+        &[UNWIND]
     } else if target.ends_with("-darwin") {
-        &[LINES, KEEP_SYMBOLS, "profile.release.lto=\"fat\""]
+        &[UNWIND, LINES, KEEP_SYMBOLS, "profile.release.lto=\"fat\""]
     } else {
-        &[LINES, KEEP_SYMBOLS]
+        &[UNWIND, LINES, KEEP_SYMBOLS]
     }
 }
 

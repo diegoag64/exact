@@ -30,7 +30,7 @@ component App:
 
 Declare each word in `app.json` with the hosts that handle it. A `data-*` attribute on the same element is the hatch's input, so declare its word too:
 
-```json
+```json app.json
 {
   "app": { "id": "com.example.mail", "name": "Mail" },
   "data": ["unread"],

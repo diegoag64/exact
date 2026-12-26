@@ -437,7 +437,7 @@ pub fn appearance(plan: &Plan) -> bool {
                     StyleId::OutlineStyle | StyleId::PositionArea | StyleId::ScrollBehavior
                 ))
                 || field.starts_with("border_")
-                || ["overflow_x", "overflow_y"].contains(&field)
+                || ["order", "overflow_x", "overflow_y"].contains(&field)
         })
 }
 
@@ -463,10 +463,13 @@ fn paint_style(style: StyleId) -> bool {
 }
 
 pub(crate) use exact_core_link::plan_uses_background_layers as background_layers;
-pub(crate) use exact_core_plan::native_tables::uikit_popover_side as popover_side;
+pub use exact_core_plan::native_tables::popover_anchor as mac_popover_anchor;
+pub(crate) use exact_core_plan::native_tables::{
+    uikit_popover_anchor as popover_anchor, uikit_popover_side as popover_side,
+};
 
 pub fn mac_popover_side(plan: &Plan) -> bool {
-    selects_style(plan, |style| style == StyleId::PositionArea)
+    mac_popover_anchor(plan) || selects_style(plan, |style| style == StyleId::PositionArea)
 }
 
 pub(crate) fn emits_paint(plan: &Plan) -> bool {
@@ -542,7 +545,7 @@ pub fn native(plan: &Plan, kind: &str) -> bool {
 }
 
 mod fields;
-pub(crate) use exact_core_plan::native_tables::uses_field_length as field_length;
+pub use exact_core_plan::native_tables::uses_field_length as field_length;
 pub use exact_core_plan::native_tables::uses_text_popover as text_popover;
 pub use exact_origin_state::time::{reads_region, reads_wall_clock};
 pub use fields::{
@@ -719,13 +722,14 @@ pub(crate) fn style_refusals_for_product(
             parents.extend(mounts.ancestors(&node).into_iter().map(|id| id.0));
         }
     }
-    let leaf = classify::leaf_test(plan);
+    let leaf = exact_core_plan::leaf_test(plan);
+    let hidden = mounts.hidden_content(&leaf);
     let anchored = exact_apple_stamp::popovers::anchored(mounts, crate::admit::inactive_site);
     classify::uikit_style_nodes(plan, vectors)
         .flat_map(|(i, n, styles)| {
             let gesture = exact_apple_stamp::gesture::has_gesture(plan, &n);
             let site = NodesId(i as u32);
-            let mut style = classify::uikit_node_style(site, &opt_outs, &leaf, &anchored);
+            let mut style = classify::uikit_node_style(site, &opt_outs, &leaf, &hidden, &anchored);
             let reorder_handle = has_prop(plan, &n, PropId::ReorderFor);
             let (parents, promoted) = (&parents, &promoted);
             let promoted_here = std::cell::LazyCell::new(move || {

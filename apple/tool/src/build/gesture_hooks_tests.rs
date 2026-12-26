@@ -542,3 +542,31 @@ fn only_alpha_shadows_link_filter_layers() {
         }
     }
 }
+
+#[test]
+fn only_an_app_with_a_percent_knee_measures_its_boxes() {
+    use crate::build::{
+        core_product::{Own, Selected},
+        BuildAction,
+    };
+    for (gesture, measures) in [
+        (r#""swipe(left, knee=25%, commit=200)""#, true),
+        (r#""swipe(left, knee=64)" swipeleft=act"#, false),
+        (r#""tap(taps=2)" dblclick=act"#, false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state n = 0\n  action act:\n    n = 1\n  view:\n    box gesture={gesture}\n"
+        ))
+        .unwrap();
+        let mut hooks = SwiftHooks::default();
+        hooks.select_gestures(&plan, &Selected::of(&BuildAction::LinkOwn(Own::Core)), None);
+        let mut links = String::new();
+        hooks.emit(&mut links);
+        assert!(links.contains("func measureKnee("));
+        assert_eq!(
+            links.contains("exact_gesture_measure("),
+            measures,
+            "{gesture}"
+        );
+    }
+}

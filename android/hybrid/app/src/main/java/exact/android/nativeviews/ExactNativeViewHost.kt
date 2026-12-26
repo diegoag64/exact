@@ -155,6 +155,7 @@ internal class ExactNativeViewHost private constructor(
                     widthPx = binding.widthPx.toFloat(),
                     heightPx = binding.heightPx.toFloat(),
                     scale = binding.scale,
+                    scaleY = binding.scaleY,
                     rotationDeg = binding.rotation,
                     isOutsideLocalClip = binding.container::pointOutsideClip,
                 )
@@ -1022,7 +1023,7 @@ internal class ExactNativeViewHost private constructor(
         }
 
         // A transformed widget pivots around its full, uncut box.
-        val viewportClip = if (projection.scale == 1f && projection.rotationDeg == 0f) binding.clipRect else null
+        val viewportClip = if (projection.scale == 1f && projection.scaleY == 1f && projection.rotationDeg == 0f) binding.clipRect else null
         binding.viewport.place(leftPx, topPx, widthPx, heightPx, viewportClip)
 
         val backdropPlan = resolveNativeBackdropPlan(
@@ -1062,10 +1063,11 @@ internal class ExactNativeViewHost private constructor(
             binding.alpha = nextContainerAlpha
             binding.container.alpha = nextContainerAlpha
         }
-        if (binding.scale != projection.scale) {
+        if (binding.scale != projection.scale || binding.scaleY != projection.scaleY) {
             binding.scale = projection.scale
+            binding.scaleY = projection.scaleY
             binding.viewport.scaleX = projection.scale
-            binding.viewport.scaleY = projection.scale
+            binding.viewport.scaleY = projection.scaleY
         }
         if (binding.rotation != projection.rotationDeg) {
             binding.rotation = projection.rotationDeg

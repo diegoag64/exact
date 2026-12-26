@@ -12,21 +12,39 @@ use crate::{
     provenance,
 };
 
-/// Check a saved or unsaved Contract entry with the release web publisher.
+/// Check a saved or unsaved Contract entry with the web publisher.
 pub fn check_source(entry: &Path, source: &str) -> Vec<Diagnostic> {
     let mut session = contract::CompileSession::new();
     session.set_contract_overlay(entry, source);
     check_session(entry, &mut session)
 }
 
-/// Run web admission against the editor's entry and imported buffers.
+/// Run web admission against the editor's entry and imported buffers. The development page keeps
+/// parts that a release leaves out, so it can refuse an app that a release accepts.
 pub fn check_session(entry: &Path, session: &mut contract::CompileSession) -> Vec<Diagnostic> {
+    let refused = |finding: &Diagnostic| finding.severity == exact_diag::Severity::Error;
+    let mut findings = check_build(entry, session, false);
+    if !findings.iter().any(refused) {
+        findings.extend(
+            check_build(entry, session, true)
+                .into_iter()
+                .filter(refused),
+        );
+    }
+    findings
+}
+
+fn check_build(
+    entry: &Path,
+    session: &mut contract::CompileSession,
+    development: bool,
+) -> Vec<Diagnostic> {
     let app = entry.parent().unwrap_or(Path::new("."));
     // The publisher uses a canonical root. The overlay itself may not exist on disk.
     let root = app.canonicalize().unwrap_or_else(|_| app.to_owned());
     let path = entry.file_name().map(|name| root.join(name));
     let entry = path.as_deref().unwrap_or(entry);
-    let compiled = match session.compile_path_mapped_with_omissions(entry, false) {
+    let compiled = match session.compile_path_mapped_with_omissions(entry, development) {
         Ok(compiled) => compiled,
         Err(errors) => {
             return errors
@@ -38,7 +56,7 @@ pub fn check_session(entry: &Path, session: &mut contract::CompileSession) -> Ve
     let options = crate::Build {
         app: root.clone(),
         out: Default::default(),
-        development: false,
+        development,
         fragment: None,
     };
     let mut census = crate::census::Census::default();
@@ -53,6 +71,7 @@ pub fn check_session(entry: &Path, session: &mut contract::CompileSession) -> Ve
                     || w.id == crate::diagnostic::SHARE_TARGET.name
                     || w.id == crate::diagnostic::MOTION_IGNORED.name
                     || w.id == crate::diagnostic::REPEATED_SHEET.name
+                    || w.id == crate::diagnostic::KEPT_OFF.name
             })
             .collect(),
     };

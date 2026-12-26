@@ -163,6 +163,7 @@ test "wrong control state":
   expect disabled "save-btn"
 test "missing control":
   expect enabled "absent"
+  expect disabled "save-btn"
 "#,
     )
     .unwrap();
@@ -170,7 +171,9 @@ test "missing control":
     assert_eq!(outcome.text, "4 tests, 4 failed");
     let rows = failures(&outcome);
     assert!(rows[2].1[0].contains("expected disabled"));
+    // The missing element does not hide the line after it.
     assert!(rows[3].1[0].contains("no node has test ID"));
+    assert!(rows[3].1[1].contains("expected disabled"), "{rows:?}");
     assert!(
         outcome
             .findings

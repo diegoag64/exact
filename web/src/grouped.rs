@@ -609,6 +609,7 @@ pub(crate) fn document_sheet(
     plan: &Plan,
     runner: &DevStyleSnapshot,
     changes_route: bool,
+    leaves_copies: bool,
 ) -> String {
     let mut document = Plan::new(plan);
     let mut arms = if plan.router.is_some() && !changes_route {
@@ -629,7 +630,7 @@ pub(crate) fn document_sheet(
         }
     }
     document.facts.route_arms = (!arms.is_empty()).then_some(arms);
-    stylesheet(&document)
+    stylesheet(&document, leaves_copies)
 }
 
 fn selected_arm(kind: RegionKind, value: Option<&Value>) -> Option<usize> {
@@ -640,7 +641,7 @@ fn selected_arm(kind: RegionKind, value: Option<&Value>) -> Option<usize> {
     }
 }
 
-fn stylesheet(plan: &Plan) -> String {
+fn stylesheet(plan: &Plan, leaves_copies: bool) -> String {
     let styles = included(plan)
         .filter_map(|(id, _)| direct(plan, id, PropId::ListStyle))
         .collect::<BTreeSet<_>>();
@@ -663,7 +664,9 @@ fn stylesheet(plan: &Plan) -> String {
     };
     let card = cards_under(&list);
     let hidden = ":is([style*='display:none;'],[style*='display: none;'])";
-    let shown = format!(":not({hidden})");
+    // The copy of a departing row is not one of the rows.
+    let leaving = crate::control_emission::pick(leaves_copies, ":not([data-exact-leaving])");
+    let shown = format!(":not({hidden}){leaving}");
     let color = separator_color();
     let mut css = format!(
         "{list}{{--exact-background:Canvas;--exact-label:CanvasText;--exact-secondary-label:color-mix(in srgb,CanvasText 72%,Canvas);--exact-tertiary-label:GrayText;--exact-separator:{color}}}"
@@ -687,7 +690,12 @@ fn stylesheet(plan: &Plan) -> String {
         let Some(MetricValue::Number(radius)) = metric("-exact-grouped-card-radius") else {
             unreachable!("the neutral inset surface has a radius");
         };
-        write!(css, "{inset}:empty{{border-style:none!important}}").unwrap();
+        let vacant = if leaves_copies {
+            format!(":not(:has(>{leaving}))")
+        } else {
+            ":empty".into()
+        };
+        write!(css, "{inset}{vacant}{{border-style:none!important}}").unwrap();
         write!(css, "@supports(corner-shape:superellipse(2)){{{inset}:has({row_selector}){{border-radius:calc({radius}px * 1.52)!important;corner-shape:superellipse(1.6)}}}}").unwrap();
     }
     let cards = cards(plan);
@@ -709,7 +717,7 @@ fn stylesheet(plan: &Plan) -> String {
             .filter(|n| crate::mode::parent(plan, n).is_some_and(|p| cards.contains(&p)))
     };
     let can_hide = rows().any(|n| display_states(plan, &n).1);
-    let mut adjacent = if can_hide {
+    let mut adjacent = if can_hide || leaves_copies {
         sibling("~", &shown)
     } else {
         ":not(:last-child)".into()
@@ -782,6 +790,16 @@ fn stylesheet(plan: &Plan) -> String {
                 }
             }
         }
+    }
+    // The summary of a disclosure has the inset, and the row around it has none.
+    let disclosure = |site| direct(plan, site, PropId::SemanticTag) == Some("details");
+    if included(plan).any(|(site, n)| marked(plan, &n) && disclosure(site)) {
+        let inset = length_metric("-exact-grouped-row-inset");
+        write!(
+            css,
+            "{card} details[{ROW}]{{--exact-separator-lead:{inset}}}"
+        )
+        .unwrap();
     }
 
     css

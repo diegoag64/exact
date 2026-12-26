@@ -174,10 +174,20 @@ impl Checks {
         walked.fixed.retain(|x| !x.starts_with("HTTP answers"));
         walked.fixed.push("one failure per path; every other HTTP reply is withheld; inspect the settled scene before more input; a release already cancelled at the turn boundary gets no failure".into());
         let mut coverage = format!("{} failure outcomes delivered for {} live HTTP releases; {} already cancelled at their release boundary", self.outcomes, self.requests, self.cancelled);
-        if calls {
+        if calls || self.app.releases > 0 {
             walked.varied.push("each live app call receives one UnknownSource, BadArguments or Unavailable failure in a separate fork".into());
-            walked.fixed.push("cached carrier answers before the chosen app-call release batch; all other app-call answers withheld from that batch onward".into());
+            walked.fixed.push(if calls {
+                "cached carrier answers before the chosen app-call release batch; all other app-call answers withheld from that batch onward"
+            } else {
+                "every other native call left waiting"
+            }.into());
             coverage += &format!("; {} app-call failure outcomes delivered for {} live app-call releases; {} already cancelled at their release boundary", self.app.outcomes, self.app.releases, self.app.cancelled);
+        }
+        if self.app.unnamed > 0 {
+            coverage += &format!(
+                "; native calls that answer nothing, which no app can show as failed: {}",
+                self.app.unnamed
+            );
         }
         let evidence = Evidence::of(walked);
         let mut obligations = vec![];

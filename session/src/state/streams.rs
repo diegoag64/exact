@@ -130,7 +130,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     }
 
     pub(super) fn subscribe(&mut self, ticket: Ticket, table: &Table) -> bool {
-        let work = &self.books.held[&ticket].1;
+        let (cap, work) = &self.books.held[&ticket];
         let Some(fixture) = table.streams.get(&work.target) else {
             return false;
         };
@@ -149,6 +149,11 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 next: 0,
             },
         );
+        if work.method == "GET" {
+            let event = TestStream::Subscribe;
+            self.engine.test_stream(cap, &event);
+            self.absorb(Some((ticket, Entry::Stream(ticket, event))));
+        }
         true
     }
 

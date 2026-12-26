@@ -201,8 +201,7 @@ internal inline fun GestureTransform.localPoint(
     val rad = -rotateDeg * (Math.PI / 180.0)
     val c = cos(rad).toFloat()
     val s = sin(rad).toFloat()
-    val sc = if (EXACT_NATIVE_VIEWS_ENABLED) scale else scale.coerceAtLeast(0.05f)
-    receive((dx * c - dy * s) / sc + cx, (dx * s + dy * c) / sc + cy)
+    receive((dx * c - dy * s) / scale + cx, (dx * s + dy * c) / scaleY + cy)
 }
 
 private inline val SceneNode.hitPolicy: Int
@@ -241,7 +240,7 @@ private fun hitTestNode(
     val dxNode = node.shownX + scene.transforms.dx(node)
     val dyNode = node.shownY + scene.transforms.dy(node)
     if (gt != null && gt.hasNonIdentity()) {
-        if (EXACT_NATIVE_VIEWS_ENABLED && gt.scale <= 0f) return false
+        if (gt.collapsed) return false
         gt.localPoint(localX - dxNode - colX, localY - dyNode, node.shownWidth, effH) { x, y ->
             nx = x
             ny = y

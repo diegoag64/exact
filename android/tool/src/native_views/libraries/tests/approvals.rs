@@ -1,11 +1,77 @@
 //! Services, the app's own permission and AIDL files, which published libraries declare in parts.
 
-use super::{approved, class_file, resource_app};
+use super::{approved, class_file, read, resource_app, stage_android_native_views, Libraries};
 
 /// The element that a refusal prints for the app's manifest.
 fn printed(error: &str) -> String {
     let xml = |line: &&str| line.starts_with('<');
     error.lines().filter(xml).collect()
+}
+
+#[test]
+fn an_app_keeps_what_its_manifest_says_beside_a_standard_package() {
+    let start = r#"<provider android:name="sdk.Start" android:authorities="${applicationId}.start" android:exported="false"/>"#;
+    let wake = r#"<receiver android:name="sdk.Wake" android:exported="false"/>"#;
+    let post = r#"<service android:name="exact.modules.sdk.Post" android:exported="false"/>"#;
+    let mode =
+        |value: &str| format!(r#"<meta-data android:name="sdk.mode" android:value="{value}"/>"#);
+    let removed =
+        |tag: &str, name: &str| format!(r#"<{tag} android:name="{name}" tools:node="remove"/>"#);
+    let find = |parts: &str| {
+        let part = |name| format!(r#"<meta-data android:name="sdk.{name}" android:value="find"/>"#);
+        let parts: String = parts.split(' ').map(part).collect();
+        format!(r#"<service android:name="sdk.Find" android:exported="false">{parts}</service>"#)
+    };
+    let package = [
+        &removed("provider", "sdk.Start"),
+        wake,
+        post,
+        &find("One Two"),
+        &mode("package"),
+    ]
+    .concat();
+    let library = [start, wake, &find("One Two")].concat();
+    let merged = |app: &str, module: &str| {
+        let (mut libs, mut reviewed) = (Libraries::default(), Libraries::default());
+        read(&mut libs, "", app);
+        read(&mut libs, "sdk.module", module);
+        read(&mut reviewed, "", &package);
+        let keys = libs.approvals.adopt(reviewed.approvals);
+        read(&mut libs, "sdk.library", &library);
+        libs.approvals.complete(keys);
+        libs.check("example.app").unwrap();
+        let base = crate::hybrid_verify::hybrid_manifest(29);
+        exact_module_schema::android::assemble_android_manifest(&base, &libs.approvals.selected)
+            .unwrap()
+    };
+    let names = [
+        "sdk.Start",
+        "sdk.Wake",
+        "sdk.Post",
+        "sdk.Find",
+        "sdk.One",
+        "sdk.Two",
+        "sdk.Own",
+        "sdk.Spare",
+        "\"package\"",
+        "\"app\"",
+    ];
+    let has = |xml: &str| names.map(|name| xml.matches(name).count());
+    assert_eq!(has(&merged("", "")), [0, 1, 1, 1, 1, 1, 0, 0, 1, 0]);
+    assert_eq!(has(&merged(start, "")), [1, 1, 1, 1, 1, 1, 0, 0, 1, 0]);
+    let one_package =
+        removed("provider", "sdk.Start").replace("/>", r#" tools:selector="sdk.library"/>"#);
+    assert_eq!(has(&merged(&one_package, "")), has(&merged("", "")));
+    // Its own module links the provider that the package removes and a part of the package's service.
+    let app = [
+        start,
+        &removed("receiver", "sdk.Wake"),
+        &find("One Own Spare"),
+        &mode("app"),
+    ]
+    .concat();
+    let both = merged(&app, &format!("{start}{}", find("One Own")));
+    assert_eq!(has(&both), [1, 0, 1, 1, 1, 1, 1, 0, 0, 1]);
 }
 
 #[test]
@@ -270,6 +336,66 @@ fn seeded_the_app_approves_the_class_that_makes_its_components() {
         let other = open(other);
         assert!(approved(&other, &[("sdk", &library)]).is_err());
     }
+}
+
+#[test]
+fn seeded_the_app_approves_a_shared_library_of_the_device() {
+    let optional =
+        r#"<uses-library android:name="androidx.window.extensions" android:required="false"/>"#;
+    let required = r#"<uses-library android:name="sdk.scanner"/>"#;
+    let inputs = [
+        ("window", optional),
+        ("panes", optional),
+        ("scan", required),
+    ];
+    let error = approved("", &inputs).unwrap_err();
+    let heading = "Approve application/uses-library androidx.window.extensions from panes, window with this element";
+    assert!(error.contains(heading), "{error}");
+    let approval = printed(&error);
+    let merged = approved(&approval, &inputs).unwrap();
+    for text in [
+        r#"<uses-library android:name="androidx.window.extensions" android:required="false">"#,
+        r#"<uses-library android:name="sdk.scanner" android:required="true">"#,
+    ] {
+        assert_eq!(merged.matches(text).count(), 1, "{merged}");
+    }
+    // A required library limits the devices that can install the app.
+    let changed = approval.replace(r#"required="true""#, r#"required="false""#);
+    let error = approved(&changed, &inputs).unwrap_err();
+    assert!(
+        error.contains("Approve application/uses-library sdk.scanner"),
+        "{error}"
+    );
+    let remove = r#"<uses-library android:name="sdk.scanner" tools:node="remove"/>"#;
+    let removed = approved(remove, &inputs[2..]).unwrap();
+    assert!(!removed.contains("sdk.scanner"), "{removed}");
+}
+
+#[test]
+fn seeded_window_extensions_are_declared_once_with_a_library_that_declares_them() {
+    let (tmp, _) = resource_app();
+    let app = tmp.path().join("app");
+    let source = "type V = { devicePosture: string }\nroutes nav:\n  home \"/\"\n  open \"/open\" ?url: string = \"\"\ncomponent App:\n  resource v = exactViewport() as shape V\n  view:\n    text \"SDK\"\n";
+    std::fs::write(app.join("app.contract"), source).unwrap();
+    let plan = contract::compile_path(&app.join("app.contract")).unwrap();
+    let manifest = r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application>
+        <uses-library android:name="androidx.window.extensions" android:required="false"/></application></manifest>"#;
+    let aar = crate::hybrid_fixture::zip(
+        &[("AndroidManifest.xml", manifest.as_bytes(), 0)],
+        false,
+        None,
+    );
+    std::fs::write(app.join("modules/one/android/window.aar"), aar).unwrap();
+    std::fs::create_dir(app.join("android")).unwrap();
+    std::fs::write(app.join("android/AndroidManifest.xml"), manifest).unwrap();
+    let out = tmp.path().join("stage");
+    stage_android_native_views(&plan, &app, &out).unwrap();
+    let merged = std::fs::read_to_string(out.join("AndroidManifest.xml")).unwrap();
+    assert_eq!(
+        merged.matches("androidx.window.extensions").count(),
+        1,
+        "{merged}"
+    );
 }
 
 #[test]

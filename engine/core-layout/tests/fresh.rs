@@ -6,6 +6,8 @@
 //! it (rectangle, baseline, first line, participation and scroll bounds). A turn a
 //! solver refuses is refused alike, under the same name, by a fresh session built in
 //! the state the turn would have left; a turn the kept job lays out is laid out fresh.
+//! A page set aside keeps the box of an earlier layout, so while there is one the fresh
+//! session is built in the state before it and takes the turns since (`generated::pages`).
 //! A reversed scroller may also be refused for a state that the turn only passes through:
 //! its style is checked when it is written, and no turn of an app passes through one.
 //! A turn refused part-way (before any layout) or wholly (after its layout was read)
@@ -24,27 +26,33 @@ use generated::{sequence, Coverage, Seed};
 
 const SEQUENCES: u64 = 96;
 /// Sequences of a day that found a fault or a gap in the law.
-const FOUND: [u64; 3] = [
-    0x5467_672e_922a_2097,
-    0xadbd_2f69_ad2d_1c60,
-    0xee79_83b4_0024_f6c1,
+const FOUND: [(u64, bool); 6] = [
+    (0x5467_672e_922a_2097, false),
+    (0xadbd_2f69_ad2d_1c60, false),
+    (0xee79_83b4_0024_f6c1, false),
+    (0x2c34_7618_ee6c_8c22, true),
+    (0xe5bd_5cec_4bd2_329b, true),
+    (0x476f_33ec_7c30_9e76, false),
 ];
 const TURNS: usize = 48;
 
-/// The `SEQUENCES` first sequences are the fixed ones, and each day has as many of its own.
-fn seeds(day: u64) -> impl Iterator<Item = u64> {
-    (day * SEQUENCES + 1..=(day + 1) * SEQUENCES).map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+/// The first sequences are the fixed ones, and each day has as many of its own: each number
+/// is drawn without the edits of a host's pages and with them.
+fn seeds(day: u64) -> impl Iterator<Item = (u64, bool)> {
+    (day * SEQUENCES + 1..=(day + 1) * SEQUENCES)
+        .map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        .flat_map(|bits| [(bits, false), (bits, true)])
 }
 
 /// What the sequences compare and draw, and those that fail.
-fn drawn(seeds: impl Iterator<Item = u64>) -> ([usize; 6], Coverage, Vec<String>) {
+fn drawn(seeds: impl Iterator<Item = (u64, bool)>) -> ([usize; 6], Coverage, Vec<String>) {
     let mut total = [0; 6];
     let mut coverage = Coverage::default();
     let mut failures = Vec::new();
-    for bits in seeds {
-        match sequence(bits, Seed::None, TURNS, false, &mut coverage) {
+    for (bits, pages) in seeds {
+        match sequence(bits, Seed::None, TURNS, false, pages, &mut coverage) {
             Ok(counts) => (0..6).for_each(|i| total[i] += counts[i]),
-            Err(failure) => failures.push(failure),
+            Err(failure) => failures.push(format!("pages {pages} {failure}")),
         }
     }
     for failure in &failures {
@@ -72,7 +80,7 @@ fn everything_published_is_a_fresh_layout_for_the_sequences_of_the_day() {
 #[test]
 fn everything_published_is_a_fresh_layout_after_every_generated_turn() {
     let (total, coverage, failures) = drawn(seeds(0).chain(FOUND));
-    let sequences = SEQUENCES + FOUND.len() as u64;
+    let sequences = 2 * SEQUENCES + FOUND.len() as u64;
     println!(
         "LAW fresh, forest: {sequences} sequences of {TURNS} turns; {} boxes compared whole; {} turns kept, {} refused part-way, {} refused wholly, {} refused by a solver and alike fresh; {} sequences fail",
         total[0], total[1], total[2], total[3], total[4], failures.len()
@@ -103,13 +111,16 @@ fn everything_published_is_a_fresh_layout_after_every_generated_turn() {
             "a refusal a fresh session does not make",
         ),
     ] {
-        let refused = (1..=SEQUENCES)
-            .find_map(|s| sequence(s, seed, TURNS, false, &mut Coverage::default()).err())
-            .unwrap_or_else(|| panic!("the seed is found: {name}"));
-        println!(
-            "SEED {name}: {}",
-            refused.lines().next().unwrap_or_default()
-        );
+        for pages in [false, true] {
+            let drawn = |s| sequence(s, seed, TURNS, false, pages, &mut Coverage::default());
+            let refused = (1..=SEQUENCES)
+                .find_map(|s| drawn(s).err())
+                .unwrap_or_else(|| panic!("the seed is found: {name}, pages {pages}"));
+            println!(
+                "SEED {name}, pages {pages}: {}",
+                refused.lines().next().unwrap_or_default()
+            );
+        }
     }
 }
 
@@ -122,6 +133,7 @@ fn the_coverage_check_names_what_was_never_generated() {
         0x9e37_79b9_7f4a_7c15,
         Seed::None,
         TURNS,
+        false,
         false,
         &mut coverage,
     )
@@ -151,6 +163,7 @@ fn a_caption_moved_among_its_buttons_captions_keeps_its_place() {
         0xd533_6963_eefb_a1f8,
         Seed::None,
         40,
+        false,
         false,
         &mut Coverage::default(),
     );
@@ -426,6 +439,57 @@ fn a_button_follows_the_display_of_the_box_around_it() {
         .unwrap();
     s.turn(|t| t.set_covered(page, false)).unwrap();
     assert_eq!(s.layout_output(button).unwrap().rect.width, 2 * 64);
+}
+
+/// A positioned button in a page set aside is held too. It is in the flow when the page is put
+/// back, and fits its content there.
+#[test]
+fn a_button_that_enters_the_flow_of_a_page_aside_fits_its_content() {
+    use exact_core::layout_seam::{Constraints, LayoutKind::*};
+    use exact_core::style_ir::{StylePropId as P, StyleValue as V};
+    let bounds = Constraints::new(320 * 64, 480 * 64);
+    let plain = Default::default;
+    let absolute = generated::site(&[(P::POSITION, V::Keyword(2))]);
+    let (mut s, _) = generated::session(Seed::None, 0);
+    let (page, button) = s
+        .turn(|t| {
+            let root = t.layout_node("", None, Container, bounds, plain())?;
+            let page = t.layout_node("", Some(root), Container, bounds, plain())?;
+            let button = t.layout_node("", Some(page), ButtonBox, bounds, absolute)?;
+            t.layout_node("Go", Some(button), Text, bounds, plain())?;
+            Ok((page, button))
+        })
+        .unwrap();
+    s.turn(|t| t.set_aside(page, true)).unwrap();
+    s.turn(|t| t.set_layout_style(button, plain())).unwrap();
+    s.turn(|t| t.set_aside(page, false)).unwrap();
+    assert_eq!(s.layout_output(button).unwrap().rect.width, 2 * 8 * 64);
+}
+
+/// A dialog has a viewport of its own, which goes when it becomes a box. A page set aside in
+/// that turn was still laid out in it.
+#[test]
+fn a_page_is_set_aside_in_the_turn_that_removes_its_viewport() {
+    use exact_core::layout_seam::{Constraints, LayoutKind::*};
+    let bounds = Constraints::new(320 * 64, 480 * 64);
+    let plain = Default::default;
+    let (mut s, _) = generated::session(Seed::None, 0);
+    let (dialog, page) = s
+        .turn(|t| {
+            let root = t.layout_node("", None, Container, bounds, plain())?;
+            let dialog = t.layout_node("", Some(root), Dialog, bounds, plain())?;
+            let page = t.layout_node("", Some(dialog), Container, bounds, plain())?;
+            t.layout_node("Row", Some(page), Text, bounds, plain())?;
+            Ok((dialog, page))
+        })
+        .unwrap();
+    let held = s.layout_output(page).unwrap().rect;
+    s.turn(|t| {
+        t.dialog_block(dialog, false)?;
+        t.set_aside(page, true)
+    })
+    .unwrap();
+    assert_eq!(s.layout_output(page).unwrap().rect, held);
 }
 
 #[test]

@@ -953,3 +953,92 @@ fn an_edit_beside_a_pager_and_reorder_lists_costs_the_same_in_a_page_of_any_leng
         assert!(work[0][0][0] > 0 || !cfg!(debug_assertions));
     }
 }
+
+/// Overlapping items, one group to 40 points of height: `order` alone, `z-index` beside it,
+/// an absolutely positioned sibling, one grid cell, a level-0 sibling, a plain row under a
+/// later sibling, and a block, which has no `order`.
+const OVERLAPS: &str = r#"component App
+  state on = true
+  action flip
+    on = !on
+  view
+    column width=300
+      row height=40 padding-left=20
+        button testId="a" press=flip width=60 height=40 margin-left=-20 order=(on ? 1 : 0)
+          text "a"
+        button testId="b" press=flip width=60 height=40 margin-left=-20
+          text "b"
+        button testId="c" press=flip width=60 height=40 margin-left=-20 order=(on ? -1 : 0)
+          text "c"
+      row height=40 padding-left=20
+        button testId="d" press=flip width=60 height=40 margin-left=-20 order=1
+          text "d"
+        button testId="e" press=flip width=60 height=40 margin-left=-20 z-index=1
+          text "e"
+      row height=40 position="relative"
+        button testId="f" press=flip position="absolute" left=30 top=0 width=60 height=40 order=2
+          text "f"
+        button testId="g" press=flip position="relative" width=60 height=40 order=1
+          text "g"
+      view display="grid" height=40 grid-template-columns="60px" grid-template-rows="40px"
+        button testId="h" press=flip width=60 height=40 grid-column=1 grid-row=1 order=(on ? 1 : 0)
+          text "h"
+        button testId="i" press=flip width=60 height=40 grid-column=1 grid-row=1
+          text "i"
+      row height=40
+        button testId="j" press=flip width=60 height=40 order=1
+          text "j"
+        button testId="k" press=flip width=60 height=40 position="relative" left=30
+          text "k"
+      row height=40
+        button testId="l" press=flip width=60 height=40 order=(on ? 2 : 0)
+          text "l"
+      button testId="m" press=flip width=60 height=40 margin-top=-20
+        text "m"
+      view
+        button testId="n" press=flip width=60 height=40 position="relative" order=1
+          text "n"
+        button testId="o" press=flip width=60 height=40 position="relative" margin-top=-20
+          text "o"
+"#;
+
+/// The two buttons at a point of [`OVERLAPS`], the lower one first, as it starts and after a
+/// press. Chromium's `elementFromPoint` gives the same top ones for its web publication.
+const PAIRS: [(f32, f32, [[&str; 2]; 2]); 8] = [
+    (45., 20., [["c", "b"], ["a", "b"]]),
+    (85., 20., [["b", "a"], ["b", "c"]]),
+    (45., 60., [["d", "e"]; 2]),
+    (45., 100., [["f", "g"]; 2]),
+    (30., 140., [["i", "h"], ["h", "i"]]),
+    (75., 180., [["j", "k"]; 2]),
+    (30., 230., [["l", "m"]; 2]),
+    (30., 290., [["n", "o"]; 2]),
+];
+
+#[test]
+fn a_later_order_paints_on_top_and_takes_the_touch() {
+    let plan = contract::compile(OVERLAPS).unwrap();
+    let mut delta = booted(&plan);
+    let mut whole = booted(&plan);
+    whole.engine.tests.seed = Seed::FullProjection;
+    let reading = delta.scene.all_reading_order();
+    for step in 0..3 {
+        if step != 0 {
+            compare(&mut delta, &mut whole, "a");
+        }
+        let painted = delta.scene.paint_order();
+        let place = |id: u32| painted.iter().position(|&n| n == id).unwrap();
+        for (x, y, pairs) in PAIRS {
+            let [under, top] = pairs[step % 2].map(|name| delta.node(name));
+            assert!(place(under) < place(top), "{x},{y} at step {step}");
+            let hit = delta.scene.hit(x, y, &|_| (0., 0.));
+            assert_eq!(hit, Some(top), "{x},{y} at step {step}");
+        }
+        assert_eq!(delta.scene.all_reading_order(), reading, "step {step}");
+    }
+    // UIKit draws no view for a plain box. A row whose items have ranks keeps one.
+    let l = delta.node("l");
+    let row = delta.scene.parent(l).unwrap();
+    let (row, _) = delta.scene.row::<exact_scene::PaintOrder>(row).unwrap();
+    assert_eq!((row.rank, row.isolated), (0, 1));
+}

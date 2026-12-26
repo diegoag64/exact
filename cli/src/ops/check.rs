@@ -171,6 +171,10 @@ pub fn run(request: &Request) -> Outcome {
             }
         };
     }
+    if request.string("stdin-as").is_some() && !request.flag("stdin") {
+        let message = "Add --stdin to check the text on stdin as the --stdin-as file, or omit --stdin-as to check a saved file.";
+        return Outcome::refused(vec![Diagnostic::new(ids::CLI_ARGUMENT_MALFORMED, message)]);
+    }
     if request.flag("grammar-textmate") {
         let grammar = contract_lower::editor_grammar::generate_textmate_grammar();
         let text = serde_json::to_string_pretty(&grammar).unwrap_or_default();
@@ -408,6 +412,7 @@ fn check_report(
     const FORMAT: &str = "command.format";
     let preview = request.host.is_none() && request.flag("strict");
     let host = request.host.or(preview.then_some("preview"));
+    let mut unchecked = None;
     let admission_plan = host.and_then(|host| {
         // A named target checks grants again after selecting the account product.
         // Keep the original error unless admission supplies a more specific refusal.
@@ -415,6 +420,7 @@ fn check_report(
             !d.error.is_warning() && d.error.id != "app-auth-source-secret"
         };
         if !report.ok && (preview || report.diagnostics.iter().any(blocks_admission)) {
+            unchecked = request.host;
             return None;
         }
         // Admission needs the same entry the editor checked, even before the first save.
@@ -997,6 +1003,9 @@ fn check_report(
     } else {
         unmapped.join("\n")
     };
+    if let Some(host) = unchecked {
+        text = format!("Fix these errors to see what {host} refuses.\n{text}");
+    }
     let mut result = json!({ "file": target, "ok": overall_ok, "errors": error_count, "holes": holes, "grammar": null });
     if let Some((message, report)) = activities {
         text.push('\n');

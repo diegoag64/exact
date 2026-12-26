@@ -75,9 +75,27 @@ If `apple.environment` reports a missing catalogue or a stale stamp, rerun the p
 | `host.ios.minimumOS` | The oldest iOS version the app supports | `"16.0"` for linked apps, the [host's minimum](../../../@main/contract/reference/APP-JSON.md#identity-and-install) for stamped apps |
 | `host.ios.deviceFamily` | Array of `iphone`, `ipad` or both (for example `["iphone"]`) | `["iphone", "ipad"]` |
 
-The build writes `Info.plist` and the entitlements from these settings and from the [packages](../../../@main/modules/AUTHORING.md#ask-for-access) the app uses. It refuses raw `host.ios.infoPlist` and `host.ios.entitlements` dictionaries with `build.stamp-refused`, although `exact check ios` accepts them. To see what it will write, run `exact build ios --plan --json` and read `privacy_manifest` and `entitlements` in the `result`.
+The build writes `Info.plist` and the entitlements from these settings and from the [packages](../../../@main/modules/AUTHORING.md#ask-for-access) the app uses. It refuses a raw `host.ios.entitlements` dictionary with `build.stamp-refused`, although `exact check ios` accepts it. To see what it will write, run `exact build ios --plan --json` and read `privacy_manifest`, `entitlements` and `info_plist` (the keys you set yourself) in the `result`.
 
 To play your own haptic patterns, bind cues to AHAP files under `apple.haptics`, as in [Core Haptics patterns on iOS](../ios-haptics.md). The [host settings](../../../@main/contract/reference/APP-JSON.md#hosts-and-release) reference lists the keys that `host` takes for each platform.
+
+### Set a key that an SDK asks for
+
+Put an `Info.plist` key that Exact has no setting for in `host.ios.infoPlist`. This one lets StoreKit return finished consumable purchases:
+
+```json
+{
+  "host": {
+    "ios": {
+      "infoPlist": { "SKIncludeConsumableInAppPurchaseHistory": true }
+    }
+  }
+}
+```
+
+A value can be a string, boolean, number, array or object. The build refuses a key that a setting or a [grant](../../../@main/modules/AUTHORING.md#ask-for-access) of Exact decides, and names it. For example, `NSAppTransportSecurity` belongs in `host.ios.appTransportSecurity`, and a camera text needs `device.camera`. A permission text that no grant covers goes here, such as `NSAppleMusicUsageDescription` for the music library.
+
+The keys are part of the app, so a changed key needs a new build. An update can't bring it to an installed app. On macOS, use `host.macos.infoPlist`.
 
 ## Privacy manifest and permission text
 

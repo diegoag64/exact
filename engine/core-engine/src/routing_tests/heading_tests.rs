@@ -231,7 +231,9 @@ component App:
         for name in ["header", "tabs"] {
             let node = h.node(name);
             let covered = h.scene.row::<exact_scene::Covered>(node).is_some();
-            assert_eq!(covered, !drawn, "{name} with drawn bars {drawn}");
+            // AppKit draws the authored tabs, and a toolbar in place of the header.
+            let replaced = !drawn && !(name == "tabs" && cfg!(exact_host_appkit));
+            assert_eq!(covered, replaced, "{name} with drawn bars {drawn}");
         }
     }
 }

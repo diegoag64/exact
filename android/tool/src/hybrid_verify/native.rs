@@ -41,11 +41,7 @@ pub(super) fn check(
     receipt: Option<&[u8]>,
     needed: impl Fn(&str, &[u8]) -> Result<String>,
 ) -> Result<()> {
-    let mut approved = receipt
-        .map(native_views::receipt)
-        .transpose()?
-        .map(|receipt| receipt.3)
-        .unwrap_or_default();
+    let mut approved = native_views::packaged(receipt, false)?;
     for (name, data) in found {
         let digest = approved.remove(*name);
         reject_if!(digest != Some(format!("{:x}", Sha256::digest(data))) =>

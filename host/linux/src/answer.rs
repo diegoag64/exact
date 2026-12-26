@@ -124,6 +124,9 @@ pub struct Answer {
     call: u64,
     #[cfg(any(test, feature = "services"))]
     pub(crate) activated: bool,
+    /// The resource or mutation that the engine issued the call for.
+    #[cfg(feature = "script-worker")]
+    pub(crate) target: Option<(String, exact_engine_api::Kind)>,
     mailbox: Arc<Mailbox>,
     given: bool,
 }
@@ -149,6 +152,8 @@ impl Answer {
             call,
             #[cfg(any(test, feature = "services"))]
             activated: false,
+            #[cfg(feature = "script-worker")]
+            target: None,
             mailbox,
             given: false,
         }

@@ -696,7 +696,7 @@ impl<const SELECT: u32> publication::Sites<SELECT> {
             }
             order.visit(inputs);
         }
-        let compared = order.publish(&mut next.tables);
+        let compared = order.publish::<{ exact_core::style_ir::ITEM_ORDER }>(&mut next.tables);
         core.table_work().count(|c| c.entries_compared += compared);
         next.stacking_inputs = (!retained.is_empty()).then(|| alloc::rc::Rc::new(retained));
         Ok(())

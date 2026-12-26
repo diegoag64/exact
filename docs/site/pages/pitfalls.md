@@ -236,7 +236,7 @@ With many rows, a page that works on the web can keep its old rows on iOS, macOS
 
 ### A child component starts again when it comes back
 
-A child's state belongs to its place in the view. When an `if` hides the child and shows it again, the engine starts its state from the declared values. A child that declares a [`task`](contract.md#timers) keeps its state, and the static web build can keep it for any child. If a value must survive, keep it in the parent and pass it down. If it must start again, set it in the action that shows the child.
+A child's state belongs to its place in the view. When an `if` hides the child and shows it again, the engine starts its state from the declared values. A child that declares a [`task`](contract.md#timers) keeps its state, and the static web build can keep it for any child. If a value must survive that, keep it in the screen that holds the child and pass it down. Keep a form's text in [the form's own screen](forms.md) and not in the root, where the next person finds it. If a value must start again, set it in the action that shows the child.
 
 ## Input
 
@@ -427,9 +427,9 @@ A host can accept a control that it doesn't draw yet, as iOS does with `input ty
 `exact test web` accepts only some steps:
 
 - **At launch:** `at`, `size`, `epoch`, `time-zone`, `locale`, `stored NAME JSON`, `before data`, and `prefer` with `prefers-color-scheme` or `prefers-reduced-motion`.
-- **After launch:** plain `tap`, plain `type` (without `append`), the Enter key in a field, `back`, `answer fetch`, `fail fetch`, `pass fetch`, `answer call`, `fail call`, the `defer` and `release` steps for sends, fetches and calls, `expect fetch`, `expect request`, `expect no requests`, `expect text`, `expect tree` and screenshot comparisons.
+- **After launch:** plain `tap`, plain `type` (without `append`), the Enter key in a field, `back`, `answer fetch`, `fail fetch`, `pass fetch`, `answer call`, `fail call`, the `defer` and `release` steps for sends, fetches and calls, `clock data`, `clock settle`, `clock +MS`, `resize`, `reload`, `expect fetch`, `expect request`, `expect no requests`, `expect text`, `expect tree`, `expect state`, `expect sent`, `expect layout`, `expect name`, `expect focused`, `expect enabled`, `expect disabled`, `expect refusal`, `expect no failures` and screenshot comparisons.
 
-It checks the whole case before opening a browser. If any step is unsupported, the case is `unknown` and no steps run. A `stored` line also makes the case `unknown` in an app with web sign-in. To advance the clock or check layout, use plain `exact test`. See [Run a file in a browser](testing.md#run-a-file-in-a-browser).
+It checks the whole case before opening a browser. If any step is unsupported, the case is `unknown` and no steps run. A `stored` line also makes the case `unknown` in an app with web sign-in. To send stream events, use plain `exact test`. See [Run a file in a browser](testing.md#run-a-file-in-a-browser).
 
 ### A resource stays pending in a test
 

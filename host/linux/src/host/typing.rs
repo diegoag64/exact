@@ -7,7 +7,6 @@ use super::{After, Calls, Editing, Editor, Host, Http};
 use crate::font;
 use crate::keymap;
 use crate::keys::{Held, Keys};
-use crate::paint::field_value;
 use exact_scene::Kind;
 
 impl<
@@ -516,13 +515,38 @@ impl<
     /// Type a key into `field`, at the end of its text: a key that types a character adds
     /// it, and Backspace takes the last away.
     fn edit(&mut self, field: u32, name: &str) {
-        let mut text = field_value(&self.snapshot, &self.companion, &self.typed, field).to_string();
+        let old = self.field_text(field).to_string();
+        let mut text = old.clone();
         let mut characters = name.chars();
         match (characters.next(), characters.next()) {
             (Some(character), None) => text.push(character),
             _ if name == "Backspace" && text.pop().is_some() => {}
             _ => return,
         }
-        self.type_text(field, text);
+        self.type_within_limit(field, &old, text);
+    }
+
+    /// Type `text`, which a keyboard made of `old`, into `field`, within the field's
+    /// `maxlength` in UTF-16 units. Only what was inserted is cut, so a longer text that
+    /// the app set can still be shortened (LLP 1172.015). A text the field already has
+    /// sends no input.
+    pub(super) fn type_within_limit(&mut self, field: u32, old: &str, mut text: String) {
+        let meta = self.companion.node(field);
+        let limit = meta.and_then(|m| m.preferences.as_ref()?.max_length);
+        let limit = limit.map_or(usize::MAX, |n| n as usize);
+        let same = |(a, b): (char, char)| (a == b).then_some(a.len_utf8());
+        let start: usize = old.chars().zip(text.chars()).map_while(same).sum();
+        let (was, now) = (old[start..].chars().rev(), text[start..].chars().rev());
+        let tail = text.len() - was.zip(now).map_while(same).sum::<usize>();
+        let mut over = text.encode_utf16().count().saturating_sub(limit);
+        let mut end = tail;
+        while let Some(last) = text[start..end].chars().next_back().filter(|_| over > 0) {
+            end -= last.len_utf8();
+            over = over.saturating_sub(last.len_utf16());
+        }
+        text.replace_range(end..tail, "");
+        if text != self.field_text(field) {
+            self.type_text(field, text);
+        }
     }
 }

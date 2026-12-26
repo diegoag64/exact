@@ -324,8 +324,8 @@ export function modules(rows = {}, bound = {}, views = {}, events = {}, options 
     const fn = impl?.[op];
     if (Object.hasOwn(api.streams, op)) {
       if (!sample) throw Error("stream needs a resource");
-      const [type, delivery] = api.streams[op];
-      const stream = liveValues(fn.call(impl, Object.freeze({signal})), signal);
+      const [type, delivery/*local{*/, fields/*}else{*//*}local*/] = api.streams[op], context = Object.freeze({signal});
+      const stream = liveValues(/*local{*/fields ? fn.call(impl, mapFields(api, fields, options, false), context) : /*}else{*//*}local*/fn.call(impl, context), signal);
       const values = delivery.kind === "latest-value" ? latestValues(stream, doc?.defaultView ?? globalThis, signal) : stream;
       let seen = false, last;
       // Ordered sources are backpressured by the synchronous commit.

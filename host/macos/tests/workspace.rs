@@ -387,19 +387,21 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
         },
     ])
     .unwrap();
-    let sharp = |offset_y, spread| {
+    let edge = |inset, offset_y, blur, spread| {
         encode_base64_wire(&[ShadowLayer {
+            inset,
             offset_x: 0.,
             offset_y,
-            blur: 0.,
+            blur,
             spread,
             light_rgba: 0xff00_0080,
             dark_rgba: 0xff00_0080,
-            ..inset
+            ..outer
         }])
         .unwrap()
     };
-    let (line, ring) = (sharp(2., 0.), sharp(0., 2.));
+    let (line, ring) = (edge(true, 2., 0., 0.), edge(true, 0., 0., 2.));
+    let (soft, halo) = (edge(true, 8., 12., 5.), edge(false, 0., 0., 4.));
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.swift");
     std::fs::write(
@@ -440,7 +442,8 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             include_str!("../swift/BoxShadow.swift"),
             exact_scene::SHADOW_SWIFT,
             &format!("let shadowWire = {wire:?}, layeredWire = {layered:?}"),
-            &format!("let lineWire = {line:?}, ringWire = {ring:?}"),
+            &format!("let lineWire = {line:?}, ringWire = {ring:?}, softWire = {soft:?}"),
+            &format!("let haloWire = {halo:?}"),
             &format!(
                 "let macDisplayNoneMask: UInt32 = {}\n\
                  let macSelectedMask: UInt32 = {}\n\

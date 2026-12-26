@@ -97,7 +97,7 @@ The page shows **3 words, longest: TypeScript**. Clear the field and select **Sa
 
 To run the same functions in ibex, [install the TypeScript tools](#check-your-code) for the import from `./text`. Add `app.test.contract` to the folder and run `target/debug/exact test words`.
 
-```contract app.test.contract
+```contract-test app.test.contract
 test "summary":
   clock settle
   expect text "summary" == "3 words, longest: TypeScript"
@@ -113,7 +113,7 @@ test "empty title":
 
 To update a total on the same tap that sends a write, derive the displayed value in Contract. Suppose each mark adds one to the total and the app sends one mark at a time.
 
-```contract
+```text
   resource total = loadTotal() as shape number else empty()
   mutation marked as shape bool refreshes total
   derive shownTotal = pending(marked) ? total + 1 : total
@@ -157,7 +157,7 @@ A [session actor](#share-typescript-state-across-calls) can also await a request
 
 ## Share TypeScript state across calls
 
-**Only development builds support this declaration until verification on a physical iPhone and approval of the beta waiver.** With the CLI built from source on a Mac with Xcode, use `exact build ios` for the simulator or `exact build macos` for the Mac. For a device, `exact build ios --sdk device --unsigned` produces a bundle that you must sign separately. Installed host packs cannot include the actor.
+**Only development builds support this declaration. Release builds refuse it.** With the CLI built from source on a Mac with Xcode, use `exact build ios` for the simulator or `exact build macos` for the Mac. For a device, `exact build ios --sdk device --unsigned` produces a bundle that you must sign separately. Installed host packs cannot include the actor.
 
 Add this field to `app.json` to keep one TypeScript client in memory between calls. Name every Contract app source that uses the client. Export each one from `app.ts`.
 
@@ -180,6 +180,22 @@ export function notes(): string {
 ```
 
 Both sources use the same `store`. Bind them in Contract with `resource list = notes() as shape string else empty()` and `mutation saved as shape number refreshes list`. After `send saved = addNote("Milk")` in an action, `list` shows the new note. Only the named sources share their module state. Every other source starts fresh on each call.
+
+When a source answers a long list and few rows change, freeze each row and keep the unchanged ones. From its third reply in a row, a frozen row is copied from the last answer instead of being read again. Freeze the objects and arrays inside the row too, and do not use getters.
+
+```ts
+type Quote = { id: string; price: number }
+let rows: Quote[] = []
+
+export function setPrice(id: string, price: number): number {
+  rows = rows.map((row) => (row.id === id ? Object.freeze({ ...row, price }) : row))
+  return price
+}
+
+export function quotes(): Quote[] {
+  return rows
+}
+```
 
 To share one refresh between callers, name `session` in `dataActor.sources` and keep its promise in the module. Replace the example origin in both the grant and the request. Keep credentials out of the bundle.
 
@@ -376,7 +392,7 @@ The web and ibex give `app.ts` different sets of globals. This table lists what 
 
 The web refuses each "No" when it builds the app, with `web.static-required`. The native build refuses `Math.random()`, `setTimeout`, and `Date` and `crypto` without their grants, with `contract-ts-admission`, and `window`, `document`, `navigator` and `self` as forbidden globals. ibex has no global `fetch` or `Intl`. In an ordinary app a call that uses either fails. If the app declares `dataActor`, the build rejects global `fetch`. Use the [granted import](#share-typescript-state-across-calls) inside the actor.
 
-For HTTP reads, use a Contract source with a `url`. In `exact dev ios`, or a standalone iOS or macOS app without a collection, you can use `import { fetch } from "exact:http"` for a mutation. In an app with `dataActor`, the [session actor](#share-typescript-state-across-calls) can also use it to answer a resource. In `exact test`, [the test answers the request](testing.md#answer-a-request-from-typescript). Android rejects this import at check time.
+For HTTP reads, use a Contract source with a `url`. In `exact dev ios`, a standalone iOS or macOS app without a collection, or a Linux or Windows app, you can use `import { fetch } from "exact:http"` for a mutation. On Linux the app cannot also have a collection, an account, a document store or `@exact/` packages, and it needs [a presenter with an HTTP client](platforms/linux.md#install-the-tools). In an app with `dataActor`, the [session actor](#share-typescript-state-across-calls) can also use it to answer a resource. In `exact test`, [the test answers the request](testing.md#answer-a-request-from-typescript). Android rejects this import at check time.
 
 `exact:http` and [`exact:secrets`](#keep-a-secret) are the only `exact:` imports that `app.ts` can use. The build refuses every other one, including `exact:env`, `exact:fs` and `exact:mod/*`, with `Cannot find module`.
 
@@ -404,7 +420,7 @@ const received = new Uint8Array(response.body);
 
 Omit any fields you don't need. To send a file, see [Send an app file](#send-an-app-file). The method defaults to `GET`. Use string header values. A string body sends UTF-8 text. An `ArrayBuffer` sends all its bytes. A typed array or `DataView` sends only the bytes in the view. A detached buffer or a view outside the current buffer throws a `TypeError` before the request starts.
 
-The options form returns a frozen object with a numeric `status`, frozen `headers` and the whole `body` in one `ArrayBuffer`. Look up a header by lowercase name. A missing header gives `undefined`. URLSession can combine repeated fields, including `Set-Cookie`. If it reports multiple values for the same name, Exact joins them with `, `. You cannot recover individual cookie lines from this object.
+The options form returns a frozen object with a numeric `status`, frozen `headers` and the whole `body` in one `ArrayBuffer`. Look up a header by lowercase name. A missing header gives `undefined`. Exact joins repeated fields, including `Set-Cookie`, with `, `. You cannot recover individual cookie lines from this object.
 
 Leave `host`, `content-length`, `transfer-encoding`, `connection`, `keep-alive`, `te`, `trailer`, `upgrade` and `expect` to the transport. The worker refuses those names, invalid header names and values containing ASCII control characters other than a horizontal tab. See [RFC 9110 §5.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.5). On a redirect to another origin it removes `authorization`, `cookie` and `proxy-authorization`.
 
@@ -412,15 +428,15 @@ The app worker checks the original URL and every redirect before connecting. Gra
 
 A 301 or 302 redirect changes POST to GET. A 303 changes every method to GET, including HEAD. When the method changes to GET, the worker drops the body. A 307 or 308 keeps the method and body. The grant for the destination must allow the resulting method.
 
-Use HTTPS. URLSession applies system certificate checks and App Transport Security. Only a granted loopback address can use plain HTTP, and only when the platform allows it. For local HTTPS on macOS, grant and use a loopback IP with a matching certificate. The worker refuses `https://localhost` there because the system can bypass the selected address.
+Use HTTPS. The host accepts the certificates that the system trusts, and iOS and macOS also apply App Transport Security. Only a granted loopback address can use plain HTTP, and only when the platform allows it. For local HTTPS on macOS, grant and use a loopback IP with a matching certificate. The worker refuses `https://localhost` there because the system can bypass the selected address.
 
-The request headers you supply and the body must fit together in the VM's remaining heap budget. The response has one limit for the status, headers and body together. The worker counts three bytes for the status code and the UTF-8 bytes of every header name and value reported by URLSession, including `Location`. Only the remaining bytes can go to the body. The worker cancels the transfer if it exceeds the available heap or the grant’s response limit. Replacing the mutation or closing the session cancels its pending request.
+The request headers you supply and the body must fit together in the VM's remaining heap budget. The response has one limit for the status, headers and body together. The worker counts three bytes for the status code and the UTF-8 bytes of every header name and value in the response, including `Location`. Only the remaining bytes can go to the body. The worker cancels the transfer if it exceeds the available heap or the grant’s response limit. Replacing the mutation or closing the session cancels its pending request.
 
-On iOS and macOS, Exact opens at most one upstream connection per admitted hop. Each allowed redirect starts a new hop. If the connection is lost or times out, Exact never reconnects or resends the request. The app receives the error.
+Exact opens at most one upstream connection per admitted hop. Each allowed redirect starts a new hop. If the connection is lost or times out, Exact never reconnects or resends the request. The app receives the error.
 
-Time spent waiting for `fetch` counts toward the TypeScript call’s default two-second deadline. The deadline does not interrupt URLSession. When control returns to JavaScript, the call can fail with `[js:timeout]` even if the server completed the write.
+Time spent waiting for `fetch` counts toward the TypeScript call’s default two-second deadline. The deadline does not interrupt the request. On Linux and Windows, the request itself fails if the server takes no connection for five seconds, or if no byte moves for 60 seconds. When control returns to JavaScript, the call can fail with `[js:timeout]` even if the server completed the write.
 
-On HTTP/2, the system may send the request again on the same connection when the server reports `REFUSED_STREAM`. A conforming server has not processed the first copy. Request bytes can therefore cross the wire twice on one connection. After receiving `GOAWAY`, the system cannot open another stream on that connection. A retry would require a new connection, which Exact does not open. See [RFC 9113 §8.7](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.7) and [§6.8](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.8).
+Linux and Windows send HTTP/1.1. On iOS and macOS, with HTTP/2, the system may send the request again on the same connection when the server reports `REFUSED_STREAM`. A conforming server has not processed the first copy. Request bytes can therefore cross the wire twice on one connection. After receiving `GOAWAY`, the system cannot open another stream on that connection. A retry would require a new connection, which Exact does not open. See [RFC 9113 §8.7](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.7) and [§6.8](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.8).
 
 Exact does not guarantee exactly-once execution. After a lost reply, the app cannot know whether the server acted.
 
@@ -456,7 +472,7 @@ While an ordinary function sends a file, the other functions in `app.ts` wait fo
 
 In an app with `dataActor`, the other functions keep running. While `await fetch(…)` sends a file, `uploadProgress()` from `exact:http` returns `{ loaded, total }` in bytes of the part. Return it from another source of the actor, and refresh that resource from an [`every` task](contract.md#timers).
 
-Android, Linux and Windows have no `exact:http` yet, and `exact test` has no app files to send. On the web, slice the `File` in a page module.
+Linux and Windows cannot send an app file yet, so pass bytes in `body` there. Android has no `exact:http` yet, and `exact test` has no app files to send. On the web, slice the `File` in a page module.
 
 The native build admits one use of a forbidden global: a single property read directly behind a `typeof` test that the same name exists, joined by `&&` or `?`. Examples are `typeof navigator !== "undefined" ? navigator.userAgent : ""` and `typeof window === "object" && window.name`. The read can itself be under `typeof`, as in `typeof navigator !== "undefined" && typeof navigator.userAgent === "string"`. ibex defines none of these globals, so the read never runs and the expression gives its other value. Every other use is checked as before, including a call, a longer chain such as `navigator.userAgent.length`, a write, the reversed test `typeof navigator === "undefined" ? "" : navigator.userAgent`, and a read inside an `if` block. So is `typeof navigator.userAgent` with no test before it: unlike `typeof navigator`, it reads `navigator`, and the native build refuses it in app code.
 

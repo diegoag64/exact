@@ -164,6 +164,7 @@ fn seeded_program_transfer_catch_and_refusals() {
             release: ReleaseRule::ReturnToRest,
             spring: Some(SpringConfig::default()),
             scroll: ScrollPolicy::BlockScroll,
+            knee_percent: None,
             haptics: Vec::new(),
             companions: Vec::new(),
             initial_value: None,
@@ -225,6 +226,7 @@ fn seeded_program_transfer_catch_and_refusals() {
             release: ReleaseRule::ReturnToRest,
             spring: Some(SpringConfig::default()),
             scroll: ScrollPolicy::BlockScroll,
+            knee_percent: None,
             haptics: Vec::new(),
             companions: Vec::new(),
             initial_value: None,
@@ -272,6 +274,7 @@ fn seeded_program_transfer_catch_and_refusals() {
             release: ReleaseRule::ReturnToRest,
             spring: None,
             scroll: ScrollPolicy::BlockScroll,
+            knee_percent: None,
             haptics: Vec::new(),
             companions: Vec::new(),
             initial_value: None,
@@ -292,6 +295,7 @@ fn seeded_program_transfer_catch_and_refusals() {
             release: ReleaseRule::ReturnToRest,
             spring: None,
             scroll: ScrollPolicy::BlockScroll,
+            knee_percent: None,
             haptics: Vec::new(),
             companions: Vec::new(),
             initial_value: None,
@@ -309,6 +313,7 @@ fn seeded_program_transfer_catch_and_refusals() {
             },
             spring: None,
             scroll: ScrollPolicy::BlockScroll,
+            knee_percent: None,
             haptics: Vec::new(),
             companions: Vec::new(),
             initial_value: None,
@@ -323,6 +328,7 @@ fn seeded_program_transfer_catch_and_refusals() {
             release: ReleaseRule::ReturnToRest,
             spring: None,
             scroll: ScrollPolicy::BlockScroll,
+            knee_percent: None,
             haptics: Vec::new(),
             companions: Vec::new(),
             initial_value: None,
@@ -337,6 +343,7 @@ fn seeded_program_transfer_catch_and_refusals() {
             release: ReleaseRule::ReturnToRest,
             spring: None,
             scroll: ScrollPolicy::BlockScroll,
+            knee_percent: None,
             haptics: Vec::new(),
             companions: Vec::new(),
             initial_value: None,
@@ -351,6 +358,7 @@ fn seeded_program_transfer_catch_and_refusals() {
             release: ReleaseRule::ReturnToRest,
             spring: None,
             scroll: ScrollPolicy::BlockScroll,
+            knee_percent: None,
             haptics: Vec::new(),
             companions: vec![CompanionBinding {
                 node: 2,
@@ -617,6 +625,7 @@ fn seeded_detent_velocity_projection_spring_and_haptics() {
             release: ReleaseRule::ReturnToRest,
             spring: Some(SpringConfig::default()),
             scroll: ScrollPolicy::BlockScroll,
+            knee_percent: None,
             haptics: vec![HapticThreshold {
                 value: 50.0,
                 kind: HapticKind::Selection,
@@ -922,6 +931,101 @@ fn bidirectional_swipe_commits_both_ways_and_drags_back_without_sticking() {
         (after_left + 120.0).abs() < 1.0,
         "expected left swipe to commit to -120, got {after_left}"
     );
+}
+
+#[test]
+fn a_percent_knee_takes_the_width_that_each_contact_begins_with() {
+    // Everything that a drag shows, plays and sends, with a measurement in the middle of it.
+    let trace = |swipe: &str, width: f64, resized: f64, to: f64| {
+        let mut eng = Engine::new();
+        observe_val(&mut eng, 41, Property::Translate, Value::ZERO, 0.0);
+        let mut rt = GestureRuntime::new();
+        rt.register_dsl(41, swipe).unwrap();
+        rt.measure(41, width);
+        rt.measure(7, 1000.0);
+        let sample = |phase, x, time| PointerSample::new(1, phase, x, 0.0, time);
+        let mut events = rt
+            .step_down(sample(PointerPhase::Down, 0.0, 0.0), &[41], &mut eng)
+            .unwrap();
+        for i in 1..=60 {
+            // Before the drag has begun, as for a second finger, and after.
+            if i == 1 || i == 30 {
+                rt.measure(41, resized);
+            }
+            let share = f64::from(i) / 60.0;
+            let sample = sample(PointerPhase::Move, to * share, share);
+            events.extend(rt.step(sample, &mut eng).unwrap());
+        }
+        events.extend(
+            rt.step(sample(PointerPhase::Up, to, 1.2), &mut eng)
+                .unwrap(),
+        );
+        events
+    };
+    let committed = |events: &[GestureProgramEvent]| {
+        events
+            .iter()
+            .any(|event| matches!(event, GestureProgramEvent::Commit(_)))
+    };
+    for (rest, side) in [
+        ("both, knee=K", 1.0),
+        ("both, knee=K, resistance=0.4, commit=200", -1.0),
+        ("left, knee=K", -1.0),
+        ("right, knee=K, commit=90", 1.0),
+    ] {
+        for (width, knee) in [(320.0, 80.0), (600.0, 150.0)] {
+            // The runtime begins to count with the first sample past its slop.
+            for (distance, commits) in [(knee - 5.0, false), (knee + 25.0, true)] {
+                let swipe = |value: &str| format!("swipe({})", rest.replace('K', value));
+                let to = side * distance;
+                let percent = trace(&swipe("25%"), width, 40.0, to);
+                assert_eq!(percent, trace(&swipe(&knee.to_string()), 1.0, 1.0, to));
+                assert_eq!(committed(&percent), commits, "{rest} at {width} to {to}");
+            }
+        }
+    }
+
+    // A release at the exact distance commits.
+    for swipe in ["swipe(both, knee=28%)", "swipe(both, knee=112)"] {
+        let mut eng = Engine::new();
+        observe_val(&mut eng, 41, Property::Translate, Value::ZERO, 0.0);
+        let mut rt = GestureRuntime::new();
+        rt.register_dsl(41, swipe).unwrap();
+        rt.measure(41, 400.0);
+        let sample = |phase, x, time| PointerSample::new(1, phase, x, 0.0, time);
+        rt.step_down(sample(PointerPhase::Down, 0.0, 0.0), &[41], &mut eng)
+            .unwrap();
+        for (x, time) in [(5.0, 0.1), (117.0, 0.5)] {
+            rt.step(sample(PointerPhase::Move, x, time), &mut eng)
+                .unwrap();
+        }
+        let events = rt.step(sample(PointerPhase::Up, 117.0, 1.5), &mut eng);
+        assert!(committed(&events.unwrap()), "{swipe}");
+    }
+
+    // The next contact takes the new width.
+    let mut eng = Engine::new();
+    observe_val(&mut eng, 41, Property::Translate, Value::ZERO, 0.0);
+    let mut rt = GestureRuntime::new();
+    rt.register_dsl(41, "swipe(both, knee=25%)").unwrap();
+    for (width, commits) in [(600.0, false), (320.0, true), (0.0, true), (f64::NAN, true)] {
+        let start = eng.now() + 2.0;
+        rt.measure(41, width);
+        let drag = GestureScript::new().drag(
+            1,
+            &[41],
+            [0.0, 0.0],
+            [120.0, 0.0],
+            start,
+            start + 0.2,
+            10,
+            true,
+        );
+        let events = drag.run_runtime(&mut rt, &mut eng).unwrap();
+        assert_eq!(committed(&events), commits, "{width}");
+        eng.advance(start + 2.0).unwrap();
+        let _ = eng.frame();
+    }
 }
 
 #[test]

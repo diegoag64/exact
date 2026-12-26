@@ -85,6 +85,7 @@ pub struct Server {
     asset_urls: Arc<BTreeMap<String, String>>,
     asset_dims: Arc<BTreeMap<String, (u32, u32)>>,
     templates: Arc<BTreeMap<String, crate::projection::props::artwork::Symbol>>,
+    data_symbols: bool,
     control_paint: BTreeMap<usize, String>,
     mode_css: BTreeMap<(String, usize), String>,
     pointer: crate::viewport_pointer::Sheet,
@@ -185,6 +186,7 @@ impl Server {
             asset_urls: plan.facts.asset_urls.clone(),
             asset_dims: plan.facts.asset_dims.clone(),
             templates: plan.facts.templates.clone(),
+            data_symbols: plan.facts.data_symbols,
             control_paint: census.control_paint.clone(),
             mode_css: shared.control_mode_css.clone(),
             pointer: census.pointer.clone(),
@@ -251,6 +253,7 @@ impl Server {
         source.facts.asset_dims = self.asset_dims.clone();
         source.facts.asset_urls = self.asset_urls.clone();
         source.facts.templates = self.templates.clone();
+        source.facts.data_symbols = self.data_symbols;
         source.facts.route_options = self.options.clone();
         let mut census = Census::default();
         census.native = true;
@@ -280,7 +283,7 @@ impl Server {
         }
         page.app_head.clone_from(&self.app_head);
         if crate::grouped::selected(&source) {
-            page.grouped_style = crate::grouped::document_sheet(&source, settled, false);
+            page.grouped_style = crate::grouped::document_sheet(&source, settled, false, false);
         }
         let insets = projection::styles::reads_local_inset(&self.pointer.css);
         let sheets = route_documents::sheets(

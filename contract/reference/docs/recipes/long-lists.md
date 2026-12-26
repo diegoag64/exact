@@ -104,7 +104,8 @@ export function loadCatalog(offset: number): { rows: GridRow[]; hasNext: boolean
   insert its rows before that key. The list can then fire `reachend` again
   even when a fling takes it straight to the new end.
 - The button and the scroll handler share `more catalog`. It does nothing
-  while a request is pending, after a failure or at the end of the list.
+  while a page is on its way, after a failure or at the end of the list. During
+  a `refresh`, it waits for the new first page.
   A failed page leaves earlier rows in place. **Try again** retries the
   failed request.
 - `reach-margin` sets how early to request more rows. Give it a nonnegative

@@ -158,6 +158,8 @@ than the beta still needs that reason answered.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-23)
 
+- **`@exact/barcode-scanner`** (LLP 1172.008.000 §3.5, owner waiver of 2026-12-23 for requested improvements). An app can show the back camera in its page and receive the codes in the picture on iOS, with the web, Android and macOS to follow. Decoding a still image, and the text and face detectors of `@exact/vision`, stay out.
+
 - **`@exact/translation`** (LLP 1172.008.000 §3.7, owner waiver 2026-12-23). Sentence cards can read language availability, request a download on a press and translate with installed languages on iOS and macOS 26 or later.
 
 - **`@exact/passkeys`** (LLP 1133.011, requested 2026-12-25). An app can register a passkey, sign in with it and derive a secret on iOS, macOS, Android 14 and the web. Conditional sign-in, security keys on Apple's systems, `largeBlob` and earlier Android stay out.
@@ -178,9 +180,9 @@ than the beta still needs that reason answered.
   interactive sessions only.
 
 - **Authored web tests** (LLP 1172.025.000 §1.1). The owner waiver of
-  2026-12-23 covers browser tests with launch settings, stored values and
-  replies to HTTP requests and calls on one development publication per
-  file.
+  2026-12-23 covers browser tests with launch settings, stored values, replies
+  to HTTP requests and calls, the clock, reloads and checks of the app's state
+  on one development publication per file.
 
 - **Declared HTTP refusal codes** (LLP 1172.000 E16). The panel granted
   this beta waiver and renewed it on 2026-12-20, pending owner ratification.
@@ -410,7 +412,8 @@ than the beta still needs that reason answered.
 
 - **Declared web SSE and selected Markdown replies** (2026-12-13, LLP 1016.000 and
   LLP 1264.002 D4). The project owner pulled declared streaming HTTP into beta.
-  The owner waiver of 2026-12-23 also covers declared web WebSocket streams.
+  The owner waiver of 2026-12-23 also covers declared web WebSocket streams, and
+  arguments, `with` values and `pointer` on both kinds.
   Keep ordinary app output unchanged. General actor streaming, CRDTs and
   rich-text editing keep their prior milestones.
 

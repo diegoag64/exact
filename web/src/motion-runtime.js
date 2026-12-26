@@ -336,7 +336,10 @@ export async function engine({
     scope.addEventListener('pointerdown', endTaken, true);
   };
   /*}else{*//*}surface*/
-  const gestureProgram = {
+  /*percent{*/// The module takes a knee as a number. The default one stands until a press measures the element.
+  const withKnee = (dsl, width) => dsl.replace(/(\bknee\s*=)([^,)%]*)%/g, (text, name, percent) =>
+    percent > 0 && percent <= 100 ? name + (percent * width / 100 || 64) : text);
+  /*}else{*//*}percent*/const gestureProgram = {
     registerDsl(node, dsl) {
       return w.m_gp_register_dsl?.(node, put(dsl ?? '')) ?? 0;
     },
@@ -466,7 +469,8 @@ export async function engine({
       // Track the contact beyond the hit box without taking the child's click.
       const scope = el.ownerDocument?.defaultView ?? el;
       let contacts;
-      // A native drag, of a link or of selected text, would cancel the pointer of a gesture that moves.
+      /*percent{*/el.$held = () => contacts;
+      /*}else{*//*}percent*/// A native drag, of a link or of selected text, would cancel the pointer of a gesture that moves.
       const keepPointer = (e) => { if (handleBinding || !/^(auto|manipulation)$/.test(el.style?.touchAction)) e.preventDefault(); };
       const stopTracking = () => {
         scope.removeEventListener('dragstart', keepPointer, true);
@@ -484,7 +488,15 @@ export async function engine({
         const point = handleBinding ? handleBinding.sample(e, phase) : e;
         if (!point) return;
         if (phase === 0) {
-          /*surface{*/if (e.isPrimary) {
+          /*percent{*/for (const key of hitChainOf(el)) {
+            const box = views.get(key), dsl = box?.$gestureDsl;
+            if (!dsl?.includes('%') || box.$held()) continue;
+            const sized = withKnee(dsl, box.offsetWidth);
+            if (sized === box.$sized) continue;
+            gestureProgram.cancelNode(key);
+            gestureProgram.registerDsl(key, box.$sized = sized);
+          }
+          /*}else{*//*}percent*//*surface{*/if (e.isPrimary) {
             el.$press = e.isTrusted && {pointer, x: e.clientX, y: e.clientY};
             el.$began = false;
           }
@@ -573,7 +585,7 @@ export async function engine({
       if (!dsl) return null;
       const id = viewId(el);
       if (id == null) return null;
-      const pid = gestureProgram.registerDsl(id, dsl);
+      const pid = gestureProgram.registerDsl(id, /*percent{*/(el.$sized = withKnee(dsl, 0)) || /*}else{*//*}percent*/dsl);
       if (!pid) return null;
       const bindsHeight = /\b(?:height-drag|detents\s*\(\s*height\b)/.test(dsl);
       if (bindsHeight) {
@@ -904,7 +916,8 @@ function bindReorder(w, root) {
     const pitch = 100;
     const start = row.getBoundingClientRect();
     const zoom = row.currentCSSZoom || 1;
-    const tiles = [...from.children];
+    // The copy of a departing tile is not one of the tiles.
+    const tiles = [...from.children]/*exits{*/.filter(el=>!('exactLeaving' in el.dataset))/*}else{*//*}exits*/;
     const keys = tiles.map(key);
     const index = new Map(tiles.map((el,i)=>[el,i]));
     const source = index.get(row);
@@ -1012,7 +1025,7 @@ function bindReorder(w, root) {
     const lists = group ? root.querySelectorAll('[data-reordergroup]') : [from];
     for (const n of lists) {
       if (!n.$reorderdrop || (n.dataset.reordergroup || '') !== group || !n.id || n.closest('[inert]')) continue;
-      /*tiles{*/if (drag.grid) return drag.grid.measure(n, [...n.children]);
+      /*tiles{*/if (drag.grid) return drag.grid.measure(n, [...n.children]/*exits{*/.filter(el=>!('exactLeaving' in el.dataset))/*}else{*//*}exits*/);
       /*}else{*//*}tiles*/const rail = [...n.children].find(el=>el._windowRail);
       if (!n.getClientRects().length) continue;
       const box = n.getBoundingClientRect(), rows = /*sections{*/drag.card ? [...drag.card.children].filter(row=>row.firstElementChild?.dataset.reorderfor===n.id) : /*}else{*//*}sections*/[...(rail || n).children];

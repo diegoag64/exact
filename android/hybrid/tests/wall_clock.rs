@@ -139,6 +139,43 @@ fn launch_seed_populates_exact_time_only_for_this_boot() {
     assert_eq!(read_text(&unseeded_mirror, "locale"), "en-US");
 }
 
+/// Two launches roll the same with a chance of one in 2^32.
+#[test]
+fn each_launch_has_a_seed_of_its_own_and_keeps_it() {
+    let plan = compile_plan(
+        r#"
+type Time = { seed: number, timeZone: string }
+component App:
+  resource time = exactTime() as shape Time
+  view:
+    column width="100%" height="100%"
+      text `${time.seed}` testId="seed"
+      text time.timeZone testId="zone"
+"#,
+    );
+    let seeds = [1, 2].map(|id| {
+        let clock = |zone| sample(1_765_883_820_000.0, 0.0, zone, "en-SG", "en-SG");
+        let mut session = Session::boot_with_inputs(
+            &plan,
+            id,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+            launch(clock("Asia/Singapore")),
+        )
+        .unwrap();
+        let mut mirror = Mirror::default();
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        let seed = read_text(&mirror, "seed");
+        assert!(session.refresh_wall_clock(clock("Asia/Tokyo"), 0));
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert_eq!(read_text(&mirror, "zone"), "Asia/Tokyo");
+        assert_eq!(read_text(&mirror, "seed"), seed);
+        seed.parse::<u32>().unwrap()
+    });
+    assert_ne!(seeds[0], seeds[1]);
+}
+
 #[test]
 fn failed_boot_discards_its_wall_clock() {
     assert!(Session::boot_with_inputs(

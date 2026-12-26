@@ -147,6 +147,7 @@ internal class ExactTransforms {
         out.tx = base?.tx ?: 0f
         out.ty = base?.ty ?: 0f
         out.scale = base?.scale ?: 1f
+        out.scaleY = base?.scaleY ?: 1f
         out.rotateDeg = entry.angle + (base?.rotateDeg ?: 0f)
         out.opacity = base?.opacity ?: 1f
         out.heightOverride = base?.heightOverride ?: Float.NaN

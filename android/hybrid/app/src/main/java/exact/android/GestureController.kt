@@ -96,7 +96,7 @@ class GestureController(
     private val registrations = HashMap<Int, MotionBinding>(8)
     private val transforms = HashMap<Int, TransformState>(8)
     private val handoffBounds = HashMap<Int, FloatArray>(4)
-    private val tmp8 = DoubleArray(8)
+    private val sampled = DoubleArray(9)
     private val tmp2 = DoubleArray(2)
     private val tmp3 = DoubleArray(3)
     private val tmpNodes4 = LongArray(4)
@@ -247,6 +247,7 @@ class GestureController(
             out.tx = base.tx
             out.ty = base.ty + (rdy ?: 0f)
             out.scale = base.scale
+            out.scaleY = base.scaleY
             out.rotateDeg = base.rotateDeg
             out.opacity = base.opacity
             out.heightOverride = base.heightOverride
@@ -255,6 +256,7 @@ class GestureController(
             out.tx = 0f
             out.ty = rdy ?: 0f
             out.scale = 1f
+            out.scaleY = 1f
             out.rotateDeg = 0f
             out.opacity = 1f
             out.heightOverride = Float.NaN
@@ -292,11 +294,11 @@ class GestureController(
             next[id] = binding
             if (binding.kind != HEIGHT_HANDLE) styleIds.remove(binding.target)
         }
-        val priorScales = HashMap<Int, Float>()
+        val priorScales = HashMap<Int, Pair<Float, Float>>()
         for ((id, source) in photos) {
             val old = registrations[source] ?: continue
             if (id in styleIds && scene.nodes[id]?.generation == old.path.getOrNull(old.path.size - 2)?.second) {
-                priorScales[id] = transforms[source]?.scale ?: 1f
+                priorScales[id] = transforms[source].factors
             }
         }
         var lostTouchTarget = false
@@ -329,7 +331,7 @@ class GestureController(
         while (slots.hasNext()) {
             val (id, slot) = slots.next()
             if (id !in styleIds || scene.nodes[id]?.generation != slot.generation) {
-                if (scene.nodes[id]?.generation == slot.generation) priorScales[id] = slot.sample.scale
+                if (scene.nodes[id]?.generation == slot.generation) priorScales[id] = slot.sample.factors
                 Native.gestureDetachNode(h, styleKey(id))
                 slots.remove()
                 composedTransforms.remove(id)
@@ -361,7 +363,7 @@ class GestureController(
                 val live = registrations.getValue(id)
                 if (binding.kind == PHOTO_HANDLE) {
                     queueGeometry(id, live)
-                    priorScales[binding.target]?.let { setStyle(id.toLong(), 1, null, now, it) }
+                    priorScales[binding.target]?.let { setStyle(id.toLong(), 1, null, now, it.first) }
                 }
                 syncTarget(id, live, now)
                 continue
@@ -386,8 +388,8 @@ class GestureController(
             val old = styles[id]
             // Opacity travels in the node's paint, so it can change under an equal motion row.
             if (old?.style == m && (!m.observesOpacity || old.opacity == node.opacity)) continue
-            val start = priorScales[id] ?: if (old == null && node.mountedAt != scene.revision && m.timing != null) 1f else null
-            start?.let { setStyle(styleKey(id), 1, null, now, it) }
+            val start = priorScales[id] ?: if (old == null && node.mountedAt != scene.revision && m.timing != null) 1f to 1f else null
+            start?.let { (x, y) -> setStyle(styleKey(id), 1, null, now, x, y) }
             styles[id] = StyleSlot(node.generation, m, node.opacity, old?.sample ?: TransformState())
         }
         syncReorderToNative(h)
@@ -445,8 +447,8 @@ class GestureController(
     private fun sampleVisuals(now: Double): Boolean {
         var active = false
         for ((id, sample) in transforms) {
-            if (Native.gestureSampleTransform(handle, id.toLong(), now, tmp8)) active = true
-            sample.readSample(tmp8)
+            if (Native.gestureSampleTransform(handle, id.toLong(), now, sampled)) active = true
+            sample.readSample(sampled)
         }
         if (styles.isEmpty()) return active
         val animate = !reducedMotion()
@@ -456,20 +458,20 @@ class GestureController(
             val m = slot.style
             val key = styleKey(id)
             if (slot.pending || !animate) {
-                setStyle(key, 1, m.timing.takeIf { animate }, now, m.scale)
+                setStyle(key, 1, m.timing.takeIf { animate }, now, m.scale, m.scaleY)
                 if (m.observesOpacity) setStyle(key, 3, m.opacityTiming.takeIf { animate }, now, slot.opacity)
                 if (m.observesTranslate) setStyle(key, 0, m.translateTiming.takeIf { animate }, now, m.tx, m.ty, m.txPct, m.tyPct, node)
                 if (m.observesRotate) setStyle(key, 2, m.rotateTiming.takeIf { animate }, now, m.rotate)
                 slot.pending = false
             }
-            slot.active = Native.gestureSampleTransform(handle, key, now, tmp8)
+            slot.active = Native.gestureSampleTransform(handle, key, now, sampled)
             if (slot.active) active = true
             val sample = slot.sample
-            sample.readSample(tmp8)
+            sample.readSample(sampled, authored = true)
             // The scene applies the authored translation and angle to the sample.
             if (m.observesTranslate) {
-                sample.tx = sample.tx + node.shownWidth * tmp8[6].toFloat() * 0.01f - scene.transforms.dx(node)
-                sample.ty = sample.ty + node.shownHeight * tmp8[7].toFloat() * 0.01f - scene.transforms.dy(node)
+                sample.tx = sample.tx + node.shownWidth * sampled[6].toFloat() * 0.01f - scene.transforms.dx(node)
+                sample.ty = sample.ty + node.shownHeight * sampled[7].toFloat() * 0.01f - scene.transforms.dy(node)
             } else if (!scene.transforms.hasTransform(id)) {
                 sample.tx = m.tx
                 sample.ty = m.ty
@@ -767,7 +769,13 @@ class GestureController(
 
                 activeHitChain = LongArray(hitGestureChain.size) {
                     val id = hitGestureChain[it]
-                    registrations[id]?.let { binding -> binding.contactSequence++ }
+                    registrations[id]?.let { binding ->
+                        binding.contactSequence++
+                        // A knee in percent follows the width that the element has now.
+                        if ('%' in binding.spec) {
+                            Native.gestureMeasure(h, id.toLong(), (scene.nodes[id]?.width ?: 0f).toDouble())
+                        }
+                    }
                     id.toLong()
                 }
                 activeTargetNodeId = hitGestureChain[0]

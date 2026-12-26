@@ -5,6 +5,8 @@ use exact_plan::{ActionsId, Value};
 
 #[derive(Clone, Debug)]
 pub enum TestStream {
+    /// The arguments may have changed since the last event.
+    Subscribe,
     Open(ActionsId),
     Event(String, ActionsId),
     Sample(Value),
@@ -20,6 +22,13 @@ impl CoreEngine {
         }
         let session = self.session.as_mut().expect("admitted stream");
         let (action, result) = match event {
+            TestStream::Subscribe => match session.clear_stream(cap.record) {
+                Ok(None) => return Verdict::Accepted,
+                turn => (
+                    None,
+                    turn.map(|changed| (changed.unwrap_or_default(), None)),
+                ),
+            },
             TestStream::Open(action) => {
                 let turn = session.stream_event(cap.record, None, *action);
                 (Some(*action), turn.map(|changed| (changed, None)))

@@ -9,9 +9,14 @@ use crate::build::{
 #[test]
 fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
     let dir = tempfile::tempdir().unwrap();
-    for (images, area) in [(false, ""), (true, r#"position-area="right""#)] {
+    for (images, area) in [
+        (false, ""),
+        (true, r#"position-area="right""#),
+        (false, r#"position-anchor="--word""#),
+    ] {
         let plan = crate::build::scene_headers::panel(area);
         let side = !area.is_empty();
+        let named = area.contains("position-anchor");
         let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
         own.configure_plan_providers(&plan, &serde_json::json!({}), (false, false, false))
             .unwrap();
@@ -19,10 +24,16 @@ fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
         own.config.catalogue = "rust-native".into();
         own.config.piece = "session".into();
         let args = crate::build::core_archive_recipe("out", &own.config, Some("links.rs")).unwrap();
-        assert_eq!(
-            args.iter().any(|arg| arg.contains("exact_popover_side")),
-            side
-        );
+        for (flag, selected) in [
+            ("exact_popover_side", side),
+            ("exact_popover_anchor", named),
+        ] {
+            assert_eq!(
+                args.iter().any(|arg| arg.contains(flag)),
+                selected,
+                "{flag}"
+            );
+        }
         let mut sources = Vec::new();
         let mut hooks = crate::build::swift_link::select_opt_in_hosts(
             &plan,
@@ -38,10 +49,13 @@ fn session_bridge_compiles_for_vectors_with_and_without_image_records() {
         // Swift chains the transport header before the host's bridging header.
         let mut bridge = String::from("#include \"Carrier.h\"\n");
         hooks.link_popover_side(&mut bridge, &mut sources);
-        assert_eq!(
-            sources.iter().any(|p| p.ends_with("PopoverSide.swift")),
-            side
-        );
+        for (file, selected) in [("PopoverSide.swift", side), ("PopoverAnchor.swift", named)] {
+            assert_eq!(
+                sources.iter().any(|p| p.ends_with(file)),
+                selected,
+                "{file}"
+            );
+        }
         let bytes = if side { 36 } else { 32 };
         let (h, _) = scene_headers(false, true, true, true, images, false);
         std::fs::write(dir.path().join("Scene.h"), h).unwrap();

@@ -530,6 +530,13 @@ fn transpile_and_admit(
     positions: Option<&mut MapWriter>,
 ) -> Result<(String, BTreeSet<String>), String> {
     let source = semantic.source_text();
+    if semantic
+        .nodes()
+        .iter()
+        .any(|node| matches!(node.kind(), AstKind::ImportMeta(_)))
+    {
+        return Err("app.ts reads `import.meta`; add \"modules\": [\"app-sources\"] to app.json, which runs app.ts in the page".into());
+    }
     let (mut exports, mut consts) = (BTreeSet::new(), BTreeSet::new());
     let mut edits = Vec::new();
 
@@ -1132,7 +1139,7 @@ pub(crate) fn runtime(plan: &Plan) -> String {
         ("", "", "settle(true,v)")
     };
     let call = choose(owned, "$sourceCall(fn,args)", "fn(...args)");
-    let live = "{live:()=>resources[i]?.seq===seq&&resources[i].pending}";
+    let live = "{read:seq,live:()=>resources[i]?.seq===seq&&resources[i].pending}";
     let call = crate::test_hooks::source_call(plan, "fnName", "args", call, live);
     let id = request_id(plan);
     let counter = pick(!account, "$appSeq=0,");
@@ -1288,7 +1295,8 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
                     "$sourceCall(mod[source],entry.request.pageArgs,mod)",
                     original,
                 );
-                let call = crate::test_hooks::source_call(plan, "source", args, call, "");
+                let read = "{read:entry,live:current}";
+                let call = crate::test_hooks::source_call(plan, "source", args, call, read);
                 runtime.patch(original, &call)?;
             }
             if runtime.contains("async function appMutationStart(") {

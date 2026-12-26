@@ -1,0 +1,191 @@
+//! What an app asks of its video and audio players.
+use super::*;
+
+/// Contract lowers audio to a video leaf with a fixed semantic tag (LLP 1042).
+pub fn is_audio(plan: &Plan, node: &NodesRow) -> bool {
+    node.node_type == crate::vocab::NodeType::Video as u8
+        && crate::sites::literal_text(plan, node, crate::vocab::PropId::SemanticTag)
+            == Some("audio")
+}
+
+pub fn uses_audio(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| is_audio(plan, &node))
+}
+
+#[cfg(feature = "desktop-audio")]
+pub(crate) fn desktop_media(plan: &Plan, n: &NodesRow, tables: &NativeTables) -> bool {
+    use crate::vocab::PropId::*;
+    use EventKind::*;
+    (tables.desktop_video || is_audio(plan, n))
+        && node_bindings(plan, &n).all(|b| {
+            b.kind != BindingKind::Prop
+                || match crate::vocab::PropId::from_wire(b.id) {
+                    Some(SemanticTag | Src | Paused | Id | TestId) => true,
+                    Some(Volume | Muted) => tables.media_volume,
+                    Some(PlaybackRate) => tables.media_rate,
+                    _ => false,
+                }
+        })
+        && n.handlers.iter().all(|id| match plan.handler(id).event {
+            Error => true,
+            event => tables.media_target_error(event).is_some(),
+        })
+}
+
+/// A carried column alone cannot configure the native player (LLP 1258.003 D4).
+#[cfg(not(exact_core_product))]
+pub(crate) fn check_video(
+    plan: &Plan,
+    node: NodesId,
+    host: crate::AdmissionHost,
+    admission: &mut crate::Admission,
+    site: &mut impl FnMut(crate::AdmissionSite, &str),
+) {
+    use crate::AdmissionHost::{AndroidCanvas, AppKit, UIKit};
+    use PropId::*;
+    if !matches!(host, UIKit | AppKit | AndroidCanvas) {
+        return;
+    }
+    for id in plan.node(node).bindings.iter() {
+        let b = plan.binding(id);
+        if b.kind != BindingKind::Prop {
+            continue;
+        }
+        match PropId::from_wire(b.id) {
+            Some(Disablepictureinpicture) if matches!(host, UIKit | AppKit) => continue,
+            Some(
+                Poster
+                | Preload
+                | Crossorigin
+                | Controlslist
+                | Disableremoteplayback
+                | Disablepictureinpicture
+                | PreservesPitch
+                | PlaybackVisibilityThreshold
+                | PreferredPeakBitRate
+                | PreferredForwardBufferDuration
+                | AutomaticallyWaitsToMinimizeStalling
+                | RequiresLinearPlayback
+                | ShowsTimecodes
+                | AllowsVideoFrameAnalysis
+                | ExitsFullScreenWhenPlaybackEnds
+                | CanStartPictureInPictureAutomaticallyFromInline
+                | PreventsDisplaySleepDuringVideoPlayback,
+            ) => {
+                let key = crate::ordinal("video", crate::catalog::PROPS, b.id);
+                site(crate::AdmissionSite::NodeBinding(node, id), &key);
+                admission.count(key, 1, false);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Target checks and prebuilt hosts explain the same player restriction.
+#[cfg(not(exact_core_product))]
+pub fn video_repair(key: &str) -> Option<alloc::string::String> {
+    let name = key.strip_prefix("video.")?;
+    Some(alloc::format!("Remove `{name}` from the video."))
+}
+
+pub fn requests_playback_controls(plan: &Plan, binding: &BindingsRow) -> bool {
+    binding.is_prop(crate::vocab::PropId::Controls)
+        && crate::literal_value(plan, binding) != Some(exact_plan::Value::Bool(false))
+}
+
+/// The events of a player, with their handler keys.
+pub(crate) const PLAYER_EVENTS: [(EventKind, &str); 5] = [
+    (EventKind::Play, "handlers.event.play"),
+    (EventKind::Pause, "handlers.event.pause"),
+    (EventKind::Ended, "handlers.event.ended"),
+    (EventKind::Timeupdate, "handlers.event.timeupdate"),
+    (EventKind::Durationchange, "handlers.event.durationchange"),
+];
+
+pub(crate) fn player_event(event: EventKind) -> bool {
+    PLAYER_EVENTS.iter().any(|row| row.0 == event)
+}
+
+/// The events of a video that floats above other apps, with their handler keys.
+pub const PICTURE_EVENTS: [(EventKind, &str); 3] = [
+    (
+        EventKind::Enterpictureinpicture,
+        "handlers.event.enterpictureinpicture",
+    ),
+    (
+        EventKind::Leavepictureinpicture,
+        "handlers.event.leavepictureinpicture",
+    ),
+    (
+        EventKind::Pictureinpictureerror,
+        "handlers.event.pictureinpictureerror",
+    ),
+];
+
+pub(crate) fn picture_event(event: EventKind) -> bool {
+    PICTURE_EVENTS.iter().any(|row| row.0 == event)
+}
+
+/// Whether the app floats a video itself or hears of it.
+#[cfg(not(any(exact_core_product, exact_core_no_std)))]
+pub fn drives_picture(plan: &Plan) -> bool {
+    plan.handlers.iter().any(|h| picture_event(h.event))
+        || crate::any_command(plan, |name, _| {
+            matches!(name, "requestPictureInPicture" | "exitPictureInPicture")
+        })
+}
+
+/// Whether the system's controls of a video can float it. `named` asks for a video that names
+/// `disablepictureinpicture` itself.
+#[cfg(not(exact_core_product))]
+pub fn picture_button(plan: &Plan, named: bool) -> bool {
+    plan.nodes.iter().any(|node| {
+        let last = |id| node_bindings(plan, &node).filter(|b| b.is_prop(id)).last();
+        let off = last(PropId::Disablepictureinpicture).map(|b| crate::literal_value(plan, &b));
+        !is_audio(plan, &node)
+            && last(PropId::Controls).is_some_and(|b| requests_playback_controls(plan, &b))
+            && off != Some(Some(exact_plan::Value::Bool(true)))
+            && (!named || off.is_some())
+    })
+}
+
+/// Whether the app listens to the player of this video or audio.
+pub fn hears_player(plan: &Plan, node: &NodesRow) -> bool {
+    let mut events = node.handlers.iter().map(|id| plan.handler(id).event);
+    node.node_type == NodeType::Video as u8
+        && events.any(|event| event == EventKind::Error || player_event(event))
+}
+
+/// Whether a video or an audio of the app has a handler.
+pub fn uses_player_events(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| hears_player(plan, &node))
+}
+
+/// Whether the app moves no playhead of this audio. Android has no player that it can move.
+pub(crate) fn unmoved_audio(plan: &Plan, node: &NodesRow) -> bool {
+    !node_bindings(plan, node).any(|b| b.is_prop(crate::vocab::PropId::CurrentTime))
+}
+
+/// Only an app that is built for this plan can carry the foreground player.
+pub fn foreground_audio(plan: &Plan, node: &NodesRow) -> bool {
+    use crate::vocab::PropId::*;
+    let portable = cfg!(not(any(target_os = "ios", target_os = "android")));
+    (portable || cfg!(exact_audio))
+        && node
+            .handlers
+            .iter()
+            .map(|id| plan.handler(id).event)
+            .all(|event| event == EventKind::Error || player_event(event))
+        && node_bindings(plan, node).all(|b| {
+            b.kind != BindingKind::Prop
+                || match crate::vocab::PropId::from_wire(b.id) {
+                    Some(
+                        SemanticTag | Src | Paused | Autoplay | Loop | Muted | Volume
+                        | PlaybackRate | CurrentTime | Id | TestId | AccessibilityLabel
+                        | MediaTitle | MediaArtist | MediaAlbum | MediaArtwork,
+                    ) => true,
+                    Some(Controls) => !requests_playback_controls(plan, &b),
+                    _ => false,
+                }
+        })
+}

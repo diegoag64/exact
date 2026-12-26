@@ -1437,7 +1437,9 @@ fn position_anchor_checks_a_literal_name_against_the_expanded_tree() {
             Some(host),
         )
     };
-    assert!(check(source, "web").ok);
+    for host in ["web", "ios", "macos", "linux"] {
+        assert!(check(source, host).ok, "{host}");
+    }
     for (from, to, remedy) in [
         ("--field", "field", "dashed name"),
         ("--field", "--other", "anchor-name"),
@@ -1452,7 +1454,7 @@ fn position_anchor_checks_a_literal_name_against_the_expanded_tree() {
             "{from}"
         );
     }
-    for host in ["ios", "macos", "linux", "windows", "android"] {
+    for host in ["windows", "android"] {
         assert!(
             check(source, host)
                 .diagnostics

@@ -329,3 +329,63 @@ fn a_new_input_that_changed_during_the_build_needs_another() {
         assert_eq!(builds, expected + 1, "{name}, then a new file");
     }
 }
+
+/// An app beside a data crate whose files the watch follows.
+#[cfg(unix)]
+fn beside_a_crate() -> (tempfile::TempDir, PathBuf, InputWatch) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = root.join("crate");
+    fs::create_dir_all(root.join("app")).unwrap();
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("lib.rs"), "mod tides;").unwrap();
+    fs::write(source.join("tides.rs"), "").unwrap();
+    std::os::unix::fs::symlink("missing.rs", source.join("a.rs")).unwrap();
+    let mut watch = InputWatch::new(&root.join("app"));
+    watch.watch_data(|app| Ok([app.with_file_name("crate")].into()));
+    (temp, source, watch)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_of_a_crate_deleted_during_the_build_needs_another() {
+    let (_temp, source, mut watch) = beside_a_crate();
+    let recorded = source.with_file_name("depth.txt");
+    fs::write(&recorded, "10").unwrap();
+    let mut builds = 0;
+    watch.rebuild(true, |watch| {
+        builds += 1;
+        if builds == 1 {
+            fs::remove_file(source.join("tides.rs")).unwrap();
+        }
+        // As if every input was old when the build began.
+        watch.captured = SystemTime::now() + 2 * TIME_STEP;
+        watch.built([recorded.clone()].into());
+    });
+    assert_eq!(builds, 2);
+
+    // A build that no longer reads a file outside the crate retires it.
+    watch.rebuild(true, |watch| {
+        builds += 1;
+        fs::remove_file(&recorded).unwrap();
+        watch.built(BTreeSet::new());
+    });
+    assert_eq!(builds, 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_broken_link_in_a_crate_hides_no_file() {
+    let (_temp, source, mut watch) = beside_a_crate();
+    watch.rebuild(false, |_| panic!("nothing changed"));
+    let mut builds = 0;
+    for file in ["lib.rs", "missing.rs"] {
+        fs::write(source.join(file), "// saved").unwrap();
+        watch.rebuild(false, |_| builds += 1);
+    }
+    fs::remove_file(source.join("missing.rs")).unwrap();
+    watch.rebuild(false, |_| builds += 1);
+    fs::remove_file(source.join("a.rs")).unwrap();
+    watch.rebuild(false, |_| builds += 1);
+    assert_eq!(builds, 4);
+}

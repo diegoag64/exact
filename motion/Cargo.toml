@@ -18,6 +18,11 @@ publish = false
 name = "exact_motion"
 crate-type = ["rlib"]
 
+[features]
+default = ["percent-knee"]
+# `knee=25%`. The web leaves it out, because the page writes the distance before it registers.
+percent-knee = []
+
 [dependencies]
 exact-color = { path = "../color" }
 exact-num = { path = "../num" }

@@ -33,6 +33,7 @@ pub(super) struct SessionArchive {
     pub button_hints: bool,
     pub press_detail: bool,
     pub popover_side: bool,
+    pub popover_anchor: bool,
     pub background_layers: bool,
     pub localized: bool,
     pub wall_clock: bool,
@@ -94,6 +95,7 @@ impl SessionArchive {
             button_hints: crate::selection::control_hints(plan),
             press_detail: plan.reads_mouse_record(),
             popover_side: crate::selection::popover_side(plan),
+            popover_anchor: crate::selection::popover_anchor(plan),
             background_layers: crate::selection::background_layers(plan),
             markdown_runs: crate::selection::markdown_labels(plan),
             bundle_version: exact_core_plan::host_facts::reads_bundle_version(plan),
@@ -187,6 +189,11 @@ impl SessionArchive {
             (self.button_hints, "-advisory", "exact_advisory"),
             (self.press_detail, "-press-detail", "exact_press_detail"),
             (self.popover_side, "-popover-side", "exact_popover_side"),
+            (
+                self.popover_anchor,
+                "-popover-anchor",
+                "exact_popover_anchor",
+            ),
             (
                 self.background_layers,
                 "-background-layers",

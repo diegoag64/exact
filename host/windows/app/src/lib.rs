@@ -67,7 +67,7 @@ pub struct Standard {
     #[cfg(feature = "standard")]
     pub place: Option<exact_windows::place::Read>,
     #[cfg(feature = "script")]
-    script: Option<exact_windows::Script>,
+    script: Option<exact_windows::Script<true>>,
     #[cfg(feature = "modules")]
     pub modules: Option<exact_windows::modules::Services>,
     #[cfg(feature = "web")]
@@ -107,15 +107,20 @@ impl Standard {
 }
 
 impl Calls for Standard {
-    #[cfg(feature = "modules")]
+    #[cfg(any(feature = "modules", feature = "script"))]
     fn cancellable() -> bool {
         true
     }
 
-    #[cfg(feature = "modules")]
+    #[cfg(any(feature = "modules", feature = "script"))]
     fn cancel(&mut self, key: u64) {
+        #[cfg(feature = "modules")]
         if let Some(modules) = &mut self.modules {
             modules.cancel(key);
+        }
+        #[cfg(feature = "script")]
+        if let Some(script) = &mut self.script {
+            script.cancel(key);
         }
     }
 
@@ -249,7 +254,7 @@ pub fn check_linked(
         #[cfg(feature = "script")]
         script: match exact_core_plan::has_app_sources(&plan) {
             true => {
-                let script = exact_windows::Script::verified(&plan, app.module.clone(), &[])?;
+                let script = exact_windows::Script::sending(&plan, app.module.clone())?;
                 Some(script)
             }
             false => None,

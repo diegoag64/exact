@@ -4298,6 +4298,14 @@ component App:
     button part="surface" class=Dim appearance="none":
       text "a"
 ---
+== lower-atom-field
+component App:
+  state open = ""
+  action pressed(e: AtomEvent):
+    open = e.href
+  view:
+    text "By [Sam](who:1)" markup="markdown" atompress=pressed
+---
 == lower-animation-longhand
 keyframes breathe:
   from opacity=0

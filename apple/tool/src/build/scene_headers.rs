@@ -58,7 +58,7 @@ pub(super) fn panel(area: &str) -> exact_plan::Plan {
         r#"component App:
   view:
     column:
-      button "Word" popovertarget="definition"
+      button "Word" anchor-name="--word" popovertarget="definition"
       column id="definition" popover="auto" {area}:
         text "Definition"
 "#

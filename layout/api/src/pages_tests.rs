@@ -10,6 +10,17 @@ fn dense_tables_grow_page_zero_and_reserve_later_pages() {
 }
 
 #[test]
+fn a_first_page_of_a_few_ids_takes_32_slots_before_a_whole_page() {
+    let mut pages = Pages::dense();
+    for id in 0..32u32 {
+        pages.insert_fresh(id, id);
+        assert!(pages.page(0).slots.capacity() <= 32, "at {id}");
+    }
+    pages.insert_fresh(32, 32);
+    assert_eq!(pages.page(0).slots.capacity(), PAGES_PER_CHUNK);
+}
+
+#[test]
 fn sparse_branches_route_every_bit_after_relocation() {
     assert!(core::mem::size_of::<DirNode>() <= 32);
     let mut tree = SparseIndex::default();

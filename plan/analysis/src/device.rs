@@ -23,6 +23,11 @@ pub struct Device {
     pub name: &'static str,
     /// iOS `Info.plist` usage keys, each given the purpose text.
     pub ios: &'static [&'static str],
+    /// Usage keys written only if the app gives a text. The system asks for some of the
+    /// APIs that the row admits, or apps with the grant already build without the text.
+    pub ios_optional: &'static [&'static str],
+    /// The same for macOS. The text brings `hardened` with it.
+    pub macos_optional: &'static [&'static str],
     /// iOS `Info.plist` keys set to true.
     pub ios_flags: &'static [&'static str],
     /// Android's permissions (`<uses-permission>`): the runtime ones a module
@@ -100,6 +105,8 @@ pub struct Device {
 const ROW: Device = Device {
     name: "",
     ios: &[],
+    ios_optional: &[],
+    macos_optional: &[],
     ios_flags: &[],
     android: &[],
     android_writes: &[],
@@ -125,6 +132,28 @@ const ROW: Device = Device {
 
 /// Every device grant. Adding a row is one entry here and no host code.
 pub const DEVICES: &[Device] = &[
+    // For an app's own native module: Exact has no Bluetooth API. The App
+    // Sandbox asks for this Mac entitlement, and other signed apps ignore it.
+    Device {
+        name: "bluetooth",
+        ios: &["NSBluetoothAlwaysUsageDescription"],
+        macos: &["NSBluetoothAlwaysUsageDescription"],
+        hardened: Some("com.apple.security.device.bluetooth"),
+        android: &[
+            "android.permission.BLUETOOTH_CONNECT",
+            "android.permission.BLUETOOTH_SCAN",
+        ],
+        android_features: &["bluetooth_le"],
+        ..ROW
+    },
+    Device {
+        name: "bluetooth-background",
+        purpose: false,
+        ios_modes: &["bluetooth-central"],
+        needs: Some("bluetooth"),
+        tvos: false,
+        ..ROW
+    },
     Device {
         name: "microphone",
         ios: &["NSMicrophoneUsageDescription"],
@@ -194,7 +223,7 @@ pub const DEVICES: &[Device] = &[
     Device {
         name: "geolocation",
         ios: &["NSLocationWhenInUseUsageDescription"],
-        macos: &[
+        macos_optional: &[
             "NSLocationUsageDescription",
             "NSLocationWhenInUseUsageDescription",
         ],
@@ -214,7 +243,7 @@ pub const DEVICES: &[Device] = &[
         ios_flags: &["NSLocationDefaultAccuracyReduced"],
         // Coarse alone: a ceiling on Android, where fine can then never be asked (D7).
         android: &["android.permission.ACCESS_COARSE_LOCATION"],
-        macos: &[
+        macos_optional: &[
             "NSLocationUsageDescription",
             "NSLocationWhenInUseUsageDescription",
         ],
@@ -231,7 +260,7 @@ pub const DEVICES: &[Device] = &[
     Device {
         name: "geolocation-background",
         ios: &["NSLocationAlwaysAndWhenInUseUsageDescription"],
-        macos: &[
+        macos_optional: &[
             "NSLocationUsageDescription",
             "NSLocationWhenInUseUsageDescription",
         ],
@@ -292,7 +321,7 @@ pub const DEVICES: &[Device] = &[
     Device {
         name: "photos-add",
         ios: &["NSPhotoLibraryAddUsageDescription"],
-        macos: &[
+        macos_optional: &[
             "NSPhotoLibraryAddUsageDescription",
             "NSPhotoLibraryUsageDescription",
         ],
@@ -335,7 +364,7 @@ pub const DEVICES: &[Device] = &[
     Device {
         name: "health-read",
         ios: &["NSHealthShareUsageDescription"],
-        macos: &["NSHealthShareUsageDescription"],
+        macos_optional: &["NSHealthShareUsageDescription"],
         ios_entitlements: &["com.apple.developer.healthkit"],
         companion: Some("NSHealthUpdateUsageDescription"),
         tvos: false,
@@ -345,7 +374,7 @@ pub const DEVICES: &[Device] = &[
     Device {
         name: "health-write",
         ios: &["NSHealthUpdateUsageDescription"],
-        macos: &["NSHealthUpdateUsageDescription"],
+        macos_optional: &["NSHealthUpdateUsageDescription"],
         ios_entitlements: &["com.apple.developer.healthkit"],
         companion: Some("NSHealthShareUsageDescription"),
         tvos: false,
@@ -435,6 +464,8 @@ pub const DEVICES: &[Device] = &[
     // pedometer APIs'), and tvOS has none of Core Motion's streams.
     Device {
         name: "motion",
+        ios_optional: &["NSMotionUsageDescription"],
+        macos_optional: &["NSMotionUsageDescription"],
         web: Some("accelerometer"),
         policy: &["gyroscope", "magnetometer"],
         tvos: false,
@@ -529,6 +560,7 @@ pub const DEVICES: &[Device] = &[
     Device {
         name: "tracking",
         ios: &["NSUserTrackingUsageDescription"],
+        ios_optional: &["NSUserTrackingMarkdownUsageDescription"],
         ..ROW
     },
     // Alarms, `@exact/alarms`'s (LLP 1133.030 D7), a declared deviation: no

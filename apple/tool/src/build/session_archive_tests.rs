@@ -175,6 +175,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             button_hints: false,
             press_detail: mask & 2048 != 0,
             popover_side: false,
+            popover_anchor: false,
             background_layers: false,
             localized: mask & 8192 != 0,
             wall_clock: mask & 8 != 0,
@@ -346,6 +347,7 @@ fn resident_rust_flags_match_the_uikit_host() {
             let flags = recipe.rust_flags(development, None);
             assert!(flags.contains("exact_apple_markdown"));
             assert!(flags.contains("exact_popover_side"));
+            assert!(flags.contains("exact_popover_anchor"));
             assert!(flags.contains("exact_advisory"));
             assert_eq!(flags.contains("exact_ios_development"), development);
             assert_eq!(flags.contains("'exact_app_calls'"), kind.calls());
@@ -556,7 +558,12 @@ fn markdown_labels_select_native_run_records_and_the_reader() {
 
 #[test]
 fn popover_side_selects_the_session_publisher() {
-    for (area, selected) in [("", false), (r#"position-area="right""#, true)] {
+    let named = r#"position-anchor="--word""#;
+    for (area, selected) in [
+        ("", false),
+        (r#"position-area="right""#, true),
+        (named, true),
+    ] {
         let plan = crate::build::scene_headers::panel(area);
         let archive = SessionArchive::for_plan(&plan, false, None).unwrap_or_default();
         let (_, _, args) = archive.recipe("out", "aarch64-apple-ios", "rust-native", "session");
@@ -566,8 +573,15 @@ fn popover_side_selects_the_session_publisher() {
         );
         assert_eq!(
             args.iter().any(|arg| arg.ends_with("-popover-side")),
-            selected
+            selected && area != named
         );
+        for part in ["exact_popover_anchor", "-popover-side-popover-anchor"] {
+            assert_eq!(
+                args.iter().any(|arg| arg.contains(part)),
+                area == named,
+                "{part}"
+            );
+        }
     }
 }
 
@@ -580,13 +594,14 @@ fn popover_side_skips_uikit_menus() {
     saved = true
   view:
     column:
-      button "Actions" popovertarget="actions"
-      column id="actions" popover="auto" role="menu" position-area="right span-bottom":
+      button "Actions" anchor-name="--actions" popovertarget="actions"
+      column id="actions" popover="auto" role="menu" position-anchor="--actions" position-area="right span-bottom":
         button "Save" press=save popovertarget="actions" popovertargetaction="hide"
 "#,
     )
     .unwrap();
     assert!(!crate::selection::popover_side(&menu));
+    assert!(!crate::selection::popover_anchor(&menu));
     let links = exact_core_link::emit_uikit(&menu, false, false, true, false).unwrap();
     assert!(!links.contains("PaintOp::popover_side"));
 }

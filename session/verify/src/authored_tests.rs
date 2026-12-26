@@ -8,6 +8,12 @@ fn expected(test: &TestDecl) -> Result<(&str, &str, Option<Body>), String> {
     Ok((method, url, parse_expected(body.as_deref())?))
 }
 
+/// The tests of the app in `root`, read against its plan.
+fn read(root: &std::path::Path) -> Vec<TestDecl> {
+    let (plan, _) = contract::compile_path_for_verification(&root.join("app.contract")).unwrap();
+    super::read(root, &plan).unwrap()
+}
+
 #[test]
 fn a_timer_requesting_a_native_edit_cannot_earn_a_held_claim() {
     let dir = crate::replay::Dir(crate::replay::fresh().unwrap());
@@ -306,7 +312,7 @@ fn a_mapped_tap_records_its_handler_for_request_assertions() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/voice");
     let carrier = exact_session::built_carrier();
     let app = super::TestApp::new(&root, &carrier);
-    let tests = super::read(&root).unwrap();
+    let tests = read(&root);
     assert!(exact_session::test_driver::checks_requests(&tests[0].steps));
     let claim = super::check(&tests[0], app, false, &super::Journal::default());
     assert!(matches!(claim.outcome(), super::Outcome::Held { .. }), "{claim}");
@@ -336,7 +342,7 @@ fn a_failed_expectation_after_deferred_replies_is_false_and_a_failed_step_unknow
     for (fixture, untrue) in [("late-replies", "fails at 28:"), ("held-calls", "fails at 17:")] {
         let root = fixtures.join(fixture);
         let app = super::TestApp::new(&root, &carrier);
-        for test in super::read(&root).unwrap() {
+        for test in read(&root) {
             let claim = super::check(&test, app, false, &super::Journal::default());
             let outcome = claim.outcome();
             let expected = if test.name.starts_with(untrue) {

@@ -31,9 +31,12 @@ pub(super) struct Approvals {
     pub(super) module: String,
 }
 
-/// Whether a component is a service in the Kotlin of a local module.
+/// Whether a component is a service in the Kotlin of a local module or a standard package.
 pub(super) fn module_service(c: &Component) -> bool {
-    c.element == "service" && c.name.starts_with("exact.local.")
+    c.element == "service"
+        && ["exact.local.", "exact.modules."]
+            .iter()
+            .any(|package| c.name.starts_with(package))
 }
 
 pub(super) fn playback_permission(item: &BundleContribution) -> bool {
@@ -41,6 +44,43 @@ pub(super) fn playback_permission(item: &BundleContribution) -> bool {
 }
 
 impl Approvals {
+    /// Add what a standard package approves and return its keys. What the app's manifest keeps, sets
+    /// or removes itself stays that way.
+    pub(super) fn adopt(&mut self, package: Self) -> Vec<String> {
+        let dropped: BTreeSet<_> = self.removals.keys().map(|(key, _)| key.clone()).collect();
+        for (key, matches) in package.removals {
+            if !self.allowed.contains_key(&key.0) && !dropped.contains(&key.0) {
+                self.removals.insert(key, matches);
+            }
+        }
+        let mut keys = Vec::new();
+        for (key, item) in package.allowed {
+            if dropped.contains(&key) {
+                continue;
+            }
+            let item = match (item, self.allowed.remove(&key)) {
+                // A library of the app's own modules can declare another part of the element.
+                (AndroidComponent(mut whole), Some(AndroidComponent(app))) if in_parts(&app) => {
+                    join(&mut whole, app);
+                    AndroidComponent(whole)
+                }
+                (item, app) => app.unwrap_or(item),
+            };
+            self.allowed.insert(key.clone(), item);
+            keys.push(key);
+        }
+        keys
+    }
+
+    /// Select what a package adds without a declaration in a library, such as its service.
+    pub(super) fn complete(&mut self, keys: Vec<String>) {
+        for key in keys {
+            if !self.shared.contains_key(&key) {
+                self.selected.insert(self.allowed[&key].clone());
+            }
+        }
+    }
+
     pub(super) fn application(
         &mut self,
         source: &str,
@@ -67,10 +107,13 @@ impl Approvals {
     pub(super) fn has_components(&self) -> bool {
         !self.shared.is_empty()
             || self.selected.iter().any(|item| match item {
-                // `component_tree` gives an app with only private activities no digest.
-                AndroidComponent(c) => {
-                    c.element != "activity" || c.attributes["exported"] == "true"
-                }
+                // `component_tree` gives an app with only private activities, or with the
+                // library that the host declares for foldables, no digest.
+                AndroidComponent(c) => match c.element.as_str() {
+                    "activity" => c.attributes["exported"] == "true",
+                    "uses-library" => c.name != crate::hybrid_verify::WINDOW_EXTENSIONS,
+                    _ => true,
+                },
                 AndroidApplication { .. } => true,
                 _ => playback_permission(item),
             })
@@ -181,6 +224,7 @@ impl Approvals {
                         | "receiver"
                         | "activity-alias"
                         | "service"
+                        | "uses-library"
                 )
                 | ("queries/", "action" | "package")
         );
@@ -437,6 +481,19 @@ fn parse(node: Node, kind: (&str, &str)) -> Option<BundleContribution> {
         },
         ("queries/", "action") => AndroidQueryAction { name },
         ("queries/", "package") => AndroidQueryPackage { name },
+        ("application/", "uses-library") => {
+            let required = attrs.remove("required").unwrap_or("true".into());
+            if !matches!(required.as_str(), "true" | "false") {
+                return None;
+            }
+            AndroidComponent(Component {
+                element: kind.1.into(),
+                name,
+                attributes: [("required".into(), required)].into(),
+                metadata: BTreeMap::new(),
+                filters: Vec::new(),
+            })
+        }
         ("application/", "meta-data") => AndroidMetadata {
             name,
             value: attrs.remove("value")?,

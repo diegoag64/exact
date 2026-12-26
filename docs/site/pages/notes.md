@@ -15,7 +15,7 @@ provider, follow [Configure sign-in](sign-in.md#configure-sign-in).
 The collection keeps the notes on the device, most recently updated first,
 and gives each account its own partition:
 
-```contract
+```text
 collection notes: Note key id origin:
   order (updatedAt desc)
   partition account keep-sealed
@@ -30,7 +30,7 @@ The `whoAmI` source reads the signed-in profile and sends the access token in
 a header. The host adds the token as the request leaves, so the app never
 holds it:
 
-```contract
+```text
 source whoAmI() -> Profile:
   url "http://127.0.0.1:8787/api/me"
   header "Authorization" "Bearer {secret:auth.access_token}"

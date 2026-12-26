@@ -561,18 +561,19 @@ extension SessionView {
     CGFloat((snapshot.row(id, .paintorder) as ExactScenePaintOrder?)?.rank ?? 0)
   }
 
-  // The nearest positioned wrapper supplies the rank up to the next mounted parent.
+  // The nearest nonzero rank applies, up to the next mounted parent. A box that only
+  // holds its children's `order` has rank 0 and takes the rank of a positioned wrapper.
   func mountedRank(_ id: UInt32, _ snapshot: Snapshot) -> CGFloat {
     guard !paintOrderNodes.isEmpty else { return 0 }
     var node = id
-    var rank: CGFloat?
+    var rank: CGFloat = 0
     while true {
       // UIKit inserts its preview beside the results. Only ranks inside that controller apply.
-      if resultParent(self, node) != nil { return rank ?? 0 }
-      if rank == nil, paintOrderNodes.contains(node) { rank = paintRank(node, snapshot) }
-      guard let parent = UInt32(exactly: snapshot.parent(node)) else { return rank ?? 0 }
+      if resultParent(self, node) != nil { return rank }
+      if rank == 0, paintOrderNodes.contains(node) { rank = paintRank(node, snapshot) }
+      guard let parent = UInt32(exactly: snapshot.parent(node)) else { return rank }
       if let owner = views[parent] {
-        return (rank ?? 0) - ((owner as? SceneScroll)?.topPaintRank ?? 0)
+        return rank - ((owner as? SceneScroll)?.topPaintRank ?? 0)
       }
       node = parent
     }

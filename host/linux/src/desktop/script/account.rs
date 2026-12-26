@@ -4,7 +4,7 @@ use exact_engine_api::{Call, Reply};
 use std::sync::{mpsc::Receiver, Mutex, Weak};
 
 struct Batch {
-    live: Weak<()>,
+    live: Weak<crate::worker::Owner>,
     requests: Receiver<Request>,
 }
 
@@ -74,7 +74,7 @@ impl<C> AccountCalls<C> {
         }
         let (_, current) = self.active.get_or_insert_with(|| {
             let (send, requests) = mpsc::sync_channel(QUEUE_CAPACITY);
-            let owner = Arc::new(());
+            let owner = Arc::new(crate::worker::Owner::default());
             // While the last invocation finishes, only the newest queue may wait.
             // The worker alone owns the slot so its exit disconnects all senders.
             if let Some(slot) = self.next.upgrade() {
@@ -87,7 +87,7 @@ impl<C> AccountCalls<C> {
             let worker = Worker {
                 send: Some(send),
                 thread: None,
-                _owner: owner,
+                owner,
             };
             (generation, CollectionCalls::attach(worker, input.clone()))
         });

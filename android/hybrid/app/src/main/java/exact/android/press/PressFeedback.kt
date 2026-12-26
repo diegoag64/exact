@@ -263,7 +263,9 @@ internal class PressFeedback(
             ty = base?.ty ?: 0f
             rotateDeg = base?.rotateDeg ?: 0f
             heightOverride = base?.heightOverride ?: Float.NaN
-            scale = (base?.scale ?: 1f) * lerp(1f, style.scale, track.level)
+            val held = lerp(1f, style.scale, track.level)
+            scale = (base?.scale ?: 1f) * held
+            scaleY = (base?.scaleY ?: 1f) * held
             opacity = base?.opacity ?: 1f
             // A running opacity transition already replaces the authored value. The press starts from it.
             val resting = base.opacityOr(track.node.opacity)

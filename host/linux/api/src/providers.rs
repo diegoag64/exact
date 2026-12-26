@@ -152,7 +152,7 @@ pub(super) fn validate(app: &App, plan: &Plan) -> Result<(), String> {
         #[cfg(feature = "script")]
         if let Some(module) = &data.module {
             if data.collection.is_some() {
-                script::IbexAppCarrier::verify_plan_exports(plan, module)?;
+                script::verify(plan, module, &[])?;
             } else {
                 script::validate(app, plan, module, &[])?;
             }

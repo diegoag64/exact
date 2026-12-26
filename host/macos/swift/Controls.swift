@@ -105,7 +105,7 @@ class SceneBoxView: SceneLayerNode {
   // A click on a control in the title bar must reach it without dragging the window.
   override var mouseDownCanMoveWindow: Bool {
     !sequence(first: self, next: \.enclosingBox).contains {
-      $0.isPressable || (!$0.isDisabled && ($0.isFocusableNode || $0.pointerTarget.listens))
+      $0.isPressable || (!$0.isDisabled && ($0.isFocusableNode || $0.pointerTarget.takesDrag))
     }
   }
 

@@ -1179,6 +1179,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
         HitSlop,
         InitialColour,
         Input(String),
+        HoldMenu,
         PullToRefresh,
         Frame(String),
         FrameCommand(String),
@@ -1215,6 +1216,15 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
                     AdmissionSite::Node(NodesId(i as u32)),
                 );
             }
+        }
+        let holds = exact_core_plan::handles(p, &node, exact_plan::EventKind::Press)
+            && !exact_core_plan::handles(p, &node, exact_plan::EventKind::Contextmenu)
+            && exact_core_plan::node_bindings(p, &node).any(|b| {
+                b.is_prop(exact_core_plan::vocab::PropId::ContextPopover)
+                    && b.direct_text(p) != Some("")
+            });
+        if holds {
+            record(Gap::HoldMenu, AdmissionSite::Node(NodesId(i as u32)));
         }
     }
     for site in super::refresh_sites(p) {
@@ -1330,6 +1340,12 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
                     _ => "Use a `select` of the values to offer, or a text field.",
                 }
                 .into(),
+            ),
+            Gap::HoldMenu => (
+                "host.android.context-popover".into(),
+                "Android opens no menu when a button is held.".into(),
+                "Remove `contextPopover`. Put a second button with `popovertarget` beside this one."
+                    .into(),
             ),
             Gap::PullToRefresh => (
                 "host.android.pull-to-refresh".into(),

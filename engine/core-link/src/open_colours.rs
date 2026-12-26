@@ -82,20 +82,14 @@ pub(crate) fn android(plan: &Plan, binding: &BindingsRow, value: &Value) -> Opti
         }
     }
     let declaration = parse_in_column(plan, binding, value, Column::Web)?;
-    // Android plays no keyframes and scales a box by one factor. Refuse a second scale
-    // factor here, as the source check does.
-    let differ = match &declaration {
-        Declaration::KeyframeAnims(list) => {
-            let mut stops = list.entries().iter().flat_map(|entry| entry.stops.iter());
-            stops.any(|stop| stop.scales_axes())
+    // Android plays no keyframes. Refuse a second scale factor here, as the source check does.
+    if let Declaration::KeyframeAnims(list) = &declaration {
+        let mut stops = list.entries().iter().flat_map(|entry| entry.stops.iter());
+        if stops.any(|stop| stop.scales_axes()) {
+            return None;
         }
-        Declaration::Paint(op) => {
-            use exact_core_plan::paint::{PaintField, PaintValue};
-            op.field == PaintField::Scale && matches!(op.value, PaintValue::Pair([x, y]) if x != y)
-        }
-        _ => false,
-    };
-    (!differ).then_some(declaration)
+    }
+    Some(declaration)
 }
 
 fn caret_role(plan: &Plan, word: &str) -> Option<u8> {

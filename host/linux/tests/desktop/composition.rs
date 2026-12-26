@@ -1415,3 +1415,40 @@ fn seeded_list_query_preserves_only_the_held_button() {
         window.close();
     }
 }
+
+/// The button is a widget over the page. An opaque item that `order` puts above it needs a
+/// widget of its own, because the page is under every widget.
+#[test]
+fn seeded_opaque_item_raised_by_order_covers_the_button_under_it() {
+    for (order, covers) in [("", false), ("order=1", true), ("z-index=1", true)] {
+        let plan = contract::compile(&format!(
+            r##"component App:
+  view:
+    row:
+      box testId="panel" {order} width=60 height=40 margin-right=-60 background-color="#003399"
+      button "Under" testId="under" width=60 height=40
+"##
+        ))
+        .unwrap();
+        let mut host: Host = Host::boot(plan, "/", (), (), (200, 64)).unwrap();
+        host.frame().unwrap();
+        let (_, controls, _) = project::<false>(
+            &mut Vec::new(),
+            &host.surface(),
+            None,
+            &Visits::default(),
+            false,
+            &HashMap::new(),
+            Pictures::default(),
+            #[cfg(feature = "world-trial")]
+            &mut Receipt::default(),
+        )
+        .unwrap();
+        let at = |id| {
+            let node = host.find(id).unwrap();
+            controls.iter().position(|c| c.target.node == node)
+        };
+        let panel = at("panel").filter(|&panel| controls[panel].background.is_some());
+        assert_eq!(panel > at("under"), covers, "{order}");
+    }
+}

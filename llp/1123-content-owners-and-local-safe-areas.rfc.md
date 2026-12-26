@@ -122,9 +122,11 @@ instead. Use the same rule for descendants of the box.
 
 In UIKit, a nontransparent background color on the dialog itself at
 mount gives the author its surface. Present it over the document and
-keep modal focus and dismissal. Place it where the document starts:
-inside the safe area, or at the window’s edge under
-`viewport-fit="cover"`. To center a box, set
+keep modal focus and dismissal. Place it where the document starts.
+That is inside the safe area, below a navigation bar if one takes
+height from the document. It is the window’s edge under
+`viewport-fit="cover"`, and in an app whose pages read their own
+insets. To center a box, set
 `position="absolute" inset=0 margin="auto"` with a width and
 `height="fit-content"`. A manual popover with its own background
 and no light dismissal can draw a banner. Set `top=0 left=0 right=0`

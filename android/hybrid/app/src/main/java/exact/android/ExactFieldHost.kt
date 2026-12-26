@@ -101,13 +101,15 @@ internal class ExactFieldHost(
         var portX = 0f
         var portY = 0f
         var portScale = 1f
+        var portScaleY = 1f
         var fieldScale = 1f
+        var fieldScaleY = 1f
 
         fun applyFieldScale() {
             pivotX = 0f
             pivotY = 0f
             scaleX = fieldScale
-            scaleY = fieldScale
+            scaleY = fieldScaleY
         }
         var backPreview = false
         val drawInPort: Boolean get() = port != 0 && !backPreview
@@ -122,13 +124,12 @@ internal class ExactFieldHost(
             getLocationOnScreen(origin)
             val bounds = Rect()
             info.getBoundsInScreen(bounds)
-            if (!bounds.intersect(
-                    origin[0] + (clip.left * scaleX).roundToInt(),
-                    origin[1] + (clip.top * scaleY).roundToInt(),
-                    origin[0] + (clip.right * scaleX).roundToInt(),
-                    origin[1] + (clip.bottom * scaleY).roundToInt(),
-                )
-            ) {
+            // A negative factor swaps the edges.
+            val x1 = origin[0] + (clip.left * scaleX).roundToInt()
+            val x2 = origin[0] + (clip.right * scaleX).roundToInt()
+            val y1 = origin[1] + (clip.top * scaleY).roundToInt()
+            val y2 = origin[1] + (clip.bottom * scaleY).roundToInt()
+            if (!bounds.intersect(minOf(x1, x2), minOf(y1, y2), maxOf(x1, x2), maxOf(y1, y2))) {
                 bounds.setEmpty()
                 info.isVisibleToUser = false
             }
@@ -393,9 +394,11 @@ internal class ExactFieldHost(
         if (!placement.resolve(scene, node, root, density) { cv?.gestureTransform(it) }) return false
         // A box passing over a field while the keyboard moves must not dismiss the keyboard.
         if (scene.keyboardMotion.isMoving && node.id in bindings) return true
+        val (x, y) = placement.x to placement.y
+        val farX = x + node.width * placement.scale
+        val farY = y + node.height * placement.scaleY
         return cv == null || !scene.coveredByLaterSibling(
-            node.id, placement.x, placement.y,
-            placement.x + node.width * placement.scale, placement.y + node.height * placement.scale,
+            node.id, minOf(x, farX), minOf(y, farY), maxOf(x, farX), maxOf(y, farY),
             cv::gestureTransform, cv.height / density, rootOverride = root,
         )
     }
@@ -887,10 +890,12 @@ internal class ExactFieldHost(
                 edit.portX = placement.portX * density
                 edit.portY = placement.portY * density
                 edit.portScale = placement.portScale
+                edit.portScaleY = placement.portScaleY
             }
         }
-        if (NODE_TRANSFORMS && edit.fieldScale != placement.scale) {
+        if (NODE_TRANSFORMS && (edit.fieldScale != placement.scale || edit.fieldScaleY != placement.scaleY)) {
             edit.fieldScale = placement.scale
+            edit.fieldScaleY = placement.scaleY
             if (!edit.backPreview) edit.applyFieldScale()
         }
         val left = (placement.left * density).roundToInt().coerceIn(0, wPx)

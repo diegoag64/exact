@@ -7,12 +7,19 @@ use support::{KEYPAD, SMALL};
 
 const PAGE: &str = r#"component App
   state address = ""
+  state inputs = 0
   action edit(v: string)
     address = v
+    inputs = inputs + 1
+  action clear
+    address = ""
+  task timer mount
+    after(1000, clear)
   view
     column gap=4 padding=8
       input value=address input=edit aria-label="Address" placeholder="Host" testId="field"
       text address testId="shown"
+      text `${inputs}` testId="inputs"
 "#;
 
 /// A keyboard that records what it was asked and keeps the text to give.
@@ -23,7 +30,11 @@ struct Asked {
 }
 
 fn boot() -> (Host, Rc<RefCell<Asked>>) {
-    let plan = contract::compile(PAGE).unwrap_or_else(|e| panic!("{e:?}"));
+    boot_page(PAGE)
+}
+
+fn boot_page(page: &str) -> (Host, Rc<RefCell<Asked>>) {
+    let plan = contract::compile(page).unwrap_or_else(|e| panic!("{e:?}"));
     let mut host: Host = Host::boot(plan, "/", (), (), SMALL).unwrap();
     host.keys_are(Keys::Keypad(KEYPAD));
     let asked = Rc::new(RefCell::new(Asked::default()));
@@ -104,4 +115,46 @@ fn with_no_keyboard_ok_on_a_field_does_nothing() {
     host.key(Key::Arrow(Direction::Down)).unwrap();
     host.key(Key::Ok).unwrap();
     assert_eq!(host.text("shown").unwrap_or_default(), "");
+}
+
+/// What the keyboard inserted is cut to the field's `maxlength`, counted in UTF-16 units.
+/// A longer text that the app set can be shortened and takes no more, and a text that is
+/// left as it was sends no input.
+#[test]
+fn the_keyboards_text_keeps_the_fields_maxlength() {
+    for (value, given, kept, inputs) in [
+        ("", "abcdef", "abcd", "1"),
+        ("", "abc\u{1f98a}", "abc", "1"),
+        ("ad", "abbbd", "abbd", "1"),
+        ("abcdefgh", "abcdefg", "abcdefg", "1"),
+        ("abcdefgh", "abcdefghi", "abcdefgh", "0"),
+    ] {
+        let (mut host, asked) = boot_page(&limited(value));
+        host.key(Key::Ok).unwrap();
+        put_away(&mut host, &asked, Some(given));
+        assert_eq!(host.text("shown").as_deref(), Some(kept), "{given}");
+        assert_eq!(host.field_text(host.find("field").unwrap()), kept);
+        assert_eq!(host.text("inputs").as_deref(), Some(inputs), "{given}");
+    }
+}
+
+/// What was inserted is judged by the text the keyboard opened on, also when the app
+/// changes the field before the keyboard gives its text.
+#[test]
+fn a_field_the_app_changes_under_the_keyboard_loses_none_of_the_text_it_opened_on() {
+    let (mut host, asked) = boot_page(&limited("abcdefgh"));
+    host.key(Key::Ok).unwrap();
+    host.wake(1000.0).unwrap();
+    assert_eq!(host.field_text(host.find("field").unwrap()), "");
+    put_away(&mut host, &asked, Some("abcdefg"));
+    assert_eq!(host.text("shown").as_deref(), Some("abcdefg"));
+}
+
+/// [`PAGE`] with `value` in its field, and the field's `maxlength` 4.
+fn limited(value: &str) -> String {
+    PAGE.replace(
+        "address = \"\"\n  state",
+        &format!("address = \"{value}\"\n  state"),
+    )
+    .replace("input=edit", "input=edit maxlength=4")
 }

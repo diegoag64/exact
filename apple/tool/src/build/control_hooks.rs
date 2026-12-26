@@ -284,7 +284,7 @@ impl SwiftHooks {
             };
             let base = if self.field_atoms {
                 let _ = writeln!(out, "typealias AtomTextAreaBase = {base}");
-                "AtomTextArea"
+                swift(self.field_presses, "PressTextArea", "AtomTextArea")
             } else {
                 base
             };

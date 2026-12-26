@@ -5,7 +5,7 @@
 use exact_core::{
     layout_seam::{
         Constraints, Grid, GridMeasure, LayoutDelta, LayoutDriver, LayoutFlush, LayoutKind,
-        LayoutRefusalKey, MeasureFont, Measurement, Rect, TextSource,
+        MeasureFont, Measurement, Rect, TextSource,
     },
     style_ir::*,
     CoreFault, CoreSession, CoreVerdict, RefusalCause, SlotId,
@@ -1238,7 +1238,7 @@ fn sticky_position_preserves_sticky_style_insets_and_constraints_without_relativ
 }
 
 #[test]
-fn tier2_reveals_an_auto_sized_button_with_a_fixed_width_label() {
+fn tier2_reveals_a_button_with_sized_labels() {
     use exact_core_plan::{Admitted, StyleColumn};
     use exact_plan::EventKind;
 
@@ -1256,6 +1256,10 @@ fn tier2_reveals_an_auto_sized_button_with_a_fixed_width_label() {
           row:
             text "Item" flex=1
             text "A" width=18 testId="tag"
+        button width="100%" padding=12 box-sizing="border-box":
+          column width="100%" align-items="flex-start":
+            text "Item"
+            text "A long note" width="50%" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="note"
 "#,
     )
     .unwrap();
@@ -1276,8 +1280,11 @@ fn tier2_reveals_an_auto_sized_button_with_a_fixed_width_label() {
     let card = rect(session.core(), session.target("card").unwrap());
     let tag = session.target("tag").unwrap();
     assert!(card.width > 0 && card.height > 0);
-    assert_eq!(rect(session.core(), tag).width, 18 * 64);
-    assert!(session.core().glyph_lines(tag).is_some());
+    let note = session.target("note").unwrap();
+    for (label, width) in [(tag, 18), (note, (390 - 2 * 12) / 2)] {
+        assert_eq!(rect(session.core(), label).width, width * 64);
+        assert!(session.core().glyph_lines(label).is_some());
+    }
 }
 
 #[test]
@@ -1334,19 +1341,16 @@ fn tile_caption_uses_its_own_positioned_button_in_a_row() {
     assert_eq!((label.x, label.y), (4 * 64, 6 * 64));
     assert!(label.width > 0 && label.height > 0);
     assert!(s.glyph_lines(caption).is_some());
-    // A static button cannot supply the caption's containing block.
+    // The viewport places the caption of a static button.
     let unpositioned = site(&[(StylePropId::WIDTH, px(90)), (StylePropId::HEIGHT, px(96))]);
-    assert!(matches!(
-        s.turn(|t| t.set_layout_style(button, unpositioned)),
-        Err(CoreVerdict::Refused(RefusalCause::Fault(
-            CoreFault::LayoutRefused(LayoutRefusalKey::Fragmentation)
-        )))
-    ));
-    assert_eq!(rect(&s, caption), label);
+    s.turn(|t| t.set_layout_style(button, unpositioned))
+        .unwrap();
+    let label = rect(&s, caption);
+    assert_eq!((label.x, label.y), ((4 - 90) * 64, 6 * 64));
 }
 
 #[test]
-fn tile_caption_recomputes_its_percentage_from_the_fixed_button() {
+fn tile_caption_recomputes_its_percentage_from_the_button() {
     let mut s = CoreSession::new(1);
     let shaper = Rc::new(RefCell::new(exact_layout::DeterministicShaper::default()));
     s.set_layout_driver(Some(exact_core_layout::driver_all_with_inline(shaper)));
@@ -1374,13 +1378,10 @@ fn tile_caption_recomputes_its_percentage_from_the_fixed_button() {
     s.turn(|t| t.set_layout_style(button, tile(px(100))))
         .unwrap();
     assert_eq!(rect(&s, caption).width, 50 * 64);
-    assert!(matches!(
-        s.turn(|t| t.set_layout_style(button, tile(StyleValue::Auto))),
-        Err(CoreVerdict::Refused(RefusalCause::Fault(
-            CoreFault::LayoutRefused(LayoutRefusalKey::Fragmentation)
-        )))
-    ));
-    assert_eq!(rect(&s, caption).width, 50 * 64);
+    // An automatic button fits the text, and the caption takes its share of that width.
+    s.turn(|t| t.set_layout_style(button, tile(StyleValue::Auto)))
+        .unwrap();
+    assert_eq!(rect(&s, caption).width * 2, rect(&s, button).width);
 }
 
 /// An absolute box too large for the space between its insets can reach past the bottom of

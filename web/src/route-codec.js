@@ -35,15 +35,15 @@ function routeURL(raw,external=false){
   for(const pair of q?q.split('&'):[]){
     const [k,v]=pair.split(/=(.*)/s);
     let key;
-    try{key=urlDecode(k)}catch(e){if(external)continue;if(v!=null)throw e}
-    if(external&&(!key||!key.startsWith('_')/*queries{*/&&!queryNames.includes(key)/*numbered{*/&&!numberedQuery(key)/*}else{*//*}numbered*//*}else{*//*}queries*/))continue;
+    try{key=urlDecode(k)}catch(e){if(!external&&v!=null)throw e}
+    if(external&&!(key=='_context'||key?.startsWith('_outlet.'))/*queries{*/&&!queryNames.includes(key)/*numbered{*/&&!numberedQuery(key)/*}else{*//*}numbered*//*}else{*//*}queries*/)continue;
     if(v==null)urlRefuse('Syntax',pair,'write each query parameter as name=value');
     const value=urlDecode(v);
     if(values.has(key))urlRefuse('Duplicate',key,'supply each parameter exactly once');
     values.set(key,value);
   }
   const context=values.get('_context'),outlets=[...values].filter(([k])=>k.startsWith('_outlet.'));
-  for(const [k]of outlets)if(!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k.slice(8)))urlRefuse('Syntax',k,'use a declared outlet name');
+  for(const [k]of outlets)if(!/^(?!\d)[\w$]+$/.test(k.slice(8)))urlRefuse('Syntax',k,'use a declared outlet name');
   if(!/^\/(?!\/)[^?#\\]*$/.test(path))urlRefuse('Syntax','path','use an origin-relative path without a fragment or backslash');
   let segments=path==='/'?[]:path.slice(1).split('/').map(urlDecode);
   /*redirects{*/let redirected=false,status;

@@ -190,7 +190,7 @@ pub struct Tables {
 pub type Validator = for<'a> fn(PlanView<'a>, bool) -> Result<&'a Plan, PlanError>;
 
 impl Tables {
-    const fn base(components: bool, paginated: bool) -> u128 {
+    pub(crate) const fn base(components: bool, paginated: bool) -> u128 {
         use crate::table_id::*;
         let mut mask = if cfg!(exact_text_root) {
             TEXT_ROOT_TABLES
@@ -238,6 +238,11 @@ impl Tables {
     }
 
     /// Choose a specialized entry so unused tables have no validation code.
+    ///
+    /// Call it in a constant, and mark every function that calls it `#[inline]`. A build then
+    /// compiles only the entry a product chose; otherwise it compiles all of them, one for each
+    /// combination of the table groups.
+    #[inline]
     pub const fn validator(&self) -> Validator {
         use crate::table_id::{FAILURE_MASK, REFUSAL_MASK, TIMER_MASK};
         macro_rules! specialized {

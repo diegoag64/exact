@@ -424,6 +424,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 match sample {
                     data::Sample::Value(value) => staging.reply(turn, resource, Ok(value))?,
                     #[cfg(not(exact_core_product))]
+                    data::Sample::Clear => {
+                        if let Some(book) = &state.data {
+                            staging.value(turn, resource, book.stand_in(resource).clone())?;
+                        }
+                    }
+                    #[cfg(not(exact_core_product))]
                     data::Sample::End { failure, current } => {
                         staging.end(turn, resource, failure, current)?
                     }
@@ -470,7 +476,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                     CoreFault::InvalidPlan,
                                 )
                             })?;
+                        // An answered resource waits only for a page asked for during its refresh.
+                        let more = question
+                            .page_flags()
+                            .is_some_and(|f| f[2] == Value::Bool(true));
                         staging.question::<SELECT>(turn, resource, question)?;
+                        if more {
+                            staging.affected.insert(data.binding(resource));
+                        }
                     } else {
                         // Only the live reply can own the list retained by the decoder.
                         if is_live && SELECT & delivered::DELIVERED != 0 {

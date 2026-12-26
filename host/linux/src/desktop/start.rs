@@ -220,7 +220,7 @@ pub fn present<H: Http + 'static>(
     show::<false, H>(app, plan, LaunchUrl::default(), dev, open)
 }
 
-fn show<const MOTION: bool, H: Http + 'static>(
+pub(super) fn show<const MOTION: bool, H: Http + 'static>(
     app: api::App,
     plan: exact_plan::Plan,
     entry: LaunchUrl,

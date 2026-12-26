@@ -151,6 +151,8 @@ pub(crate) fn publish(plan: &Plan, page: &mut Page) {
     let source = crate::routes::select_template(include_str!("shortcuts.js"), "links", links);
     let source =
         crate::routes::select_template(&source, "modal-keys", crate::events::modal_keys(plan));
+    let blocked = crate::control::Inert::for_plan(plan).blocks("button");
+    let source = source.replace("button.closest('[inert]')", &blocked);
     // A split route can mount the first widget after this script.
     let widgets = plan
         .view_nodes()

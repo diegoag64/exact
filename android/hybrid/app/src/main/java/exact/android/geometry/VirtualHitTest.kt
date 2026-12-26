@@ -109,7 +109,7 @@ private fun hitVirtualNode(
     val nx: Float
     val ny: Float
     if (gt != null && gt.hasNonIdentity()) {
-        if (gt.scale <= 0f) return hostId
+        if (gt.collapsed) return hostId
         val cx = node.shownWidth * 0.5f
         val cy = h * 0.5f
         val dx = localX - (dxNode + colX + gt.tx + cx)
@@ -117,9 +117,8 @@ private fun hitVirtualNode(
         val rad = -gt.rotateDeg * (Math.PI / 180.0)
         val c = cos(rad).toFloat()
         val s = sin(rad).toFloat()
-        val sc = gt.scale
-        nx = (dx * c - dy * s) / sc + cx
-        ny = (dx * s + dy * c) / sc + cy
+        nx = (dx * c - dy * s) / gt.scale + cx
+        ny = (dx * s + dy * c) / gt.scaleY + cy
     } else {
         nx = localX - dxNode - colX
         ny = localY - dyNode

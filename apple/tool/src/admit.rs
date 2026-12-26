@@ -663,13 +663,16 @@ pub fn check_ios_plan(
         .err(),
         Ok(_) => None,
     };
-    if let Some(message) = mode_error {
-        refusals.push(app_error(
-            Some("host.ios.backgroundModes".into()),
-            message,
-            None,
-        ));
-        // Package resolution would report the invalid mode again. Check links
+    let info_keys = modules::info_keys(&manifest.json, exact_module_schema::Target::Ios);
+    let invalid = [
+        ("host.ios.backgroundModes", mode_error),
+        ("host.ios.infoPlist", info_keys.err()),
+    ];
+    if invalid.iter().any(|(_, message)| message.is_some()) {
+        for (key, message) in invalid {
+            refusals.extend(message.map(|m| app_error(Some(key.into()), m, None)));
+        }
+        // Package resolution would report the invalid setting again. Check links
         // with the same provider declarations as the iOS build plan.
         if let Err(message) = exact_apple_stamp::classify::check_protocols(app_dir, &manifest, plan)
         {

@@ -129,12 +129,13 @@ fn middle_ellipsis_refusals(
     target: &str,
     map: Option<&SourceMap>,
 ) -> Vec<CompileError> {
-    use exact_core_plan::{cuts_middle, node_bindings, plain_line};
+    use exact_core_plan::{cuts_middle, leaf_test, node_bindings, plain_line};
     let draws = matches!(target, "ios" | "macos" | "android" | "linux");
+    let leaf = leaf_test(plan);
     let mut errors = Vec::new();
     for (index, node) in plan.nodes.iter().enumerate() {
         let asks = node_bindings(plan, &node).any(|b| cuts_middle(plan, &b));
-        if !asks || draws && plain_line(plan, NodesId(index as u32)) {
+        if !asks || draws && plain_line(plan, NodesId(index as u32), &leaf) {
             continue;
         }
         let message = if draws {
@@ -567,13 +568,6 @@ impl SourceMap {
                 "lower-keyframes",
                 span,
                 format!("`{target}` cannot play two-factor `scale` keyframes. Use one factor for both axes or target web, iOS or macOS."),
-            ));
-        }
-        if let Some(span) = sites.scale_axes.filter(|_| target == "android") {
-            errors.push(refusal(
-                "lower-attr-value",
-                span,
-                format!("`{target}` scales a box by one factor. Write `scale` as a number or target web, iOS or macOS."),
             ));
         }
         if let Some(span) = sites.backdrop {

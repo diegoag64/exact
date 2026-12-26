@@ -55,6 +55,42 @@ final class CanvasContactTest {
         return row.getId();
     }
 
+    /** A mirrored box shows its last row at the top, so a short viewport must draw that row. */
+    void mirroredRows() {
+        var box = new SceneNode(4);
+        box.setParentId(list.getId());
+        box.setWidth(400);
+        box.setHeight(1000);
+        var timing = new CanvasTiming(0, 1, 0.2f, 0, 0, 0, 0);
+        box.setMotion$main(new CanvasMotion(0, 0, 0, 0, 0, 1, null, timing, null, 0, 0, 0, null, 0, 1));
+        scene.getNodes().put(4, box);
+        scene.getMotionIds$main().add(4);
+        list.setChildren(new int[]{4});
+        var row = scene.getNodes().get(row(box));
+        row.setY(900);
+        row.setBgColor(0xff00ff00);
+        scene.setGesturesVersion(1);
+        canvas.syncGesturesFromScene$main();
+        canvas.gestureTransform$main(4).setScaleY(-1);
+        var draw = new android.graphics.Canvas() {
+            @Override public boolean isHardwareAccelerated() { return false; }
+        };
+        canvas.draw(draw);
+        check(draw.ops.stream().anyMatch(op -> op.color == 0xff00ff00), "missing last row " + draw.ops);
+    }
+
+    /** A mirrored editor reaches to the left of its origin, and so does what its viewport shows of it. */
+    static void mirroredEditor(ExactFieldHost.ExactEditText edit) {
+        edit.setScaleX(-2);
+        edit.setScreenLocForTest(280, 20);
+        var info = android.view.accessibility.AccessibilityNodeInfo.obtain();
+        var bounds = new android.graphics.Rect(40, 20, 280, 120);
+        info.setBoundsInScreen(bounds);
+        edit.clipAccessibilityBounds(info);
+        info.getBoundsInScreen(bounds);
+        check(bounds.equals(new android.graphics.Rect(60, 30, 260, 110)), "accessibility clip of a mirrored editor " + bounds);
+    }
+
     private void glide(int target) {
         var request = ByteBuffer.allocate(24).putInt(target).putInt(1).putInt(0).putInt(0).putInt(1).putInt(0);
         canvas.revealRows$main(request.flip(), true);

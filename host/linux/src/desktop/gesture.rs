@@ -245,6 +245,7 @@ pub(super) fn attach(
             g.set_state(EventSequenceState::Denied);
             return;
         }
+        runtime.measure(key, rest_position.get().width());
         let height = runtime
             .height_program_nodes()
             .contains(&key)

@@ -217,12 +217,20 @@ pub(crate) fn indices(plan: &Plan, codes: &[exact_plan::Code]) -> Vec<usize> {
         })
         .collect()
 }
+/// The statement that prepares the scene of a turn.
+pub(crate) fn scene(plan: &Plan) -> &'static str {
+    crate::control_emission::choose(
+        enabled(plan),
+        "prepared=leafPrepare(saved.slots,view);",
+        "prepared=view();",
+    )
+}
 pub(crate) fn turn(plan: &Plan, mut source: String) -> Result<String, String> {
     if enabled(plan) {
         source.before("patch(r,prepared);", "leafCommit();")?;
         source.patch(
             "/*turn.validate*/prepared=view();",
-            "/*turn.validate*/prepared=leafPrepare(saved.slots,view);",
+            &format!("/*turn.validate*/{}", scene(plan)),
         )?;
     }
     Ok(source)

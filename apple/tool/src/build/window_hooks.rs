@@ -1181,6 +1181,10 @@ pub(crate) fn attach_effect_hosts(
                 &["ParagraphStorage", "SelectableParagraph", file],
             );
             sources.swift(exact_core_plan::atom_faces(plan), "selection/AtomCopy");
+            sources.swift(
+                exact_core_plan::atom_press(plan),
+                "selection/PressParagraph",
+            );
         }
         if reloadable || exact_core_plan::uses_selection_group(plan) {
             sources.group("swift", &["TextSelection", "TextSelectionLayout"]);

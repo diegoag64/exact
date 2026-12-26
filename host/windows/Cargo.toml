@@ -232,6 +232,8 @@ text-drag = [
 ]
 copy-text = ["clipboard-write", "display/copy-output", "dep:serde_json"]
 script = ["display/script-worker"]
+# Send what app.ts asks of `exact:http` (LLP 1209.001 D1).
+script-http = ["script", "display/app-http"]
 text-export = [
     "copy-text",
     "display/text-export",

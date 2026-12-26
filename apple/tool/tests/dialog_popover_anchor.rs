@@ -775,25 +775,17 @@ fn dialog_alert_skips_popover_and_action_sheet_uses_safe_anchor_with_w1_seed() {
         ),
         (
             "item",
-            dialogs_src.replacen(
-                "          if !wasClipped {\n            popover.sourceView = nil\n            popover.sourceRect = .null\n            popover.sourceItem = anchor\n          } else {",
-                "          if false {\n            popover.sourceView = nil\n            popover.sourceRect = .null\n            popover.sourceItem = anchor\n          } else {",
-                1,
-            ),
+            dialogs_src.replacen("    if whole {", "    if false {", 1),
             "invoker-triggered popover must bind sourceItem",
         ),
         (
             "stale-rect",
-            dialogs_src.replacen("            popover.sourceRect = .null\n", "", 1),
+            dialogs_src.replacen("      popover.sourceRect = .null\n", "", 1),
             "must clear sourceRect to .null",
         ),
         (
             "partial-clip",
-            dialogs_src.replacen(
-                "          if !wasClipped {\n            popover.sourceView = nil\n            popover.sourceRect = .null\n            popover.sourceItem = anchor\n          } else {",
-                "          if true {\n            popover.sourceView = nil\n            popover.sourceRect = .null\n            popover.sourceItem = anchor\n          } else {",
-                1,
-            ),
+            dialogs_src.replacen("    if whole {", "    if true {", 1),
             "partially clipped invoker must anchor to its visible rect",
         ),
     ];
@@ -871,6 +863,7 @@ final class Snapshot {
     2: ExactSceneDialog(node: 2, kind: 3, commanded: 1, closedby: 1),
     3: ExactSceneDialog(node: 3, kind: 1, commanded: 1, closedby: 1),
   ]
+  var parts: [UInt32: ExactSceneDialogPart] = [:]
   var sizes: [UInt32: (Float, Float)] = [2: (260, 140)]
   func subtree(_ roots: [UInt32]) -> [UInt32] { [] }
   func node(_ id: UInt32) -> ExactSceneNode? {
@@ -885,7 +878,7 @@ final class Snapshot {
   }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     if table == .invocation, id == 50 { return ExactSceneInvocation(target: 2, command: 4) as? T }
-    return table == .dialog ? (dialogs[id] as? T) : nil
+    return table == .dialog ? (dialogs[id] as? T) : parts[id] as? T
   }
 }
 
@@ -893,6 +886,9 @@ final class SessionView: UIView {
   var session: UnsafeMutableRawPointer? = nil
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
+  // The boxes that only lay out their children.
+  var boxes: [UInt32: CGRect] = [:]
+  func placement(_ id: UInt32) -> (UIView, CGRect)? { boxes[id].map { (self, $0) } }
   var departingLayers = Set<CALayer>()
   lazy var dialogues = DialogHost(self)
   func worked(_ name: String, _ id: UInt32) {}
@@ -998,6 +994,7 @@ extension DialogHost {
         if UIDevice.current.userInterfaceIdiom == .pad {
           var samples: [String] = []
           await checkSides(w, host, anchor, d, &samples, check, require)
+          await checkNamedBox(w, host, anchor, d, &samples, check, require)
           frames = samples
           writeState("done")
           return
@@ -1209,6 +1206,7 @@ fn lifecycle(pad: bool) -> exact_apple_tool::Result<()> {
             DIALOG_TYPES,
             ALERT_POPOVER_LIFECYCLE_HARNESS,
             include_str!("PopoverSides.swift"),
+            include_str!("PopoverNamedBox.swift"),
         ]
         .concat(),
     )
@@ -1246,12 +1244,8 @@ fn lifecycle(pad: bool) -> exact_apple_tool::Result<()> {
         "",
         1,
     );
-    let frozen_rect_seed = dialogs_src.replacen(
-        "          if !wasClipped {\n            popover.sourceView = nil\n            popover.sourceRect = .null\n            popover.sourceItem = anchor\n          } else {",
-        "          if false {\n            popover.sourceView = nil\n            popover.sourceRect = .null\n            popover.sourceItem = anchor\n          } else {",
-        1,
-    );
-    let stale_rect_seed = dialogs_src.replacen("            popover.sourceRect = .null\n", "", 1);
+    let frozen_rect_seed = dialogs_src.replacen("    if whole {", "    if false {", 1);
+    let stale_rect_seed = dialogs_src.replacen("      popover.sourceRect = .null\n", "", 1);
     let seeds = vec![
         (
             "anim-off",
@@ -1280,19 +1274,22 @@ fn lifecycle(pad: bool) -> exact_apple_tool::Result<()> {
             "first popover drifted from sourceItem",
         ),
     ];
-    // The iPad mutations change only the placement file.
-    let subject = if pad {
-        fs::read_to_string(repo_root().join("apple/swift/PopoverSide.swift")).unwrap()
-    } else {
-        dialogs_src
+    // The iPad mutations change only the placement files.
+    let folder = |file: &str| match file {
+        "PopoverAnchor.swift" => repo_root().join("apple/controls"),
+        _ => repo_root().join("apple/swift"),
     };
-    let seeds = if pad {
-        apps::side_seeds(&subject)
+    let read = |file: &str| fs::read_to_string(folder(file).join(file)).unwrap();
+    let files = ["Dialogs.swift", "PopoverSide.swift", "PopoverAnchor.swift"];
+    let files = &files[..if pad { 3 } else { 1 }];
+    let seeds: Vec<_> = if pad {
+        apps::placement_seeds(read)
     } else {
-        seeds
+        let seeds = seeds.into_iter();
+        seeds.map(|seed| ("Dialogs.swift", seed)).collect()
     };
-    for (tag, src, _) in &seeds {
-        assert_ne!(src, &subject, "W1 {tag} seed anchor missed");
+    for (file, (tag, src, _)) in &seeds {
+        assert_ne!(src, &read(file), "W1 {tag} seed anchor missed");
     }
 
     let pid = std::process::id();
@@ -1306,10 +1303,11 @@ fn lifecycle(pad: bool) -> exact_apple_tool::Result<()> {
         "x86_64-apple-ios16.0-simulator"
     };
     let build_app = |tag: &str,
-                     d_src: &str|
+                     changed: &str,
+                     src: &str|
      -> exact_apple_tool::Result<exact_apple_tool::build::Product> {
-        let d_path = tmp.path().join(format!("Dialogs-{tag}.swift"));
-        fs::write(&d_path, d_src).map_err(|e| e.to_string())?;
+        let changed_path = tmp.path().join(format!("{tag}-{changed}"));
+        fs::write(&changed_path, src).map_err(|e| e.to_string())?;
         let bundle = tmp.path().join(format!("Lifecycle-{tag}.app"));
         fs::create_dir_all(&bundle).map_err(|e| e.to_string())?;
         let id = format!("org.exact.dialog-lifecycle.{pid}.{tag}");
@@ -1351,7 +1349,7 @@ fn lifecycle(pad: bool) -> exact_apple_tool::Result<()> {
             "-module-name",
             "Lifecycle",
             &anim_path.display().to_string(),
-            &d_path.display().to_string(),
+            &changed_path.display().to_string(),
             &repo_root()
                 .join("apple/swift/AlertUpdate.swift")
                 .display()
@@ -1360,8 +1358,8 @@ fn lifecycle(pad: bool) -> exact_apple_tool::Result<()> {
             "-o",
             &exec.display().to_string(),
         ]);
-        if pad {
-            args.push(dialogs_path.display().to_string());
+        for file in files.iter().filter(|file| **file != changed) {
+            args.push(folder(file).join(file).display().to_string());
         }
         exact_apple_tool::run_swift(&args, tmp.path())?;
         exact_apple_tool::run(
@@ -1379,10 +1377,13 @@ fn lifecycle(pad: bool) -> exact_apple_tool::Result<()> {
     };
 
     let (control, built_seeds) = std::thread::scope(|scope| {
-        let ctrl = scope.spawn(|| build_app("control", &subject));
+        let ctrl = scope.spawn(|| build_app("control", "Dialogs.swift", &dialogs_src));
         let handles: Vec<_> = seeds
             .iter()
-            .map(|(tag, src, expected)| (*tag, *expected, scope.spawn(|| build_app(tag, src))))
+            .map(|(file, (tag, src, expected))| {
+                let app = scope.spawn(move || build_app(tag, file, src));
+                (*tag, *expected, app)
+            })
             .collect();
         let control = ctrl.join().unwrap();
         let mut built = Vec::with_capacity(handles.len());

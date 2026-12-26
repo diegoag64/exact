@@ -1,4 +1,4 @@
-// The popover follows its field in tab order without becoming part of its text.
+// The handle is the next Tab stop of its field without becoming part of its text.
 if(matchMedia('(any-hover:hover)').matches){
   const panel=document.createElement('div'),menu=document.createElement('div'),status=document.createElement('span');
   panel.popover='manual';
@@ -8,6 +8,8 @@ if(matchMedia('(any-hover:hover)').matches){
   handle.textContent='⠿';
   handle.ariaLabel='Move block';
   handle.ariaHasPopup='menu';
+  // Safari focuses a pressed button only with an explicit index. Tab reaches it through `stop`.
+  handle.tabIndex=-1;
   handle.style.cssText='cursor:grab;width:24px;height:24px;border:0;border-radius:4px;padding:0;font:18px system-ui';
   menu.role='menu';
   menu.ariaLabel='Move block';
@@ -27,6 +29,18 @@ if(matchMedia('(any-hover:hover)').matches){
     menu.append(item);
     return item;
   });
+  // Only Chromium tabs from a field to a popover that names it as its source. This stop stands
+  // after the field while Tab is pressed, so the browser finds it unless the app cancels the key.
+  const stop=document.createElement('span');
+  stop.tabIndex=0;
+  stop.style.position='fixed';
+  stop.onfocus=()=>handle.focus({preventScroll:true});
+  stop.onblur=()=>stop.remove();
+  function step(){
+    field.after(stop);
+    // A canceled key leaves it without the focus.
+    setTimeout(stop.onblur);
+  }
   function close(){
     menu.hidden=true;
     handle.ariaExpanded='false';
@@ -45,7 +59,8 @@ if(matchMedia('(any-hover:hover)').matches){
     source=blocks=null;
   }
   const valid=()=>liveReader&&canMove(field)&&field.value===source&&r.contains(field)&&
-    !field.closest('[inert]')&&field.getClientRects().length;
+    // A modal dialog makes the panel inert.
+    !field.closest('[inert],:modal')&&field.getClientRects().length;
   function firstLine(i){
     const range=field.createValueRange(...blocks[i]);
     return Array.from(range.getClientRects()).find(box=>box.width)??range.getBoundingClientRect();
@@ -60,7 +75,7 @@ if(matchMedia('(any-hover:hover)').matches){
     panel.style.left=(rtl?box.right-26:box.left+2)+'px';
     panel.style.top=Math.max(0,y-12)+'px';
     if(!panel.isConnected)document.documentElement.append(panel,status);
-    if(!panel.matches(':popover-open'))panel.showPopover({source:field});
+    if(!panel.matches(':popover-open'))panel.showPopover();
     if(!menu.hidden){
       const h=handle.getBoundingClientRect();
       menu.style.left=Math.max(0,Math.min(innerWidth-menu.offsetWidth,rtl?h.left-menu.offsetWidth:h.right))+'px';
@@ -173,13 +188,14 @@ if(matchMedia('(any-hover:hover)').matches){
       picture.style.color=style.color;
       picture.style.backgroundColor=style.backgroundColor==='rgba(0, 0, 0, 0)'?'Canvas':style.backgroundColor;
       const range=field.createValueRange(...blocks[index]);
-      const fragment=range.cloneContents();
-      const parent=range.commonAncestorContainer.parentElement;
-      if(range.commonAncestorContainer.nodeType===3){
-        const span=parent.cloneNode(false);
-        span.append(fragment);
-        picture.replaceChildren(span);
-      }else picture.replaceChildren(fragment);
+      let content=range.cloneContents(),part=range.commonAncestorContainer;
+      if(part.nodeType===3)part=part.parentElement;
+      for(;part!==field;part=part.parentElement){
+        const copy=part.cloneNode(false);
+        copy.append(content);
+        content=copy;
+      }
+      picture.replaceChildren(content);
       panel.append(picture,line);
     }
     drag.x=e.clientX;
@@ -228,7 +244,15 @@ if(matchMedia('(any-hover:hover)').matches){
     (items.find(item=>!item.disabled)??handle).focus();
   };
   panel.onkeydown=e=>{
-    if(e.key==='Escape'&&!menu.hidden){
+    if(e.key==='Tab'){
+      if(!e.shiftKey){
+        step();
+        // The hidden handle leaves the focus to the stop, and the browser goes on from there.
+        hide();
+        return stop.focus({preventScroll:true});
+      }
+      field.focus({preventScroll:true});
+    }else if(e.key==='Escape'&&!menu.hidden){
       close();
       handle.focus();
     }else if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){
@@ -254,10 +278,12 @@ if(matchMedia('(any-hover:hover)').matches){
   r.addEventListener('compositionstart',hide,true);
   // Tab follows the caret even before selectionchange or after hovering another block.
   r.addEventListener('keydown',e=>{
-    if(e.key==='Tab'&&e.target.hasAttribute('data-exact-block-handles'))show(e.target);
+    if(e.key!=='Tab'||!e.target.hasAttribute('data-exact-block-handles'))return;
+    show(e.target);
+    if(!e.shiftKey&&panel.matches(':popover-open'))step();
   },true);
   for(const type of ['focusin','selectionchange','compositionend'])r.addEventListener(type,e=>{
-    if(e.target===document.activeElement)show(e.target,undefined,type==='selectionchange');
+    if(e.target!==stop&&e.target===document.activeElement)show(e.target,undefined,type==='selectionchange');
   },true);
   const scroll=()=>{if(field)place()};
   window.addEventListener('scroll',scroll,true);

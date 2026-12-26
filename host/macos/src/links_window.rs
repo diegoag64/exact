@@ -513,14 +513,28 @@ extension ExactWindow {
 }
 "#);
 
-    let reorder = selected.archive_plan.gestures;
-    swift_sources!(header; reorder => [exact_apple_tool::build::GESTURE_BRIDGE_C_HEADER]);
-    swift_sources!(swift; reorder => [
+    let gestures = selected.archive_plan.gestures;
+    swift_sources!(header; gestures => [exact_apple_tool::build::GESTURE_BRIDGE_C_HEADER]);
+    swift_sources!(swift; gestures => [
         include_str!("../../../apple/motion/GestureEvents.swift"),
+        include_str!("../swift/GestureInput.swift")
+    ]);
+    swift_sources!(swift; selected.reorder => [
         include_str!("../../../apple/motion/AppleReorder.swift"),
-        include_str!("../swift/Reorder.swift"),
-        "typealias AppPointerInput = GestureSessionHost\n"
-    ] else "typealias AppPointerInput = MacPointerInput\n");
+        &include_str!("../swift/Reorder.swift").replace("/* $final */", optional(!selected.swipes, "final"))
+    ]);
+    swift.push_str(match (selected.reorder, selected.swipes) {
+        (_, true) => "typealias AppPointerInput = MacSwipeInput\n",
+        (true, false) => "typealias AppPointerInput = GestureSessionHost\n",
+        (false, false) => "typealias AppPointerInput = MacPointerInput\n",
+    });
+    swift_sources!(swift; selected.swipes => [
+        optional(!selected.reorder, "typealias GestureSessionHost = MacGestureInput\n"),
+        include_str!("../swift/SwipeInput.swift")
+    ] else r#"extension SessionView {
+  @inline(__always) func swiped(_ frame: CGRect, _ id: UInt32, _ snapshot: Snapshot) -> CGRect { frame }
+}
+"#);
     swift_sources!(swift; selected.hover => [
         include_str!("../swift/Hover.swift"),
         "@MainActor func macHoverControlNode(_ view: NSView) -> UInt32? {\n",
@@ -538,11 +552,11 @@ extension SessionView {
     swift_sources!(swift; selected.hover || selected.pointer => [include_str!("../swift/LeafPad.swift")]
         else "@inline(__always) func syncMacLeafPad(_ view: NSView, _ snapshot: Snapshot, _ id: UInt32, _ node: ExactSceneNode) {}\n");
     swift_sources!(swift; selected.pointer => [
-        &include_str!("../swift/Pointer.swift").replace("/* $final */", optional(!reorder, "final"))
+        &include_str!("../swift/Pointer.swift").replace("/* $final */", optional(!gestures, "final"))
     ]
         else r#"struct MacPointerTarget {
   var hits: Bool { false }
-  var listens: Bool { false }
+  var takesDrag: Bool { false }
 }
 struct MacPointerInput {
   @inline(__always) func route(_ host: SessionView, _ event: NSEvent, from sender: NSWindow? = nil) -> Bool { false }

@@ -91,11 +91,12 @@ impl Navigation {
             }
         }
 
-        // A full, opaque panel at a higher paint rank replaces the lower
-        // siblings for picking and accessibility as well as drawing.
+        // A full, opaque panel raised by its `z-index` replaces the lower
+        // siblings for picking and accessibility as well as drawing. Its rank is
+        // even; an odd one comes from the position or `order` of an item.
         for (order, _) in scene.rows::<PaintOrder>().values() {
             let node = order.node;
-            if order.rank <= 1 {
+            if order.rank <= 0 || order.rank % 2 != 0 {
                 continue;
             }
             let Some(parent) = scene.parent(node).and_then(|id| scene.item(id)) else {

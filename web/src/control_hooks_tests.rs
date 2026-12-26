@@ -1384,3 +1384,91 @@ component App:
     let target = source.replace(row, "        column tabindex=0:");
     assert!(keeps_focus(&target, false));
 }
+
+#[test]
+fn only_a_page_that_can_hold_a_dialog_in_an_inert_part_looks_for_the_dialog() {
+    let page = |view: &str| {
+        let source = format!("component App:\n  state locked = true\n  view:\n    column:\n{view}");
+        Inert::for_plan(&Plan::new(&contract::compile(&source).unwrap()))
+    };
+    let dialog = "dialog aria-label=\"Panel\":\n";
+    let text = "text \"Hi\"\n";
+    let inside = page(&format!(
+        "      column inert=locked:\n        column:\n          {dialog}            {text}"
+    ));
+    assert_eq!(inside, Inert::Modal(None));
+    let beside = format!("      column inert=locked:\n        {text}      {dialog}        {text}");
+    let own = format!("      dialog inert=locked aria-label=\"Panel\":\n        {text}");
+    let open = format!("      {dialog}        {text}");
+    for view in [beside, own, open] {
+        assert_eq!(page(&view), Inert::Ancestors, "{view}");
+    }
+}
+
+#[test]
+fn a_component_does_not_move_a_dialog_into_an_inert_part_unless_it_holds_its_children() {
+    let page = |view: &str| {
+        let source = format!(
+            r#"component App:
+  state locked = true
+  view:
+    column:
+      Card():
+        text "First"
+      Card():
+        text "Second"
+{view}
+component Panel:
+  view:
+    column:
+      dialog aria-label="Panel":
+        text "Hi"
+
+component Card:
+  slot
+  view:
+    column:
+      text "Card"
+      children
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        assert!(!plan.component_defs.is_empty(), "{view}");
+        Inert::for_plan(&Plan::new(&plan))
+    };
+    let locked = "      column inert=locked:\n        text \"Locked\"\n";
+    let twice = "      Panel()\n      Panel()\n";
+    assert_eq!(page(&format!("{locked}{twice}")), Inert::Ancestors);
+    for inside in [
+        format!("{locked}        Panel()\n{twice}"),
+        format!("{locked}        if locked:\n          Panel()\n"),
+        format!("{locked}      Card():\n        Panel()\n"),
+    ] {
+        assert_eq!(page(&inside), Inert::Modal(None), "{inside}");
+    }
+}
+
+#[test]
+fn a_media_event_leaves_a_checkbox_open_in_a_dialog_that_escapes_an_inert_part() {
+    let log = |inert| {
+        let cold = ColdControls {
+            choice_reader: true,
+            checked_reader: true,
+            media: true,
+            media_log: true,
+            inert,
+            ..Default::default()
+        };
+        let script = cold.activation();
+        let (_, rest) = script.split_once("if(e===0)p.open=!").unwrap();
+        rest.split_once(';').unwrap().0.to_owned()
+    };
+    assert_eq!(
+        log(Inert::Ancestors),
+        "n.matches(':disabled,[inert],[inert] *')"
+    );
+    assert_eq!(
+        log(Inert::Modal(None)),
+        "(n.matches(':disabled')||n.closest('[inert],dialog:modal')?.matches('[inert]'))"
+    );
+}

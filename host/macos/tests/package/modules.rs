@@ -69,24 +69,143 @@ fn selected_entities_outlive_their_rows() {
 }
 
 #[test]
-#[ignore = "builds and launches a collection app with a native view"]
-fn a_collection_app_reads_its_version_and_the_events_of_a_native_view() {
+#[ignore = "presses a button that calls Swift some thousand times in an AppKit window"]
+fn thousands_of_presses_leave_room_for_the_replies_of_their_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let module = app.join("modules/speaker");
+    fs::create_dir_all(module.join("apple")).unwrap();
+    for (path, text) in [
+        (
+            app.join("app.json"),
+            r#"{"app":{"id":"test.exact.speaker","name":"Speaker"},"packages":["local/speaker"]}"#,
+        ),
+        (
+            module.join("module.contract"),
+            "module:\n  async silence() -> unit\n",
+        ),
+        (
+            module.join("apple/Speaker.swift"),
+            r#"import ExactAppModules
+import ExactModules
+
+final class SpeakerModule: ExactModule {
+  func silence(context: CallContext, args: LocalSpeaker_SilenceArgs) async throws {}
+}
+"#,
+        ),
+        (
+            app.join("app.contract"),
+            r#"use silence from "local/speaker"
+component App:
+  state n = 0
+  action stop:
+    silence()
+    n = n + 1
+  view:
+    button `Stopped ${n}` press=stop testId="stop"
+"#,
+        ),
+    ] {
+        fs::write(path, text).unwrap();
+    }
+    let cache = workspace_root().join("target/macos-speaker");
+    let host = exact_macos::build::build_or_stamp_dev_host(app, &cache).unwrap();
+    let script = format!("{}bench-press:stop:3000", "press:stop;".repeat(100));
+    let probe = run_with_probe_and_script(&host.executable, &app.join("probe.json"), Some(&script));
+    assert_eq!(probe_texts(&probe), ["Stopped 3100"]);
+}
+
+#[test]
+#[ignore = "launches a tabbed app and presses a tab in an AppKit window"]
+fn tabs_with_symbols_stay_in_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"test.exact.tabs","name":"Tabs"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.contract"),
+        r#"routes nav:
+  tab chats "/"
+  tab settings "/settings"
+component App:
+  action pick(name: string):
+    nav = select(nav, name)
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" height="100%" display="flex" flex-direction="column":
+      column flex=1 min-height=0 position="relative":
+        for t in nav.tabs key=t.name:
+          column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0:
+            for e in t.stack key=e.id:
+              column navigationKey=`${e.id}` position="absolute" inset=0:
+                header:
+                  text role="heading" aria-level=1 "Messages"
+                text `Now ${nav.tab}`
+      row role="tablist":
+        button role="tab" aria-controls="panel-chats" aria-selected=(nav.tab == "chats") press=pick("chats") flex=1:
+          image "symbol:home"
+          text "Chats"
+        button role="tab" aria-controls="panel-settings" aria-selected=(nav.tab == "settings") press=pick("settings") flex=1 testId="settings":
+          image "symbol:gear"
+          text "Settings"
+"#,
+    )
+    .unwrap();
+    let cache = workspace_root().join("target/macos-symbol-tabs");
+    let host = exact_macos::build::build_or_stamp_dev_host(app, &cache).unwrap();
+    let probe = run_with_probe_and_script(
+        &host.executable,
+        &app.join("probe.json"),
+        Some("press:settings"),
+    );
+    assert_eq!(probe["script"]["missed"], serde_json::json!([]), "{probe}");
+    assert!(probe_texts(&probe).contains(&"Now settings"), "{probe}");
+}
+
+/// Build an app that owns one `dial` module, and report its probe after each script.
+fn probe_dial(module: &str, swift: &str, source: &str, scripts: &[&str]) -> Vec<serde_json::Value> {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join("app");
-    let module = app.join("modules/dial");
-    fs::create_dir_all(module.join("apple")).unwrap();
+    let dial = app.join("modules/dial");
+    fs::create_dir_all(dial.join("apple")).unwrap();
     fs::write(
         app.join("app.json"),
         r#"{"app":{"id":"test.exact.dial","name":"Dial","version":"2.4","buildNumber":"17"},"packages":["local/dial"]}"#,
     )
     .unwrap();
-    fs::write(
-        module.join("module.contract"),
-        "module:\n  view dial-box:\n    event turned(degrees: number)\n",
+    fs::write(dial.join("module.contract"), module).unwrap();
+    fs::write(dial.join("apple/Dial.swift"), swift).unwrap();
+    fs::write(app.join("app.contract"), source).unwrap();
+    let host = build_app(
+        &app,
+        &MacosBuildOptions {
+            out_dir: Some(dir.path().join("out")),
+            ..Default::default()
+        },
     )
     .unwrap();
-    fs::write(
-        module.join("apple/Dial.swift"),
+    let report = dir.path().join("probe.json");
+    let run = |script: &&str| {
+        let mut cmd = Command::new(&host.executable);
+        cmd.args(["--exact-background", "--exact-exit-after-probe"])
+            .args(["--exact-script", *script, "--exact-probe"])
+            .arg(&report)
+            .arg("--exact-origin-dir")
+            .arg(dir.path().join("data"));
+        assert!(run_probe_command(&host.executable, &mut cmd).success());
+        serde_json::from_slice(&fs::read(&report).unwrap()).unwrap()
+    };
+    scripts.iter().map(run).collect()
+}
+
+#[test]
+#[ignore = "builds and launches a collection app with a native view"]
+fn a_collection_app_reads_its_version_and_the_events_of_a_native_view() {
+    let probe = probe_dial(
+        "module:\n  view dial-box:\n    event turned(degrees: number)\n",
         r#"import AppKit
 import ExactAppModules
 
@@ -105,10 +224,6 @@ final class Dial: LocalDial_DialBox {
   }
 }
 "#,
-    )
-    .unwrap();
-    fs::write(
-        app.join("app.contract"),
         r#"use dial-box from "local/dial"
 type Note = { id: string }
 type Build = { version: string, buildNumber: string }
@@ -130,28 +245,84 @@ component App:
           row height=48:
             text note.id
 "#,
-    )
-    .unwrap();
-    let host = build_app(
-        &app,
-        &MacosBuildOptions {
-            out_dir: Some(dir.path().join("out")),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let report = dir.path().join("probe.json");
-    let mut cmd = Command::new(&host.executable);
-    cmd.args(["--exact-background", "--exact-exit-after-probe"])
-        .args(["--exact-script", "wait-for:turned:10000", "--exact-probe"])
-        .arg(&report)
-        .arg("--exact-origin-dir")
-        .arg(dir.path().join("data"));
-    assert!(run_probe_command(&host.executable, &mut cmd).success());
-    let probe = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
-    let texts = probe_texts(&probe);
-    assert!(texts.contains(&"Turned 90"), "{probe}");
+        &["wait-for:turned:10000"],
+    );
+    let texts = probe_texts(&probe[0]);
+    assert!(texts.contains(&"Turned 90"), "{probe:?}");
     assert!(texts.contains(&"Version 2.4 (17)"), "{texts:?}");
+}
+
+#[test]
+#[ignore = "builds and launches an app and commands a native view on two visits of one route"]
+fn a_view_command_reaches_the_visit_that_ran_it() {
+    let swift = r#"import AppKit
+import ExactAppModules
+
+final class DialModule: ExactModule {
+  override class var views: [String: ExactNativeFactory] {
+    [Dial.tag: Dial.factory { _, events in Dial(events: events) }]
+  }
+}
+
+final class Dial: LocalDial_DialBox {
+  private let box = NSView()
+  override var view: ExactNativeView { box }
+  override func perform(_ command: Command) throws {
+    switch command {
+    case .turn(let degrees): try emitTurned(degrees)
+    }
+  }
+}
+"#;
+    let source = r#"use dial-box from "local/dial"
+routes nav:
+  home "/" Home:
+    dial "/dial/:id" Turning
+  notfound NotFound
+component App:
+  action open(id: string):
+    nav = push(nav, path("dial", id))
+  action leave:
+    nav = back(nav)
+  view:
+    column:
+      button "First" testId="open-1" press=open("1")
+      button "Second" testId="open-2" press=open("2")
+      button "Back" testId="back" press=leave
+      main navigationKey=`${top(nav).id}`:
+        outlet
+component Home:
+  view:
+    text "Home"
+component Turning(id: string):
+  state degrees = 0
+  action turn:
+    dial-box.turn(target="dial", degrees=90)
+  action turned(value: number):
+    degrees = degrees + value
+  view:
+    column:
+      dial-box id="dial" turned=turned width=40 height=40
+      button "Turn" testId=`turn-${id}` press=turn
+      text `Dial ${id} at ${degrees}`
+      if degrees > 0:
+        text "Turned" testId=`turned-${id}`
+component NotFound:
+  view:
+    text "Not found"
+"#;
+    let module = "module:\n  view dial-box:\n    event turned(degrees: number)\n    command turn(degrees: number) once\n";
+    let second = "press:open-1;wait-for:turn-1:5000;press:open-2;wait-for:turn-2:5000;press:turn-2;wait-for:turned-2:5000";
+    let first = format!("{second};press:back;wait:1000");
+    let turned_first = format!("{first};press:turn-1;wait-for:turned-1:5000");
+    let probes = probe_dial(module, swift, source, &[second, &first, &turned_first]);
+    for (probe, text) in probes
+        .iter()
+        .zip(["Dial 2 at 90", "Dial 1 at 0", "Dial 1 at 90"])
+    {
+        assert_eq!(probe["script"]["missed"], serde_json::json!([]), "{probe}");
+        assert!(probe_texts(probe).contains(&text), "{probe}");
+    }
 }
 
 #[test]

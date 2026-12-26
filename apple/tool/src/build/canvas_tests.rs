@@ -35,7 +35,7 @@ fn canvas_button_hints_follow_the_plan_or_reload_capability() {
             };
             let flags = config.rust_flags(fixed, false);
             assert_eq!(flags.contains("exact_advisory"), hints);
-            assert!(!flags.contains("exact_popover_side"));
+            assert!(!flags.contains("exact_popover_"));
             assert_eq!(flags.contains("exact_app_http"), app_http);
             assert_eq!(flags.contains("exact_app_upload"), app_upload);
         }
@@ -460,7 +460,7 @@ fn canvas_composition_uses_the_shown_native_entry() {
 
 #[test]
 fn popover_side_matches_the_resident_and_canvas_archive() {
-    let plan = crate::build::scene_headers::panel(r#"position-area="right""#);
+    let plan = crate::build::scene_headers::panel(r#"position-anchor="--word""#);
     let fixed = Host::Standalone {
         ibex_carrier: false,
         app_http: false,
@@ -468,4 +468,5 @@ fn popover_side_matches_the_resident_and_canvas_archive() {
     };
     let flags = Configuration::for_plan(&plan, false).rust_flags(fixed, false);
     assert!(flags.contains("exact_popover_side"), "{flags}");
+    assert!(flags.contains("exact_popover_anchor"), "{flags}");
 }

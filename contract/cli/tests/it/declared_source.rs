@@ -368,6 +368,48 @@ component App:
 }
 
 #[test]
+fn only_a_declared_stream_reads_its_answer_as_an_option() {
+    let app = std::env::temp_dir().join(format!("exact-option-stream-{}", std::process::id()));
+    std::fs::create_dir_all(&app).unwrap();
+    let entry = app.join("app.contract");
+    let source = r#"source room(id: string) -> string:
+  url "https://requests.example/{id}"
+component App:
+  state id = "a"
+  resource event = room(id) as shape string?
+  action record():
+    id = "b"
+  view:
+    text (match event { case some(e) => e, case none => "none" })
+"#;
+    std::fs::write(&entry, source).unwrap();
+    let compile = |streams: &str| {
+        let manifest = format!(
+            r#"{{"name":"Rooms","app":{{"id":"dev.exact.rooms","name":"Rooms"}}{streams}}}"#
+        );
+        std::fs::write(app.join("app.json"), manifest).unwrap();
+        contract::compile_path_mapped_with_omissions(&entry, false).map(|_| ())
+    };
+    let errors = format!("{:?}", compile("").unwrap_err());
+    assert!(errors.contains("type-source-declared"), "{errors}");
+    let streams = r#","event_streams":{"event":{"on_event":"record"}}"#;
+    compile(streams).unwrap();
+    // An ordinary resource and a placeholder read one answer in the shape of the source.
+    let listed = "source list(id: string) -> string?:\n  url \"https://requests.example/list/{id}\"\ncomponent App:";
+    let source = source.replace("component App:", listed);
+    for ordinary in [
+        "resource once = room(\"a\") as shape string?",
+        "resource other = list(id) as shape string? else room(\"a\")",
+    ] {
+        let with = source.replace("  view:\n", &format!("  {ordinary}\n  view:\n"));
+        std::fs::write(&entry, with).unwrap();
+        let errors = format!("{:?}", compile(streams).unwrap_err());
+        assert!(errors.contains("type-source-declared"), "{errors}");
+    }
+    std::fs::remove_dir_all(&app).unwrap();
+}
+
+#[test]
 fn refusal_must_name_one_http_member_at_its_declaration() {
     let source = "source read() -> string:\n  url \"https://posts.example\"";
     let api = "api demo:\n  url \"https://posts.example\"";

@@ -2,9 +2,10 @@
 #![cfg(feature = "web")]
 mod support;
 use exact_linux::{
-    host::pages::{Ask, At},
+    host::pages::{Ask, At, Told},
     Rect,
 };
+use exact_plan::EventKind::*;
 use exact_windows::{
     frames::{Content, Heard, Measured, Shown},
     Display, Held, Input,
@@ -234,7 +235,8 @@ fn seeded_the_app_loads_a_page_again_and_moves_it() {
         click(&mut app, name);
     }
     let to = Ask::Navigate("https://pages.test/two".into());
-    let moves = [to, Ask::Traverse(-2), Ask::Stop].map(|ask| (page.document, ask));
+    let moves = [to, Ask::Refused, Ask::Traverse(-2), Ask::Stop];
+    let moves = moves.map(|ask| (page.document, ask));
     assert_eq!(app.asks(), moves);
     assert_eq!(shown(&mut app, "page"), page);
 
@@ -349,4 +351,89 @@ fn seeded_tab_out_of_a_document_opens_the_hint_of_the_next_button() {
     assert!(app.hint(Duration::ZERO, true, true).is_none());
     let hint = app.hint(Duration::from_millis(500), true, true);
     assert_eq!(hint.unwrap().text, "Comes after");
+}
+
+#[test]
+fn seeded_the_app_hears_what_a_web_page_does() {
+    let mut app = open("browse");
+    let page = shown(&mut app, "page");
+    assert!(page.listens && !shown(&mut app, "quiet").listens);
+    let told = |event, title: &str| Told {
+        event,
+        url: "https://pages.test/two".into(),
+        title: title.into(),
+        back: true,
+        forward: false,
+        loading: true,
+        destination: String::new(),
+        error: "",
+        message: String::new(),
+    };
+    let tell = |app: &mut Display<Standard>, all: Vec<Told>| {
+        let targets = app.targets();
+        let sent = all
+            .into_iter()
+            .filter_map(|told| targets.told(page.document, told));
+        let mut sent: Vec<_> = sent.collect();
+        // One message is enough for all of them.
+        assert_eq!(sent.len(), 1);
+        let message = sent.pop().unwrap();
+        app.deliver(message, |frame, _| Ok(frame)).unwrap();
+    };
+    let link = Told {
+        destination: "https://pages.test/one".into(),
+        ..told(Navigate, "Last")
+    };
+    // Of changes in a row that the app has not read, the last one counts.
+    tell(
+        &mut app,
+        vec![
+            told(Currententrychange, "First"),
+            told(Currententrychange, "Last"),
+            told(Navigatesuccess, "Last"),
+            link,
+        ],
+    );
+    assert!(says(&mut app, "Trail +, 1 arrived"));
+    assert!(says(
+        &mut app,
+        r#"At https://pages.test/two "Last" back true forward false loading true"#
+    ));
+    let link = "Link https://pages.test/one from https://pages.test/two";
+    assert!(says(&mut app, link));
+    let broken = Told {
+        error: "NetworkError",
+        message: "HTTP 404".into(),
+        back: false,
+        forward: true,
+        loading: false,
+        ..told(Navigateerror, "")
+    };
+    tell(&mut app, vec![broken]);
+    assert!(says(&mut app, "Problem NetworkError: HTTP 404, back false"));
+    assert!(says(
+        &mut app,
+        r#"At https://pages.test/two "" back false forward true loading false"#
+    ));
+
+    // The queue was full, so the message for this report is lost. Any other one is as good.
+    drop(app.targets().told(page.document, told(Navigatesuccess, "")));
+    show(&mut app);
+    assert!(says(&mut app, "Trail +, 2 arrived"));
+
+    // An action has named another page. What the last one did since says nothing.
+    let leaves = Told {
+        destination: "https://pages.test/leave".into(),
+        ..told(Navigate, "")
+    };
+    tell(&mut app, vec![leaves, told(Navigatesuccess, "")]);
+    assert!(says(&mut app, "2 links"));
+    let next = shown(&mut app, "page");
+    assert_ne!(next.document, page.document);
+    tell(&mut app, vec![told(Navigatesuccess, "")]);
+    assert!(says(&mut app, "Trail +, 2 arrived"));
+
+    // An address that no web page has goes to the window, which says so in its turn.
+    click(&mut app, "refuse");
+    assert_eq!(app.asks(), [(next.document, Ask::Refused)]);
 }

@@ -18,6 +18,10 @@ pub struct LayoutOutput {
     pub precise: Option<PointFrame>,
     #[cfg(exact_typography)]
     pub(crate) content_baseline: u32,
+    /// Its `order` in paint, outside the layout wire format. A changed `order` can move
+    /// nothing and still change which of two overlapping items is on top.
+    #[cfg(exact_item_order)]
+    pub(super) order: i32,
     pub text: crate::style_ir::TextPresentation,
     pub appearance: u8,
     pub relative: bool,
@@ -101,7 +105,8 @@ impl Extended {
     }
 }
 #[cfg(not(exact_typography))]
-const _: () = assert!(core::mem::size_of::<LayoutOutput>() <= 88);
+const _: () =
+    assert!(core::mem::size_of::<LayoutOutput>() <= if cfg!(exact_item_order) { 96 } else { 88 });
 
 impl LayoutOutput {
     // Bits 4 and 5 distinguish ordinary sticky boxes, a field at zero top,
@@ -130,6 +135,14 @@ impl LayoutOutput {
     #[cfg(exact_typography)]
     pub fn first_line(self) -> u32 {
         self.content_baseline
+    }
+    /// Its `order` as a flex or grid item. An absolutely positioned child is none, and
+    /// paints as if its `order` were 0 (CSS Flexible Box Layout 1, §4.1).
+    pub fn order(self) -> i32 {
+        #[cfg(exact_item_order)]
+        return self.order;
+        #[cfg(not(exact_item_order))]
+        0
     }
     /// The clip a host draws a scroll container's children in and its furthest
     /// offsets, from this record and the scroll bounds beside it.

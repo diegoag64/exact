@@ -30,7 +30,9 @@ component App:
         text `${due} due` title="Cards left today"
         column id="tips" popover="auto" width=200 height=90 testId="tips":
           text "Read the words aloud"
-        column id="keys" popover="manual" width=200 height=90 testId="keys":
+        if due > 10:
+          row anchor-name="--count" testId="count" width=120 height=30 align-self="center" background-color="#ddeeff"
+        column id="keys" popover="manual" position-anchor="--count" width=200 height=90 testId="keys":
           text "Space turns the card"
         button "Tips at Skip" press=peek testId="peek"
         button "Note" press=open testId="note"

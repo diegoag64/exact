@@ -1,3 +1,8 @@
+func macSwipes(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
+  macosHasSwipes
+    && exact_snapshot_row(snapshot.raw, SceneTable.gesture.rawValue, UInt64(id)) != nil
+}
+
 /// Text, pictures and drawings let clicks through. One with a hover or pointer handler
 /// holds a clear box of its own size that listens for it.
 @MainActor func syncMacLeafPad(
@@ -7,7 +12,9 @@
   let hovers = node.flags & SceneFlag.nativeHover != 0
   let pointer: ExactScenePointerTarget? = snapshot.row(id, .pointertarget)
   let transform: ExactSceneTransform? = snapshot.row(id, .transform)
-  guard hovers || pointer != nil || (transform?.touch_action ?? 0) & 4 != 0 else {
+  guard
+    hovers || pointer != nil || (transform?.touch_action ?? 0) & 4 != 0 || macSwipes(snapshot, id)
+  else {
     leaf.pad?.removeFromSuperview()
     leaf.pad = nil
     return

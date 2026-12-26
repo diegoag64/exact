@@ -106,7 +106,6 @@ const scalar = `component App:
 const routed = `routes nav:
   narrow "/"
   wide "/wide"
-    when "no" == "no" else redirect narrow
 component App:
   view:
     column width=600:

@@ -30,10 +30,10 @@
       }
     },
     "script": [
-      56963,
-      15669
+      57654,
+      15871
     ],
-    "reason": "A page of more than 12,500 bytes keeps the presses that a person makes while it loads: 893 raw bytes and 306 Brotli bytes. Main grew by what these changes give people: a covered page of a split takes no room, a paste that holds only files keeps the selected text, records that an answer repeats stay in place, Back and Forward return focus, choices and scroll positions, the first typed letter arrives once, and stored list bounds are checked."
+    "reason": "Main grew by what these changes give people: a resource drops its answer when its condition turns false (9 Brotli bytes), an element that leaves stays until its whole patch is written (161), and a page opened at an address with a query does not mix two pages (56)."
   },
   "stack-2 release /detail/a/more": {
     "style": {
@@ -76,10 +76,10 @@
       }
     },
     "script": [
-      60664,
-      16414
+      61355,
+      16619
     ],
-    "reason": "A page of more than 12,500 bytes keeps the presses that a person makes while it loads: 893 raw bytes and 275 Brotli bytes. Main grew by what these changes give people: a covered page of a split takes no room, a paste that holds only files keeps the selected text, records that an answer repeats stay in place, Back and Forward return focus, choices and scroll positions, the first typed letter arrives once, and stored list bounds are checked."
+    "reason": "Main grew by what these changes give people: a resource drops its answer when its condition turns false (15 Brotli bytes), an element that leaves stays until its whole patch is written (138), and a page opened at an address with a query does not mix two pages (51)."
   },
   "stack-0 development /detail/a/more": {
     "style": {
@@ -112,10 +112,10 @@
       }
     },
     "script": [
-      60961,
-      16627
+      62865,
+      17265
     ],
-    "reason": "Main grew by what these changes give people: a covered page of a split takes no room, a paste that holds only files keeps the selected text, records that an answer repeats stay in place, Back and Forward return focus, choices and scroll positions, the first typed letter arrives once, and stored list bounds are checked. The measurement excludes the development host."
+    "reason": "Main grew by what these changes give people: a resource drops its answer when its condition turns false (14 Brotli bytes), an element that leaves stays until its whole patch is written (154), and a page opened at an address with a query does not mix two pages (16). A development page also stops a list evaluation at the limit of the other hosts (432); a release page does not carry it. The measurement excludes the development host."
   },
   "stack-2 development /detail/a/more": {
     "style": {
@@ -158,10 +158,10 @@
       }
     },
     "script": [
-      64506,
-      17337
+      66410,
+      17983
     ],
-    "reason": "Main grew by what these changes give people: a covered page of a split takes no room, a paste that holds only files keeps the selected text, records that an answer repeats stay in place, Back and Forward return focus, choices and scroll positions, the first typed letter arrives once, and stored list bounds are checked. The measurement excludes the development host."
+    "reason": "Main grew by what these changes give people: a resource drops its answer when its condition turns false (24 Brotli bytes), an element that leaves stays until its whole patch is written (141), and a page opened at an address with a query does not mix two pages (25). A development page also stops a list evaluation at the limit of the other hosts (438); a release page does not carry it. The measurement excludes the development host."
   },
   "awaited release /detail/a/more": {
     "cold": {

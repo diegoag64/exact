@@ -483,13 +483,11 @@ impl NativeNotificationsHost {
                     code: "InvalidTrigger".into(),
                     message: format!("{err:?}"),
                 }),
-            // The `push` slice is deferred to 1.0 GA (LLP 1209.003 D1); the Real host
-            // refuses it rather than answering with a placeholder token.
+            // Refused, because a placeholder token would look like a subscription.
             "subscribePush" | "unsubscribePush" => Err(DoorError::Custom {
-                code: "DeferredToGa".into(),
+                code: "UnsupportedOperation".into(),
                 message: format!(
-                    "`{operation}` belongs to the notifications `push` slice, deferred to 1.0 GA \
-                     (LLP 1209.003 D1); the Beta Real host serves only the `local` slice"
+                    "This host cannot run `{operation}`. It serves local notifications only."
                 ),
             }),
             other => Err(DoorError::Custom {

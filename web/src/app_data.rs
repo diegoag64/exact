@@ -2,7 +2,6 @@
 use crate::{diagnostic, lowering, plan::Plan, provenance};
 use exact_data_seam::{DataError, DataSource};
 use exact_diag::Diagnostic;
-use exact_plan::bytecode::instructions;
 use exact_plan::{asm::Asm, builder::PlanBuilder, DerivesId, Opcode, TypeKind, TypesId, Value};
 use std::path::Path;
 
@@ -334,15 +333,10 @@ fn reads_page(plan: &Plan, step: &exact_plan::bytecode::Instruction) -> bool {
 fn resource_steps(
     plan: &exact_plan::Plan,
 ) -> Result<Vec<exact_plan::bytecode::Instruction>, String> {
-    let mut reads = Vec::new();
-    for step in instructions(&plan.code_bytes()) {
-        let step = step.map_err(|error| format!("cannot read plan code ({error:?})"))?;
-        if !crate::active::uses_resource(step.op) {
-            continue;
-        }
-        reads.push(step);
-    }
-    Ok(reads)
+    let mut steps = crate::resource::sources::steps_in_use(plan)
+        .map_err(|error| format!("cannot read plan code ({error:?})"))?;
+    steps.retain(|step| crate::active::uses_resource(step.op));
+    Ok(steps)
 }
 
 fn fold(

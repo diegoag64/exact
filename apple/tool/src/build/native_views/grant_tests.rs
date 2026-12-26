@@ -59,6 +59,64 @@ component App:
 }
 
 #[test]
+fn seeded_device_grants_reach_the_bundle_of_each_apple_host() {
+    use exact_apple_stamp::plist::{render_info_plist, PlistOptions};
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    let dir = root.join("modules/strap");
+    for host in ["ios", "macos"] {
+        fs::create_dir_all(dir.join(host)).unwrap();
+        fs::write(dir.join(host).join("Provider.swift"), "").unwrap();
+    }
+    fs::write(
+        dir.join("module.contract"),
+        "module:\n  requires device.bluetooth\n  requires device.bluetooth-background\n  requires device.photos\n  requires device.local-network\n  requires device.motion\n  async rate() -> string\n",
+    )
+    .unwrap();
+    let entry = root.join("app.contract");
+    fs::write(
+        &entry,
+        "use rate from \"local/strap\"\ncomponent App:\n  mutation answer as shape string\n  action read:\n    send answer = rate()\n  view:\n    button \"Read\" press=read\n",
+    )
+    .unwrap();
+    let texts = [
+        ("NSBluetoothAlwaysUsageDescription", "Read your heart rate."),
+        ("NSLocalNetworkUsageDescription", "Find the base station."),
+        ("NSMotionUsageDescription", "Count your steps."),
+        ("NSPhotoLibraryUsageDescription", "Pick a cover."),
+    ];
+    let manifest = serde_json::json!({
+        "app": {"name": "Strap", "id": "test.strap"},
+        "packages": ["local/strap"],
+        "grants": ["device.bluetooth", "device.bluetooth-background", "device.photos", "device.local-network", "device.motion"],
+        "apple": {"permissions": std::collections::BTreeMap::from(texts)},
+    });
+    fs::write(root.join("app.json"), manifest.to_string()).unwrap();
+    let plan = contract::compile_path(&entry).unwrap();
+
+    let mut opts = PlistOptions::minimal("test.strap", "Strap");
+    // The app's own text for the same prompt.
+    opts.local_network_usage = Some("Load pages from this network.".into());
+    resolve(&plan, root, Target::Ios)
+        .unwrap()
+        .apply_plist(&mut opts);
+    let xml = render_info_plist(&opts);
+    for (key, text) in texts {
+        assert_eq!(xml.matches(key).count(), 1, "{key}");
+        assert!(xml.contains(text), "{key}");
+    }
+    assert!(xml.contains("<string>bluetooth-central</string>"));
+    assert!(xml.contains("<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key><true/>"));
+
+    let mac = resolve(&plan, root, Target::Macos).unwrap();
+    assert!(mac.purposes.keys().eq(texts.map(|(key, _)| key).iter()));
+    assert!(mac.entitlements.iter().eq(&[
+        "com.apple.security.device.bluetooth",
+        "com.apple.security.personal-information.photos-library",
+    ]));
+}
+
+#[test]
 fn permission_requires_an_app_declared_purpose_for_the_selected_grant() {
     let app = tempfile::tempdir().unwrap();
     let root = app.path();

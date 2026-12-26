@@ -85,6 +85,8 @@ pub enum CoreFault {
     StaleBase,
     BudgetExceeded,
     StaleScope,
+    /// A mutation has as many unanswered sends as it may have.
+    SendsWaiting,
     /// A solver refused the layout, by the key the author reads.
     LayoutRefused(layout_seam::LayoutRefusalKey),
 }

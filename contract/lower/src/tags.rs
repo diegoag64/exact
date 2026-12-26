@@ -84,13 +84,7 @@ pub fn tag(name: &str) -> Option<Tag> {
             ],
             &[(PropId::SemanticTag, "widget-surface")],
         ),
-        "column" => view(
-            &[
-                (StyleId::Display, "flex"),
-                (StyleId::FlexDirection, "column"),
-            ],
-            &[],
-        ),
+        "column" => view(COLUMN, &[]),
         "row" => view(
             &[(StyleId::Display, "flex"), (StyleId::FlexDirection, "row")],
             &[],
@@ -1422,3 +1416,9 @@ impl crate::Lowerer<'_> {
         })
     }
 }
+
+/// The layout of a `column`.
+pub(crate) const COLUMN: &[(StyleId, &str)] = &[
+    (StyleId::Display, "flex"),
+    (StyleId::FlexDirection, "column"),
+];

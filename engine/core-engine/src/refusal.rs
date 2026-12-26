@@ -106,6 +106,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 return error;
             }
         }
+        if DATA && verdict == Verdict::CommitRefused {
+            use exact_core::{CoreVerdict::Refused, RefusalCause::Fault};
+            let last = self.action_refusal(self.recorded().saturating_sub(1));
+            let error = last.map(|r| &r.error);
+            if let Some(ActionError::Core(Refused(Fault(CoreFault::SendsWaiting)))) = error {
+                return "The action did not run. 64 of its calls or requests still wait for an answer.".into();
+            }
+        }
         if (styles || cfg!(not(exact_literal_timers))) && verdict == Verdict::CommitRefused {
             let last = self.action_refusal(self.recorded().saturating_sub(1));
             match last.map(|r| &r.error) {

@@ -39,7 +39,7 @@ impl Stacking {
 
     pub fn visit(&mut self, _: Inputs) {}
 
-    pub fn publish(self, _: &mut Tables) -> u64 {
+    pub fn publish<const ORDER: bool>(self, _: &mut Tables) -> u64 {
         0
     }
 }

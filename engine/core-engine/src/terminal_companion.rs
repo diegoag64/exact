@@ -30,14 +30,23 @@ pub struct FieldPreferences {
     pub placeholder_colour: Option<[u32; 2]>,
 }
 
-fn preferences(row: &TextNode, colour: Option<[u32; 2]>) -> Option<Box<FieldPreferences>> {
+fn preferences(
+    row: &TextNode,
+    control: Option<&str>,
+    colour: Option<[u32; 2]>,
+) -> Option<Box<FieldPreferences>> {
     let prefs = FieldPreferences {
         autofocus: carried_bool(row, PropId::Autofocus),
         autocorrect: carried_str(row, PropId::Autocorrect),
         spellcheck: carried_str(row, PropId::Spellcheck).and_then(|v| v.parse().ok()),
         text_replacement: row.properties.flag(PropId::TextReplacement as u16),
         input_mode: carried_str(row, PropId::InputMode),
-        max_length: carried_int(row, PropId::Maxlength).and_then(|n| u32::try_from(n).ok()),
+        max_length: carried_int(row, PropId::Maxlength).and_then(|n| {
+            let bound = carried_str(row, PropId::Type);
+            let ty = bound.as_deref().or(control).unwrap_or("text");
+            let limit = exact_schema::control::text_maxlength(&ty.to_ascii_lowercase(), n)?;
+            u32::try_from(limit).ok()
+        }),
         capitalization: carried_str(row, PropId::Autocapitalize),
         completion: carried_str(row, PropId::Autocomplete),
         enter_key: carried_str(row, PropId::EnterKeyHint),
@@ -229,6 +238,8 @@ pub struct TerminalNodeMeta {
     pub preferences: Option<Box<FieldPreferences>>,
     pub destructive: bool,
     pub popover: Option<Box<terminal_menus::Popover>>,
+    /// A popover can name this box.
+    pub anchor_name: bool,
     #[cfg(feature = "shortcut-menu")]
     pub context_popover: Option<String>,
     #[cfg(feature = "shortcut-menu")]
@@ -741,7 +752,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             };
             let frame = reader.host_frame(row);
             let paint = reader.paint(site.declaration, row, [frame[2], frame[3]]);
-            if preferences(row, paint.as_ref().and_then(|p| p.placeholder)) != prev.preferences
+            let control = self.view.sites.control(site);
+            let colour = paint.as_ref().and_then(|p| p.placeholder);
+            if preferences(row, control, colour) != prev.preferences
                 || carried::markdown_in(row.properties.carried().as_deref()) != prev.markup_markdown
                 || navigation(row) != prev.navigation
                 || carried_str(row, PropId::HeadTitle) != prev.head_title
@@ -1236,6 +1249,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let reader = session.style_reader();
         let raw_reader = session.reader();
         let mut sheets = Vec::new();
+        let mut named = Vec::new();
         let mut last = BTreeMap::<u32, Arc<TerminalNodeMeta>>::new();
         let plain = TerminalNodeMeta::plain();
         use exact_scene::Kind;
@@ -1260,6 +1274,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             meta.href = href(row);
             let carried = carried_metadata(row, &mut meta);
+            if carried {
+                let columns = row.properties.carried();
+                let names = columns.and_then(|c| crate::anchors::names(c.as_ref()));
+                meta.anchor_name = names.as_ref().is_some_and(|[name, _]| name.is_some());
+                named.extend(names.map(|names| (node_num, slot_id, names)));
+            }
             meta.placeholder = string(row, StringProperty::Placeholder);
             meta.value = string(row, StringProperty::Value);
             meta.image_source = string(row, StringProperty::ImageSource);
@@ -1292,6 +1312,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                                 site: site.declaration,
                                 target,
                                 hide,
+                                anchor: None,
                                 area: declaration
                                     .bindings
                                     .iter()
@@ -1363,7 +1384,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             (meta.tint, meta.tint_role) = tint(row, paint.as_ref(), meta.image_source.as_deref());
             let colour = paint.as_ref().and_then(|p| p.placeholder);
             if carried || colour.is_some() {
-                meta.preferences = preferences(row, colour);
+                let control = site_info.and_then(|(_, site)| self.view.sites.control(site));
+                meta.preferences = preferences(row, control, colour);
             }
             if let Some(opacity) = paint.and_then(|p| p.opacity) {
                 meta.opacity = opacity;
@@ -1411,6 +1433,26 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .and_then(|s| self.view.numbers.held(s))
             {
                 sheets.push(owner);
+            }
+        }
+        let named = named.iter().map(|(node, slot, names)| {
+            let around = exact_core_plan::native_tables::invocation_scope(session.core(), *slot);
+            (*node, names, around)
+        });
+        let parent = |&node: &u32| {
+            let slot = raw_reader.with_resolved(node, |row| row.layout?.parent)??;
+            self.view.numbers.held(slot)
+        };
+        let above = |node| {
+            core::iter::successors(parent(&node), parent).find(|n| {
+                let tag = |m: &Arc<TerminalNodeMeta>| m.semantic_tag.as_deref() == Some("dialog");
+                companion.menu_root(*n) || companion.nodes.get(n).is_some_and(tag)
+            })
+        };
+        for (popover, anchor) in crate::anchors::resolve(&named.collect::<Vec<_>>(), above) {
+            if let Some(meta) = companion.nodes.get_mut(&popover) {
+                let popover = Arc::make_mut(meta).popover.as_mut();
+                popover.into_iter().for_each(|p| p.anchor = Some(anchor));
             }
         }
         for owner in sheets {

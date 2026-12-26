@@ -449,6 +449,7 @@ fn module(
         data_only,
         imported: false,
         view_only: false,
+        command_view: None,
         substitute,
         span,
     })
@@ -546,6 +547,7 @@ fn member_decl(
         data_only: true,
         imported: false,
         view_only: false,
+        command_view: None,
         substitute: Value::Object(sub).to_string(),
         span,
     })

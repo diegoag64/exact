@@ -49,7 +49,7 @@ final class FlippedDocumentView: NSView {
     for child in desired {
       guard type(of: child) == SceneBoxView.self, let row = child as? SceneBoxView,
         !row.headerFace.pinned, !row.isPressable, !row.isFocusableNode, !row.listensKey,
-        !row.pointerTarget.listens,
+        !row.pointerTarget.takesDrag,
         row.hitSlop.top <= 0, row.hitSlop.bottom <= 0,
         let layer = row.layer, layer.zPosition == 0, layer.shadowOpacity == 0
       else { return false }

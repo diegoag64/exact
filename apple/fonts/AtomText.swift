@@ -96,7 +96,8 @@ func copiedText(
   }
   guard !rows.isEmpty else { return content }
   let places = rows.compactMap { row -> AtomPlace? in
-    let attributes = content.attributes(at: row.range.location, effectiveRange: nil)
+    var attributes = content.attributes(at: row.range.location, effectiveRange: nil)
+    markPress(&attributes, row.press)
     guard let font = attributes[.font] as? UIFont else { return nil }
     let label = content.attributedSubstring(from: row.range).string
     return (row.range, AtomPill(label, font, row.room, row.paint, in: host, view), attributes)

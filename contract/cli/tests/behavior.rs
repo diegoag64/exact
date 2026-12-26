@@ -245,7 +245,9 @@ component App:
             ("android", "scheduleLocal"),
             ("linux", "scheduleLocal"),
             ("web", "PushSubscription, subscribePush"),
+            ("android", "PushSubscription, subscribePush"),
             ("web", "unsubscribePush"),
+            ("android", "unsubscribePush"),
         ]
     );
 }

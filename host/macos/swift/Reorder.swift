@@ -32,24 +32,10 @@ extension SessionView {
   }
 }
 
-@MainActor final class GestureSessionHost: MacPointerInput {
-  let raw = exact_gesture_session_create()
+@MainActor /* $final */ class GestureSessionHost: MacGestureInput {
   let preview = ReorderPreview()
   private var grips: [UInt32: Grip] = [:]
   private var source: Grip?
-  override init() {
-    super.init()
-    NSWorkspace.shared.notificationCenter.addObserver(
-      self, selector: #selector(motionChanged),
-      name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
-    motionChanged()
-  }
-
-  @objc private func motionChanged() {
-    exact_gesture_set_still(raw, NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-  }
-
-  deinit { exact_gesture_session_free(raw) }
 
   override func revalidate(_ host: SessionView) {
     guard let scene = host.snapshot else { return }
@@ -170,6 +156,4 @@ extension SessionView {
     layer.contents = pixels.cgImage
     return layer
   }
-
-  func playHaptic(_ kind: UInt32, in host: SessionView) {}
 }

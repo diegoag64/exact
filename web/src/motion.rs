@@ -20,6 +20,7 @@ pub(crate) fn check(
     app: &Path,
     census: &mut crate::census::Census,
 ) -> Vec<exact_diag::Diagnostic> {
+    census.motion = Motion::default();
     let mut warnings: Vec<exact_diag::Diagnostic> = Vec::new();
     let (exit, exits) = map
         .style_declaration_count(StyleId::ExitAnimation)
@@ -108,10 +109,9 @@ pub(crate) fn check(
             }
             if node.arm.is_some() {
                 match crate::keyframes::check_exit(plan, site) {
-                    Ok((fields, scroll)) => {
-                        census.motion.exit_scroll |= scroll;
+                    Ok(scrolls) => {
                         census.motion.exit_embed = census.embed.is_some();
-                        census.motion.exit_fields |= fields;
+                        census.motion.exit_fields |= scrolls;
                         census.motion.exits.insert(site, (id, choices));
                     }
                     // The exit still plays when the dialog or popover closes in place.
@@ -172,7 +172,6 @@ pub(crate) struct Motion {
     layouts: Layouts,
     exits: BTreeMap<usize, (exact_plan::BindingsId, BTreeMap<String, String>)>,
     exit_fields: bool,
-    exit_scroll: bool,
     exit_embed: bool,
     wasm: bool,
     /// The published module that loads the program engine.
@@ -183,6 +182,7 @@ pub(crate) struct Motion {
     tap_position: bool,
     photo_geometry: bool,
     photo_release: bool,
+    percent_knee: bool,
 }
 
 impl Motion {
@@ -371,10 +371,15 @@ impl Motion {
         Ok(format!(",exit:{effect}"))
     }
 
+    /// Whether an element can leave a copy among the children of its parent.
+    pub(crate) fn leaves_copies(&self) -> bool {
+        !self.exits.is_empty()
+    }
+
     pub(crate) fn wire_exits(&self, plan: &Plan, dom: &mut String) -> Result<(), String> {
         use crate::events::Template;
         // A transactional session can load a sibling's template after opening.
-        let sibling = plan.facts.tx_split && !self.exits.is_empty();
+        let sibling = plan.facts.tx_split && self.leaves_copies();
         if !sibling && !plan.facts.live_rows.borrow().exits {
             return Ok(());
         }
@@ -385,7 +390,6 @@ impl Motion {
             ("fields", self.exit_fields),
             ("windows", crate::list_window::enabled(plan)),
             ("groups", crate::viewport_list::enabled(plan)),
-            ("scroll", self.exit_scroll),
             ("embed", self.exit_embed),
             ("modes", modes),
             ("slide", plan.facts.route_options.slide),
@@ -399,10 +403,11 @@ impl Motion {
 
     fn admit(plan: &Plan, census: &mut crate::census::Census) -> Self {
         use crate::{diagnostic, plan::bindings, regions};
-        use exact_core_plan::{presentation::has_gesture, BindingKey};
+        use exact_core_plan::presentation::{has_gesture, percent_knees};
+        use exact_core_plan::BindingKey;
         use EventKind as E;
 
-        let mut motion = Self::default();
+        let mut motion = std::mem::take(&mut census.motion);
         for node in plan.nodes.iter().filter(|n| regions::emitted_node(plan, n)) {
             let gesture = has_gesture(plan, &node);
             motion.surface |= gesture;
@@ -455,6 +460,7 @@ impl Motion {
             }
         }
         motion.surface |= motion.photo_geometry || motion.photo_release;
+        motion.percent_knee = motion.surface && percent_knees(plan);
         motion.wasm |= motion.reorder || motion.surface;
         motion
     }
@@ -486,9 +492,12 @@ impl Motion {
                     motion.reorder && crate::list_window::widgets(plan),
                 ),
                 ("tap", motion.tap_position),
+                // Inside a choice of `tiles`.
+                ("exits", motion.leaves_copies()),
                 ("tiles", tiles),
                 ("order", motion.reorder),
                 ("release", motion.photo_release),
+                ("percent", motion.percent_knee),
             ] {
                 module = crate::routes::select_template(&module, choice, selected).into();
             }
@@ -510,6 +519,11 @@ impl Motion {
 
     pub(crate) fn enabled(&self) -> bool {
         self.wasm || self.pan
+    }
+
+    /// Whether the page runs the gesture program, so that its policy must admit Wasm.
+    pub(crate) fn links_wasm(&self) -> bool {
+        self.wasm
     }
 }
 
@@ -819,64 +833,5 @@ pub(crate) fn dynamic_style(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_recognizer_edit_gets_a_new_wasm_target() -> std::io::Result<()> {
-        use std::{ffi::OsStr, fs};
-
-        let dir = tempfile::tempdir()?;
-        let root = dir.path();
-        for package in ["web/motion", "motion", "color", "num"] {
-            fs::create_dir_all(root.join(package).join("src"))?;
-            fs::write(root.join(package).join("Cargo.toml"), "")?;
-        }
-        for file in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
-            fs::write(root.join(file), "")?;
-        }
-        fs::create_dir(root.join("motion/src/gesture"))?;
-        let file = root.join("motion/src/gesture/runtime.rs");
-        fs::write(&file, "old")?;
-        let (first, _) = motion_build(root, root)?;
-        fs::write(&file, "new")?;
-        let (second, cargo) = motion_build(root, root)?;
-        assert_ne!(second, first);
-        let env: BTreeMap<_, _> = cargo.get_envs().collect();
-        for key in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
-            assert_eq!(env[OsStr::new(key)], Some(second.as_os_str()), "{key}");
-        }
-        fs::write(file, "old")?;
-        assert_eq!(motion_build(root, root)?.0, first);
-        fs::write(root.join("rust-toolchain.toml"), "new pin")?;
-        assert_ne!(motion_build(root, root)?.0, first);
-        Ok(())
-    }
-
-    #[test]
-    fn apple_gestures_builds_on_static_web_with_motion_runtime() {
-        let temp = tempfile::tempdir().unwrap();
-        let output = temp.path().join("apple-gestures");
-        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/apple-gestures");
-        let html = crate::tests::publish(&app, &output);
-        let engine = crate::tests::addressed(&output, "motion.*.wasm").unwrap();
-        let module = crate::tests::addressed(&output, "exact-motion.*.mjs").unwrap();
-        let name = |path: &Path| path.file_name().unwrap().to_str().unwrap().to_owned();
-        assert!(
-            html.contains(&format!("import('/{}')", name(&module))),
-            "{html}"
-        );
-        let source = std::fs::read_to_string(&module).unwrap();
-        assert!(source.contains(&format!("URL('{}'", name(&engine))));
-        for gesture in [
-            "swipe(both, knee=64, commit=110, resistance=0.2)",
-            "detents(translate, -220, -110, 0, resistance=0.2, scroll=handoff)",
-        ] {
-            assert!(html.contains(gesture), "{html}");
-        }
-        assert!(
-            html.contains("data-reorderfor") || html.contains("single-list"),
-            "{html}"
-        );
-    }
-}
+#[path = "motion_unit_tests.rs"]
+mod tests;

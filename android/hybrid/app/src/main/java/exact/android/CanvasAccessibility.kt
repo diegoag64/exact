@@ -558,7 +558,7 @@ internal class CanvasAccessibility(
         if ((NATIVE_CONTROLS && node.nativeControl) || node.isCovered || (node.isDialogRoot && !allowDialogRoot) || node.isAxHidden || node.id == gestures.hiddenReorderRowId) return
         if (node.inert && !hasActiveModal) return
         val gt = gestures.transformFor(node.id)
-        if (EXACT_NATIVE_VIEWS_ENABLED && gt != null && gt.scale <= 0f) return
+        if (gt != null && gt.collapsed) return
         val effAlpha = parentAlpha * node.opacity * (gt?.opacity ?: 1f)
         if (effAlpha <= 0f) return
         val column = scene.columnOf(node.id)
@@ -567,7 +567,7 @@ internal class CanvasAccessibility(
         nodeMatrix.preTranslate(node.shownX + (column?.colX ?: 0f) + scene.transforms.dx(node) + (gt?.tx ?: 0f), node.shownY + scene.transforms.dy(node) + (gt?.ty ?: 0f))
         if (gt != null) {
             if (gt.rotateDeg != 0f) nodeMatrix.preRotate(gt.rotateDeg, node.shownWidth * 0.5f, h * 0.5f)
-            if (gt.scale != 1f) nodeMatrix.preScale(gt.scale, gt.scale, node.shownWidth * 0.5f, h * 0.5f)
+            if (gt.scaled) nodeMatrix.preScale(gt.scale, gt.scaleY, node.shownWidth * 0.5f, h * 0.5f)
         }
         val box = RectF(0f, 0f, node.shownWidth, h)
         if (ROUNDED_CLIPS) nodeMatrix.mapVisible(box, density) else nodeMatrix.mapRect(box)

@@ -107,8 +107,13 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     };
     let elevated_results = seed(
         "style_elevated_results",
-        "if resultParent(self, node) != nil { return rank ?? 0 }",
+        "if resultParent(self, node) != nil { return rank }",
         "",
+    );
+    let masked_wrapper = seed(
+        "style_masked_wrapper",
+        "contains(node) { rank = paintRank(node, snapshot) }",
+        "contains(node) { return paintRank(node, snapshot) }",
     );
     let no_overflow = seed(
         "style_no_overflow",
@@ -196,6 +201,10 @@ fn style_hittest_respects_layer_zposition_and_refuses_unsorted_seed() {
     expect_failure(
         &elevated_results,
         "the result root covered the system preview",
+    );
+    expect_failure(
+        &masked_wrapper,
+        "a row of rank 0 hid the rank of its positioned wrapper",
     );
     expect_failure(&no_overflow, "scrolled content lost its tap");
     expect_failure(&shallow, "deep overflow lost its tap");

@@ -116,11 +116,11 @@ mod canvas {
                 u32::from_le_bytes(bytes[start + index..start + index + 4].try_into().unwrap())
             };
             assert_eq!(word(4), 1);
-            let flags = word(36);
+            let flags = word(40);
             (
                 word(8),
                 flags,
-                (flags & 2 != 0).then(|| (word(64), f32::from_bits(word(68)))),
+                (flags & 2 != 0).then(|| (word(68), f32::from_bits(word(72)))),
             )
         };
         let (id, flags, curve) = row(session.take_delta().unwrap());

@@ -1158,7 +1158,7 @@ impl ModuleSchema {
     ) {
         let mut vseen = BTreeSet::new();
         for v in &self.views {
-            let tag = self.kind == ModuleKind::AppLocal && v.name.contains('-') && is_slug(&v.name);
+            let tag = v.name.contains('-') && is_slug(&v.name);
             if !(is_ident(&v.name) || tag) || !vseen.insert(v.name.as_str()) {
                 errors.push(SchemaError {
                     code: "module.schema.view",

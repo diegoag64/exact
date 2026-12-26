@@ -84,19 +84,20 @@ Each paginated resource maintains a small **dual-generation state machine**:
 
 - `committed: { gen: u64, pages: Page[], nextCursor: Option<C> }` — the visible snapshot returned when reading `r`.
 - `headOp: { gen: u64, status: Idle | Pending | Failed(Failure) }` — tracks page 0 (initial load or `refresh r`).
-- `tailOp: { gen: u64, pageIndex: u32, cursor: C, status: Idle | Pending | Failed(Failure) | Exhausted | Capped }` — tracks page `k > 0` (`more r`).
+- `tailOp: { gen: u64, pageIndex: u32, cursor: C, status: Idle | Waiting | Pending | Failed(Failure) | Exhausted | Capped }` — tracks page `k > 0` (`more r`).
 
 Transitions:
 
 1. **Query-identity change or `when` -> `false`:** Increment `gen`, cancel/abort any in-flight `headOp` and `tailOp` request (`P14`), clear `committed.pages` to `[]`, reset `tailOp` to `Idle`, and if `when` holds start `headOp` for page 0 with `cursor = none`. Any late reply from an older `gen` is dropped.
-2. **Page 0 lands (matching `headOp.gen`):** Atomically replace `committed` with `{ gen: headOp.gen, pages: [page0], nextCursor: eval_next(page0, none) }`, set `headOp = Idle`, and set `tailOp` to `Exhausted` if `nextCursor == none`, `Capped` if `maxPages == 1`, else `Idle`.
+2. **Page 0 lands (matching `headOp.gen`):** Atomically replace `committed` with `{ gen: headOp.gen, pages: [page0], nextCursor: eval_next(page0, none) }`, set `headOp = Idle`, and set `tailOp` to `Exhausted` if `nextCursor == none`, `Capped` if `maxPages == 1`, else `Idle`. A `tailOp` that was `Waiting` and has a next page dispatches it in the same turn.
 3. **`more r` (action statement):**
    - Only acts when `when` holds, `committed.pages` is non-empty, `headOp` is `Idle`, and `tailOp` is `Idle` (with `committed.nextCursor == some(c)` and `committed.pages.len() < maxPages`).
    - Dispatches page `k = committed.pages.len()` with `cursor = some(c)` tagged with `(resource, committed.gen, k, c)` (`P14`).
-   - If `headOp` or `tailOp` is `Pending`, `Failed`, `Exhausted`, or `Capped`: deterministic no-op (`P1`). Consequently, wiring `list virtualized=true reachend=loadMore:` with `more r` can **never** spin in a retry storm on a failing endpoint (`P13`).
+   - If a refresh is in flight (`headOp` is `Pending` over committed pages) and there is a next page, `tailOp` becomes `Waiting`. A demand dropped here would leave an app that asks once for each page without the rest of its list.
+   - Otherwise, if `headOp` or `tailOp` is `Pending`, `Failed`, `Exhausted`, or `Capped`: deterministic no-op (`P1`). Consequently, wiring `list virtualized=true reachend=loadMore:` with `more r` can **never** spin in a retry storm on a failing endpoint (`P13`).
 4. **Page `k > 0` lands (matching `committed.gen` and `tailOp.pageIndex`):** Check the aggregate size, then evaluate `next(page_k, some(c))` before committing. A repeated cursor fails the tail and leaves the prefix and retry cursor intact. Otherwise append `page_k` and update `tailOp` to `Exhausted` (`none`), `Capped` (`pages.len() >= maxPages`), or `Idle`.
 5. **Page `k > 0` fails:** Keep `committed.pages` (`0..k`) and `committed.nextCursor` intact; set `tailOp.status = Failed(err)`.
-6. **`refresh r` (existing general resource action statement):** Re-fetches page 0 for the *same* query identity under `gen + 1` in `headOp`, **keeping `committed.pages` visible until the new page 0 lands** (preventing pull-to-refresh flicker and preserving cached pages if the refresh fails offline). In-flight `tailOp` for the old generation is cancelled, and `more r` is a no-op while `headOp` is `Pending`. When the new page 0 lands, `committed` swaps atomically.
+6. **`refresh r` (existing general resource action statement):** Re-fetches page 0 for the *same* query identity under `gen + 1` in `headOp`, **keeping `committed.pages` visible until the new page 0 lands** (preventing pull-to-refresh flicker and preserving cached pages if the refresh fails offline). An in-flight `tailOp` of the old generation is cancelled and becomes `Waiting`. If the refresh fails, a `Waiting` tail becomes `Idle`, so a failing endpoint cannot start a retry storm. In a turn that carries both `more r` and `refresh r`, the refresh wins. When the new page 0 lands, `committed` swaps atomically.
 7. **`retry r` (general resource action statement across all resource forms):**
    - On a single-shot resource, the compiler emits a `refresh` guarded by `failed(r)` so the plan requires no pagination opcodes.
    - On a paginated resource: if `headOp` is `Failed`, retries page 0 (preserving `committed` if a refresh failed); else if `tailOp` is `Failed`, retries page `k` with the same `committed.nextCursor` keeping `0..k` intact; else no-op.
@@ -110,7 +111,7 @@ Transitions:
 - **Tail predicates** use the same intrinsic name resolution as head predicates. The compiler requires a paginated resource.
   - `hasMore(r) -> bool`: true iff `committed.pages` is non-empty, `committed.nextCursor` is `some(_)`, and `committed.pages.len() < maxPages` (stays true when `tailOp` is `Failed` so retry UI knows more pages exist, and false when `Exhausted` or `Capped`).
   - `capped(r) -> bool`: true iff `tailOp` is `Capped` (`committed.pages.len() == maxPages` while `committed.nextCursor` was `some(_)`), letting UI distinguish *"reached local limit"* from *"end of server results"*.
-  - `pendingMore(r) -> bool`: true iff `tailOp` is `Pending`.
+  - `pendingMore(r) -> bool`: true iff `tailOp` is `Pending` or `Waiting`.
   - `failedMore(r) -> bool` / `failureMore(r) -> option<Failure>`: reflects `tailOp` failure for an inline footer retry control without touching the mounted list.
 
 ### 2.5 Format-7 Plan & Host Lowering (`P9`, `P11`, `P18`)

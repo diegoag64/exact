@@ -35,6 +35,9 @@ public final class Rect {
         set(Math.max(left, l), Math.max(top, t), Math.min(right, r), Math.min(bottom, b));
         return true;
     }
+    public void sort() {
+        set(Math.min(left, right), Math.min(top, bottom), Math.max(left, right), Math.max(top, bottom));
+    }
     public int width() { return right - left; }
     public int height() { return bottom - top; }
     public boolean isEmpty() { return left >= right || top >= bottom; }

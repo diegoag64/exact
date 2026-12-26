@@ -7,8 +7,9 @@ import {webPublisher} from './support/browser.mjs';
 import {site} from './adoption/sites.mjs';
 
 const cli=webPublisher(process.env.EXACT_WEB_PUBLISHER);
+const engines=['chromium',...(process.platform==='darwin'?['webkit','firefox']:[])];
 
-test('one Markdown source selection across a preview with an app-drawn grid',async()=>{
+test.each(engines)('%s: one Markdown source selection across a preview with an app-drawn grid',async engine=>{
   const app=mkdtempSync(join(tmpdir(),'exact-selection-')),out=join(app,'site');
   const first='🌊 **Before**',last='**After**.';
   const grid='```ui:grid columns=2\n[Runs](ref:page/d3)\n[Failures](ref:page/d4)\n[Notes](ref:page/d5)\n```';
@@ -73,7 +74,7 @@ component App:
       expect(check.exitCode).toBe(1);
       expect(JSON.parse(check.stdout).findings.some(d=>d.message.includes('data-markdown-source'))).toBe(true);
     }
-    browser=await suiteBrowser();
+    browser=await suiteBrowser(engine);
     const page=await browser.newPage({viewport:{width:402,height:800}});
     page.setDefaultTimeout(5000);
     await page.goto('file://'+join(out,'index.html'));
@@ -106,16 +107,22 @@ component App:
       const tail=first.lastElementChild.firstChild;
       const end=card.querySelector('button');
       preview.insertBefore(document.createComment('gap'),card);
-      const quotes=[];
+      const quotes=[],quote=()=>document.querySelector('[data-testid=quote]').textContent;
+      const changed=async from=>{
+        for(let i=0;quote()===from&&i<100;i++)await new Promise(requestAnimationFrame);
+        return quote();
+      };
       for(const [a,i,b,j] of [
         [end,end.childNodes.length,head,3],[tail,2,card.firstChild.firstChild,0],
         [tail,tail.length,head,0],[first,first.childNodes.length,last,0],
         [preview,2,preview,3],[preview,3,head,3],
       ]){
-        const changed=new Promise(resolve=>document.addEventListener('selectionchange',resolve,{once:true}));
+        const none=quote();
         getSelection().setBaseAndExtent(a,i,b,j);
-        await changed;
-        quotes.push(document.querySelector('[data-testid=quote]').textContent);
+        quotes.push(await changed(none));
+        // WebKit reports no change between two ranges that select the same things.
+        getSelection().removeAllRanges();
+        await changed(quotes.at(-1));
       }
       return quotes;
     });
@@ -200,7 +207,7 @@ component App:
   }
 });
 
-test('preview ranges follow the rendered paragraphs and skip unrelated readers',async()=>{
+test.each(engines)('%s: preview ranges follow the rendered paragraphs and skip unrelated readers',async engine=>{
   const app=mkdtempSync(join(tmpdir(),'exact-selection-parts-')),out=join(app,'site');
   const lines='🌊 first\r\n  second\n\n> third\n> fourth\n\n- fifth\n  sixth';
   const wrapped='- first\r\n  seventh';
@@ -243,7 +250,7 @@ component App:
 `);
     const built=Bun.spawnSync([cli,'--static-web','build',app,'--out',out,'--json']);
     expect(built.exitCode,built.stdout.toString().slice(0,1200)).toBe(0);
-    browser=await suiteBrowser();
+    browser=await suiteBrowser(engine);
     const page=await browser.newPage();
     page.setDefaultTimeout(5000);
     await page.addInitScript(()=>{
@@ -321,7 +328,7 @@ component App:
   }
 },30000);
 
-test('Markdown block handle moves whole source ranges with one Undo',async()=>{
+test.each(engines)('%s: Markdown block handle moves whole source ranges with one Undo',async engine=>{
   const app=mkdtempSync(join(tmpdir(),'exact-handles-')),out=join(app,'site');
   const title='# Weekly review',note='Two runs failed on Tuesday.',plan='Onboarding plan';
   const source=[title,note,plan].join('\n\n');
@@ -344,7 +351,7 @@ test('Markdown block handle moves whole source ranges with one Undo',async()=>{
       expect(check.stdout.toString()).toContain('Remove `-exact-block-handles`');
     }
     server=site(out);
-    browser=await suiteBrowser();
+    browser=await suiteBrowser(engine);
     const page=await browser.newPage(),errors=[];
     page.on('pageerror',e=>errors.push(e.message));
     page.setDefaultTimeout(4000);
@@ -372,6 +379,11 @@ test('Markdown block handle moves whole source ranges with one Undo',async()=>{
     await page.evaluate(()=>window.addEventListener('keydown',e=>window.prevented=e.defaultPrevented,{once:true}));
     await page.keyboard.press('Escape');
     expect(await page.evaluate(()=>window.prevented)).toBe(false);
+    // The field is the last control of the page.
+    await page.keyboard.press('Tab');
+    expect(await page.evaluate(()=>document.activeElement===document.body)).toBe(true);
+    await page.keyboard.press('Tab');
+    expect(await field.evaluate(n=>n===document.activeElement)).toBe(true);
     const hover=async offset=>{
       const [x,y]=await field.evaluate((n,i)=>{
         const rect=n.createValueRange(i,i+1).getBoundingClientRect();
@@ -452,7 +464,10 @@ test('Markdown block handle moves whole source ranges with one Undo',async()=>{
         n.select();
         const clipboardData=new DataTransfer();
         clipboardData.setData('text/plain',s);
-        n.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}));
+        const paste=new ClipboardEvent('paste',{bubbles:true,cancelable:true});
+        // Firefox empties the data that a script gives to the constructor.
+        Object.defineProperty(paste,'clipboardData',{value:clipboardData});
+        n.dispatchEvent(paste);
       },text);
     };
     for(const block of ['- one\n- two','> first\n> second','```\ncode\n```']){
@@ -491,19 +506,22 @@ test('Markdown block handle moves whole source ranges with one Undo',async()=>{
     expect(await model()).toBe([...rows.slice(1),title].join('\n\n'));
     await page.keyboard.press('ControlOrMeta+z');
     expect(await model()).toBe(rows.join('\n\n'));
-    const mobile=await browser.newPage({isMobile:true,hasTouch:true});
-    await mobile.goto(server.url);
-    const draft=mobile.getByLabel('Draft');
-    await draft.getByText('Weekly review',{exact:true}).waitFor();
-    const [x,y]=await draft.evaluate(n=>{
-      const box=n.createValueRange(3,4).getBoundingClientRect();
-      return [box.left+1,box.top+4];
-    });
-    await mobile.touchscreen.tap(x,y);
-    await mobile.touchscreen.tap(x,y);
-    expect(await mobile.evaluate(()=>getSelection().toString())).toBe('Weekly');
-    expect(await mobile.getByRole('button',{name:'Move block'}).count()).toBe(0);
-    expect(await draft.evaluate(n=>n.value)).toBe(source);
+    // The other engines' drivers send taps without the selection they make.
+    if(engine==='chromium'){
+      const mobile=await browser.newPage({isMobile:true,hasTouch:true});
+      await mobile.goto(server.url);
+      const draft=mobile.getByLabel('Draft');
+      await draft.getByText('Weekly review',{exact:true}).waitFor();
+      const [x,y]=await draft.evaluate(n=>{
+        const box=n.createValueRange(3,4).getBoundingClientRect();
+        return [box.left+1,box.top+4];
+      });
+      await mobile.touchscreen.tap(x,y);
+      await mobile.touchscreen.tap(x,y);
+      expect(await mobile.evaluate(()=>getSelection().toString())).toBe('Weekly');
+      expect(await mobile.getByRole('button',{name:'Move block'}).count()).toBe(0);
+      expect(await draft.evaluate(n=>n.value)).toBe(source);
+    }
     expect(errors).toEqual([]);
   }finally{
     server?.close();
@@ -512,7 +530,7 @@ test('Markdown block handle moves whole source ranges with one Undo',async()=>{
   }
 },30000);
 
-test('a release page adopts Markdown handles with static, responsive and live padding',async()=>{
+test.each(engines)('%s: a release page adopts Markdown handles with static, responsive and live padding',async engine=>{
   const app=mkdtempSync(join(tmpdir(),'exact-gutter-')),out=join(app,'site');
   let browser,server;
   try{
@@ -525,6 +543,15 @@ component App:
   state inset = 7
   action widen:
     inset = 37
+  state visits = 0
+  action visit:
+    visits = visits + 1
+  action leave(key: string):
+    if key == "Escape":
+      blur()
+  action indent(key: string):
+    if key == "Tab":
+      preventDefault()
   view:
     column:
       textarea aria-label="Draft" ${draft} padding=36
@@ -532,17 +559,23 @@ component App:
       textarea aria-label="Plan" ${draft} padding-inline-start=6
       textarea aria-label="Locked" ${draft} readonly=true
       textarea aria-label="Disabled" ${draft} disabled=true
-      textarea aria-label="Limited" ${draft} padding-left=(vp.width >= 600 ? 16 : 42) maxlength=31
+      textarea aria-label="Limited" ${draft} padding-left=(vp.width >= 600 ? 16 : 42) maxlength=31 focus=visit keydown=leave
       textarea aria-label="Pointer" ${draft} padding-inline-start=(vp.pointer == "coarse" ? 48 : 12)
-      textarea aria-label="Live" ${draft} padding-right=(inset + 1)
+      textarea aria-label="Live" ${draft} padding-right=(inset + 1) keydown=indent
       button "Widen" press=widen
+      text visits.toString() testId="visits"
+      button "Box" commandfor="box" command="show-modal"
+      dialog id="box" aria-label="Box":
+        textarea aria-label="Boxed" ${draft}
+        input aria-label="Title"
+        button "Close" commandfor="box" command="close"
       for i in range(48) key=i:
         text i.toString()
 `);
     const built=Bun.spawnSync([cli,'--static-web','build',app,'--out',out,'--json']);
     expect(built.exitCode,built.stdout.toString().slice(0,1200)).toBe(0);
     server=site(out);
-    browser=await suiteBrowser();
+    browser=await suiteBrowser(engine);
     const page=await browser.newPage({viewport:{width:800,height:640}});
     page.setDefaultTimeout(4000);
     await page.goto(server.url);
@@ -550,26 +583,199 @@ component App:
     await field.getByText('Weekly review',{exact:true}).waitFor();
     const padding=()=>page.getByRole('textbox').evaluateAll(nodes=>nodes.map(n=>getComputedStyle(n).paddingInlineStart));
     expect(await padding()).toEqual(['36px','28px','28px','0px','0px','28px','28px','28px']);
-    const limited=page.getByLabel('Limited');
+    const limited=page.getByLabel('Limited'),focused=()=>page.evaluate(()=>document.activeElement.ariaLabel);
     await limited.focus();
     await limited.evaluate(n=>n.setSelectionRange(3,3));
+    // The handle stands between its field and the next one.
+    for(const [key,name] of [['Tab','Move block'],['Tab','Pointer'],['Shift+Tab','Limited'],['Tab','Move block'],
+      ['Shift+Tab','Limited'],['Tab','Move block']]){
+      await page.keyboard.press(key);
+      expect(await focused()).toBe(name);
+    }
+    // Tab passes the field on its way out of the handle, without a focus event.
+    expect(await page.getByTestId('visits').textContent()).toBe('3');
+    const live=page.getByLabel('Live');
+    await live.focus();
+    await page.keyboard.press('Tab');
+    expect(await live.evaluate(n=>n===document.activeElement)).toBe(true);
+    await limited.focus();
     await page.keyboard.press('Tab');
     await page.keyboard.press('ArrowDown');
     // Swapping the heading and paragraph needs one more newline.
     expect(await page.getByRole('menuitem',{name:'Move block down'}).isDisabled()).toBe(true);
     await page.keyboard.press('Escape');
+    // Nothing outside a modal dialog can have the focus, and the handle is outside.
+    await page.getByRole('button',{name:'Box'}).click();
+    await page.getByLabel('Boxed').click();
+    await page.keyboard.press('Tab');
+    expect(await focused()).toBe('Title');
+    await page.getByRole('button',{name:'Close'}).click();
     await page.setViewportSize({width:540,height:640});
     expect(await limited.evaluate(n=>getComputedStyle(n).paddingLeft)).toBe('42px');
     await page.evaluate(()=>document.documentElement.dir='rtl');
     expect(await padding()).toEqual(['36px','40px','28px','0px','0px','28px','28px','28px']);
     await page.getByRole('button',{name:'Widen'}).click();
-    expect(await page.getByLabel('Live').evaluate(n=>getComputedStyle(n).paddingRight)).toBe('38px');
+    expect(await live.evaluate(n=>getComputedStyle(n).paddingRight)).toBe('38px');
     await field.focus();
     await field.evaluate(n=>n.setSelectionRange(3,3));
     await page.keyboard.press('Tab');
     await page.keyboard.press('Enter');
     await page.keyboard.press('Enter');
     expect(await field.evaluate(n=>n.value)).toBe('Onboarding plan\n\n# Weekly review');
+  }finally{
+    server?.close();
+    await browser?.close();
+    rmSync(app,{recursive:true,force:true});
+  }
+},30000);
+
+test.each(engines)('%s: changing Markdown and its field keep the lists, quotes and code of fixed Markdown',async engine=>{
+  const app=mkdtempSync(join(tmpdir(),'exact-structure-')),out=join(app,'site');
+  const long='Ask both teams which list they keep';
+  const source=`# Plan\n\n- ${long}\n  - Sales\n    - North\n- [x] Done\n\n3. three\n\n> Quoted\n> > Inner\n> - ${long}\n>     - Small\n\n\`\`\`\nlet a;\n\`\`\`\n\n---`;
+  let browser,server;
+  try{
+    writeFileSync(join(app,'app.json'),JSON.stringify({name:'Notes',app:{name:'Notes',id:'dev.exact.notes'},
+      web_live_markdown:true,web_styled_markdown:true}));
+    writeFileSync(join(app,'app.contract'),`component App:
+  state open = false
+  state body = ${JSON.stringify(source)}
+  action show:
+    open = true
+  view:
+    column width=220:
+      button "Edit" press=show
+      if open:
+        textarea aria-label="Draft" markup="markdown" bind=body
+      text body testId="live" markup="markdown"
+      text ${JSON.stringify(source)} testId="fixed" markup="markdown"
+`);
+    const built=Bun.spawnSync([cli,'--static-web','build',app,'--out',out,'--json']);
+    expect(built.exitCode,built.stdout.toString().slice(0,1200)).toBe(0);
+    server=site(out);
+    browser=await suiteBrowser(engine);
+    const page=await browser.newPage(),errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    page.setDefaultTimeout(4000);
+    await page.goto(server.url);
+    // Elements, their numbers and the left edges of each item's text, without the runs inside.
+    const outline=id=>page.getByTestId(id).evaluate(root=>{
+      const left=root.getBoundingClientRect().left;
+      return [...root.querySelectorAll('h1,ul,ol,li,blockquote')].map(n=>{
+        const path=[];
+        for(let p=n;p!==root;p=p.parentElement)path.unshift(p.tagName);
+        const texts=document.createTreeWalker(n,NodeFilter.SHOW_TEXT);
+        let edges=[];
+        while(n.tagName==='LI'&&texts.nextNode()){
+          const range=document.createRange();
+          range.selectNodeContents(texts.currentNode);
+          if(!texts.currentNode.data.trim()||texts.currentNode.data.startsWith('▎'))continue;
+          edges=Array.from(range.getClientRects()).filter(b=>b.width>8).map(b=>Math.round(b.left-left));
+          break;
+        }
+        return [path.join('>'),n.value||'',[...new Set(edges)]];
+      });
+    });
+    const live=page.getByTestId('live');
+    await live.locator('li').first().waitFor();
+    const fixed=await outline('fixed');
+    // A wrapped line, without its hanging space, starts under the text of its item, one step in for each level.
+    expect(fixed.filter(([,,edges])=>edges.length).map(([,,edges])=>edges)).toEqual([[40],[80],[120],[40],[40],[40],[120]]);
+    expect(await outline('live')).toEqual(fixed);
+    expect(await live.getByText('Quoted').evaluate(n=>getComputedStyle(n).opacity)).toBe('0.62');
+    // The bar of a quoted item is as small as its bullet, which has a wrapper of its own.
+    const bar=id=>page.getByTestId(id).getByText('▎').last().evaluate(n=>getComputedStyle(n).fontSize);
+    expect(await bar('fixed')).toBe('12px');
+    expect(await bar('live')).toBe('12px');
+
+    await page.getByRole('button',{name:'Edit'}).click();
+    const field=page.getByLabel('Draft');
+    await field.locator('[data-exact-line=rule]').waitFor();
+    const lines=()=>field.evaluate(n=>[...n.children].map(line=>
+      ['line','level','quote'].map(name=>line.getAttribute('data-exact-'+name)??'').join(' ').trim()));
+    expect(await lines()).toEqual(['h1','','bullet 1','bullet 2','bullet 3','done 1','','ordered 1','',
+      'body  1','body  2','bullet 1 1','bullet 3 1','','fence','code','fence','','rule']);
+    const text=n=>field.locator('[data-exact-line]',{hasText:n}).last().evaluate(line=>{
+      const left=line.parentElement.getBoundingClientRect().left;
+      return [...line.children].filter(n=>!n.hasAttribute('data-exact-marker')).flatMap(n=>
+        Array.from(n.getClientRects()).filter(b=>b.width>8).map(b=>Math.round(b.left-left)));
+    });
+    expect([await text('Sales'),await text('North'),await text('three'),new Set(await text(long))])
+      .toEqual([[80],[120],[40],new Set([54])]);
+    const style=(kind,name)=>field.locator(`[data-exact-line=${kind}]`).first().evaluate((n,name)=>getComputedStyle(n)[name],name);
+    expect(await style('code','backgroundColor')).not.toBe('rgba(0, 0, 0, 0)');
+    expect(await style('rule','backgroundImage')).toContain('gradient');
+    // A quotation dims its whole line, with the bullet of an item.
+    expect(await field.locator('[data-exact-marker]').evaluateAll(n=>n.map(n=>
+      getComputedStyle(n).opacity*getComputedStyle(n.parentElement).opacity))).toEqual(Array(7).fill(.62));
+    // Without a layer around the defaults, their higher specificity would win.
+    await page.addStyleTag({content:':where([data-exact-line=code]){background-color:rgb(1,2,3)}'});
+    expect(await style('code','backgroundColor')).toBe('rgb(1, 2, 3)');
+    expect(await field.getByText('Done').evaluate(n=>getComputedStyle(n).textDecorationLine)).toBe('line-through');
+
+    // The lines are elements. Keys cross them as they cross the lines of plain text.
+    const put=(value,start,end=start)=>field.evaluate((n,[value,start,end])=>{
+      n.focus();n.value=value;n.setSelectionRange(start,end);
+      n.dispatchEvent(new InputEvent('input',{bubbles:true}));
+    },[value,start,end]);
+    const state=()=>field.evaluate(n=>[n.value,n.selectionStart,n.selectionEnd]);
+    // The level replaces the source spaces before a number, as it does before a bullet or a box.
+    await put('- a\n  1. b\n     - [ ] c\n\n>   2. d',0);
+    expect(await field.locator('[data-exact-level]').evaluateAll(n=>n.map(n=>n.textContent)))
+      .toEqual(['• a\n','1. b\n','☐ c\n','2. d']);
+    // A quoted divider keeps the bar, which touches the edge that the text starts from.
+    await put('> a\n>\n> ---',0);
+    const bars=()=>field.locator('[data-exact-quote]').evaluateAll(n=>n.map(n=>{
+      const s=getComputedStyle(n);
+      return [s.backgroundImage.match(/-?\d+deg/)?.[0],s.backgroundPositionX.split(',')[0]];
+    }));
+    expect(await bars()).toEqual([['90deg','0px'],['90deg','0px']]);
+    await field.evaluate(n=>n.dir='rtl');
+    expect(await bars()).toEqual([['-90deg','100%'],['-90deg','100%']]);
+    await field.evaluate(n=>n.removeAttribute('dir'));
+    const cases=[
+      ['a\n\nb',3,3,['ArrowUp'],['a\n\nb',2,2]],
+      ['a\n\nb',2,2,['ArrowUp'],['a\n\nb',0,0]],
+      ['a\n\nb',3,3,['Backspace'],['a\nb',2,2]],
+      ['a\n\nb',1,1,['Delete'],['a\nb',1,1]],
+      ['a b\n\nc',2,2,['Backspace'],['ab\n\nc',1,1]],
+      ['- one\n- two',11,11,['Home','End'],['- one\n- two',11,11]],
+      ['- one\n- two',5,5,['Enter','x'],['- one\n- x\n- two',9,9]],
+      ['- one\n  - two',8,8,['Backspace'],['- one\n - two',7,7]],
+      ['- one\n  1. two',8,8,['Backspace'],['- one\n 1. two',7,7]],
+      ['one\n\ntwo\n\nthree',2,7,['ControlOrMeta+x'],['ono\n\nthree',2,2]],
+      ['> one\n\ntwo',0,10,['Backspace','x'],['x',1,1]],
+    ];
+    for(const [value,start,end,keys,after] of cases){
+      await put(value,start,end);
+      for(const key of keys)await page.keyboard.press(key);
+      expect(await state(),JSON.stringify([value,start,keys])).toEqual(after);
+    }
+    // Commands without a key on every platform, such as Command-Backspace. A plain field gives the same text.
+    const cdp=engine==='chromium'&&await page.context().newCDPSession(page);
+    for(const [command,value,start,after] of [
+      ['deleteToBeginningOfLine','one\ntwo',4,['onetwo',3,3]],
+      ['deleteToBeginningOfLine','- one\n  - two',8,['- one\n- two',6,6]],
+      ['deleteToBeginningOfLine','- one\n  - two',12,['- one\no',6,6]],
+      ['deleteWordBackward','- one\n  - two',8,['- one\n- two',6,6]],
+    ]){
+      await put(value,start);
+      if(cdp)await cdp.send('Input.dispatchKeyEvent',{type:'rawKeyDown',commands:[command]});
+      else await page.keyboard.press(command==='deleteWordBackward'?'Alt+Backspace':'Meta+Backspace');
+      expect(await state(),command+start).toEqual(after);
+    }
+
+    // The preview keeps the element of an item that stays, and drops a number that goes.
+    await put('3. three\n4. four',0);
+    await live.locator('ol').waitFor();
+    await live.locator('li').first().evaluate(n=>n.id='kept');
+    await put('3. three\n4. four\n5. five',0);
+    await live.getByText('five').waitFor();
+    expect(await live.locator('li').evaluateAll(n=>n.map(n=>[n.id,n.value]))).toEqual([['kept',3],['',4],['',5]]);
+    await put('1. three\n2. four',0);
+    await live.getByText('five').waitFor({state:'detached'});
+    expect(await live.locator('li').evaluateAll(n=>n.map(n=>n.getAttribute('value')))).toEqual([null,null]);
+    expect(errors).toEqual([]);
   }finally{
     server?.close();
     await browser?.close();

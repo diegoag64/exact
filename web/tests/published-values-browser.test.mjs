@@ -821,6 +821,42 @@ for (const [what, name, indented, before, after] of [
     expect(await drawn()).toBe(first);
   });
 
+published('an image takes its symbol or picture from a record and from a state', 'symbol-from-data', `type Item = { id: string, icon: string }
+fn items() -> Item[] = [
+  Item(id="a", icon="symbol:chart"), Item(id="b", icon="data:image/gif;base64,R0lGODlhAQABAAAAACw="),
+  Item(id="c", icon="symbol:sf/unknown")]
+component App:
+  state on = false
+  state chosen = ""
+  action toggle:
+    on = !on
+  action choose(icon: string):
+    chosen = icon
+  view:
+    column:
+      button "Toggle" press=toggle
+      if on:
+        for t in items() key=t.id:
+          image t.icon alt="" width=22 height=22 testId="icon"
+          button t.id press=choose(t.icon)
+      image chosen alt="Chosen" width=22 height=22 testId="chosen"
+`, '/',
+  async page => {
+    await press(page, 'Toggle');
+    const drawn = node => `${node.localName}:${node.querySelectorAll('path').length > 0}`;
+    const icons = page.getByTestId('icon');
+    await icons.first().waitFor();
+    // A name without a drawing leaves its square empty.
+    expect(await icons.evaluateAll((nodes, drawn) => nodes.map(eval(drawn)), `(${drawn})`))
+      .toEqual(['svg:true', 'img:false', 'svg:false']);
+    const chosen = () => page.getByTestId('chosen').evaluate((node, drawn) => eval(drawn)(node), `(${drawn})`);
+    expect(await chosen()).toBe('img:false');
+    await press(page, 'a');
+    expect(await chosen()).toBe('svg:true');
+    await press(page, 'b');
+    expect(await chosen()).toBe('img:false');
+  });
+
 published('a loop over fixed values takes a press in each row', 'fixed-loop', `component App:
   state count = 0
   action add:

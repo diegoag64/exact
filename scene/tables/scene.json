@@ -2617,8 +2617,9 @@
           "u32",
           [
             1,
-            4
-          ]
+            5
+          ],
+          "1 title, 2 message, 3 actions, 4 one action of the dialog `owner`. 5: the popover `node` opens beside the box `owner`, which `position-anchor` names"
         ],
         [
           "style",
@@ -6436,6 +6437,10 @@
     [
       "reveal-end",
       61
+    ],
+    [
+      "atom-press",
+      62
     ]
   ],
   "geometry_events": [

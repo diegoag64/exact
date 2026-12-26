@@ -2,8 +2,8 @@
 use super::{editor_node, Host};
 use crate::{keys::parse_chord, Calls, Http, Rect};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use exact_core_plan::{node_bindings, vocab::PropId, BindingKey};
-use exact_plan::NodesId;
+use exact_core_plan::{node_bindings, vocab::PropId, BindingKey, FRAME_EVENTS};
+use exact_plan::{EventKind, NodesId};
 use exact_scene::{Kind, Target};
 use std::{collections::HashMap, sync::Arc};
 
@@ -20,6 +20,24 @@ pub enum Ask {
     Traverse(i32),
     /// Stop the page that is on its way.
     Stop,
+    /// Go to an address that no web page has.
+    Refused,
+}
+
+/// What a page of the web did, for the action of the `event`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Told {
+    pub event: EventKind,
+    pub url: String,
+    pub title: String,
+    pub back: bool,
+    pub forward: bool,
+    pub loading: bool,
+    /// The link that the person follows.
+    pub destination: String,
+    /// The name of the error, and what a person can read of it.
+    pub error: &'static str,
+    pub message: String,
 }
 
 /// The page moved the focus to an `iframe`, and its document gets the keyboard.
@@ -52,6 +70,8 @@ pub struct Page {
     /// Its `sandbox` allows scripts. The check then asks a document of the app for a `message`
     /// handler.
     pub scripts: bool,
+    /// The app listens to what a page of the web does.
+    pub listens: bool,
 }
 
 impl Page {
@@ -142,7 +162,9 @@ impl<
             let (target, declaration, source) = self.engine.webview_grant(node)?;
             let node = plan.node(NodesId(declaration - 1));
             let sandbox = node_bindings(plan, &node).find(|b| b.is_prop(PropId::Sandbox));
+            let mut events = node.handlers.iter().map(|id| plan.handler(id).event);
             Some(Page {
+                listens: events.any(|e| FRAME_EVENTS[1..].contains(&e)),
                 scripts: sandbox.and_then(|b| b.direct_text(plan)) == Some("allow-scripts"),
                 session,
                 target,
@@ -239,6 +261,23 @@ impl<
         let (session, target, declaration) = (page.session, page.target, page.declaration);
         let engine = &mut self.engine;
         engine.webview_loaded(session, target, declaration, &page.source)?;
+        self.settle()
+    }
+
+    /// A web page did something that the app can listen to.
+    pub fn page_told(&mut self, page: &Page, told: &Told) -> Result<(), String> {
+        let from = (page.session, page.target, page.declaration, &*page.source);
+        let state = [told.back, told.forward, told.loading];
+        let Told {
+            url,
+            destination,
+            title,
+            error,
+            message,
+            ..
+        } = told;
+        let texts = [url, destination, title, *error, message];
+        self.engine.webview_told(from, told.event, state, texts)?;
         self.settle()
     }
 

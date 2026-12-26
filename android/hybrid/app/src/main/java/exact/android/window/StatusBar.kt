@@ -101,7 +101,7 @@ internal class StatusProjection : Canvas() {
             if (n.isCovered || n.isDialogRoot || n.id == view.hiddenReorderRowId() || n.opacity <= 0f) return false
             val sample = view.gestureTransform(n.id)
             val gt = sample?.takeIf { it.hasNonIdentity() }
-            if (gt != null && (gt.opacity <= 0f || gt.scale <= 0f)) return false
+            if (gt != null && (gt.opacity <= 0f || gt.collapsed)) return false
             val w = n.shownWidth * d
             val h = sample.heightOr(n.shownHeight) * d
             chain.add(n)
@@ -119,7 +119,7 @@ internal class StatusProjection : Canvas() {
             val col = scene.columnOf(n.id)
             if (col != null && col.colW > 0 && !clipRect(0f, 0f, col.colW * d, maxOf(h, view.height.toFloat()))) return false
             if (gt != null) {
-                matrix.setScale(gt.scale, gt.scale, w / 2, h / 2)
+                matrix.setScale(gt.scale, gt.scaleY, w / 2, h / 2)
                 matrix.postRotate(gt.rotateDeg, w / 2, h / 2)
                 shape.transform(matrix)
             }

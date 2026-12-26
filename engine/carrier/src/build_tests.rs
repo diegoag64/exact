@@ -611,6 +611,11 @@ fn worker(f: &Fixture, sdk: &Path, release: bool) -> Result<PathBuf, String> {
 fn a_release_has_an_optimized_worker_that_survives_a_panic() {
     let f = Fixture::new("release");
     buildable(&f);
+    // The app's Cargo configuration outranks the profiles in a manifest.
+    let settings = f.root.join("app/.cargo/config.toml");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let abort = "[profile.dev]\npanic = \"abort\"\n[profile.release]\npanic = \"abort\"\n";
+    fs::write(settings, abort).unwrap();
     let said = |release| {
         let exe = worker(&f, &f.tree, release).unwrap();
         String::from_utf8(Command::new(exe).output().unwrap().stdout).unwrap()

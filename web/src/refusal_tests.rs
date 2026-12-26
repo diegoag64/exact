@@ -100,15 +100,11 @@ fn a_loop_shows_a_state_that_nothing_writes_without_a_script() {
 }
 
 #[test]
-fn a_symbol_that_a_state_holds_or_a_call_computes_is_refused_with_its_fix() {
+fn a_symbol_that_a_state_holds_or_a_call_computes_is_drawn() {
     for (action, image) in [
         ("step:\n    shown = \"symbol:add\"", "shown"),
         (
             "step:\n    if n > 0:\n      shown = \"symbol:add\"",
-            "shown",
-        ),
-        (
-            "step:\n    shown = (n > 0 ? \"symbol:add\" : \"/a.svg\")",
             "shown",
         ),
         (
@@ -120,13 +116,33 @@ fn a_symbol_that_a_state_holds_or_a_call_computes_is_refused_with_its_fix() {
         for development in [false, true] {
             let (_temp, mut request) = crate::regressions_tests::fixture(&source);
             request.development = development;
-            let error = format!("{:?}", crate::prepare(&request).err().expect(image));
-            assert!(
-                error.contains("Write the symbols of a changing image"),
-                "{error}"
-            );
+            let site = crate::prepare(&request).unwrap_or_else(|e| panic!("{image}: {e:?}"));
+            let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+            assert!(html.contains("\"symbol:add\":["), "{html}");
         }
     }
+}
+
+#[test]
+fn an_address_beside_a_component_with_a_symbol_carries_no_symbol_table() {
+    let source = r#"component App:
+  state shown = "/a.svg"
+  action step:
+    shown = "/b.svg"
+  view:
+    column:
+      Mark(name="symbol:add")
+      button "Step" press=step
+      image shown alt=""
+component Mark(name: string):
+  view:
+    image name alt=""
+"#;
+    let (_temp, mut request) = crate::regressions_tests::fixture(source);
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert!(!html.contains("$symbols"), "{html}");
 }
 
 #[test]

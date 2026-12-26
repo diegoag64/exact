@@ -9,8 +9,14 @@ func inlineTextType(_ host: SessionView, _ node: ExactSceneNode, _ type: UIView.
   {
     return InlineControl.self
   }
-  return type is UILabel.Type && !scene.children(node.node).isEmpty ? InlineLabel.self : type
+  let holds = !scene.children(node.node).isEmpty || holdsAtomControls(scene, node.node)
+  return type is UILabel.Type && holds ? InlineLabel.self : type
 }
+
+// Pills that hear a press link the concrete overloads.
+@inline(__always) private func holdsAtomControls<T>(_: T, _: UInt32) -> Bool { false }
+@inline(__always) private func layAtoms<T>(_: some UIView, _: T) -> [CGRect] { [] }
+@inline(__always) private func isAtomControl(_: some UIView) -> Bool { false }
 
 // A control named by styled descendants speaks the same collapsed runs as its paragraph.
 @MainActor func nameInlineControl(_ host: SessionView, _ id: UInt32) {
@@ -83,7 +89,8 @@ final class InlineLabel: TypographyLabel {
   // UIKit probes the whole paragraph for accessibility. Only control glyphs take touches.
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return nil }
-    for child in subviews.reversed() where child is InlineControl || child is InlineLabel {
+    for child in subviews.reversed()
+    where child is InlineControl || child is InlineLabel || isAtomControl(child) {
       if let hit = child.hitTest(child.convert(point, from: self), with: event) { return hit }
     }
     return nil
@@ -119,7 +126,8 @@ final class InlineLabel: TypographyLabel {
   override func layoutSubviews() {
     super.layoutSubviews()
     // Only the outer label has a layout. Intermediate spans can have zero bounds.
-    guard !(superview is InlineLabel), let text = attributedText else { return }
+    guard !(superview is InlineLabel) else { return }
+    let text = attributedText ?? NSAttributedString()
     var controls: [Int: InlineControl] = [:]
     var pending = subviews
     while let child = pending.popLast() {
@@ -130,6 +138,7 @@ final class InlineLabel: TypographyLabel {
       }
     }
     exclusions.removeAll(keepingCapacity: true)
+    exclusions.append(contentsOf: layAtoms(self, text))
     guard !controls.isEmpty else { return }
     let layout = SelectionLayout(self, text)
     var pieces: [Int: [CGRect]] = [:]

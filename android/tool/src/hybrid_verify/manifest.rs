@@ -18,6 +18,8 @@ pub(crate) fn check_cleartext(tree: &str, allow_cleartext: bool) -> Result<()> {
     Ok(())
 }
 
+pub(crate) const WINDOW_EXTENSIONS: &str = "androidx.window.extensions";
+
 pub(crate) const PLAYBACK_PERMISSIONS: [&str; 2] = [
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
@@ -133,8 +135,12 @@ pub(crate) fn component_tree(tree: &str) -> (Option<[u8; 32]>, String) {
                             .filter_map(verify::quoted)
                             .any(|name| PLAYBACK_PERMISSIONS.contains(&name))
                     });
+            // The host declares this one itself for foldables.
+            let device_library =
+                tag == Some("uses-library") && !block.contains(&format!("\"{WINDOW_EXTENSIONS}\""));
             required |= attribute
                 || permission
+                || device_library
                 || matches!(
                     tag,
                     Some("provider" | "receiver" | "activity-alias" | "service" | "permission")

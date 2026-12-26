@@ -554,6 +554,122 @@ fn page_menu_routes_the_choice(source: &str) {
     assert!(checked(&h));
 }
 
+/// The menu of a hold belongs to the visit that showed it.
+#[test]
+fn a_button_acts_on_a_tap_and_keeps_its_menu_for_a_hold() {
+    use crate::failure_tests::{Host, Op};
+    use exact_engine_api::*;
+    use exact_scene::{Authored, ContextMenu, Invocation, NativeEvent, Target};
+    let source = r#"routes nav:
+  home "/"
+  detail "/detail"
+component App:
+  state at = "C"
+  action go(to: string):
+    at = to
+  action next:
+    nav = push(nav, "/detail")
+  action close:
+    nav = back(nav)
+  view:
+    main:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          header:
+            h2 "Page"
+            button "Back" press=go("B") contextPopover="history" testId=`${e.name}-back`
+          column id="history" popover="auto" role="menu" testId=`${e.name}-menu`:
+            for page in ["B", "A"] key=page:
+              button role="menuitemradio" aria-checked=(at == page) press=go(page) popovertarget="history" popovertargetaction="hide" testId=`${e.name}-${page}`:
+                text page
+          button "Next" press=next testId=`${e.name}-next`
+          button "Close" press=close testId=`${e.name}-close`
+"#;
+    let row = source.replace("            h2 \"Page\"\n", "");
+    for (source, legal) in [
+        (source.to_owned(), true),
+        // A page's buttons share the menu that is in none of their boxes.
+        (row.replace("header:", "column:"), true),
+        (
+            row.replace("header:", "column:")
+                .replace("            button \"Back\"", "          button \"Back\"")
+                .replace("          column:\n", ""),
+            true,
+        ),
+        (
+            source.replace("contextPopover=\"history\"", "contextPopover=\"other\""),
+            false,
+        ),
+        (
+            row.replace("header:", "column:").replace(
+                "button \"Next\"",
+                "button \"Next\" contextPopover=\"history\"",
+            ),
+            true,
+        ),
+    ] {
+        let mut h = Host::new(&contract::compile(&source).unwrap());
+        let opened = h.apply(&Op::Open("/"));
+        let taken = h.apply(&Op::Present);
+        assert_eq!(
+            taken.starts_with("taken"),
+            legal,
+            "{source}: {opened}, {taken}"
+        );
+        if !legal {
+            assert!(taken.contains(super::POPOVER_ERR), "{source}: {taken}");
+            continue;
+        }
+        let back = h.node("home-back");
+        let menu = h.node("home-menu");
+        assert_eq!(h.scene.row::<ContextMenu>(back).unwrap().0.target, menu);
+        assert!(h.scene.row::<Invocation>(back).is_none());
+        let next = h.node("home-next");
+        let next = h.scene.row::<ContextMenu>(next);
+        let shares = source.contains("\"Next\" contextPopover");
+        assert_eq!(next.map(|(row, _)| row.target), shares.then_some(menu));
+
+        let rows = ["home-B", "home-A"].map(|name| h.node(name));
+        let checked = |h: &Host| {
+            rows.map(|id| {
+                h.scene.row::<Authored>(id).unwrap().0.state & exact_scene::state::CHECKED != 0
+            })
+        };
+        let choose = |h: &mut Host, target| {
+            let posted = h.engine.post(Event::Native {
+                target,
+                kind: NativeEvent::Activate,
+                request: 0,
+                value: String::new(),
+            });
+            (posted == Verdict::Queued).then(|| h.engine.run())
+        };
+        let target = |h: &Host, id| {
+            let generation = h.scene.item(id).unwrap().node.generation;
+            Target::new(h.scene.header.revision, id, generation)
+        };
+        h.apply(&Op::Press("home-back"));
+        assert!(h.apply(&Op::Present).starts_with("taken"));
+        assert_eq!(checked(&h), [true, false]);
+        let chosen = target(&h, rows[1]);
+        assert_eq!(choose(&mut h, chosen), Some(Verdict::Accepted));
+        assert!(h.apply(&Op::Present).starts_with("taken"));
+        assert_eq!(checked(&h), [false, true]);
+
+        h.apply(&Op::Press("home-next"));
+        assert!(h.apply(&Op::Present).starts_with("taken"));
+        let old = h.node("detail-B");
+        let stale = target(&h, old);
+        for press in ["detail-close", "home-next"] {
+            h.apply(&Op::Press(press));
+            assert!(h.apply(&Op::Present).starts_with("taken"));
+        }
+        assert_ne!(choose(&mut h, stale), Some(Verdict::Accepted));
+        h.apply(&Op::Present);
+        assert_eq!(checked(&h), [false, true]);
+    }
+}
+
 #[test]
 fn removing_the_last_action_leaves_a_live_page_with_an_empty_menu() {
     use crate::failure_tests::{Host, Op};

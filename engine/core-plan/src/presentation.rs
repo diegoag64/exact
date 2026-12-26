@@ -924,6 +924,25 @@ pub fn gesture_spec(dataset: &str) -> Option<String> {
     exact_core_eval::native_props::string_property(dataset, GESTURE)
 }
 
+/// Whether a gesture of this plan can take its knee from the width of its element, as
+/// `knee=25%` does. It can also stand in text that the app puts together, as in `knee=${n}%`.
+pub fn percent_knees(plan: &Plan) -> bool {
+    plan.strings.iter().any(|text| {
+        text.split("knee").skip(1).any(|rest| {
+            rest.trim_start().strip_prefix('=').is_some_and(|value| {
+                let end = value.find([',', ')']);
+                end.is_none_or(|end| value[..end].contains('%'))
+            })
+        })
+    })
+}
+
+/// Whether a clause of a checked gesture is a swipe.
+pub fn swipes(spec: &str) -> bool {
+    spec.split(';')
+        .any(|clause| clause.trim_start().starts_with("swipe"))
+}
+
 pub fn markdown_links(dataset: &str) -> bool {
     exact_core_eval::native_props::string_property(dataset, MARKDOWN_LINKS).as_deref()
         == Some("true")

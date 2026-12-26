@@ -327,8 +327,9 @@ internal fun SceneState.keepThumbs(canvas: ExactCanvasView) {
         val left = maxOf(thumb - 24f, place.left)
         val right = minOf(thumb + 24f, place.right)
         if (right <= left) continue
-        fun px(from: Float, by: Float) = ((from + by * place.scale) * density).roundToInt()
-        thumbs.add(Rect(px(place.x, left), px(place.y, place.top), px(place.x, right), px(place.y, place.bottom)))
+        fun x(at: Float) = ((place.x + at * place.scale) * density).roundToInt()
+        fun y(at: Float) = ((place.y + at * place.scaleY) * density).roundToInt()
+        thumbs.add(Rect(x(left), y(place.top), x(right), y(place.bottom)).apply { sort() })
     }
     if (thumbs != canvas.systemGestureExclusionRects) canvas.systemGestureExclusionRects = thumbs
 }

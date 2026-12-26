@@ -135,7 +135,7 @@ fn resolves_two_namespaces_without_parsing_kotlin_and_only_grants_selected_permi
         let dir = app.join("modules").join(slug);
         std::fs::create_dir_all(dir.join("android")).unwrap();
         std::fs::write(dir.join("module.contract"),
-            "module:\n  async read(z: string, a: number) -> unit\n  async unused() -> number\n  async verify(key: Id<Meter>) -> Id<Meter>\n  present open() -> string\n  stream live: string lossless(3)\n  stream newest: string latest-value\n  view meter-box:\n    prop label: string\n").unwrap();
+            "module:\n  async read(z: string, a: number) -> unit\n  async unused() -> number\n  async verify(key: Id<Meter>) -> Id<Meter>\n  present open() -> string\n  stream live: string lossless(3)\n  stream newest: string latest-value\n  stream find(z: string, a: number): string latest-value\n  view meter-box:\n    prop label: string\n").unwrap();
         std::fs::write(
             dir.join("android/Meter.kt"),
             format!(
@@ -204,7 +204,15 @@ component App:
     assert!(verify.contains("val a0: String = args.text()"));
     assert!(verify.contains("val value: String = exact.local.one.`verify`(context, a0)"));
     assert!(verify.contains("out.text(value)"));
-    assert!(body.contains("`live`(context)"));
+    assert!(body.contains("`live`(context) { sample: String ->"));
+    // The arguments arrive in the order of their names and leave in the declared order.
+    let find = body.split_once("\"find\" -> {").unwrap().1;
+    assert!(find.contains("args.start(2)"));
+    assert!(
+        find.find("val a1: Double = args.number()").unwrap()
+            < find.find("val a0: String = args.text()").unwrap()
+    );
+    assert!(find.contains("`find`(context, a0, a1) { sample: String ->"));
     // The Android build looks for this call to keep the sharing of streams.
     assert!(body.contains("emit(out.finish(), true)"));
     assert!(body.contains("emit(out.finish(), false)"));
@@ -1119,6 +1127,28 @@ fn location_asks_for_the_approximate_permission_it_explains() {
 }
 
 #[test]
+fn local_auth_links_the_framework_prompt_with_its_permission() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/local-auth/tests/unlock");
+    let out = dir.path().join("unlock");
+    stage_package(&app, &out);
+    let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
+    assert!(read("AndroidManifest.xml").contains("android.permission.USE_BIOMETRIC"));
+    assert!(!read("LocalAuth.kt").contains("androidx."));
+    // Only the prompt holds the screen, and it asks for no runtime permission.
+    let calls = read("calls.kt");
+    assert!(calls.contains(r#""local/@exact/local-auth/authenticate" -> setOf<String>()"#));
+    assert!(!calls.contains(r#"local-auth/canAuthenticate""#));
+}
+
+#[test]
+#[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
+fn local_auth_through_generated_calls() {
+    run_generated_calls("local-auth", "unlock", "exact.android.LocalAuthTestKt");
+}
+
+#[test]
 fn a_kotlin_record_is_constructed_in_its_declared_order_and_read_by_name() {
     let dir = tempfile::tempdir().unwrap();
     let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1169,13 +1199,35 @@ fn passkeys_through_generated_calls() {
 }
 
 #[test]
+#[ignore = "requires the Android SDK, Gradle, Kotlin and Java 17 or newer"]
+fn push_through_generated_calls() {
+    // build.sh gives the tool these when it links libraries.
+    let jdk = tools::Jdk::resolve(&["java"]);
+    std::env::set_var("KOTLIN_STDLIB", tools::kotlin(&jdk).1);
+    std::env::set_var("EXACT_ANDROID_JAR", tools::android_jar(36, true));
+    std::env::set_var("EXACT_AAPT2", crate::hybrid_sdk(false).unwrap().0.aapt2);
+    std::env::set_var("EXACT_ANDROID_PACKAGE", "dev.exact.alarm");
+    let doubles = &["android", "firebase"];
+    run_with_doubles(
+        "notifications",
+        "alarm",
+        "exact.android.PushTestKt",
+        doubles,
+    );
+}
+
+#[test]
 #[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
 fn rust_through_generated_calls() {
     run_generated_calls("../android-runtime", "notes", "exact.android.RustTestKt");
 }
 
-/// Compiles an app's staged modules with the doubles beside it, then runs `main` in the Java VM.
 fn run_generated_calls(package: &str, app: &str, main: &str) {
+    run_with_doubles(package, app, main, &["android"]);
+}
+
+/// Compiles an app's staged modules with the doubles beside it, then runs `main` in the Java VM.
+fn run_with_doubles(package: &str, app: &str, main: &str, doubles: &[&str]) {
     let dir = tempfile::tempdir().unwrap();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let fixtures = root
@@ -1200,7 +1252,7 @@ fn run_generated_calls(package: &str, app: &str, main: &str) {
         .arg(staged)
         .arg(host.join("nativeviews/ExactNativeApi.kt"))
         .arg(host.join("localcalls/ExactLocalCalls.kt"))
-        .arg(fixtures.join("android"));
+        .args(doubles.iter().map(|name| fixtures.join(name)));
     let mut run = jdk.command("java");
     run.current_dir(dir.path())
         .arg("-Djava.library.path=libraries")

@@ -21,10 +21,11 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(exact_field_decorations)]
 pub(super) mod decorations;
 
-mod items;
+mod navigation;
 mod transfer;
 
 pub(super) use crate::transfer::local_drop;
+pub(super) use navigation::{NavUpdate, Navigation};
 pub(super) use transfer::{publish_drag_offer, publish_drop};
 
 pub(super) fn modal_target(
@@ -48,81 +49,7 @@ pub(super) fn content_scroll_bar(bar: &Chrome) -> Option<bool> {
     (bar.bar != Bar::Hidden as u32 && bar.scroll != 0).then_some(bar.mode == 2)
 }
 
-const LEADING_TITLES: bool = cfg!(any(not(exact_core_product), exact_leading_titles))
-    && !cfg!(any(exact_host_appkit, exact_android_canvas));
-
-#[derive(Clone, Default, PartialEq)]
-pub(super) struct NavProps {
-    pub(super) facts: u32,
-    pub(super) name: Option<String>,
-    pub(super) bottom_toolbar: bool,
-    search_control: bool,
-    button_role: u32,
-    scrolls: bool,
-    implicit_background: bool,
-    disabled: bool,
-    readout_kind: bool,
-    leading_title: bool,
-    symbol: Option<String>,
-}
-
-#[derive(Clone, Default)]
-pub(super) struct NavNode {
-    pub(super) props: NavProps,
-    children: Vec<u32>,
-}
-
-#[derive(Clone)]
-pub(super) struct NavRoute {
-    node: u32,
-    key: Option<u64>,
-    back: Option<String>,
-    mode: u32,
-    scroll_selector: Option<String>,
-    source_selector: Option<String>,
-}
-
-#[derive(Clone)]
-pub(super) struct NavUpdate {
-    pub(super) props: NavProps,
-    children: Option<Vec<u32>>,
-    pub(super) route: Option<NavRoute>,
-}
-
-#[derive(Clone, Default)]
-pub(super) struct Navigation {
-    column_routes: Box<[u32]>,
-    pub(super) nodes: BTreeMap<u32, NavNode>,
-    pub(super) routes: BTreeMap<u32, NavRoute>,
-    names: NamedNodes,
-    pub(super) last_pushed: BTreeSet<u64>,
-    pub(super) watched_names: BTreeSet<String>,
-    drawn_bars: bool,
-    modal_back: bool,
-    /// The plan has the two or more tab routes that a native tab bar needs.
-    pub(super) tabbed: bool,
-}
-
 type NamedNodes = BTreeMap<String, BTreeSet<u32>>;
-
-fn node_in_subtree(
-    reader: &ReaderProjection,
-    numbers: &NodeNumbers,
-    node: u32,
-    root: exact_core::SlotId,
-) -> bool {
-    let mut cur = numbers.resolve(reader, node);
-    while let Some(id) = cur {
-        if id == root {
-            return true;
-        }
-        cur = reader
-            .get(id)
-            .and_then(|row| row.layout)
-            .and_then(|l| l.parent);
-    }
-    false
-}
 
 fn remove_named_node(names: &mut NamedNodes, name: Option<String>, node: u32) {
     let Some(name) = name else { return };
@@ -134,565 +61,6 @@ fn remove_named_node(names: &mut NamedNodes, name: Option<String>, node: u32) {
     }
 }
 
-struct RouteTree<'a>(&'a BTreeMap<u32, NavNode>, Option<&'a str>);
-impl Tree for RouteTree<'_> {
-    type Node = u32;
-    fn facts(&self, id: u32) -> u32 {
-        let node = &self.0[&id];
-        node.props.facts
-            | if self.1.is_some() && self.1 == node.props.name.as_deref() {
-                fact::BACK
-            } else {
-                0
-            }
-    }
-    fn children(&self, id: u32) -> Vec<u32> {
-        self.0[&id].children.clone()
-    }
-}
-
-impl super::publication::Projection {
-    // UIKit menus need this revision's bar items. A bar's Back control
-    // in turn depends on the invocations resolved with those menus.
-    pub(super) fn publish_bars_and_dialogs(
-        &mut self,
-        core: &exact_core::CoreSession,
-        numbers: &NodeNumbers,
-        pushed: &BTreeSet<u64>,
-        plan: &Plan,
-        dialogs: bool,
-        links: Option<NativeTables>,
-    ) -> Result<(), String> {
-        let reader = core.reader();
-        let backs = if let Some(nav) = &mut self.nav {
-            nav.publish(&reader, numbers, &mut self.tables.sides, pushed, plan)?
-        } else {
-            Vec::new()
-        };
-        if dialogs {
-            self.dialogs
-                .publish(&mut self.tables, links, numbers, &self.rows, &reader, core)?;
-        }
-        if let Some(nav) = &mut self.nav {
-            let sides = &mut self.tables.sides;
-            for (route, name) in backs {
-                let back = nav.find_back_control(route, &name, sides);
-                sides.chrome.get_mut(&u64::from(route)).unwrap().0.back = back;
-                nav.watched_names.insert(name);
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Navigation {
-    pub fn new(plan: &Plan, drawn_bars: bool, modal_back: bool) -> Self {
-        Self {
-            drawn_bars,
-            modal_back,
-            tabbed: plan.routes.iter().filter(|r| r.tab).nth(1).is_some(),
-            column_routes: plan
-                .route_splits
-                .iter()
-                .map(|s| s.route.0 + 1)
-                .chain(plan.route_inspectors.iter().map(|i| i.route.0 + 1))
-                .collect(),
-            ..Self::default()
-        }
-    }
-
-    pub fn extract(
-        node: u32,
-        row: &TextNode,
-        site: Site,
-        plan: &Plan,
-        children: Option<Vec<u32>>,
-    ) -> Result<NavUpdate, String> {
-        let props_read = &row.properties;
-        let owned = |key| props_read.owned(key).map_err(|e| format!("{e:?}"));
-        let crate::bar::BarNode {
-            role,
-            bar,
-            disabled,
-            node_type,
-            search_control,
-            button_role,
-            facts,
-        } = crate::bar::read(row, site, plan)?;
-        let symbol = owned(StringProperty::ImageSource)?.and_then(|src| {
-            src.strip_prefix("symbol:")
-                .map(|rest| exact_schema::apple_symbol_name(rest).to_owned())
-        });
-        let leading_title = LEADING_TITLES
-            && facts & fact::HEADING != 0
-            && row
-                .layout
-                .is_some_and(|l| l.text.own_alignment() && matches!(l.text.alignment, 1 | 5));
-        let name = owned(StringProperty::Id)?;
-        let key = owned(StringProperty::NavigationKey)?;
-        let scroll_selector = owned(StringProperty::NavigationScroll)?;
-        let route = if key.is_some() || bar.is_some() || scroll_selector.is_some() {
-            let mode = bar.as_deref().unwrap_or("auto");
-            let mode = Properties::navigation_mode(mode).map_err(|_| {
-                format!("navigationBar `{mode}` is unknown; use auto, none, transparent, clear or opaque")
-            })?;
-            let back = owned(StringProperty::NavigationBack)?;
-            Some(NavRoute {
-                node,
-                key: key.and_then(|s| s.parse().ok()),
-                back,
-                mode,
-                scroll_selector,
-                source_selector: props_read.carried().and_then(|columns| {
-                    match columns.get(PropId::NavigationSource as u16) {
-                        Some(Value::Str(name)) => Some(name.with_str(str::to_owned)),
-                        _ => None,
-                    }
-                }),
-            })
-        } else {
-            None
-        };
-        let scrolls = matches!(node_type, NodeType::ScrollView | NodeType::List);
-        let implicit_background =
-            (route.is_some() || (scrolls && name.is_some())) && site.implicit_background(plan);
-        Ok(NavUpdate {
-            props: NavProps {
-                facts,
-                name,
-                search_control,
-                button_role,
-                bottom_toolbar: cfg!(any(test, target_os = "ios")) && role.as_deref() == Some("toolbar")
-                    && props_read.carried().is_some_and(|c| {
-                        matches!(c.get(PropId::ToolbarPlacement as u16), Some(Value::Str(s)) if s.with_str(|word| word == "bottom"))
-                    }),
-                scrolls,
-                leading_title,
-                implicit_background,
-                disabled,
-                readout_kind: matches!(node_type, NodeType::Text | NodeType::Image)
-                    || (node_type == NodeType::Control && site.control(plan) == Some("progress")),
-                symbol,
-            },
-            children,
-            route,
-        })
-    }
-
-    pub fn node(&mut self, host: &HostRow, site: (Kind, Site), plan: &Plan) -> Result<(), String> {
-        let update = Self::extract(
-            host.node,
-            &host.row,
-            site.1,
-            plan,
-            Some(host.children.clone()),
-        )?;
-        self.apply(host.node, update);
-        Ok(())
-    }
-
-    pub fn apply(&mut self, node: u32, update: NavUpdate) {
-        let held = self.nodes.entry(node).or_default();
-        if held.props.name != update.props.name {
-            remove_named_node(&mut self.names, held.props.name.take(), node);
-            if let Some(name) = &update.props.name {
-                self.names.entry(name.clone()).or_default().insert(node);
-            }
-        }
-        held.props = update.props;
-        if let Some(children) = update.children {
-            held.children = children;
-        }
-        if let Some(route) = update.route {
-            self.routes.insert(node, route);
-        } else {
-            self.routes.remove(&node);
-        }
-    }
-
-    pub fn remove(&mut self, node: u32) {
-        self.routes.remove(&node);
-        let name = self.nodes.remove(&node).and_then(|n| n.props.name);
-        remove_named_node(&mut self.names, name, node);
-    }
-
-    /// The element that a route's page grows out of, on the page beneath in the same stack.
-    fn source_beneath(
-        &self,
-        reader: &ReaderProjection,
-        numbers: &NodeNumbers,
-        route: &NavRoute,
-        name: &str,
-        sides: &Sides,
-    ) -> Option<u32> {
-        let named = self.names.get(name)?;
-        let page = &sides.entries.get(&route.key?)?.0;
-        let beneath = sides
-            .entries
-            .values()
-            .map(|(entry, _)| entry)
-            .filter(|entry| {
-                entry.outlet == page.outlet
-                    && entry.modal_group == page.modal_group
-                    && entry.presented_stack == page.presented_stack
-                    && entry.stack_order() < page.stack_order()
-            })
-            .max_by_key(|entry| entry.stack_order())?;
-        let root = numbers.resolve(reader, beneath.node)?;
-        let mut found = named.iter().copied();
-        found.find(|&node| node_in_subtree(reader, numbers, node, root))
-    }
-
-    fn publish(
-        &mut self,
-        reader: &ReaderProjection,
-        numbers: &NodeNumbers,
-        sides: &mut Sides,
-        pushed: &BTreeSet<u64>,
-        plan: &Plan,
-    ) -> Result<Vec<(u32, String)>, String> {
-        sides.chrome.clear();
-        sides.chrome_items.clear();
-        sides.covered.clear();
-        sides.route_sources.clear();
-        self.last_pushed.clone_from(pushed);
-        self.watched_names.clear();
-        let mut backs = Vec::new();
-        for r in self.routes.values() {
-            if let Some(name) = r.source_selector.as_ref().filter(|name| !name.is_empty()) {
-                self.watched_names.insert(name.clone());
-                if let Some(source) = self.source_beneath(reader, numbers, r, name, sides) {
-                    insert(sides, RouteSource::new(r.node, source), String::new());
-                }
-            }
-            let mut scroll = 0;
-            if let Some(name) = &r.scroll_selector {
-                self.watched_names.insert(name.clone());
-                if let Some(candidates) = self.names.get(name) {
-                    let target = numbers.resolve(reader, r.node);
-                    let mut found = candidates.iter().copied().filter(|&node| {
-                        target.is_some_and(|root| node_in_subtree(reader, numbers, node, root))
-                    });
-                    if let Some(id) = found.next() {
-                        if found.next().is_some() {
-                            return Err(format!(
-                                "navigationScroll `{name}` names multiple nodes in its route; give exactly one scroll node that id"
-                            ));
-                        }
-                        if !self.nodes[&id].props.scrolls {
-                            return Err(format!(
-                                "navigationScroll `{name}` is not a scroll node; name a scroll"
-                            ));
-                        }
-                        scroll = id;
-                    }
-                }
-            }
-            // Resolve the nearest enclosing `navigationBack` selector along this route's own
-            // ancestor chain (e.g. its outlet `<main navigationBack="back">`) without leaking
-            // selectors across unrelated outlets.
-            let ancestor_back = if r.back.as_deref().is_some_and(|s| !s.is_empty()) {
-                None
-            } else {
-                let mut found = None;
-                let mut cur = numbers
-                    .resolve(reader, r.node)
-                    .and_then(|slot| reader.get(slot))
-                    .and_then(|row| row.layout)
-                    .and_then(|l| l.parent);
-                while let Some(slot) = cur {
-                    let Some(row) = reader.get(slot) else {
-                        break;
-                    };
-                    if let Ok(Some(back)) = row.properties.owned(StringProperty::NavigationBack) {
-                        if !back.is_empty() {
-                            found = Some(back);
-                            break;
-                        }
-                    }
-                    cur = row.layout.and_then(|l| l.parent);
-                }
-                found
-            };
-            let route_back = r
-                .back
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .or(ancestor_back.as_deref());
-            let back = match route_back {
-                Some(name) if cfg!(exact_invokers) && self.modal_back => {
-                    backs.push((r.node, name.to_owned()));
-                    0
-                }
-                Some(name) => {
-                    self.watched_names.insert(name.to_owned());
-                    self.find_back_control(r.node, name, sides)
-                }
-                None => 0,
-            };
-            let tree = RouteTree(&self.nodes, route_back);
-            let pushed = r.key.is_some_and(|k| pushed.contains(&k));
-            // The navigation root can carry the key of its top page. Only a page has a bar, so the
-            // root draws its own header and toolbar. A Mac window has a toolbar without a page.
-            let page = r
-                .key
-                .and_then(|key| sides.entries.get(&key))
-                .is_none_or(|(entry, _)| {
-                    entry.node == r.node || cfg!(exact_host_appkit) && entry.node == 0
-                });
-            let shape = page.then(|| header_bar(&tree, r.node, pushed)).flatten();
-            let bar = Bar::of(!page || r.mode == 1, shape.is_some(), pushed, true) as u32;
-            let header = shape.as_ref().map_or(0, |s| s.header);
-            let large = shape.as_ref().is_some_and(|s| s.level == 1);
-            let heading = shape.as_ref().and_then(|s| s.heading);
-            let subtitle = shape.as_ref().and_then(|s| s.subtitle).unwrap_or(0);
-            let title_mode = if large {
-                1
-            } else if LEADING_TITLES && heading.is_some_and(|h| self.nodes[&h].props.leading_title)
-            {
-                2
-            } else {
-                0
-            };
-            let title_weight = heading
-                .and_then(|h| numbers.resolve(reader, h))
-                .and_then(|slot| reader.get(slot)?.layout)
-                .filter(|l| l.text.own_weight())
-                .map_or(0, |l| u32::from(l.text.start.weight));
-            let title = heading
-                .and_then(|h| sides.texts.get(&u64::from(h)))
-                .map(|(_, s)| exact_text::whitespace::collapse_normal(s))
-                .filter(|collapsed| !collapsed.is_empty())
-                .map_or_else(String::new, |collapsed| collapsed.into_owned());
-            if header != 0 && bar != Bar::Hidden as u32 {
-                if !self.drawn_bars {
-                    side(sides, exact_scene::Covered::new(header, 1));
-                }
-                if let Some(shape) = &shape {
-                    // A field keeps its own value, traits and input target. The bar row
-                    // identifies the one header whose cover the native editor can cross.
-                    if let Some(id) = shape.search {
-                        let disabled = self.nodes[&id].props.disabled;
-                        let (flags, results, watched) =
-                            self.search_item(reader, numbers, id, r.node, header);
-                        if let Some(name) = watched {
-                            self.watched_names.insert(name);
-                        }
-                        insert(
-                            sides,
-                            ChromeItem::new(
-                                id,
-                                r.node,
-                                header,
-                                0,
-                                (u32::from(disabled) << 1) | flags,
-                                results,
-                            ),
-                            encode_chrome_spec("", "", ""),
-                        );
-                    }
-                    for (ids, flags) in [(&shape.leading, 0), (&shape.trailing, 1)] {
-                        for (ordinal, &id) in ids.iter().enumerate() {
-                            if let Some((mut item, spec)) =
-                                self.bar_item(sides, id, r.node, header, ordinal, flags)
-                            {
-                                if cfg!(any(not(exact_core_product), exact_header_default))
-                                    && numbers
-                                        .resolve(reader, id)
-                                        .and_then(|slot| reader.get(slot))
-                                        .is_some_and(|row| is_return_default(&row.properties))
-                                {
-                                    item.flags |= 1 << 12;
-                                }
-                                insert(sides, item, spec);
-                            }
-                        }
-                    }
-                }
-            }
-            if page && !self.drawn_bars {
-                let search =
-                    bar != Bar::Hidden as u32 && shape.as_ref().is_none_or(|s| s.search.is_none());
-                self.publish_toolbar(reader, numbers, sides, r.node, search);
-            }
-            let implicit_backgrounds =
-                if r.key
-                    .and_then(|key| sides.entries.get(&key))
-                    .is_some_and(|(entry, _)| {
-                        entry.node == r.node && self.column_routes.contains(&entry.route)
-                    })
-                {
-                    let implicit = |id| {
-                        u32::from(
-                            self.nodes
-                                .get(&id)
-                                .is_some_and(|n| n.props.implicit_background),
-                        )
-                    };
-                    implicit(r.node) | (implicit(scroll) << 1)
-                } else {
-                    0
-                };
-            let mut grabber = 0;
-            let (selected, serial) = r
-                .key
-                .and_then(|key| {
-                    let entry = sides.entries.get(&key)?.0;
-                    if entry.node != r.node
-                        || entry.presentation != exact_scene::Presentation::Sheet as u32
-                    {
-                        return None;
-                    }
-                    let route = plan.routes.get(entry.route.checked_sub(1)? as usize)?;
-                    let row = reader.get(numbers.resolve(reader, r.node)?)?;
-                    let props = row.properties.carried()?;
-                    if let Some(Value::Str(word)) = props.get(PropId::NavigationGrabber as u16) {
-                        grabber = word
-                            .with_str(exact_core_plan::native_tables::grabber)
-                            .unwrap_or_default();
-                    }
-                    let Value::Str(request) = props.get(PropId::NavigationSelectedDetent as u16)?
-                    else {
-                        return None;
-                    };
-                    let index = request.with_str(|word| {
-                        if word.is_empty() {
-                            plan.sheet_stops(route).next().map(|_| 0)
-                        } else {
-                            plan.sheet_stop(route, word)
-                        }
-                    })?;
-                    let serial = match props.get(PropId::NavigationDetentRequest as u16) {
-                        Some(Value::Int(n)) => u32::try_from(*n).unwrap_or_default(),
-                        _ => 0,
-                    };
-                    Some((index as u32 + 1, serial))
-                })
-                .unwrap_or_default();
-            insert(
-                sides,
-                Chrome::new(
-                    r.node,
-                    bar,
-                    r.mode,
-                    title_mode,
-                    scroll,
-                    header,
-                    back,
-                    title_weight,
-                    subtitle,
-                    implicit_backgrounds,
-                    selected,
-                    serial,
-                    grabber,
-                ),
-                title,
-            );
-        }
-        Ok(backs)
-    }
-
-    // An unresolved relation still declares placement. Its controller may
-    // already be active when the app first mounts the result list.
-    fn search_item(
-        &self,
-        reader: &ReaderProjection,
-        numbers: &NodeNumbers,
-        field: u32,
-        route: u32,
-        header: u32,
-    ) -> (u32, u32, Option<String>) {
-        let Some(row) = numbers
-            .resolve(reader, field)
-            .and_then(|slot| reader.get(slot))
-        else {
-            return (0, 0, None);
-        };
-        let sticky = u32::from(row.layout.is_some_and(|layout| layout.sticky_field_top())) << 8;
-        let Some(props) = row.properties.carried() else {
-            return (sticky, 0, None);
-        };
-        // The resolved field hints alone cannot distinguish inputmode="search"
-        // from the implicit keyboard of an ordinary search input.
-        let authored = |id: PropId| u32::from(matches!(props.get(id as u16), Some(Value::Str(_))));
-        let flags =
-            sticky | (authored(PropId::InputMode) << 3) | (authored(PropId::Autocorrect) << 4);
-        if !matches!(props.get(PropId::SearchResultsPlacement as u16), Some(Value::Str(s)) if *s == "detail")
-        {
-            return (flags, 0, None);
-        }
-        let flags = flags | 4;
-        let Some(Value::Str(name)) = props.get(PropId::AccessibilityControls as u16) else {
-            return (flags, 0, None);
-        };
-        let mut watched = None;
-        let results = name.with_str(|name| {
-            if !name.is_empty() {
-                watched = Some(name.to_owned());
-            }
-            let mut matches = self.nodes[&route].children.iter().copied().filter(|&id| {
-                id != header
-                    && !name.is_empty()
-                    && !self.routes.contains_key(&id)
-                    && self.nodes.get(&id).and_then(|n| n.props.name.as_deref()) == Some(name)
-            });
-            match (matches.next(), matches.next()) {
-                (Some(id), None) if self.nodes[&id].props.facts & fact::HIDDEN == 0 => id,
-                _ => 0,
-            }
-        });
-        (flags, results, watched)
-    }
-
-    fn chrome_item_spec(&self, node: u32, sides: &Sides) -> (String, String, String) {
-        let label = sides
-            .labels
-            .get(&u64::from(node))
-            .map(|(_, s)| exact_text::whitespace::collapse_normal(s).into_owned())
-            .unwrap_or_default();
-        let mut texts: Vec<String> = Vec::new();
-        let mut symbol = String::new();
-        let mut stack = vec![node];
-        while let Some(cur) = stack.pop() {
-            if let Some(nav_node) = self.nodes.get(&cur) {
-                if nav_node.props.facts & (fact::HIDDEN | fact::LAYER) != 0 {
-                    continue;
-                }
-                if symbol.is_empty() {
-                    if let Some(sym) = &nav_node.props.symbol {
-                        if !sym.is_empty() {
-                            symbol = sym.clone();
-                        }
-                    }
-                }
-                if let Some((_, text)) = sides.texts.get(&u64::from(cur)) {
-                    let collapsed = exact_text::whitespace::collapse_normal(text);
-                    if !collapsed.is_empty() {
-                        texts.push(collapsed.into_owned());
-                    }
-                }
-                for &child in nav_node.children.iter().rev() {
-                    stack.push(child);
-                }
-            }
-        }
-        (texts.join(" "), symbol, label)
-    }
-}
-
-/// Length-prefixed UTF-8 encoding (`<tlen>:<title><slen>:<symbol><llen>:<label>`) so
-/// arbitrary authored text (including `U+0000`) round-trips unambiguously across the scene wire.
-fn encode_chrome_spec(title: &str, symbol: &str, label: &str) -> String {
-    format!(
-        "{}:{}{}:{}{}:{}",
-        title.len(),
-        title,
-        symbol.len(),
-        symbol,
-        label.len(),
-        label
-    )
-}
 /// Native dialog rows depend on the whole subtree, including text changed by an edit.
 pub(super) fn needs_dialogs(plan: &Plan) -> bool {
     exact_core_plan::needs_dialogs(plan)
@@ -705,6 +73,8 @@ pub(super) struct DialogEntry {
     root: Option<DialogRoot>,
     id: Option<String>,
     part: Option<(Properties, bool)>,
+    #[cfg(exact_popover_anchor)]
+    names: Option<anchors::Names>,
 }
 
 /// The dialogs a projection holds, kept by node so a revision updates the rows it changes.
@@ -716,6 +86,8 @@ pub(super) struct Dialogs {
     ids: BTreeMap<u32, String>,
     targets: NamedNodes,
     parts: BTreeMap<u32, (Properties, bool)>,
+    #[cfg(exact_popover_anchor)]
+    names: BTreeMap<u32, anchors::Names>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -732,6 +104,8 @@ struct DialogRoot {
     popover: bool,
 }
 
+#[cfg(exact_popover_anchor)]
+use crate::anchors;
 #[path = "native_menus.rs"]
 mod menus;
 use menus::POPOVER_ERR;
@@ -800,6 +174,8 @@ impl<const SELECT: u32> super::publication::Sites<SELECT> {
             root: None,
             id: None,
             part: None,
+            #[cfg(exact_popover_anchor)]
+            names: columns.as_deref().and_then(anchors::names),
         };
         if alert || dialog || has_popover {
             let label = props
@@ -874,6 +250,10 @@ impl Dialogs {
         if let Some(part) = entry.part {
             self.parts.insert(node, part);
         }
+        #[cfg(exact_popover_anchor)]
+        if let Some(names) = entry.names {
+            self.names.insert(node, names);
+        }
     }
 
     #[cfg(all(exact_invokers, not(exact_core_no_std)))]
@@ -901,6 +281,8 @@ impl Dialogs {
     pub fn remove(&mut self, node: u32) {
         self.roots.remove(&node);
         self.parts.remove(&node);
+        #[cfg(exact_popover_anchor)]
+        self.names.remove(&node);
         remove_named_node(&mut self.targets, self.ids.remove(&node), node);
     }
 
@@ -936,6 +318,11 @@ impl Dialogs {
     /// A changed id can retarget a command or menu outside the delta.
     pub fn independent(&self, scene: &Snapshot, node: u32, next: Option<&DialogEntry>) -> bool {
         if self.turns(scene, node) {
+            return false;
+        }
+        // A named box can enter or leave far from the popover it places.
+        #[cfg(exact_popover_anchor)]
+        if self.names.get(&node) != next.and_then(|e| e.names.as_ref()) {
             return false;
         }
         if UIKIT_BAR_MENUS
@@ -1263,6 +650,23 @@ impl Dialogs {
             };
             insert(&mut tables.sides, dialog, text);
         }
+        #[cfg(exact_popover_anchor)]
+        {
+            let named = self.names.iter().filter_map(|(&node, names)| {
+                let slot = numbers.id(node)?;
+                let around = exact_core_plan::native_tables::invocation_scope(_core, slot);
+                Some((rows.index(slot)?, (node, names, around)))
+            });
+            let named: Vec<_> = named.collect::<BTreeMap<_, _>>().into_values().collect();
+            let parent = |&node: &u32| menus::parent(reader, node);
+            let above = |node| {
+                core::iter::successors(parent(&node), parent).find(|n| self.roots.contains_key(n))
+            };
+            for (popover, anchor) in anchors::resolve(&named, above) {
+                let row = DialogPart::new(popover, anchor, 5, 0, 0);
+                side(&mut tables.sides, row);
+            }
+        }
         Ok(())
     }
 }
@@ -1332,6 +736,9 @@ fn record_gesture(
         };
         spec
     };
+    if cfg!(exact_mac_swipes) && !exact_core_plan::presentation::swipes(&spec) {
+        return;
+    }
     let mut mask = 0u32;
     let (tx, ty) = match paint.and_then(|p| p.translate) {
         Some([x, y]) => {

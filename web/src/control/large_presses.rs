@@ -1,7 +1,7 @@
 //! Presses that a person makes on a large page before its script has arrived.
 //!
 //! LLP 1172.011.000 §9 states the rule and its limits.
-use super::{admission, ColdControls};
+use super::{admission, ColdControls, Inert};
 use crate::{
     active,
     control_emission::{optional, pick},
@@ -174,6 +174,34 @@ fn settled(plan: &Plan, codes: Vec<Code>, moving: &BTreeSet<u32>) -> bool {
     settled
 }
 
+/// The controls whose press, and the fields whose submit, can reach a command, or a module's
+/// operation, that the browser refuses without a recent press. Then the other controls with a
+/// press, if there are any of the first two.
+pub(crate) fn late_presses(plan: &Plan) -> [String; 3] {
+    let modules = &plan.facts.modules;
+    let needs = |i: &Instruction| match i.op {
+        Opcode::Command => {
+            crate::commands::needs_activation(plan, plan.str(StrId(i.args[0] as u32)))
+        }
+        Opcode::Send => modules.needs_press(plan, plan.str(StrId(i.args[1] as u32))),
+        _ => false,
+    };
+    let sites = |event, late| {
+        let sites = plan.nodes.iter().enumerate().filter(move |(_, node)| {
+            let mut own = authored(plan, node).filter(|h| h.event == event).peekable();
+            own.peek().is_some()
+                && own.any(|h| active::walk(plan, codes(plan, h)).iter().any(needs)) == late
+        });
+        places(&sites.map(|(site, _)| site).collect())
+    };
+    let late = [EventKind::Press, EventKind::Submit].map(|event| sites(event, true));
+    let others = optional(late.iter().any(|sites| !sites.is_empty()), || {
+        sites(EventKind::Press, false)
+    });
+    let [press, submit] = late;
+    [press, submit, others]
+}
+
 /// Whether the app declares this source with a `url`. The browser, a module or a game answers
 /// the other sources.
 fn fetched(plan: &Plan, source: StrId) -> bool {
@@ -242,9 +270,13 @@ pub(super) fn drain(plan: &Plan, cold: ColdControls) -> String {
         format!("&&!(ran&&/^({})$/.test(at))", places(&presses.held))
     });
     let same = pick(!presses.still, "&&at===site(k)");
+    let open = match cold.inert {
+        Inert::Ancestors => "n.matches('button:enabled:not([inert],[inert] *)')".into(),
+        inert => format!("n.matches('button:enabled')&&!{}", inert.blocks("n")),
+    };
     let (declared, ran) = pick(held, ("let ran;", "ran=1;"));
     format!(
-        "function drain(refused){{const log=r._log||[],site=k=>/^n?({kept})(?!\\d)/.exec(k)?.[1];{declared}r._log=r.onclick=r.oninput=null;for(const [n,e,k] of log){{{media}if(refused||log.off||!n)continue;const at=site(n._k??n.dataset.k??n.dataset.x);if(at{same}&&n.matches('button:enabled:not([inert],[inert] *)')&&n.onclick{first}){{{ran}n.onclick(e);}}}}}}"
+        "function drain(refused){{const log=r._log||[],site=k=>/^n?({kept})(?!\\d)/.exec(k)?.[1];{declared}r._log=r.onclick=r.oninput=null;for(const [n,e,k] of log){{{media}if(refused||log.off||!n)continue;const at=site(n._k??n.dataset.k??n.dataset.x);if(at{same}&&{open}&&n.onclick{first}){{{ran}n.onclick(e);}}}}}}"
     )
 }
 

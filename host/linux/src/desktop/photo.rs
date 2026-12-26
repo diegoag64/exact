@@ -30,6 +30,11 @@ impl Pose {
         })
     }
 
+    /// The layout width, which a scale does not change.
+    pub fn width(self) -> f64 {
+        f64::from(self.rect.w)
+    }
+
     fn center(self) -> Point {
         Point::new(
             self.rect.x as f32 + self.rect.w as f32 / 2.,

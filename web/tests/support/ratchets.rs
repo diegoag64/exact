@@ -48,6 +48,7 @@ pub fn assert_route_source(limits: &toml::Value) {
         "route-commit.js",
         "route-turn-entry.js",
         "regions/blur-retry.js",
+        "regions/view-failed.js",
         "route-focus.js",
         "route-receipt.js",
         "route-slide.css",

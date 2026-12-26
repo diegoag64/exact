@@ -1458,3 +1458,5 @@ component App:
 
 #[path = "support/app_imports.rs"]
 mod app_imports;
+#[path = "static_data_pages/atoms.rs"]
+mod atoms;

@@ -615,7 +615,7 @@ mod tests {
             e.begin_transform_hold_with_counter(
                 7,
                 0.1,
-                Some([Value::ZERO, Value::new(2.0, 1.0)]),
+                Some([Value::ZERO, Value::four(2.0, 1.0, 1.0, 0.0)]),
                 &counter
             ),
             Err(EngineError::InvalidValueShape)

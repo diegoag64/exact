@@ -168,6 +168,106 @@ test "An explicit refresh retries a failed subscription":
 }
 
 #[test]
+fn a_stream_follows_its_arguments_and_shows_no_event_of_the_earlier_ones() {
+    let dir = Dir::fresh().unwrap();
+    let app = &dir.0;
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.rooms","name":"Rooms"},
+        "event_streams":{"event":{"on_open":"opened","on_event":"record","on_end":"closed"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        r#"type Event = { text: string }
+source room(id: string, token: string) -> Event:
+  url "https://chat.example/rooms/{id}"
+  header "X-Token" "{token}"
+  pointer "/data"
+component Rooms:
+  state id = "a"
+  state token = "one"
+  state open = true
+  state log = ""
+  state opens = 0
+  state ends = 0
+  resource event = room(id) with token when open as shape Event?
+  action opened:
+    opens = opens + 1
+  action record:
+    log = log + (match event { case some(e) => e.text, case none => "none" })
+  action closed:
+    ends = ends + 1
+  action choose(next: string):
+    id = next
+  action renew:
+    token = "two"
+  action toggle:
+    open = !open
+  view:
+    column:
+      text (match event { case some(e) => e.text, case none => "none" }) testId="event"
+      text (failed(event) ? "failed" : pending(event) ? "waiting" : "ready") testId="status"
+      text (current(event) ? "current" : "old") testId="current"
+      button "A" press=choose("a") testId="a"
+      button "B" press=choose("b") testId="b"
+      button "Renew" press=renew testId="renew"
+      button "Toggle" press=toggle testId="toggle"
+"#,
+    )
+    .unwrap();
+    run(
+        app,
+        r#"answer events "event" with [at 1 {"data":{"text":"1"}}, at 5 {"data":{"text":"2"}}] close at 9
+test "Another room":
+  clock +1
+  expect text "event" == "1"
+  tap "b"
+  expect text "event" == "none"
+  expect text "status" == "waiting"
+  expect text "current" == "old"
+  expect fetch "https://chat.example/rooms/b" times == 1
+  clock +4
+  expect state log == "11"
+  expect state opens == 2
+  expect state ends == 0
+  clock +1
+  expect state log == "112"
+test "There and back before the other room answers":
+  clock +1
+  expect text "current" == "current"
+  tap "b"
+  tap "a"
+  expect text "event" == "none"
+  expect text "status" == "waiting"
+  expect text "current" == "old"
+  clock +1
+  expect text "event" == "1"
+  expect text "current" == "current"
+test "Another token for the same room":
+  clock +1
+  tap "renew"
+  expect text "event" == "1"
+  expect text "status" == "waiting"
+  expect text "current" == "current"
+  expect fetch "https://chat.example/rooms/a" times == 2
+  clock +1
+  expect state log == "11"
+test "Another room behind a closed gate":
+  clock +1
+  tap "toggle"
+  tap "b"
+  expect text "event" == "none"
+  tap "toggle"
+  expect text "event" == "none"
+  clock +1
+  expect state log == "11"
+"#,
+        "4 tests, 0 failed",
+    );
+}
+
+#[test]
 fn a_local_module_stream_uses_the_same_schedule_and_its_own_type() {
     let dir = Dir::fresh().unwrap();
     let app = &dir.0;

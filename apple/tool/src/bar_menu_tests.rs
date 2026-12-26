@@ -699,6 +699,82 @@ component App:
     }
 }
 
+/// A tap runs the action, and a hold opens the menu.
+#[test]
+fn a_button_with_an_action_can_open_a_menu_on_a_hold() {
+    let button = r#"button "Back" press=previous contextPopover="history""#;
+    let row = r#"button "Lake" press=previous popovertarget="history" popovertargetaction="hide""#;
+    let link = format!(
+        r#"link href="/" contextmenu=previous contextPopover="card":
+            text "Trip"
+          column id="card" popover="auto" role="menu":
+            {}
+            button popovertarget="inner":
+              text "More"
+            column id="inner" popover="auto" role="menu":
+              {}
+          text "End""#,
+        row.replace("history", "card"),
+        row.replace("history", "inner")
+    );
+    let app = |header: &str, page: &str| {
+        format!(
+            r#"routes nav:
+  home "/"
+component App:
+  state at = 2
+  action previous:
+    at = at - 1
+  view:
+    main:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${{e.id}}`:
+          header:
+            h2 `Page ${{at}}`
+            {header}
+          {page}
+          column id="history" popover="auto" role="menu" aria-label="History":
+            {row}
+"#
+        )
+    };
+    let with = |attrs: &str| button.replace("press=previous", attrs);
+    let filled = format!("{button} background-color=\"AccentColor\"");
+    for (header, page, legal) in [
+        (button, "text \"End\"", true),
+        (button, link.as_str(), true),
+        ("", button, true),
+        ("", &filled, true),
+        (&filled, "text \"End\"", false),
+        (&with(""), "text \"End\"", false),
+        (
+            &with("press=previous contextmenu=previous"),
+            "text \"End\"",
+            false,
+        ),
+        (
+            &with("press=previous popovertarget=\"history\""),
+            "text \"End\"",
+            false,
+        ),
+        (
+            &button.replace("contextPopover", "popovertarget"),
+            "text \"End\"",
+            false,
+        ),
+        (
+            &button.replace("\"history\"", "\"other\""),
+            "text \"End\"",
+            false,
+        ),
+        ("", &with("press=previous contextmenu=previous"), false),
+    ] {
+        let (dir, plan) = compile_ios_plan(&app(header, page));
+        let admitted = admit_ios_plan(&plan, dir.path(), false);
+        assert_eq!(admitted.is_ok(), legal, "{header} | {page}: {admitted:?}");
+    }
+}
+
 #[test]
 fn each_row_can_open_its_own_menu() {
     let source = r#"component App:

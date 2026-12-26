@@ -136,6 +136,11 @@ impl TestJournal {
         self.count += 1;
         self.digest = Sent::Reply(ticket as usize, reply, Verdict::Accepted).digest(self.digest);
     }
+    pub fn clocked(&mut self, by_ms: f64) {
+        self.count += 1;
+        let by_ms = Some(by_ms);
+        self.digest = Sent::Record(Record::Clock { by_ms }).digest(self.digest);
+    }
     pub fn checkpoint(&self) -> String {
         crate::api::checkpoint(self.count, self.digest)
     }

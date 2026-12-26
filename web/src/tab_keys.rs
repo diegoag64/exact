@@ -1,4 +1,5 @@
 //! Build-time selection of the optional browser role keys (LLP 1172.011 E6).
+use crate::control::Inert;
 use crate::events::Template;
 use crate::{expr, plan::Plan, projection::props};
 use exact_kernel_style::{NodeType, PropId, RoleAxis, ROLE_KEYS};
@@ -29,6 +30,7 @@ pub(crate) struct Script {
     /// Close an automatic menu popover when Tab leaves it.
     pub(crate) menu: bool,
     pub(crate) fieldset: bool,
+    pub(crate) inert: Inert,
     /// A tab can replace another in its list. The one that names the same panel keeps the stop.
     pub(crate) replace: bool,
     /// The page has a menu with roving focus, so Home and End move in it.
@@ -393,6 +395,7 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
         keys,
         menu,
         fieldset,
+        inert: Inert::for_plan(plan),
         replace: !replacing.is_subset(&authored),
         ends,
         press,
@@ -531,7 +534,15 @@ fn install(script: Script, fragment: bool) -> String {
             crate::routes::select_template(include_str!("tab-recovery.js"), "panels", panels);
         let recovery = crate::routes::select_template(&recovery, "menus", menus);
         let recovery = crate::routes::select_template(&recovery, "replace", script.replace);
-        let recovery = crate::control_emission::disabled_guard(&recovery, script.fieldset);
+        let mut recovery =
+            crate::control_emission::disabled_guard(&recovery, script.fieldset).into_owned();
+        if script.inert != Inert::Ancestors {
+            let open = format!("const eligible=n=>!{}&&", script.inert.blocks("n"));
+            recovery = recovery.replace("const eligible=n=>", &open).replace(
+                "[inert],[aria-disabled=true],dialog",
+                "[aria-disabled=true],dialog",
+            );
+        }
         out.extend(recovery.lines().map(str::trim));
     }
     let mut keys = include_str!("tab-keys.js").to_owned();

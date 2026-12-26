@@ -48,6 +48,22 @@ class MacInputArea: MacInputBase {
     editing("insertFromDrop") { super.performDragOperation(sender) }
   }
 
+  override func changeSpelling(_ sender: Any?) {
+    editing("insertReplacementText") { super.changeSpelling(sender) }
+  }
+
+  // AppKit puts smart quotes, dashes and automatic corrections in place here.
+  override func handleTextCheckingResults(
+    _ results: [NSTextCheckingResult], forRange range: NSRange, types: NSTextCheckingTypes,
+    options: [NSSpellChecker.OptionKey: Any] = [:], orthography: NSOrthography, wordCount: Int
+  ) {
+    editing("insertReplacementText") {
+      super.handleTextCheckingResults(
+        results, forRange: range, types: types, options: options, orthography: orthography,
+        wordCount: wordCount)
+    }
+  }
+
   override func shouldChangeText(
     inRanges ranges: [NSValue], replacementStrings strings: [String]?
   ) -> Bool {
@@ -75,9 +91,10 @@ class MacInputArea: MacInputBase {
     let range = selectedRange()
     var caret = range
     _ = sourceForSelection(&caret)
-    let kind = command ?? (inserted.isEmpty ? "deleteContentBackward" : "insertText")
-    let record =
-      "\(kind)\n\(inserted.utf8.count)\n\(inserted)\(caret.location) \(NSMaxRange(caret)) none measure\n\(text)"
+    var kind = command ?? (inserted.isEmpty ? "deleteContentBackward" : "insertText")
+    // A move inside the field inserts the text and then takes it from its old place.
+    if inserted.isEmpty, kind == "insertFromDrop" { kind = "deleteByDrag" }
+    let record = "\(kind)\n\(macReplacement(inserted, caret, text))"
     inserted = ""
     guard
       postAppNativeEventWithRequest(
@@ -88,6 +105,24 @@ class MacInputArea: MacInputBase {
     host.take()
     return true
   }
+}
+
+/// A large text that ends the caret's range goes by its size, so a paste is sent once.
+func macReplacement(_ data: String, _ caret: NSRange, _ text: String) -> String {
+  var text = text
+  let size = data.utf8.count
+  var sent = "\(size)\n\(data)"
+  if size > 1024 {
+    // AppKit can keep the value as UTF-16.
+    text.makeContiguousUTF8()
+    if let end = text.utf16.index(
+      text.startIndex, offsetBy: NSMaxRange(caret), limitedBy: text.endIndex),
+      text[..<end].utf8.suffix(size).elementsEqual(data.utf8)
+    {
+      sent = "=\(size)\n"
+    }
+  }
+  return "\(sent)\(caret.location) \(NSMaxRange(caret)) none measure\n\(text)"
 }
 
 @MainActor func macPostEdit(_ draft: any MacTextDraft, _ host: SessionView, _ value: String)

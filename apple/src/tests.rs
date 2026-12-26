@@ -125,6 +125,27 @@ fn standalone_wall_clock_matches_the_first_elapsed_reading() {
     assert_eq!(hello(2).engine().unwrap().engine.wall_time(), (0., 0.));
 }
 
+/// Two launches roll the same with a chance of one in 2^32.
+#[cfg(target_vendor = "apple")]
+#[test]
+fn each_launch_has_a_seed_of_its_own_and_keeps_it() {
+    let plan = contract::compile(
+        "type Time = { seed: number }\ncomponent App:\n  resource time = exactTime() as shape Time\n  view:\n    text `${time.seed}`\n",
+    )
+    .unwrap()
+    .encode();
+    let seeds = [1, 2].map(|id| {
+        let mut session =
+            Session::boot::<true>(&plan, id, 390., 700., 17., Box::new(Measured)).unwrap();
+        let engine = &mut session.engine().unwrap().engine;
+        let time = engine.resource_by_name("time").cloned();
+        engine.refresh_wall_clock().unwrap();
+        assert_eq!(engine.resource_by_name("time"), time.as_ref());
+        time
+    });
+    assert_ne!(seeds[0], seeds[1]);
+}
+
 #[cfg(unix)]
 #[test]
 fn standalone_wall_clock_refresh_preserves_the_armed_tick() {

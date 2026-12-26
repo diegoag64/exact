@@ -35,7 +35,7 @@ struct MacBackground {
 }
 
 struct MacPointerTarget {
-  var listens = false
+  var takesDrag = false
   var hits = false
 }
 
@@ -259,7 +259,10 @@ extension SessionView {
   func prepareMacRowRecycle(_ s: Snapshot, _ r: Revision, _ rm: [UInt32]) -> Int { 0 }
   func detachMacRecycledViews(_ plan: Int) -> Int { 0 }
   func adoptMacRecycledViews(_ d: Int) {}
+  func swiped(_ frame: CGRect, _ id: UInt32, _ s: Snapshot) -> CGRect { frame }
 }
+func syncMacDisclosure(_ v: SceneControlView, _ s: Snapshot) {}
+func returnMacDisclosureFocus(_ h: SessionView, _ s: Snapshot) {}
 func appRowRecycleContainsOld(_ plan: Int, _ id: UInt32) -> Bool { false }
 @MainActor func retireAppBoxShadow(_ h: SessionView, _ id: UInt32) { h.shadows.retire(id) }
 func addGlyphTextTouched(_ set: inout Set<UInt32>, _ r: Revision) {}

@@ -524,6 +524,7 @@ fn every_published_sibling_rank_selects_child_order() {
         r#"view position="absolute""#,
         r#"view position="sticky" top=0"#,
         "view z-index=3",
+        "view order=1",
         "view opacity=0.9",
         r#"view translate="2px 0px""#,
         "view scale=1",

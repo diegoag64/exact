@@ -163,6 +163,19 @@ fn inline_atoms_on_appkit() {
 }
 
 #[test]
+#[ignore = "presses inline atoms on both session owners"]
+fn atom_presses_on_appkit() {
+    for worker in [false, true] {
+        super::exercise_list_fixture(
+            worker,
+            "PressAtoms",
+            include_str!("press-atoms.contract"),
+            include_str!("PressAtomsWindow.swift"),
+        );
+    }
+}
+
+#[test]
 #[ignore = "edits the inline atoms of an AppKit Markdown field"]
 fn field_atoms_on_appkit() {
     super::exercise_list_fixture(

@@ -180,7 +180,8 @@ private let scaleAxes: [String: CAValueFunctionName] = [
       if old?.channels.rotate == nil, old?.channels.scale == nil,
         previous?.scale.sign == basis.scale.sign
       {
-        (previous?.scale, previous?.scaleY) = (basis.scale, basis.scaleY)
+        previous?.scale = basis.scale
+        previous?.scaleY = basis.scaleY
       }
       if let old, old.wire == wire, previous == basis { continue }
       guard let decoded = MotionWire.decode(wire) else {

@@ -1,4 +1,10 @@
-// The request book owns the reader. A callback can retire it even in the
+/*family{*/// The callback runs before the gates, so the resource it reads takes the state of its member.
+function streamFamily(row){
+  const family=resources[row.family];
+  family.value=row.value;
+  familyRows(family);
+}
+/*}else{*//*}family*/// The request book owns the reader. A callback can retire it even in the
 // middle of a network read, so recheck ownership before consuming each line.
 async function startEvents(entry,spec){
   const {resource,request}=entry, controller=entry.controller??=new AbortController();
@@ -66,7 +72,8 @@ async function startEvents(entry,spec){
             const row=resources[resource];
             row.value=value;
             row.pending=false;/*current{*/
-            row.empty=false;/*}else{*//*}current*/
+            row.empty=false;/*}else{*//*}current*//*family{*/
+            streamFamily(row);/*}else{*//*}family*/
             spec.event();
           });
           if(!current())return;
@@ -90,7 +97,8 @@ async function startEvents(entry,spec){
         row.empty=row.pending;/*}else{*//*}current*/
         row.pending=false;
         row.failed=!!why;
-        row.failure=why;
+        row.failure=why;/*family{*/
+        streamFamily(row);/*}else{*//*}family*/
       };
       entry.status='Consumed';
       if(turn(()=>{finish(failure);spec.end?.();})==='CommitRefused'){

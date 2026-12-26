@@ -126,7 +126,7 @@ fn transactional_fact(plan: &Plan) -> bool {
         || sources::keyed(plan)
         || sources::tracks_inputs(plan)
         // Two reads with fixed arguments trade an answer when a gate opens.
-        || plan.shares_answers() && plan.resources.iter().any(|r| !r.gate.is_empty())
+        || sources::shares_answers(plan) && plan.resources.iter().any(|r| !r.gate.is_empty())
         || !sources::failures(plan).current.is_empty()
         || plan
             .resources
@@ -503,6 +503,13 @@ impl<'a> NodeContext<'a> {
                     {
                         return Ok(());
                     }
+                    let atom = matches!(prop, PropId::Atoms | PropId::AtomFaces);
+                    let atom_field = atom
+                        .then(|| crate::live_replies::atom_field(plan, node_site, prop))
+                        .flatten();
+                    if atom && atom_field.is_none() {
+                        return Ok(());
+                    }
                     let inert_prop =
                         matches!(props::disposition(prop), props::Disposition::Inert(_));
                     if props::dataset(&b) {
@@ -590,8 +597,8 @@ impl<'a> NodeContext<'a> {
                         } else if crate::routes::joined(plan) {
                             attrs.push(crate::routes::pane_attr(plan, node_site, &covered));
                         }
-                    } else if matches!(prop, PropId::Atoms | PropId::AtomFaces) {
-                        editor.push_str(&format!(",{}:{}", prop.name(), keep(census, value)?));
+                    } else if let Some(field) = atom_field {
+                        editor.push_str(&format!(",{field}:{}", keep(census, value)?));
                     } else if prop == PropId::Text {
                         text = Some(keep(census, value)?);
                     } else if !(prop == PropId::AccessibilityRole

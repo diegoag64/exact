@@ -4,7 +4,7 @@ use crate::client::Client;
 use crate::startup::AppPlan;
 use crate::test_faults::Faults;
 use crate::{Carrying, Hosts, Started};
-use contract_syntax::{LayoutOperand, Span, StateComparison, Step, TapForm, TestDecl};
+use contract_syntax::{Span, Step, TapForm, TestDecl};
 use exact_core_engine::{Compiled, CoreEngine};
 use exact_engine_api::{Answered, Event, Question, TestClock, Verdict, DEFAULT_VIEWPORT};
 use exact_origin_state::time::WallTime;
@@ -23,16 +23,17 @@ pub use fetch::checks_requests;
 use fetch::take_requests;
 
 mod calls;
-mod clock;
+pub(crate) mod clock;
 mod drag;
 mod emit;
+pub(crate) mod expect;
 pub(crate) mod fetch;
 mod input;
 pub(crate) mod launch;
 pub use launch::stored;
 mod request;
 pub(crate) mod secrets;
-mod unarranged;
+pub(crate) mod unarranged;
 
 use calls::*;
 
@@ -788,25 +789,18 @@ fn run_lines(
                     fail(format!("expected tree to {verb} {target:?}"));
                 }
             }
-            Step::ExpectName { target, value, .. } => {
-                match call(client, Op::TestName(target.clone()))? {
-                    Answer::TestName(Ok(name)) if name == *value => {}
-                    Answer::TestName(Ok(name)) => fail(format!(
-                        "expected name {target:?} to be {value:?}, got {name:?}"
-                    )),
-                    Answer::TestName(Err(why)) => fail(why),
-                    _ => return Err(format!("could not read the name of {target:?}")),
-                }
+            Step::ExpectName { target, .. } => {
+                let Answer::TestName(name) = call(client, Op::TestName(target.clone()))? else {
+                    return Err(format!("could not read the name of {target:?}"));
+                };
+                expect::name(step, name).into_iter().for_each(fail);
             }
             Step::ExpectFocused { target, .. } => {
-                match call(client, Op::TestFocus(target.clone()))? {
-                    Answer::TestFocus(Ok(true)) => {}
-                    Answer::TestFocus(Ok(false)) => {
-                        fail(format!("expected {target:?} to be focused"))
-                    }
-                    Answer::TestFocus(Err(why)) => fail(why),
-                    _ => return Err(format!("could not read focus for {target:?}")),
-                }
+                let Answer::TestFocus(focused) = call(client, Op::TestFocus(target.clone()))?
+                else {
+                    return Err(format!("could not read focus for {target:?}"));
+                };
+                expect::focused(target, focused).into_iter().for_each(fail);
             }
             Step::Drag { target, span, .. } | Step::Scroll { target, span } => {
                 let kind = step.kind().to_ascii_lowercase();
@@ -902,9 +896,7 @@ fn run_lines(
                     ));
                 }
             }
-            Step::ExpectDisabled {
-                target, disabled, ..
-            } => {
+            Step::ExpectDisabled { target, .. } => {
                 let question = Question::Disabled {
                     test_id: target.clone(),
                 };
@@ -913,11 +905,7 @@ fn run_lines(
                 else {
                     return Err(format!("could not read the disabled state of {target:?}"));
                 };
-                let actual = actual.ok_or_else(|| format!("no node has test ID {target:?}"))?;
-                if actual != *disabled {
-                    let expected = if *disabled { "disabled" } else { "enabled" };
-                    fail(format!("expected {expected} {target:?}"));
-                }
+                expect::disabled(step, actual).into_iter().for_each(fail);
             }
             Step::ExpectState { .. } | Step::ExpectSent { .. } => {
                 let (label, request) = crate::test_value::request(step)?;
@@ -928,63 +916,11 @@ fn run_lines(
                     fail(format!("{label}: {why}"));
                 }
             }
-            Step::ExpectLayout {
-                target,
-                dimension,
-                comparison,
-                value,
-                tolerance,
-                ..
-            } => {
-                let mut measures = vec![(target.clone(), dimension.clone())];
-                if let LayoutOperand::BoxMeasure {
-                    target, dimension, ..
-                } = value
-                {
-                    measures.push((target.clone(), dimension.clone()));
-                }
-                let Answer::Layout(read) = call(client, Op::Layout(measures))? else {
+            Step::ExpectLayout { .. } => {
+                let Answer::Layout(read) = call(client, Op::Layout(expect::measures(step)))? else {
                     return Err("the session did not return layout measurements".into());
                 };
-                let observed = match read {
-                    Ok(values) => values,
-                    Err(reason) => {
-                        fail(reason);
-                        continue;
-                    }
-                };
-                let (actual, expected) = match (observed.as_slice(), value) {
-                    ([actual], LayoutOperand::Points(wanted)) => (*actual, *wanted),
-                    ([actual, other], LayoutOperand::BoxMeasure { offset, .. }) => {
-                        // Compare the measured gap to the offset so a small offset is not
-                        // lost when added to a large viewport coordinate.
-                        (*actual - *other, offset.unwrap_or(0.))
-                    }
-                    _ => return Err("the session returned an incomplete layout measurement".into()),
-                };
-                let within = tolerance.unwrap_or(0.);
-                let (holds, sign) = match comparison {
-                    StateComparison::Equal => (
-                        expected >= actual - within && expected <= actual + within,
-                        "==",
-                    ),
-                    StateComparison::AtLeast => (actual + within >= expected, ">="),
-                    StateComparison::AtMost => (actual - within <= expected, "<="),
-                    StateComparison::In => {
-                        return Err("layout requires a numeric comparison".into())
-                    }
-                };
-                if !holds {
-                    let left = match value {
-                        LayoutOperand::Points(_) => format!("{target:?} {dimension}"),
-                        LayoutOperand::BoxMeasure {
-                            target: other,
-                            dimension: measure,
-                            ..
-                        } => format!("the gap from {other:?} {measure} to {target:?} {dimension}"),
-                    };
-                    fail(format!("expected {left} {sign} {expected} within {within} points, measured {actual}"));
-                }
+                expect::layout(step, read)?.into_iter().for_each(fail);
             }
             Step::ExpectText { target, value, .. } => {
                 let Some(node) = find(client, target)? else {
@@ -1020,9 +956,7 @@ fn run_lines(
             }
             Step::ExpectRefusal { target, .. } => {
                 watch.observe(client, faults)?;
-                if !watch.refused.remove(target) {
-                    fail(format!("expected a new refused send for {target:?}"));
-                }
+                watch.refusal(target).into_iter().for_each(fail);
             }
             Step::ExpectNoFailures { .. } => {
                 watch.observe(client, faults)?;
@@ -1244,7 +1178,7 @@ fn advance(client: &Client, mut step: TestClock) -> Result<(), String> {
 
 /// The interval of a `clock +N` or `clock +N real` argument, spelled as the parser writes
 /// it, and whether real time passes with it.
-fn interval(arg: &str) -> Option<(f64, bool)> {
+pub(crate) fn interval(arg: &str) -> Option<(f64, bool)> {
     let number = arg.strip_prefix('+')?;
     let (number, real) = (number.strip_suffix(" real")).map_or((number, false), |n| (n, true));
     let ms = number.parse::<f64>().ok()?;

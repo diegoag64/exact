@@ -132,7 +132,7 @@ private fun sanitizeInternalUrl(raw: String?): String? {
 }
 
 private fun extractActionViewRouteUrl(intent: Intent?, restored: Boolean = false): String? {
-    if (intent == null || intent.action != Intent.ACTION_VIEW) return null
+    if (intent == null || intent.action != Intent.ACTION_VIEW) return exactPushPath { intent?.getStringExtra(it) }
     val uri = intent.data ?: return null
     val scheme = uri.scheme?.lowercase() ?: return null
     if (scheme != "https" && scheme != "http") {

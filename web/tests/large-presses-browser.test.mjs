@@ -116,6 +116,15 @@ const filler = Array.from({length: 24}, (_, i) => Array.from({length: 32}, (_, j
   createHash('sha256').update(`${i}/${j}`).digest('base64url')).join(' '))
   .map(line => `      text "${line}"\n`).join('');
 
+// The question stands in an inert part, which its dialog escapes while it is open.
+const question = '      dialog id="question" aria-label="Question":\n        text "Sure?"\n';
+const escaped = buttons.replace(question, `      row inert=true:
+        dialog id="question" aria-label="Question":
+          button "Sure" press=add testId="sure"
+          row inert=true:
+            button "Unsure" press=calm testId="unsure"
+`) + filler;
+
 // The script of this page stays in the document and waits for the first input.
 const deferred = buttons + '      for row in range(60) key=row:\n        button `Row ${row}` press=add testId="row"\n' + filler;
 
@@ -131,7 +140,7 @@ beforeAll(async () => {
   };
   for (const [name, source] of Object.entries({
     small: buttons, large: buttons + filler, sites: sites + filler, asked: asked + filler,
-    deferred,
+    deferred, escaped,
   })) {
     const app = join(work, 'app-' + name);
     mkdirSync(app);
@@ -174,6 +183,10 @@ async function visit(engine, html, early, late, read, {refused = [], before, sto
     } else await page.goto(server.url.href + query, {waitUntil: 'commit'});
     for (const id of early) {
       if (id === 'type') await page.getByTestId('draft').pressSequentially('words');
+      else if (id.press) for (const name of id.press) {
+        const box = await page.getByTestId(name).boundingBox();
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      }
       else await page.getByTestId(id).first().click();
     }
     expect(await page.evaluate(() => document.readyState), 'the script is still missing').toBe('loading');
@@ -264,6 +277,11 @@ for (const engine of engines) {
     expect((await visit(engine, pages.large, ['calm', 'once', 'calm'], [], state))[0][0]).toBe('0 1010 none');
     const awake = once(pages.large, ':not([inert],[inert] *)', '');
     expect((await visit(engine, awake, ['calm', 'once', 'calm'], [], state))[0][0], 'an inert button').toBe('0 2010 none');
+    // The press goes to the page, because Playwright waits for a control below `inert`.
+    const inDialog = {press: ['sure', 'unsure']};
+    expect((await visit(engine, pages.escaped, ['show', inDialog], [], state))[0][0], 'a dialog in an inert part').toBe('2 0 none');
+    const ancestors = pages.escaped.replaceAll("'[inert],dialog:modal'", "'[inert]'");
+    expect((await visit(engine, ancestors, ['show', inDialog], [], state))[0][0], 'the inert part around the dialog').toBe('1 0 none');
     // A press on a control inside a button is not the button's.
     expect((await visit(engine, pages.large, ['inner', 'outer'], [], state))[0][0]).toBe('1 0 none');
     // An edit ends the queue, whether the press comes before it or after it.
@@ -278,12 +296,16 @@ for (const engine of engines) {
     expect(await visit(engine, pages.deferred, [], ['add', 'add'], state))
       .toEqual([['0 0 none', false], ['2 0 none', false]]);
     expect((await visit(engine, pages.deferred, [], [], ended))[0]).toEqual(none);
-    // The start gives the element of Two to One.
+    // With this query Two stands one place lower. It keeps its element, so its press counts.
     const query = '?other=yes';
-    expect((await visit(engine, pages.asked, ['two'], [], count, {query}))[0]).toBe('0');
-    const reused = once(pages.asked, '&&at===site(k)', '');
+    for (const search of ['', query]) {
+      expect((await visit(engine, pages.asked, ['two'], [], count, {query: search}))[0]).toBe('10');
+    }
+    // A start that gives the element of Two to One drops the press.
+    const moved = once(pages.asked, 'adoptSite(node.dataset.k)!==adoptSite(row.key)', 'false');
+    expect((await visit(engine, moved, ['two'], [], count, {query}))[0], 'a moved element').toBe('0');
+    const reused = once(moved, '&&at===site(k)', '');
     expect((await visit(engine, reused, ['two'], [], count, {query}))[0], 'another button').toBe('1');
-    expect((await visit(engine, pages.asked, ['two'], [], count))[0]).toBe('10');
     // Tip has no action, so the press on the row is the first that runs. After it, a row can
     // stand for another item.
     expect((await visit(engine, pages.deferred, ['command', 'row'], [], state))[0][0]).toBe('1 0 none');

@@ -23,6 +23,7 @@ impl RangeMode {
 /// fragments directly in the consumer's format while computing their union.
 pub struct SelectionPayload<'a, Fragment> {
     pub text: &'a str,
+    /// Sent before the range, or as `=` and a size when `text` holds it up to the range's end.
     pub replacement: Option<&'a str>,
     pub offsets: [u32; 2],
     pub direction: &'a str,
@@ -40,10 +41,16 @@ impl<'a, Fragment> SelectionPayload<'a, Fragment> {
         fragment: impl Fn([f64; 4]) -> Fragment,
     ) -> Option<Self> {
         // Only the header is delimited. Both strings can contain newlines.
-        let (replacement, raw) = if replacing {
+        let mut held = None;
+        let (mut replacement, raw) = if replacing {
             let (size, text) = raw.split_once('\n')?;
-            let (data, record) = text.split_at_checked(size.parse().ok()?)?;
-            (Some(data), record)
+            if let Some(size) = size.strip_prefix('=') {
+                held = Some(size.parse::<usize>().ok()?);
+                (None, text)
+            } else {
+                let (data, record) = text.split_at_checked(size.parse().ok()?)?;
+                (Some(data), record)
+            }
         } else {
             (None, raw)
         };
@@ -71,6 +78,10 @@ impl<'a, Fragment> SelectionPayload<'a, Fragment> {
                 while units > 0 {
                     units = units.checked_sub(chars.next()?.len_utf16() as u32)?;
                 }
+            }
+            if let Some(size) = held {
+                let end = text.len() - chars.as_str().len();
+                replacement = Some(text.get(end.checked_sub(size)?..end)?);
             }
         } else if text.encode_utf16().count() != length as usize {
             return None;
@@ -127,6 +138,30 @@ mod tests {
         }
         assert!(SelectionPayload::decode("0 0 none change\n", false, true, false, |r| r).is_some());
         assert!(SelectionPayload::decode("0 1 none change\n", false, true, false, |r| r).is_none());
+    }
+
+    #[test]
+    fn a_replacement_that_the_text_holds_is_sent_by_its_size() {
+        let read = |raw: &str| {
+            SelectionPayload::decode(raw, true, true, false, |r| r)
+                .map(|v| v.replacement.unwrap().to_owned())
+        };
+        assert_eq!(read("4\n🌊3 3 none measure\nA🌊Z").unwrap(), "🌊");
+        for (raw, data) in [
+            ("=4\n3 3 none measure\nA🌊Z", "🌊"),
+            ("=5\n1 4 none measure\nA🌊Z", "🌊Z"),
+            ("=0\n0 0 none measure\n", ""),
+        ] {
+            assert_eq!(read(raw).unwrap(), data, "{raw}");
+        }
+        for raw in [
+            "=6\n3 3 none measure\nA🌊Z",
+            "=3\n3 3 none measure\nA🌊Z",
+            "=\n3 3 none measure\nA🌊Z",
+            "=1\n2 2 none measure\nA🌊Z",
+        ] {
+            assert!(read(raw).is_none(), "{raw}");
+        }
     }
 
     #[test]

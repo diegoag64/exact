@@ -122,21 +122,21 @@ fn seeded_a_trapped_read_throws_an_error_that_names_the_global() {
         "trapped.js",
         r#"
 export function read() {
-    return (()=>{throw new ReferenceError("Native code may not read `navigator`");})().userAgent;
+    return new function(){throw new ReferenceError("Native code may not read `navigator`")}().userAgent;
 }
 export function caught() {
     try {
-        return { window: (()=>{throw new ReferenceError("Native code may not read `window`");})(), ok: 1 };
+        return { window: new function(){throw new ReferenceError("Native code may not read `window`")}(), ok: 1 };
     } catch (error) {
         return error instanceof ReferenceError ? error.message : "another error";
     }
 }
 export function unreached(flag) {
-    return flag ? (()=>{throw new ReferenceError("Native code may not read `navigator`");})().userAgent : "safe";
+    return flag ? new function(){throw new ReferenceError("Native code may not read `navigator`")}().userAgent : "safe";
 }
 let kind = "absent";
 if (typeof navigator !== "undefined") {
-    kind = typeof (()=>{throw new ReferenceError("Native code may not read `navigator`");})().userAgent;
+    kind = typeof new function(){throw new ReferenceError("Native code may not read `navigator`")}().userAgent;
 }
 export function topLevel() { return kind; }
 "#,
@@ -735,6 +735,50 @@ fn seeded_url_keeps_the_authority_when_components_change() {
             "https://a.test:8443/items|8443|https:|xn--|https://xn--|file:|file://xn--/items|null|",
             "foo:/.//p||//p|data:space%20|https://a/"
         ))
+        );
+    });
+}
+
+#[test]
+fn url_relative_to_an_xn_base_in_its_own_scheme_keeps_the_ascii_host() {
+    let module = compile_module(
+        "relative.js",
+        r#"
+        export function check() {
+            const base = "http://xn--abc.com/a/b";
+            const out = [];
+            for (const text of ["http:/c", "http:c", "HTTP:c", "/c", "c?d", "http://xn__abc.com/x", "https:/c"]) {
+                const u = new URL(text, base);
+                out.push(u.href, u.host, u.origin);
+            }
+            out.push(new URL("http:c", "http://xn--abc.com:8080/a/b").host);
+            for (const text of ["http:xn__abc.com", "http:/\t/xn__abc.com/x", "/\t/xn__abc.com/x", "http:\\c", "ht\ntp:c"]) {
+                out.push(new URL(text, base).href);
+            }
+            const file = "file://xn--abc.com/a/b";
+            for (const text of ["file:c", "/c", "file://xn__abc.com/x"]) {
+                out.push(new URL(text, file).href);
+            }
+            return out.join("|");
+        }
+        "#,
+    )
+    .unwrap();
+    each_native_realm(&module, |call| {
+        assert_eq!(
+            call("check").unwrap(),
+            Value::str(concat!(
+                "http://xn--abc.com/c|xn--abc.com|http://xn--abc.com|",
+                "http://xn--abc.com/a/c|xn--abc.com|http://xn--abc.com|",
+                "http://xn--abc.com/a/c|xn--abc.com|http://xn--abc.com|",
+                "http://xn--abc.com/c|xn--abc.com|http://xn--abc.com|",
+                "http://xn--abc.com/a/c?d|xn--abc.com|http://xn--abc.com|",
+                "http://xn__abc.com/x|xn__abc.com|http://xn__abc.com|",
+                "https://c/|c|https://c|xn--abc.com:8080|",
+                "http://xn--abc.com/a/xn__abc.com|http://xn__abc.com/x|http://xn__abc.com/x|",
+                "http://xn--abc.com/c|http://xn--abc.com/a/c|",
+                "file://xn--abc.com/a/c|file://xn--abc.com/c|file://xn__abc.com/x"
+            ))
         );
     });
 }

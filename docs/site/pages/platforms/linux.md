@@ -29,7 +29,7 @@ sudo apt install build-essential pkg-config libgtk-4-dev
 Follow [Install Exact](../start.md#install-exact). The `exact` command looks beside itself for programs called presenters, which show the app. Install the core presenters from the clone.
 
 ```sh
-cargo install --locked --profile linux --path host/linux --features local,sends,commands,script,wayland-desktop --bins
+cargo install --locked --profile linux --path host/linux --features local,sends,commands,script-http,wayland-desktop --bins
 ```
 
 The `linux` profile makes the presenters smaller, and an app with a smaller presenter opens sooner the first time it runs. The `wayland-desktop` feature lets a [plain app draw its own window](#run-and-build-the-app) and adds about 2 MB to every app you build. Leave it out if your apps open in GTK windows.
@@ -101,7 +101,7 @@ The item belongs to the window that the launch opens, and only that window can h
 An app with a status item needs presenters with the `tray` feature. Install the core presenters again with it:
 
 ```sh
-cargo install --locked --profile linux --path host/linux --features local,sends,commands,script,tray,wayland-desktop --bins
+cargo install --locked --profile linux --path host/linux --features local,sends,commands,script-http,tray,wayland-desktop --bins
 ```
 
 It adds about 85 KB to every app you build that opens a window with commands. Leave it out if none of your apps has a status item.

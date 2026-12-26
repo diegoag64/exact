@@ -256,9 +256,9 @@ fn walked(
     suite: &SuitePlan,
     collection: bool,
 ) -> Result<Receipt, Refusal> {
-    let tests = authored::read(app)?;
-    let streams = suite.has_streams().map_err(Refusal::NoApp)?;
     let plan = compiled.plan();
+    let tests = authored::read(app, plan)?;
+    let streams = suite.has_streams().map_err(Refusal::NoApp)?;
     let termination = if options.seed == Some(Seed::TerminationOmitsRender) {
         contract::check_app_termination_omitting_bindings(plan, app)
     } else if options.seed == Some(Seed::TerminationUnmappedEntry) {
@@ -462,8 +462,13 @@ fn walked(
     }
 
     // D4 Protocol coverage & conditional protocol receipt assumptions.
+    // The hostless compile prefixes `local/` to an Exact package whose calls it carries.
+    let package = |id: &str| match id.strip_prefix("local/") {
+        Some(exact) if exact.starts_with("@exact/") => exact.to_string(),
+        _ => id.to_string(),
+    };
     let mut reached_packages: BTreeSet<String> =
-        plan.modules.iter().map(|m| plan.str(m.package).to_string()).collect();
+        plan.modules.iter().map(|m| package(plan.str(m.package))).collect();
     if let Some((file, _)) = &program {
         for m in &file.modules {
             reached_packages.insert(m.package.clone());

@@ -129,7 +129,7 @@ private class Reader(create: (SceneState) -> Pair<ExactCanvasView, () -> String?
     fun expect(name: String, text: String?) = requireHybridEquals(text, selected, name)
 }
 
-internal fun testTextSelection(create: (SceneState) -> Pair<ExactCanvasView, () -> String?>) {
+internal fun testTextSelection(create: (SceneState) -> Pair<ExactCanvasView, () -> String?>, playStyle: (DoubleArray?) -> Unit) {
     ranges()
     fun reader(act: Reader.() -> Unit) = Reader(create).act()
     reader {
@@ -199,6 +199,16 @@ internal fun testTextSelection(create: (SceneState) -> Pair<ExactCanvasView, () 
         expect("a handle over a field", "note")
         check(field(60, 140))
         expect("a press in a field", null)
+    }
+    reader {
+        scene.nodes.getValue(NOTE).motion = CanvasMotion(0, 0, 0, 0f, 0f, 1f, null, scaleY = 0.5f)
+        scene.motionIds.add(NOTE)
+        playStyle(doubleArrayOf(0.0, 0.0, 1.0, 0.0, 1.0, Double.NaN, 0.0, 0.0, 0.5))
+        canvas.syncGesturesFromScene()
+        hold(140, 112)
+        expect("a word of a text at half its height", "note")
+        requireHybridEquals(Rect(120, 110, 160, 120), menuAt(), "the menu is beside the lower word")
+        playStyle(null)
     }
     reader {
         hold(140)

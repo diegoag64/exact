@@ -3,6 +3,7 @@ use std::fs;
 
 mod arguments;
 mod grants;
+mod info_keys;
 #[cfg(unix)]
 mod linked;
 mod linux;
@@ -495,7 +496,7 @@ fn seeded_a_refused_operation_says_what_would_work() {
 }
 
 #[test]
-fn seeded_streams_take_arguments_on_apple_hosts_and_windows() {
+fn seeded_streams_take_arguments_except_on_linux_and_tvos() {
     let app = App::new();
     app.file("app.json", r#"{"packages":["local/board"]}"#);
     app.file("modules/board/windows/lib.rs", "");
@@ -515,7 +516,7 @@ fn seeded_streams_take_arguments_on_apple_hosts_and_windows() {
         crate::codegen::generate_windows(&declare("  stream rows: bytes latest-value\n").unwrap());
     assert!(error.unwrap_err().contains("Return a scalar"));
 
-    // The adapters of the other hosts read no arguments. The build says so.
+    // The adapters of Linux and tvOS read no arguments. The build says so.
     declare("  stream presses(keys: string): number lossless(4)\n").unwrap();
     for target in [
         Target::Android,
@@ -526,8 +527,8 @@ fn seeded_streams_take_arguments_on_apple_hosts_and_windows() {
         Target::Macos,
     ] {
         let (path, reads) = match target {
-            Target::Web => ("web/index.js", false),
-            Target::Android => ("android/Board.kt", false),
+            Target::Web => ("web/index.js", true),
+            Target::Android => ("android/Board.kt", true),
             Target::Linux => ("linux/lib.rs", false),
             Target::Tvos => ("tvos/Board.swift", false),
             _ => ("apple/Board.swift", true),

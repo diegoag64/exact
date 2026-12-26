@@ -9,6 +9,8 @@ pub struct Popover {
     pub target: Option<String>,
     pub hide: bool,
     pub area: exact_schema::PositionArea,
+    /// The box that `position-anchor` names.
+    pub anchor: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Eq)]
@@ -75,6 +77,11 @@ impl TerminalCompanion {
                             .is_some_and(|name| self.open_modals.contains(name))
                 })
         })
+    }
+
+    /// The box that the `position-anchor` of this menu names.
+    pub fn anchor(&self, menu: u32) -> Option<u32> {
+        self.nodes.get(&menu)?.popover.as_ref()?.anchor
     }
 
     pub fn menu_root(&self, node: u32) -> bool {

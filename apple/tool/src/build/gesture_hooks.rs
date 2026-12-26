@@ -21,6 +21,7 @@ bool exact_gesture_node_failed(void *, uint64_t);\n\
 uint32_t exact_gesture_step_pointer(void *, uint32_t, uint32_t, double, double, double, double, double, const uint64_t *, size_t);\n\
 uint32_t exact_gesture_advance(void *, double);\n\
 double exact_gesture_next_deadline(void *);\n\
+void exact_gesture_measure(void *, uint64_t, double);\n\
 void exact_gesture_detach_node(void *, uint64_t);\n\
 size_t exact_gesture_take_haptics(void *, uint32_t *, size_t);\n\
 size_t exact_gesture_take_commits(void *, void *, ExactGestureCommitEmit);\n\
@@ -48,6 +49,7 @@ impl super::SwiftHooks {
         self.gestures = template || super::needs_gesture_bridge(plan);
         self.gesture_commits = template || plan_uses_gesture_commits(plan);
         self.tap_positions = template || plan.uses_tap_positions();
+        self.percent_knees = template || exact_core_plan::presentation::percent_knees(plan);
         // A resident UIKit host can admit its first pan after linking the text seed.
         self.layout_pan = if template || resident.is_some_and(|recipe| !recipe.kind.draws()) {
             Some(LayoutPan {
@@ -133,6 +135,11 @@ pub(super) fn emit_host_hooks(out: &mut String, hooks: &super::SwiftHooks) {
   return rows
 }
 "#] else "@inline(__always) func tapPositions(_: ExactGestureBridge, _: UITouch) -> [UInt64] { [] }\n";
+        hooks.percent_knees => [r#"@MainActor func measureKnee(_ raw: UnsafeMutableRawPointer, _ bridge: ExactGestureBridge) {
+  guard let view = bridge.view else { return }
+  exact_gesture_measure(raw, bridge.nodeId, view.bounds.width)
+}
+"#] else "@inline(__always) func measureKnee(_: UnsafeMutableRawPointer, _: ExactGestureBridge) {}\n";
     }
     out.push_str("@MainActor @inline(__always) func syncGestureShadow(_ host: GestureSessionHost, _ node: UInt64, _ transform: CATransform3D) {\n");
     out.when(hooks.box_shadow, "  guard let id = UInt32(exactly: node) else { return }\n  host.sessionView?.syncBoxShadowTransform(id, transform)\n");

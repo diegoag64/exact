@@ -511,7 +511,8 @@ fn split_tx(
                 .values()
                 .map(String::as_str)
                 .collect();
-            let view_code = shapes.runtime(reached_len, true) + &local.view_functions.take();
+            let view_code =
+                shapes.runtime(&selected_plan, reached_len, true) + &local.view_functions.take();
             let fns = crate::expr::fns::definitions(
                 &selected_plan,
                 &[&helpers, &derives, &mut_install, &view_code, &view_expr],

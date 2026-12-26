@@ -228,6 +228,9 @@ fn seeded_gradle_verifies_transitives_and_reuses_unchanged_library_builds() {
             );
         }
         let rules = inventory["rules"].as_array().unwrap();
+        let (defaults, rules) = rules.split_last().unwrap();
+        // The default rules reach the classes of every library and of both modules.
+        assert_eq!(defaults["scope"].as_array().unwrap().len(), 5);
         assert!(!rules.is_empty());
         for rule in rules {
             let scope = rule["scope"].as_array().unwrap();
@@ -700,7 +703,15 @@ component App:
     assert_eq!(required, ["false"]);
 
     let expected = exact_module_schema::local::protocol_routes(&app).unwrap();
-    let check = |xml: &str| verify(xml, "exact.android.ExactActivity", expected.clone(), true);
+    let check = |xml: &str| {
+        verify(
+            xml,
+            "exact.android.ExactActivity",
+            expected.clone(),
+            true,
+            false,
+        )
+    };
     let with_provider = format!("{tree}          E: provider (line=40)\n");
     let (digest, host) = crate::hybrid_verify::component_tree(&with_provider);
     assert!(digest.is_some());
@@ -856,6 +867,14 @@ fn seeded_component_preview_must_match_the_packaged_tree() {
                     A: http://schemas.android.com/apk/res/android:name(0x01010003)="example.INSTALL"
 "#;
     assert!(component_tree("      E: permission (line=2)\n").0.is_some());
+    let device_library = |name: &str| {
+        let name =
+            format!("http://schemas.android.com/apk/res/android:name(0x01010003)=\"{name}\"");
+        format!("      E: application (line=2)\n          E: uses-library (line=3)\n            A: {name}\n")
+    };
+    assert!(component_tree(&device_library("sdk.scanner")).0.is_some());
+    let host = component_tree(&device_library("androidx.window.extensions"));
+    assert!(host.0.is_none());
     let (digest, host) = component_tree(tree);
     assert!(
         host.contains("example.store")
@@ -967,7 +986,9 @@ fn seeded_aapt2_component_preview_uses_the_final_package_and_approved_rtl() {
     let (digest, _) = component_tree(&tree);
     assert!(digest.is_some());
     let release = fs::read(out.join("ExactModules.json")).unwrap();
-    let expected = super::release_class(&release, None, None, digest, &Default::default(), None);
+    let receipt = fs::read(out.join("ExactKeep.json")).unwrap();
+    let services = Default::default();
+    let expected = super::release_class(&release, None, None, digest, &services, Some(&receipt));
     assert!(fs::read_to_string(out.join("release.kt"))
         .unwrap()
         .contains(&expected));

@@ -68,19 +68,21 @@ pub(super) fn product(
             &snapshot,
             publication,
         )?;
-        if publication == Publication::Actor {
+        let actor = publication == Publication::Actor;
+        if b.fetch.as_ref().is_some_and(|lines| {
+            lines.is_empty() || exact_grants::GrantSet::parse(&lines.join("\n")).is_err()
+        }) {
+            let who = if actor { "dataActor" } else { "app.ts" };
+            return Err(BuildError::new(
+                "contract-ts-admission",
+                format!("{who} needs valid `net.fetch` grants for `exact:http`. Use `export const grants = \"net.fetch https://api.example.test\"` in app.ts with your server’s origin and no path."),
+            ));
+        }
+        if actor {
             if b.secrets.is_some() {
                 return Err(BuildError::new(
                     "contract-ts-admission",
                     "dataActor cannot load `exact:secrets`. Remove the import from the actor entry.",
-                ));
-            }
-            if b.fetch.as_ref().is_some_and(|lines| {
-                lines.is_empty() || exact_grants::GrantSet::parse(&lines.join("\n")).is_err()
-            }) {
-                return Err(BuildError::new(
-                    "contract-ts-admission",
-                    "dataActor needs valid `net.fetch` grants for `exact:http`. Use `export const grants = \"net.fetch https://api.example.test\"` in app.ts with your server’s origin and no path.",
                 ));
             }
             exact_js_admit::check_actor_globals(&b.bundle_mjs)

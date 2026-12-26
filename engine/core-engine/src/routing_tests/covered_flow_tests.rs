@@ -379,6 +379,51 @@ component Far:
     }
 }
 
+/// A button that enters the flow of its page while another page covers it is as wide after Back
+/// as one that did so before.
+#[test]
+fn a_button_that_enters_the_flow_below_another_page_fits_its_content() {
+    let source = r#"routes nav:
+  home "/" Home
+  far "/far" Far
+component App:
+  action go:
+    nav = push(nav, "/far")
+  action leave:
+    nav = back(nav)
+  view:
+    column position="relative" height=600:
+      outlet
+      button "Go" press=go testId="go"
+      button "Leave" press=leave testId="leave"
+component Home:
+  state floats = true
+  action land:
+    floats = false
+  view:
+    column display="block":
+      button "Land" press=land testId="land"
+      button press=land display="block" position=(floats ? "absolute" : "static") testId="done":
+        text "A"
+        text "B"
+component Far:
+  view:
+    text "Far"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let after = |steps: [&'static str; 3]| {
+        let mut h = shown(&plan, "/");
+        for step in steps {
+            press(&mut h, step);
+        }
+        frames(&mut h, ["done"])
+    };
+    assert_eq!(
+        after(["go", "land", "leave"]),
+        after(["land", "go", "leave"])
+    );
+}
+
 /// A list that opens in an empty page while another covers it reaches to the end of the shell, as
 /// it does after Back.
 #[test]

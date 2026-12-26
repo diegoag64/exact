@@ -45,6 +45,21 @@ fn rounded_clips_require_both_a_clip_and_corners_on_its_owner() {
 }
 
 #[test]
+fn android_refuses_a_button_that_keeps_its_menu_for_a_hold() {
+    let refused = |button: &str| {
+        let source = format!(
+            "component App:\n  state n = 0\n  action back:\n    n = n + 1\n  view:\n    column:\n      button \"Back\" {button}\n      column id=\"history\" popover=\"auto\" role=\"menu\":\n        button \"First\" press=back\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut refusals = exact_core_link::android_presenter_refusals(&plan);
+        refusals.any(|refusal| refusal.repair.contains("`popovertarget` beside"))
+    };
+    assert!(refused(r#"press=back contextPopover="history""#));
+    assert!(!refused("press=back"));
+    assert!(!refused(r#"popovertarget="history""#));
+}
+
+#[test]
 fn any_hit_slop_edge_selects_the_android_reader() {
     let selects = |style: &str| {
         let source = format!("component App:\n  view:\n    button \"Add\" {style}\n");

@@ -2,9 +2,8 @@
 
 Check the [standard package operations](../../../../modules/PACKAGES.md#where-packages-run)
 before choosing a Swift implementation. The toolchain declares them
-under `modules/registry/declarations/`. LLP 1209.003 D1 describes the beta
-plan. Each host needs a working implementation for the operation it runs
-(LLP 1172.008 E7).
+under `modules/registry/declarations/`. Each host needs a working
+implementation for the operation it runs (LLP 1172.008 E7).
 
 On iOS, macOS, Android and Linux, Contract can call `writeText` from
 `@exact/clipboard` as a statement. iOS, macOS, Android and the web also

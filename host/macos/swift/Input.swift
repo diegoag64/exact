@@ -82,6 +82,7 @@ extension SessionView {
     for id in snapshot.order {
       let candidate = target(id)
       nativeKeyViews.record(id, in: self, target: candidate)
+      appendAtoms(views[id], &focusables)
       guard let view = candidate else { continue }
       let rank = macTabRank(snapshot, id) ?? 0
       if rank > 0 {
@@ -556,3 +557,6 @@ final class ExactWindow: NSWindow {
     sessionView?.isWindowKey = false
   }
 }
+
+// Pills that hear a press link the concrete overload.
+@inline(__always) private func appendAtoms<T>(_: T, _: inout [NSView]) {}

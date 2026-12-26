@@ -665,10 +665,13 @@ fn multiline_edits_follow_the_mount_across_scene_changes() {
     for bad in [
         "\n1\na1 1 none measure\na",
         "insertText\n4\n🌊1 1 none measure\n🌊",
+        "insertText\n=5\n2 2 none measure\n🌊",
     ] {
         assert_eq!(send(&mut host, draft, bad), Verdict::AppRefused);
     }
-    assert_eq!(send(&mut host, draft, first), Verdict::Accepted);
+    // The size alone names the inserted text that ends the range.
+    let held = "insertFromPaste\n=4\n2 2 none measure\n🌊";
+    assert_eq!(send(&mut host, draft, held), Verdict::Accepted);
     host.apply(&Op::Present);
     assert!(host.scene.header.revision > draft.revision);
     let deletion = "deleteContentBackward\n0\n0 0 none measure\n";

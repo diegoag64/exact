@@ -152,7 +152,7 @@ impl Account {
             if !exact_core_plan::has_app_sources(plan) || !plan.modules.is_empty() {
                 return Err("Use declared application calls without native modules for Linux account scripts.".into());
             }
-            script::IbexAppCarrier::verify_plan_exports(plan, module)?;
+            script::verify(plan, module, &[])?;
         }
         for (i, source) in plan.sources.iter().enumerate() {
             let name = plan.str(source.name);

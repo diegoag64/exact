@@ -25,7 +25,7 @@ func linkLiftParameters(_ scene: Snapshot, _ id: UInt32, _ view: UIView) -> UIDr
   return parameters
 }
 
-enum SceneTable { case invocation, authored, dialogpart, contextmenu, label }
+enum SceneTable { case invocation, authored, dialogpart, contextmenu, label, href }
 enum SceneRole { case menu, separator, group, none }
 final class SceneButton: UIButton {
   weak var host: SessionView?
@@ -38,6 +38,8 @@ enum SceneFlag { static let disabled: UInt32 = 1, authoredInert: UInt32 = 2 }
 enum SceneState { static let displayNone: UInt32 = 1, checked: UInt32 = 2 }
 enum Event { case activate, contextmenu }
 struct ExactSceneLabel {}
+struct ExactSceneHref {}
+let barMenuTap: UInt32 = 1 << 30
 struct ExactSceneImageStyle { var tint: UInt32 }
 struct ExactSceneAuthored { var state: UInt32 }
 struct ExactSceneInvocation {
@@ -126,6 +128,8 @@ final class Snapshot {
       if id == 3, let submenu { return ExactSceneInvocation(target: submenu) as? T }
       return nil
     case .contextmenu: return ExactSceneContextMenu(target: 2, menu_order: order) as? T
+    // Each context menu here belongs to a link.
+    case .href: return ExactSceneHref() as? T
     case .dialogpart: return id == 4 ? nil : ExactSceneDialogPart(owner: id == 3 ? 2 : 4) as? T
     case .label: return explicitLabel(id) == nil ? nil : ExactSceneLabel() as? T
     case .authored:
@@ -811,8 +815,8 @@ extension SessionView {
             },
             Mutation {
                 file: "ButtonMenu.swift",
-                anchor: "button.preferredMenuElementOrder = menuElementOrder(opener.menu_order)",
-                replacement: "if !$active { button.preferredMenuElementOrder = menuElementOrder(opener.menu_order) }",
+                anchor: "button.preferredMenuElementOrder = menuElementOrder(scene, node.node)",
+                replacement: "if !$active { button.preferredMenuElementOrder = menuElementOrder(scene, node.node) }",
                 failure: "a button kept its old menu order",
             },
             Mutation {

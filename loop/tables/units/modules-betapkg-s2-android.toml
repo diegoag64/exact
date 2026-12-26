@@ -12,7 +12,6 @@ paths = [
   "modules/android-runtime",
   "modules/packages/auth-session/android",
   "modules/packages/background/android",
-  "modules/packages/local-auth/android",
   "modules/packages/media/android",
   "modules/packages/notifications/android",
   "modules/packages/oauth/android",

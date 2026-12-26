@@ -262,8 +262,11 @@ pub(crate) struct LayoutDefaults {
     description: bool,
     summary: bool,
     disabled: bool,
+    area: bool,
 }
 
+// A browser draws a `textarea` in a monospaced font of its own.
+const AREA: &str = "textarea{font-family:inherit}";
 // Browsers drop the block margins of a list inside another list.
 const DESCRIPTION: &str = "[data-exact-layout=d]{margin-block:1em}";
 // A block would start below the marker of a `summary`, and so would the box of a line clamp.
@@ -288,6 +291,10 @@ impl crate::census::Census {
             let rule = format!("@layer{{{rules}}}");
             plan.facts.part_rules.borrow_mut().insert(rule);
         };
+        if tag == "textarea" {
+            self.layout_defaults.area |= !shared;
+            shared.then(|| share(AREA));
+        }
         let node = plan.node(site);
         if crate::disclosure::label(plan, &node) {
             if shared {
@@ -349,12 +356,14 @@ impl LayoutDefaults {
         self.description |= other.description;
         self.summary |= other.summary;
         self.disabled |= other.disabled;
+        self.area |= other.area;
     }
 
     pub fn css(&self) -> String {
         let mut css = String::new();
         css.push_if(self.heading, "[data-exact-layout=h]{margin-block:0}");
         css.push_if(self.button, "[data-exact-layout=b]{box-sizing:content-box}");
+        css.push_if(self.area, AREA);
         css.push_if(self.disabled, "button:disabled{opacity:.45}");
         css.push_if(self.rule, "[data-exact-layout=r]{width:100%}");
         css.push_if(self.description, DESCRIPTION);

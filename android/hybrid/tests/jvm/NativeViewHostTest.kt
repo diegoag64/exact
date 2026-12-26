@@ -108,12 +108,33 @@ object NativeViewHostTest {
         testModuleContextLifecycleReentrantSchedulingAndIsolation()
         testGeometryInertDisabledHiddenTransformsAndSheetOverride()
         testTextBeforeButton()
+        testHalfHeight()
         testDeepNestingGrowablePaintOrderAccessibilityAndPrivacyLogs()
         testTicketCaptureOnFailurePartialOverlayHitTestAndLayoutSeq()
         NativeViewOcclusionAndLifecycleTest.runAll()
         NativeViewHostLifecycleTest.runAll()
         NativeViewHardeningTest.runAll()
         println("NativeViewHostTest: all suites passed")
+    }
+
+    private fun testHalfHeight() {
+        val scene = SceneState()
+        scene.roots = intArrayOf(1)
+        val node = addNode(scene, 1, kind = KIND_NATIVE_VIEW, w = 100f, h = 80f)
+        for (factor in listOf(1f, 0.5f)) {
+            val sample = GestureController.TransformState().apply { scaleY = factor }
+            val shown = projectNativeViewGeometryCore(scene, node, transformFor = { sample })!!
+            requireEquals(factor == 1f, shown.supportsSeparateSurface(), "a surface of its own at height factor $factor")
+        }
+        // The clip is in the view's own units, so a scaled view keeps the platform's bounds.
+        val binding = NativeBinding(7, ExactNativeContainer(android.content.Context()), 1)
+        binding.clipRect = android.graphics.Rect(0, 504, 825, 550)
+        binding.scaleY = 0.5f
+        val info = android.view.accessibility.AccessibilityNodeInfo.obtain()
+        info.setBoundsInScreen(android.graphics.Rect(200, 40, 375, 140))
+        info.isVisibleToUser = true
+        binding.clipAccessibility(info)
+        requireEquals(true, info.isVisibleToUser, "a view at half height left accessibility")
     }
 
     private fun testTextBeforeButton() {
@@ -360,7 +381,7 @@ object NativeViewHostTest {
         addNode(tScene, 1, w = 200f, h = 100f, children = intArrayOf(2)).testId = "scaled-ancestor"
         val nv = addNode(tScene, 2, parentId = 1, kind = KIND_NATIVE_VIEW, x = 120f, y = 40f, w = 20f, h = 20f)
         tScene.roots = intArrayOf(1)
-        val scale2 = GestureController.TransformState().apply { scale = 2f }
+        val scale2 = GestureController.TransformState().apply { scale = 2f; scaleY = 2f }
         val pScale = ExactNativeViewHost.projectNativeViewGeometry(tScene, nv) { if (it == 1) scale2 else null }!!
         requireClose(150f, pScale.leftDp, 0.01f, "scaled off-center leftDp")
         requireClose(40f, pScale.topDp, 0.01f, "scaled off-center topDp")

@@ -19,14 +19,18 @@ pub(crate) struct Declared {
 pub(super) fn check_field(tag: &str, attrs: &[Attr]) -> Result<Option<Span>, LowerError> {
     let Some(atom) = attrs
         .iter()
-        .find(|a| a.name == "atoms" || a.name == "atomFaces")
+        .find(|a| matches!(&*a.name, "atoms" | "atomFaces" | "atompress"))
     else {
         return Ok(None);
     };
     let Some(atoms) = attrs.iter().find(|a| a.name == "atoms") else {
+        let place = if tag == "text" { "text" } else { "field" };
         return err(
             "lower-atom-field",
-            "`atomFaces` needs `atoms` on the same field. Name the declared kinds in `atoms`.",
+            format!(
+                "`{}` needs `atoms` on the same {place}. Name the declared kinds in `atoms`.",
+                atom.name
+            ),
             atom.span,
         );
     };

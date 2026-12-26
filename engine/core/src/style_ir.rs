@@ -426,6 +426,9 @@ impl StylePropId {
 /// Whether the distances of SwiftUI's stacks are linked. A product without them says so.
 pub const SYSTEM_SPACING: bool = cfg!(all(target_vendor = "apple", not(exact_no_system_spacing)));
 
+/// Whether CSS `order` is linked.
+pub const ITEM_ORDER: bool = cfg!(exact_item_order);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StyleOperand {
     Value(StyleValue),

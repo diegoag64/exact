@@ -48,13 +48,16 @@ impl LayoutJob {
 
     /// Whether `above` changes its height whenever `node` in it does: it adds up its children,
     /// and nothing limits the sum. An edit may miss such a box, or take another for one: both
-    /// only cost it a layout.
+    /// only cost it a layout. A longer column of texts is not one: alone it keeps the texts
+    /// that did not change, and from above it asks all of them.
     fn height_follows(&self, node: NodeKey, above: NodeKey) -> bool {
         use LengthValue::{Auto, Px};
         let style = self.tree.style(above);
-        let only = self.tree.children(above).len() == 1;
+        let children = self.tree.children(above).len();
+        let short = children < 8 || !self.tree.has_measured_leaf(node);
         (style.display == Display::Block
-            || style.display == Display::Flex && (only || style.flex_direction.is_column()))
+            || style.display == Display::Flex
+                && (children == 1 || style.flex_direction.is_column() && short))
             && in_flow(self.tree.style(node))
             && style.size[1] == Auto
             && matches!(style.min_size[1], Auto | Px(0.))

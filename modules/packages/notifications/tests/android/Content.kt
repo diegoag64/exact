@@ -13,6 +13,7 @@ class ApplicationInfo {
 
 open class Context {
     val packageName = "dev.exact.ring"
+    val applicationContext: Context get() = this
     val packageManager = PackageManager()
     val applicationInfo = ApplicationInfo()
     val notifications = NotificationManager()

@@ -184,11 +184,12 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     }
   }
 
-  /// AppKit delivers an opening document or link before it finishes launching. Only an app that
-  /// declares neither can start sooner.
+  /// AppKit delivers an opening document or link and the drafts of a document type before it
+  /// finishes launching. Only an app that declares none of these can start sooner.
   func applicationWillFinishLaunching(_ notification: Notification) {
     let info = Bundle.main.infoDictionary ?? [:]
-    if info["CFBundleURLTypes"] == nil && info["CFBundleDocumentTypes"] == nil { startIfNeeded() }
+    let waits = ["CFBundleURLTypes", "CFBundleDocumentTypes", "UTExportedTypeDeclarations"]
+    if waits.allSatisfy({ info[$0] == nil }) { startIfNeeded() }
   }
   func applicationDidFinishLaunching(_ notification: Notification) { startIfNeeded() }
 

@@ -172,7 +172,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Currententrychange => Disposition::Refused("currententrychange needs its own web delivery mechanism"),
         E::Navigatesuccess => Disposition::Refused("navigatesuccess needs its own web delivery mechanism"),
         E::Navigateerror => Disposition::Refused("navigateerror needs its own web delivery mechanism"),
-        E::Atompress => Disposition::Refused("atompress needs its own web delivery mechanism"),
+        E::Atompress => Disposition::Lowered(Lowered { dom: "atompress", inline: false, carried: Carried::Fixed(&["e.detail"]), attachment: Attachment::Listener }),
         E::Newwindow => Disposition::Refused("newwindow needs its own web delivery mechanism"),
         E::Download => Disposition::Refused("download needs its own web delivery mechanism"),
         E::Capture => Disposition::Refused("capture needs its own web delivery mechanism"),
@@ -800,6 +800,7 @@ fn runtime_for(
             kinds.contains(&EventKind::Reachstart),
             hooks.window_margin.0,
             hooks.window_margin.1,
+            hooks.exits,
         );
         out = edge + &out;
         out.push_str("if(row.event[1]==='Edge'){");
@@ -967,6 +968,10 @@ fn runtime_for(
     if kinds.contains(&EventKind::Refresh) {
         removal.push_str(include_str!("refresh.js"));
         out.push_str("if(row.event[0]==='refresh'){attachRefresh(n,run);return;}");
+    }
+    if kinds.contains(&EventKind::Atompress) {
+        removal.push_str(&compact_script(include_str!("atom-press.js")));
+        out.push_str("if(row.event[0]==='atompress'){attachAtomPress(n,run);return;}");
     }
     if has(Attachment::Frame) {
         out.push_str("if(row.event[1]==='Frame'){");

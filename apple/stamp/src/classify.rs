@@ -694,9 +694,9 @@ fn classify_ios_key(key: &str, value: &serde_json::Value, reasons: &mut Vec<Nati
     let (kind, detail) = match key {
         "backgroundModes" if value.as_array().is_some_and(Vec::is_empty) => return,
         "webBrowser" if value == false => return,
-        "infoPlist" | "entitlements" => (
-            "raw_plist_or_entitlements_refused",
-            format!("raw `host.ios.{key}` dictionaries are refused"),
+        "entitlements" => (
+            "raw_entitlements_refused",
+            "raw `host.ios.entitlements` dictionaries are refused".into(),
         ),
         _ => (
             "manifest_native_binary",
@@ -1322,11 +1322,6 @@ pub fn container_nodes(plan: &Plan) -> impl Iterator<Item = NodesId> + '_ {
         .chain(exact_core_plan::mount_parents(plan))
 }
 
-pub fn leaf_test(plan: &Plan) -> impl Fn(NodesId) -> bool + '_ {
-    let parents = std::cell::LazyCell::new(|| container_nodes(plan).collect::<BTreeSet<_>>());
-    move |id| !parents.contains(&id)
-}
-
 // UIKit takes each run’s paragraph settings from the enclosing label.
 // Selection supports automatic hyphenation but takes over the baselines used for trimming.
 fn owns_paragraph(mounts: &Mounts, node: &NodesRow, style: StyleId) -> bool {
@@ -1369,6 +1364,7 @@ pub fn uikit_node_style<'p, 'plan>(
     site: NodesId,
     opt_outs: &'p StyleOptOuts<'plan, { u32::MAX }>,
     leaf: &'p dyn Fn(NodesId) -> bool,
+    hidden: &'p dyn Fn(NodesId) -> bool,
     anchored: &'p dyn Fn(NodesId) -> bool,
 ) -> impl FnMut(&BindingsRow, bool) -> (&'static str, bool) + use<'p, 'plan> {
     use exact_core_plan::presentation;
@@ -1402,11 +1398,10 @@ pub fn uikit_node_style<'p, 'plan>(
                 && leaf(site)
                 && owns_paragraph(mounts, &node, StyleId::TextBoxTrim))
             || opt_out(binding) == Some(true)
-            || exact_core_plan::selectable_group(plan, site, binding)
+            || exact_core_plan::selectable_group(plan, site, binding, leaf)
             || (exact_core_plan::selection_binding(plan, binding)
                 && exact_core_plan::selectable_text::<{ u32::MAX }>(plan, site, AdmissionHost::UIKit))
-            || (exact_core_plan::visibility::declaration(binding)
-                && opt_outs.mounts.hidden_content(site, leaf))
+            || (exact_core_plan::visibility::declaration(binding) && hidden(site))
             || (heading_only && has_heading(plan, &node));
         (name, carried)
     }
@@ -1415,11 +1410,13 @@ pub fn uikit_node_style<'p, 'plan>(
 pub fn uikit_style_refusals(plan: &Plan) -> Vec<(u32, &'static str)> {
     let mut index = ComponentCache::default();
     let opt_outs = StyleOptOuts::new(Mounts::new(plan, &mut index), AdmissionHost::UIKit);
-    let leaf = leaf_test(plan);
+    let leaf = exact_core_plan::leaf_test(plan);
+    let hidden = opt_outs.mounts.hidden_content(&leaf);
     let anchored = crate::popovers::anchored(&opt_outs.mounts, |_, _| false);
     uikit_style_nodes(plan, authored_vector_sites(plan))
         .flat_map(|(i, _, styles)| {
-            let mut style = uikit_node_style(NodesId(i as u32), &opt_outs, &leaf, &anchored);
+            let mut style =
+                uikit_node_style(NodesId(i as u32), &opt_outs, &leaf, &hidden, &anchored);
             styles.filter_map(move |b| {
                 let (name, carried) = style(&b, false);
                 (!carried).then_some((i as u32, name))

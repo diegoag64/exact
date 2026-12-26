@@ -3,7 +3,7 @@
 mod local;
 use exact_engine_api::{Engine, Verdict};
 use exact_engine_origin::Collecting;
-use exact_origin_state::time::{extending_launch, Launch, WallTime};
+use exact_origin_state::time::{extending_launch, Launch, Place, WallTime};
 use exact_origin_state::MAX_CLOCK_MS;
 use local::utc_offset;
 #[cfg(any(test, not(feature = "timer")))]
@@ -28,16 +28,17 @@ fn seed_wall(
         let (date, elapsed) = sample();
         launch.time = Some(wall_time(date, launch.clock.unwrap_or(0.) + elapsed)?);
     }
-    #[cfg(target_os = "macos")]
     launch.place.get_or_insert_with(|| {
-        let (time_zone, locales) = exact_apple_session::collection_place();
-        let mut place = exact_origin_state::time::Place {
-            time_zone,
-            ..Default::default()
+        let place = Place::drawn();
+        #[cfg(target_os = "macos")]
+        let place = {
+            let (time_zone, locales) = exact_apple_session::collection_place();
+            let mut place = Place { time_zone, ..place };
+            if let Some(pair) = locales {
+                (place.locale, place.format_locale, place.preferred_languages) = pair;
+            }
+            place
         };
-        if let Some(pair) = locales {
-            (place.locale, place.format_locale, place.preferred_languages) = pair;
-        }
         place
     });
     Ok(())

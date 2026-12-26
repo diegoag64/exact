@@ -4,6 +4,17 @@
       "none",
       "weak-class2",
       "strong-class3"
+    ],
+    "LocalAuthMethod": [
+      "biometry",
+      "passcode"
+    ],
+    "LocalAuthStatus": [
+      "authenticated",
+      "cancelled",
+      "locked-out",
+      "unavailable",
+      "failed"
     ]
   },
   "kind": "module-schema",
@@ -11,7 +22,7 @@
   "operations": [
     {
       "activation": true,
-      "answers": "bool",
+      "answers": "LocalAuthResult",
       "grants": [
         {
           "kind": "capability",
@@ -30,7 +41,8 @@
         }
       },
       "result": {
-        "kind": "bool"
+        "kind": "named",
+        "name": "LocalAuthResult"
       },
       "slice": "core"
     },
@@ -50,6 +62,13 @@
   "schemaVersion": 1,
   "shapes": {
     "LocalAuthCapabilities": {
+      "available": {
+        "optional": false,
+        "type": "bool",
+        "wire": {
+          "kind": "bool"
+        }
+      },
       "biometry": {
         "optional": false,
         "type": "enum<none|weak-class2|strong-class3>",
@@ -57,18 +76,42 @@
           "kind": "named",
           "name": "BiometricStrength"
         }
-      },
-      "canProtectSecrets": {
-        "optional": false,
-        "type": "bool",
+      }
+    },
+    "LocalAuthResult": {
+      "method": {
+        "optional": true,
+        "type": "option<enum<biometry|passcode>>",
         "wire": {
-          "kind": "bool"
+          "kind": "named",
+          "name": "LocalAuthMethod"
+        }
+      },
+      "status": {
+        "optional": false,
+        "type": "enum<authenticated|cancelled|locked-out|unavailable|failed>",
+        "wire": {
+          "kind": "named",
+          "name": "LocalAuthStatus"
         }
       }
     }
   },
   "slices": {
     "core": {
+      "adapterSources": {
+        "android": [
+          "android/LocalAuth.kt"
+        ],
+        "ios": [
+          "swift/ExactLocalAuth.swift",
+          "swift/LocalAuthProvider.swift"
+        ],
+        "macos": [
+          "swift/ExactLocalAuth.swift",
+          "swift/LocalAuthProvider.swift"
+        ]
+      },
       "androidPermissions": [
         "android.permission.USE_BIOMETRIC"
       ],
@@ -78,17 +121,22 @@
           "name": "local-auth"
         }
       ],
-      "linkUnit": "exact_pkg_local_auth_core",
-      "usageDescriptions": [
-        "NSFaceIDUsageDescription"
-      ]
+      "linkUnit": "exact_pkg_local_auth_core"
     }
   },
   "streams": {},
   "targetRefusals": {
     "linux": "No uniform Linux biometric prompt API.",
     "tvos": "tvOS has no local biometric authentication.",
-    "web": "Use @exact/passkeys for browser user verification."
+    "web": "Use @exact/passkeys for browser user verification.",
+    "windows": "Leave the check out of the Windows entry, which has no provider."
+  },
+  "targetRequirements": {
+    "ios": {
+      "usageDescriptions": [
+        "NSFaceIDUsageDescription"
+      ]
+    }
   },
   "version": "0.1.0",
   "views": {}

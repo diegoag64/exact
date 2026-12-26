@@ -916,6 +916,78 @@ pub(crate) fn row(node: &Node, separated: bool, swiped: bool, class: ClassRows<'
     }
 }
 
+/// A `details` is one row: its summary is the cell, and its content stands under it at the
+/// cell's inset with no line between, as in the Mac's form.
+fn disclosed(node: &Node, separated: bool, class: ClassRows<'_>, mut sheet: Vec<Attr>) -> Node {
+    let span = node.span();
+    sheet.extend(separator(separated, span));
+    let mut out = with(node, sheet);
+    let Node::Element {
+        children, instance, ..
+    } = &mut out
+    else {
+        return out;
+    };
+    // `Lowerer::disclosure` refuses any other first child.
+    if !children.first().is_some_and(|n| is(n, "summary")) {
+        return out;
+    }
+    let content = children.split_off(1);
+    children[0] = row(&children[0], false, false, class);
+    if class.cx.is_some_and(|cx| !cx.native_scene) {
+        // A browser draws its marker only while the summary is a list item.
+        let flex =
+            ["display", "flex-direction", "align-items", "gap"].map(|n| format!("{MARK}{n}"));
+        if let Node::Element { attrs, .. } = &mut children[0] {
+            attrs.retain(|a| !flex.contains(&a.name));
+        }
+    }
+    if !content.is_empty() {
+        children.push(Node::Element {
+            tag: "column".into(),
+            positional: Vec::new(),
+            attrs: vec![
+                s("box-sizing", "border-box", span),
+                m("padding-left", "row-inset", span),
+                m("padding-right", "row-padding-end", span),
+                m("padding-bottom", "row-padding-block", span),
+                s("font-size", BODY, span),
+                s("color", LABEL, span),
+            ],
+            children: content,
+            span,
+            instance: *instance,
+        });
+    }
+    out
+}
+
+/// Lay a native `summary` out under its author's own rows, with the label beside the indicator
+/// if it is `drawn`. A cell has its layout. The result is the gap between the children.
+pub(crate) fn summary(attrs: &mut Vec<Attr>, drawn: bool, span: Span) -> f64 {
+    let cell = attrs.iter().any(|a| a.name.starts_with(MARK));
+    // `grouped-row-gap` is the same on each host.
+    let gap = if cell { 8.0 } else { 4.0 };
+    if !cell {
+        let mut sheet = vec![s("text-align", "start", span)];
+        if drawn {
+            sheet.extend([
+                s("display", "flex", span),
+                s("flex-direction", "row", span),
+                s("align-items", "center", span),
+                n("gap", gap, span),
+            ]);
+        }
+        attrs.splice(0..0, sheet);
+    }
+    // A host centres a button's caption under a `direction` unless the alignment is written.
+    let align = format!("{MARK}text-align");
+    for a in attrs.iter_mut().filter(|a| a.name == align) {
+        a.written = true;
+    }
+    gap
+}
+
 fn styled(node: &Node, separated: bool, swiped: bool, class: ClassRows<'_>) -> Node {
     let Node::Element {
         tag,
@@ -934,6 +1006,9 @@ fn styled(node: &Node, separated: bool, swiped: bool, class: ClassRows<'_>) -> N
     }
     if tag == "button" {
         context.push(s("button-context", "grouped-list row", span));
+    }
+    if tag == "details" {
+        return disclosed(node, separated, class, context);
     }
     // A native button row (LLP 1069.011) is the platform's control: only
     // the rows a native button takes, and its face left alone.

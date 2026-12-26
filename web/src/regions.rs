@@ -21,7 +21,7 @@ mod below;
 pub(crate) use below::{every_tab, opened_stack};
 mod data_arms;
 pub(crate) use data_arms::{reads_route, RouteTargets};
-mod data_library;
+pub(crate) mod data_library;
 pub(crate) mod data_split;
 mod eligibility;
 mod loader;
@@ -449,7 +449,7 @@ pub(crate) fn record_policies(
             files,
             import_map,
             split.verified_template_modules,
-            false,
+            plan.facts.motion.links_wasm(),
             plan.facts.modules.local_workers,
             head,
         )?;

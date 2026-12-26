@@ -756,16 +756,26 @@ fn the_laws_refuse_each_seeded_excess() {
     );
 }
 
-/// The Rows plan with a second region beside its rows, so that the region is no longer the
-/// root's only content and every turn renders it whole: the press laws refuse it.
+/// The Rows plan with one count that every row shows, so that a press renders every row: the
+/// press laws refuse it.
 fn whole_region_plan() -> Vec<u8> {
     let src = include_str!("../../cost/src/rows.contract");
-    let rows = "      for item in list key=item.id\n        Counter(item=item)\n";
-    assert_eq!(src.matches(rows).count(), 1, "the row loop is the anchor");
-    let seeded = format!("{rows}      if true\n        text \"seeded\"\n");
-    contract::compile(&src.replace(rows, &seeded))
-        .unwrap()
-        .encode()
+    let (app, _) = src.split_once("component Counter:").unwrap();
+    let mut seeded = app.to_string();
+    for (from, to) in [
+        (
+            "  action refresh:\n",
+            "  state count = 0\n  action increment:\n    count = count + 1\n  action refresh:\n",
+        ),
+        (
+            "        Counter(item=item)\n",
+            "        button press=increment testId=`row-${item.id}`:\n          text `${item.title} ${count}`\n",
+        ),
+    ] {
+        assert_eq!(seeded.matches(from).count(), 1, "{from:?} is an anchor");
+        seeded = seeded.replace(from, to);
+    }
+    contract::compile(&seeded).unwrap().encode()
 }
 
 #[test]

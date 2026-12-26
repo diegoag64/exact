@@ -18,7 +18,26 @@ pub fn prepared(
         None => Payload::Script(module),
         Some(binding) => Payload::Documents(Box::new(binding), module),
     };
-    describe_inner(root, p, dev, Some(payload))
+    let app = describe_inner(root, p, dev, Some(payload))?;
+    if let Some(Payload::Script(module)) = &app.payload {
+        if sends(module) {
+            IbexAppCarrier::verify_sending(p, module, &[])?;
+        }
+    }
+    Ok(app)
+}
+
+/// Whether app.ts imports `exact:http`. Its program links an HTTP client.
+pub(super) fn sends(module: &[u8]) -> bool {
+    exact_js_ibex::fetch_grants(module).is_ok_and(|lines| !lines.is_empty())
+}
+
+/// Check app.ts in a window whose program links no HTTP client.
+pub(super) fn verify(p: &Plan, module: &[u8], native: &[String]) -> Result<(), String> {
+    if sends(module) {
+        return Err("On Linux, app.ts can use `exact:http` only in an app without a collection, an account, a document store or `@exact/` packages. Use a Contract HTTP source instead.".into());
+    }
+    IbexAppCarrier::verify_partition(p, module, native)
 }
 
 pub(super) fn validate(
@@ -40,7 +59,12 @@ pub(super) fn validate(
     {
         return Err("Linux app.ts requires a window with supported application calls".into());
     }
-    IbexAppCarrier::verify_partition(p, module, native)
+    if matches!(app.payload, Some(Payload::Script(_))) && sends(module) {
+        // `prepared` and `decode_sending` check this module. A check here would link the code of
+        // `exact:http` into every presenter.
+        return Ok(());
+    }
+    verify(p, module, native)
 }
 
 pub(super) fn encode(body: &mut Vec<u8>, plan: &Plan, module: &[u8]) {
@@ -89,6 +113,18 @@ pub fn decode_window<const MOTION: bool>(
         None => Payload::Script(module.to_owned()),
     });
     Ok((validate_header::<MOTION, true>(header, &plan)?, plan))
+}
+
+/// As [`decode_window`], in the presenter with a client.
+pub fn decode_sending<const MOTION: bool>(
+    bytes: &[u8],
+    presenter: Provider,
+) -> Result<(App, Plan), String> {
+    let (app, plan) = decode_window::<MOTION>(bytes, presenter)?;
+    if let Some(Payload::Script(module)) = &app.payload {
+        IbexAppCarrier::verify_sending(&plan, module, &[])?;
+    }
+    Ok((app, plan))
 }
 
 pub(super) fn split_module(payload: &[u8]) -> Result<(&[u8], &[u8]), String> {

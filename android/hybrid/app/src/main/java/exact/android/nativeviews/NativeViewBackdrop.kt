@@ -135,7 +135,7 @@ internal fun resolveNativeBackdropPlan(
     val nodeW = node.shownWidth
     val nodeH = gtSelf.heightOr(node.shownHeight)
     val selfAlpha = (selfAlphaOverride ?: gtSelf.mountedOpacity(node.opacity)).coerceIn(0f, 1f)
-    if (selfAlpha <= 0f || nodeW <= 0f || nodeH <= 0f || (gtSelf != null && gtSelf.scale <= 0f)) {
+    if (selfAlpha <= 0f || nodeW <= 0f || nodeH <= 0f || (gtSelf != null && gtSelf.collapsed)) {
         return NativeViewProjection.BackdropPlan(containerAlpha = 0f, contentAlpha = 0f)
     }
     val childOpaque = (node.bgColor ushr 24) == 255 && selfAlpha >= 0.999f
@@ -174,7 +174,7 @@ internal fun resolveNativeBackdropPlan(
         val aid = chain[i]
         val p = scene.nodes[aid] ?: continue
         val pgt = transformFor(aid)
-        if (pgt != null && pgt.scale <= 0f) {
+        if (pgt != null && pgt.collapsed) {
             return NativeViewProjection.BackdropPlan(containerAlpha = 0f, contentAlpha = 0f)
         }
         val col = scene.columnOf(aid)
@@ -186,7 +186,7 @@ internal fun resolveNativeBackdropPlan(
         m.preTranslate(baseX + (pgt?.tx ?: 0f), baseY + (pgt?.ty ?: 0f))
         if (pgt != null && pgt.hasNonIdentity()) {
             if (pgt.rotateDeg != 0f) m.preRotate(pgt.rotateDeg, p.shownWidth * 0.5f, pH * 0.5f)
-            if (pgt.scale != 1f) m.preScale(pgt.scale, pgt.scale, p.shownWidth * 0.5f, pH * 0.5f)
+            if (pgt.scaled) m.preScale(pgt.scale, pgt.scaleY, p.shownWidth * 0.5f, pH * 0.5f)
         }
         ancMatrices[i] = m.copy()
         if (p.isScrollable) {
@@ -199,7 +199,7 @@ internal fun resolveNativeBackdropPlan(
     m.preTranslate(selfX + (gtSelf?.tx ?: 0f), selfY + (gtSelf?.ty ?: 0f))
     if (gtSelf != null && gtSelf.hasNonIdentity()) {
         if (gtSelf.rotateDeg != 0f) m.preRotate(gtSelf.rotateDeg, nodeW * 0.5f, nodeH * 0.5f)
-        if (gtSelf.scale != 1f) m.preScale(gtSelf.scale, gtSelf.scale, nodeW * 0.5f, nodeH * 0.5f)
+        if (gtSelf.scaled) m.preScale(gtSelf.scale, gtSelf.scaleY, nodeW * 0.5f, nodeH * 0.5f)
     }
     val nodeWorldMat = m
     val invNode = NativeAffine2D()
@@ -727,7 +727,7 @@ private fun collectSubtreeBackdropShapes(
     if (depth >= MAX_SCENE_DEPTH || (hiddenReorderRowId != 0 && id == hiddenReorderRowId)) return
     val n = scene.nodes[id] ?: return
     val gt = transformFor(id)
-    if (gt != null && gt.scale <= 0f) return
+    if (gt != null && gt.collapsed) return
     val selfAlpha = gt.occlusionAlpha(n, forAccessibility = false).coerceIn(0f, 1f)
     val effH = gt.heightOr(n.shownHeight)
     if (n.isCovered || n.isDialogRoot) return
@@ -746,7 +746,7 @@ private fun collectSubtreeBackdropShapes(
     )
     if (gt != null && gt.hasNonIdentity()) {
         if (gt.rotateDeg != 0f) mBox.preRotate(gt.rotateDeg, n.shownWidth * 0.5f, effH * 0.5f)
-        if (gt.scale != 1f) mBox.preScale(gt.scale, gt.scale, n.shownWidth * 0.5f, effH * 0.5f)
+        if (gt.scaled) mBox.preScale(gt.scale, gt.scaleY, n.shownWidth * 0.5f, effH * 0.5f)
     }
     val rel = NativeAffine2D()
     rel.setProduct(invNode, mBox)

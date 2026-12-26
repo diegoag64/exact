@@ -164,6 +164,7 @@ internal class NativeBinding(
     var rBLPx: Float = -1f
     var alpha: Float = 1f
     var scale: Float = 1f
+    var scaleY: Float = 1f
     var rotation: Float = 0f
     var clipRect: Rect? = null
     var clipQuadPx: FloatArray? = null
@@ -220,7 +221,7 @@ internal class NativeBinding(
     // The platform reports the child's entire box even when a scrolling parent clips it.
     fun clipAccessibility(info: AccessibilityNodeInfo) {
         val clip = clipRect ?: return
-        if (scale != 1f || rotation != 0f) return
+        if (scale != 1f || scaleY != 1f || rotation != 0f) return
         val origin = IntArray(2)
         container.getLocationOnScreen(origin)
         val bounds = Rect()
@@ -241,7 +242,7 @@ internal class NativeBinding(
 
 /** A separate opaque Android surface can translate and receive rectangular clipping. */
 internal fun NativeViewProjection.supportsSeparateSurface() =
-    alpha == 1f && scale == 1f && rotationDeg == 0f && localClipQuadDp == null
+    alpha == 1f && scale == 1f && scaleY == 1f && rotationDeg == 0f && localClipQuadDp == null
 
 internal class FailedPresentation(
     context: Context,

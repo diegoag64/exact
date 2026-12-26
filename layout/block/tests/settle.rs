@@ -87,6 +87,64 @@ fn the_first_polled_layout_leaves_no_work_for_the_first_edit() {
     }
 }
 
+/// A text of this many lines, whatever its width.
+struct Lines(i32);
+impl MeasureLeaf for Lines {
+    fn natural_block_is_final(&self) -> bool {
+        true
+    }
+    fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+        let natural = [px(100), px(10 * self.0)];
+        let size = [0, 1].map(|axis| known[axis].unwrap_or(natural[axis]));
+        Ok(LeafMetrics::fixed(size))
+    }
+}
+
+/// A text that gets taller asks no other row of its column, however many there are.
+#[test]
+fn a_text_that_grows_in_a_column_costs_the_same_in_a_longer_one() {
+    let edit = |rows: i32| {
+        let text = |lines| Some(std::rc::Rc::new(Lines(lines)) as std::rc::Rc<dyn MeasureLeaf>);
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        let column = BoxStyle {
+            display: Display::Flex,
+            flex_direction: FlexDirection::Column,
+            ..Default::default()
+        };
+        let page = tree.insert(Some(root), block());
+        let column = tree.insert(Some(page), column);
+        let texts: Vec<_> = (0..rows)
+            .map(|_| {
+                let leaf = BoxStyle {
+                    leaf_sizing: LeafSizing::BlockText,
+                    ..block()
+                };
+                let leaf = tree.insert(Some(column), leaf);
+                let epoch = tree.epoch(leaf);
+                tree.set_measured_leaf(leaf, epoch, text(1)).unwrap();
+                leaf
+            })
+            .collect();
+        let mut registry =
+            SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
+        exact_layout_flex::register_flex(&mut registry);
+        registry.register_measured_leaves();
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry);
+        revalidated(&mut job, root, true);
+        job.settle();
+        job.begin_txn();
+        job.txn_set_leaf(*texts.last().unwrap(), text(3));
+        let (result, spent) = revalidated(&mut job, root, true);
+        let laid_out = job.accepted_fragment(column).unwrap();
+        let height = job.arena().get(laid_out).size.height;
+        assert_eq!(height, px(10 * (rows + 2)));
+        (result.child_questions, spent)
+    };
+    let cost = edit(8);
+    assert_eq!([64, 512].map(edit), [cost; 2]);
+}
+
 /// Every box of a first layout answers, and the root settles to the same geometry
 /// before an edit, which then holds at the box it changed.
 #[test]

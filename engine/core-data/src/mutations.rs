@@ -604,11 +604,11 @@ impl<
                     && other + candidate.active.len() + candidate.waiting.len() + staged
                         >= OUTSTANDING
                 {
-                    return Err(CoreFault::BudgetExceeded);
+                    return Err(CoreFault::SendsWaiting);
                 }
             }
             if completed >= OUTSTANDING {
-                return Err(CoreFault::BudgetExceeded);
+                return Err(CoreFault::SendsWaiting);
             }
             result.sent = result
                 .sent
@@ -631,7 +631,7 @@ impl<
                         || !candidate.waiting.is_empty() =>
                 {
                     if candidate.waiting.len() >= OUTSTANDING {
-                        return Err(CoreFault::BudgetExceeded);
+                        return Err(CoreFault::SendsWaiting);
                     }
                     candidate.waiting.push_back(Rc::new(pending));
                     result.adjust_refreshes(self, plan, index, delta, None)?;
@@ -640,7 +640,7 @@ impl<
                 MutationMode::Parallel
                     if completed + candidate.active.len() + staged >= OUTSTANDING =>
                 {
-                    return Err(CoreFault::BudgetExceeded);
+                    return Err(CoreFault::SendsWaiting);
                 }
                 MutationMode::Newest => {
                     let old = candidate.withdraw::<OWNERS>();
@@ -648,7 +648,7 @@ impl<
                         delta -= 1;
                     }
                     if OWNERS != 0 && candidate.active.len() >= OUTSTANDING {
-                        return Err(CoreFault::BudgetExceeded);
+                        return Err(CoreFault::SendsWaiting);
                     }
                     result.drops.extend(old);
                 }

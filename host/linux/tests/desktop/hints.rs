@@ -188,6 +188,34 @@ fn a_reused_button_drops_its_description() {
     ));
 }
 
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn a_text_area_has_its_description_on_the_editor() {
+    let mut frame = open(
+        r#"component App
+  state note = ""
+  view
+    column width=400 height=300
+      textarea bind=note aria-label="Note" aria-describedby="help" height=80
+      text "Stays on this device" id="help"
+"#,
+        None,
+    );
+    let note = frame.controls.iter_mut().find(|c| c.name == "Note");
+    let note = note.unwrap();
+    let mut native = mount(note);
+    let editor: Widget = native::editor(&native.widget).unwrap().upcast();
+    let has =
+        |w: &Widget| gtk4::test_accessible_has_property(w, gtk4::AccessibleProperty::Description);
+    assert!(described(&editor, "Stays on this device"));
+    assert!(!has(&native.widget));
+    note.meta.described_by = None;
+    note.description.clear();
+    assert!(native.reusable(note));
+    native.apply(note, 0, &mut Default::default());
+    assert!(!has(&editor));
+}
+
 fn find(root: &Widget, wanted: &dyn Fn(&Widget) -> bool) -> Option<Widget> {
     if wanted(root) {
         return Some(root.clone());

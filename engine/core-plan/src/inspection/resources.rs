@@ -79,7 +79,7 @@ pub(super) fn inspect<const SELECT: u32>(
             }
         }
         if signature.is_some_and(|s| {
-            (!sampled && !answer.is_some_and(|a| exact_core_data::same_type(p, s.ty, a)))
+            (!sampled && !answer.is_some_and(|a| exact_core_data::answers(p, s.ty, a)))
                 || s.params.len != r.args.len
         }) {
             missing_resource("resources.signature");

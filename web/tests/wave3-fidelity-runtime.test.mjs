@@ -589,6 +589,25 @@ test('local string props keep leading zeros and calls reject numeric arguments a
   host.destroy();
 });
 
+test('a stream receives its arguments in their declared types, and one without any its context alone', async () => {
+  const int = {kind: 'int'}, seen = [], once = {kind: 'lossless', capacity: 1};
+  const { host } = localFixture(() => ({
+    __exact: {...meterApi, types: {Range: {from: int, to: {kind: 'option', inner: int}}}, streams: {
+      all: [int, once],
+      find: [int, once, {key: {kind: 'bytes'}, ranges: {kind: 'list', max_len: 2, item: {kind: 'named', name: 'Range'}}}],
+    }},
+    async *all(...given) { seen.push(given); yield 1; },
+    async *find(...given) { seen.push(given); yield 2; },
+  }));
+  const signal = expect.any(AbortSignal), read = (name, args) => host.call('local/meter', name, args, undefined, undefined, () => {});
+  await expect(read('all', [])).resolves.toBe(1);
+  await expect(read('find', [{key: 'AQI=', ranges: [{from: 3}]}])).resolves.toBe(2);
+  expect(seen).toEqual([[{signal}], [{key: new Uint8Array([1, 2]), ranges: [{from: 3, to: null}]}, {signal}]]);
+  await expect(read('find', [{key: 'AQI=', ranges: [{from: 'x'}]}])).rejects.toThrow('expected integer');
+  expect(seen.length).toBe(2);
+  host.destroy();
+});
+
 test('a queued command cannot follow a reused view across a prop revision', async () => {
   let calls = 0;
   const { host, node } = localFixture(() => ({

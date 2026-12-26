@@ -1,7 +1,9 @@
-import {expect} from 'bun:test';
+import {expect, test} from 'bun:test';
+import {join} from 'node:path';
+import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {prose, publishedPages} from './support/published-pages.mjs';
 
-const {published} = publishedPages();
+const {publish, published} = publishedPages();
 
 // Each page is built once for its path, and its address chooses another arm of an `if`.
 const arms = declared => `routes nav:
@@ -116,6 +118,137 @@ component Opener(go: action()):
   await page.getByRole('heading', {name: 'Second'}).waitFor();
   expect(new URL(page.url()).pathname).toBe('/second');
 });
+
+// An app without state gets a smaller script than one with state, and both must treat an address alike.
+const embeds = [['without state', '', '', ''],
+  ['with state', '-state', '  state count = 0\n  action add:\n    count = count + 1\n', '      button "Add" press=add\n']];
+const embedded = (engine, check) => async () => {
+  const browser = await suiteBrowser(engine);
+  const page = await browser.newPage();
+  let site;
+  const server = Bun.serve({hostname: '127.0.0.1', port: 0, fetch: request =>
+    new URL(request.url).pathname === '/index.js' ? new Response(Bun.file(join(site, 'index.js')))
+      : new Response('<!doctype html><div id="host"></div>', {headers: {'content-type': 'text/html'}})});
+  const mount = initialUrl => page.evaluate(async initialUrl => {
+    const {mount} = await import('/index.js'), host = document.querySelector('#host');
+    globalThis.view = mount(host, {initialUrl});
+    return view.url;
+  }, initialUrl);
+  const shows = text => page.waitForFunction(text => {
+    const seen = document.querySelector('#host').shadowRoot;
+    return (seen.querySelector('[data-testid=at]') ?? seen.querySelector('div')).textContent.includes(text);
+  }, text, {timeout: 5000}).catch(async () => {
+    expect(await page.locator('#host').innerText()).toBe(text);
+  });
+  try {
+    await check({page, mount, shows,
+      open: async (name, source, history, around) => {
+        ({site} = publish(name, source, '--embed', '--history', history));
+        await page.goto(new URL(around, server.url).href);
+      },
+      navigate: url => page.evaluate(url => view.navigate(url), url),
+      end: () => page.evaluate(() => view.destroy()),
+      address: () => page.evaluate(() => location.pathname + location.search + location.hash)});
+  } finally {
+    await page.close();
+    server.stop(true);
+  }
+};
+for (const engine of ['chromium', 'firefox']) for (const [kind, suffix, state, button] of embeds) {
+  test(`${engine}: an embedded app ${kind} opens and follows its own address`, embedded(engine, async ({page, open, mount, shows, navigate, end, address}) => {
+    const source = `routes nav:
+  ${state ? 'tab ' : ''}home "/":
+    wide "/wide"
+      ?q: string = ""
+    item "/item/:id"
+component App:
+${state}  view:
+    column:
+      text [top(nav).name, top(nav).url, searchParam(top(nav), "q"), top(nav).name == "item" ? top(nav).params.id : "", fragment(top(nav)), depth(nav) > 1 ? "deep" : "flat"].join("|") testId="at"
+${button}`;
+    const home = 'home|/||||flat', wide = 'wide|/wide?q=2|2||own|deep';
+    for (const [history, around, initialUrl, first, next] of [
+      ['memory', '/around?q=1#part', undefined, home, '/around?q=1#part'],
+      ['memory', '/', '/wide?q=2#own', wide, '/'],
+      ['memory', '/around', '/item/8', 'item|/item/8||8||deep', '/around'],
+      ['hash', '/around?q=1#part', '/wide?q=2#own', wide, '/around?q=1#/item/9'],
+      ['hash', '/around#/wide?q=2#own', '/', wide, '/around#/item/9'],
+      ['document', '/wide?q=2#own', '/', wide, '/item/9'],
+    ]) {
+      await open(`embed-address${suffix}`, source, history, around);
+      expect(await mount(initialUrl)).toBe(first.split('|')[1]);
+      await shows(first);
+      expect(await address()).toBe(around);
+      await navigate('/item/9');
+      await shows('item|/item/9||9||deep');
+      expect(await address()).toBe(next);
+      const entries = await page.evaluate(() => history.length);
+      await navigate('/item/9');
+      expect(await page.evaluate(() => history.length)).toBe(entries);
+      if (history === 'hash') {
+        const type = hash => page.evaluate(hash => new Promise(done => {
+          addEventListener('hashchange', () => done(), {once: true});
+          location.hash = hash;
+        }), hash);
+        await type('#/missing');
+        await shows('item|/item/9||9||deep');
+        await type('#/wide?q=2#own');
+        await shows(wide);
+      }
+      // The router of an app with state decides itself which visits add to the history.
+      if (history === 'document' && !state) {
+        await page.goBack();
+        await shows(first);
+        expect(await address()).toBe(around);
+      }
+      // A view that has ended leaves the address to the page.
+      const left = await address();
+      await end();
+      await navigate('/item/7');
+      expect(await address()).toBe(left);
+    }
+  }), 120000);
+
+  test(`${engine}: an embedded app ${kind} that reads only the name of its route opens every route`, embedded(engine, async ({open, mount, shows, navigate, end, address}) => {
+    const source = `routes nav:
+  home "/"
+  wide "/wide"
+component App:
+${state}  view:
+    column:
+      text top(nav).name testId="at"
+${button}`;
+    for (const history of ['memory', 'hash', 'document']) {
+      await open(`embed-names${suffix}`, source, history, '/wide');
+      expect(await mount('/wide')).toBe('/wide');
+      await shows('wide');
+      await navigate('/');
+      await shows('home');
+      expect(await address()).toBe({memory: '/wide', hash: '/wide#/', document: '/'}[history]);
+    }
+    // The hash belongs to one view at a time, also when that view has refused its address.
+    await open(`embed-names${suffix}`, source, 'hash', '/');
+    expect(await mount('/missing')).toBe('/missing');
+    await shows('UnknownRoute');
+    await expect(mount('/wide')).rejects.toThrow('Only one active');
+    await end();
+    expect(await mount('/wide')).toBe('/wide');
+    await shows('wide');
+  }), 120000);
+}
+
+test('an embedded app keeps what the page stored with its history entry', embedded('chromium', async ({page, open, mount}) => {
+  await open('embed-address-entry', `routes nav:
+  home "/"
+  wide "/wide"
+component App:
+  view:
+    text top(nav).url testId="at"
+`, 'document', '/wide?from=mail');
+  await page.evaluate(() => history.replaceState({kept: 1}, ''));
+  expect(await mount('/')).toBe('/wide');
+  expect(await page.evaluate(() => [location.search, history.state])).toEqual(['', {kept: 1}]);
+}), 120000);
 
 // An element that is drawn again loses what a person scrolled or selected before the script ran.
 published('a page opened as it was built keeps every element', 'address-kept', `routes nav:

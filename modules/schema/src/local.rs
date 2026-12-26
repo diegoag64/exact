@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 pub mod browser;
 #[path = "../../packages/device/src/identity.rs"]
 pub mod device;
+#[path = "../../packages/local-auth/src/identity.rs"]
+pub mod local_auth;
 #[path = "../../packages/location/src/identity.rs"]
 pub mod location;
 #[path = "../../packages/media/src/identity.rs"]
@@ -22,6 +24,8 @@ pub use apple::{
     apple_access, apple_provider, check_ios_background, ios_background_audio, ios_calls_requested,
     requests_background_audio, AppleAccess, AppleAccessError, AppleProvider,
 };
+mod info_keys;
+pub use info_keys::info_keys;
 pub mod install;
 pub mod linked;
 mod linux;
@@ -63,6 +67,8 @@ struct Interface {
 
 #[path = "../../packages/maps/src/schema.rs"]
 pub mod maps;
+#[path = "../../packages/barcode-scanner/src/schema.rs"]
+pub mod scanner;
 #[path = "../../packages/translation/src/schema.rs"]
 pub mod translation;
 pub use maps::PACKAGE_ID as MAPS;
@@ -70,6 +76,67 @@ pub use maps::PACKAGE_ID as MAPS;
 pub mod webview;
 pub const BROWSER_PROVIDER: &str = "local/@exact/webview";
 pub const MAPS_PROVIDER: &str = "local/@exact/maps";
+pub const SCANNER_PROVIDER: &str = "local/@exact/barcode-scanner";
+
+/// A standard view whose plan row pins the package's declaration as `schema:<slice>:<digest>`.
+/// The map has prefixes of its own, which also say whether its layers are linked.
+pub struct StandardView {
+    pub package: &'static str,
+    pub provider: &'static str,
+    pub slice: &'static str,
+    pub name: &'static str,
+}
+
+const STANDARD_VIEWS: [StandardView; 2] = [
+    StandardView {
+        package: webview::PACKAGE_ID,
+        provider: BROWSER_PROVIDER,
+        slice: webview::BROWSER,
+        name: webview::VIEW,
+    },
+    StandardView {
+        package: scanner::PACKAGE_ID,
+        provider: SCANNER_PROVIDER,
+        slice: "core",
+        name: "barcode-scanner",
+    },
+];
+
+/// The standard view of a package, by its public or its provider name.
+pub fn standard_view(id: &str) -> Option<&'static StandardView> {
+    STANDARD_VIEWS
+        .iter()
+        .find(|v| v.package == provider_interface(id))
+}
+
+impl StandardView {
+    pub fn request(&self, digest: &str) -> String {
+        format!("schema:{}:{digest}", self.slice)
+    }
+
+    pub fn digest<'a>(&self, request: &'a str) -> Option<&'a str> {
+        let pinned = request.strip_prefix("schema:")?;
+        pinned.strip_prefix(self.slice)?.strip_prefix(':')
+    }
+
+    /// Whether the plan places the view, and it and its commands pin this declaration.
+    fn placed(&self, plan: &exact_plan::Plan, declaration: &[u8]) -> bool {
+        let expected = self.request(&crate::digest::sha256_hex(declaration));
+        let mut views = plan
+            .views
+            .iter()
+            .filter(|v| plan.str(v.package) == self.provider);
+        let mut calls = plan
+            .modules
+            .iter()
+            .filter(|m| plan.str(m.package) == self.provider);
+        views.next().is_some_and(|v| {
+            plan.str(v.extension) == expected
+                && plan.str(v.tag) == view_tag(self.provider, self.name)
+        }) && views.next().is_none()
+            && calls.all(|m| plan.str(m.request) == expected && m.send && !m.live)
+    }
+}
 
 /// A stored plan may reach staging without source admission. An unbound browser
 /// operation would otherwise disappear when the host selects local providers.
@@ -92,7 +159,7 @@ pub fn provider_ids(plan: &exact_plan::Plan) -> impl Iterator<Item = &str> {
 }
 
 pub const PUSH_REQUIREMENT: &str = "requires notifications.push";
-pub const PUSH_REFUSAL: &str = "Push registration events for app-owned modules are deferred to 1.0. Remove `requires notifications.push` from the module. On iOS, call `subscribePush()` from `@exact/notifications` for one registration result.";
+pub const PUSH_REFUSAL: &str = "Push registration events for app-owned modules are deferred to 1.0. Remove `requires notifications.push` from the module. On iOS and Android, call `subscribePush()` from `@exact/notifications` for one registration result.";
 
 pub fn refuses_local_push(target: &str) -> bool {
     matches!(target, "ios" | "macos" | "android")
@@ -100,7 +167,7 @@ pub fn refuses_local_push(target: &str) -> bool {
 
 /// Map a local export to a host tag without collisions between hyphenated slugs.
 pub fn view_tag(id: &str, declared: &str) -> String {
-    if matches!(id, MAPS_PROVIDER | BROWSER_PROVIDER) {
+    if matches!(id, MAPS_PROVIDER | BROWSER_PROVIDER | SCANNER_PROVIDER) {
         return format!("exact-{}", declared.to_ascii_lowercase());
     }
     let slug = id.strip_prefix("local/").unwrap_or(id);
@@ -392,10 +459,9 @@ fn add_sources(
         let mut refusal = None;
         // A declaration lists every host. Preserve a broken adapter's
         // diagnostic there until the corresponding target is selected.
-        // The adapters of iOS, macOS and Windows read them.
+        // The adapters of Linux and tvOS do not read them.
         let mut keyed = schema.streams.iter().filter(|st| !st.args.is_empty());
-        let keyed =
-            keyed.find(|_| !matches!(target, Target::Ios | Target::Macos | Target::Windows));
+        let keyed = keyed.find(|_| matches!(target, Target::Linux | Target::Tvos));
         let files = if let Some(st) = keyed {
             refusal = Some(format!(
                 "`{}` cannot take stream arguments on {}. Replace it with a parameterless revision stream and a keyed `read`.",
@@ -817,7 +883,7 @@ pub fn routed_reminders(plan: &exact_plan::Plan) -> bool {
 
 pub const SCHEDULE: &str = "scheduleLocal";
 const CANCEL: &str = "cancelLocal";
-const SUBSCRIBE: &str = "subscribePush";
+pub const SUBSCRIBE: &str = "subscribePush";
 const UNSUBSCRIBE: &str = "unsubscribePush";
 
 /// A scoped name after `local/` is reserved for a linked provider.
@@ -832,8 +898,10 @@ pub fn provider_interface(id: &str) -> &str {
             | webview::PACKAGE_ID
             | browser::PACKAGE_ID
             | device::PACKAGE_ID
+            | local_auth::PACKAGE_ID
             | location::PACKAGE_ID
             | passkeys::PACKAGE_ID
+            | scanner::PACKAGE_ID
             | translation::PACKAGE_ID),
         ) => name,
         _ => id,
@@ -853,6 +921,7 @@ pub fn standalone_apple_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = (
         match provider_interface(id) {
             browser::PACKAGE_ID
             | device::PACKAGE_ID
+            | local_auth::PACKAGE_ID
             | location::PACKAGE_ID
             | passkeys::PACKAGE_ID
             | translation::PACKAGE_ID => Some((name, id)),
@@ -892,6 +961,7 @@ pub fn bind_native_calls(file: &mut contract_syntax::File, target: &str) {
             (media::PACKAGE_ID, media::AUDIO, media::START | media::STOP | media::LEVEL)
             | (browser::PACKAGE_ID, browser::CORE, browser::OPEN)
             | (device::PACKAGE_ID, device::CORE, _)
+            | (local_auth::PACKAGE_ID, local_auth::CORE, _)
             | (passkeys::PACKAGE_ID, _, _) => {
                 matches!(target, "ios" | "macos" | "android")
             }
@@ -904,7 +974,7 @@ pub fn bind_native_calls(file: &mut contract_syntax::File, target: &str) {
                 matches!(target, "ios" | "macos" | "android" | "linux")
             }
             (NOTIFICATIONS, "dismiss", CANCEL) => matches!(target, "android" | "linux"),
-            (NOTIFICATIONS, "push", SUBSCRIBE | UNSUBSCRIBE) => ios,
+            (NOTIFICATIONS, "push", SUBSCRIBE | UNSUBSCRIBE) => matches!(target, "ios" | "android"),
             _ => false,
         };
         if linked {
@@ -938,6 +1008,20 @@ pub fn device_provider(
         schema,
         &[(device::CORE, device::CALLS)],
         include_bytes!("../../registry/declarations/device.json"),
+    )
+}
+
+pub fn local_auth_provider(
+    plan: &exact_plan::Plan,
+    id: &str,
+    schema: ModuleSchema,
+) -> Result<ModuleSchema, String> {
+    linked_slice(
+        plan,
+        id,
+        schema,
+        &[(local_auth::CORE, local_auth::CALLS)],
+        include_bytes!("../../registry/declarations/local-auth.json"),
     )
 }
 
@@ -978,7 +1062,11 @@ pub fn reminder_provider(
         plan,
         id,
         schema,
-        &[("local", &[SCHEDULE]), ("dismiss", &[CANCEL])],
+        &[
+            ("local", &[SCHEDULE]),
+            ("dismiss", &[CANCEL]),
+            ("push", &[SUBSCRIBE, UNSUBSCRIBE]),
+        ],
         include_bytes!("../../registry/declarations/notifications.json"),
     )
 }

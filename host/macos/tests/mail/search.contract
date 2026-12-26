@@ -74,7 +74,7 @@ component App:
               column height=10
             header inert=blocked:
               h2 "Mail"
-              input id="q" type="search" -exact-smart-dashes=!literal spellcheck=!literal value=query input=changeQuery compositionend=compose focus=focusSearch blur=blurSearch submit=submitSearch placeholder="Find mail" aria-label="Find mail" testId="search" aria-controls="matches" searchResultsPlacement="detail"
+              input id="q" type="search" maxlength=8 -exact-smart-dashes=!literal spellcheck=!literal value=query input=changeQuery compositionend=compose focus=focusSearch blur=blurSearch submit=submitSearch placeholder="Find mail" aria-label="Find mail" testId="search" aria-controls="matches" searchResultsPlacement="detail"
               button aria-label="All decks" aria-pressed=all aria-controls="q" toolbarPlacement="search" press=decks testId="scope":
                 image "symbol:sf/folder" width=20 height=20
               for past in recent key=past:

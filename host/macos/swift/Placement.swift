@@ -76,13 +76,16 @@ extension SessionView {
 
   func resnapDescendants(_ id: UInt32, in snapshot: Snapshot) {
     let ids = snapshot.subtree(snapshot.children(id))
-    for child in ids {
-      guard let view = views[child], !isExternallyHostedAppDialog(self, child) else { continue }
-      let (target, frame, origin, grid) = placement(child, in: snapshot)
-      _ = placeMacView(view, grid.snapRect(frame, origin: origin, in: target), child, snapshot)
-    }
+    for child in ids { place(child, in: snapshot) }
     applyMacGroupedLines(self, snapshot, ids)
     applyMacSectionHeaders(self, snapshot, ids, changed: nil)
+  }
+
+  func place(_ id: UInt32, in snapshot: Snapshot) {
+    guard let view = views[id], !isExternallyHostedAppDialog(self, id) else { return }
+    let (target, frame, origin, grid) = placement(id, in: snapshot)
+    let snapped = swiped(grid.snapRect(frame, origin: origin, in: target), id, snapshot)
+    _ = placeMacView(view, snapped, id, snapshot)
   }
 
   @discardableResult

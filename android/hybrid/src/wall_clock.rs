@@ -3,6 +3,7 @@
 
 use crate::Session;
 use exact_core_plan::host_facts::HostFacts;
+use std::hash::{BuildHasher, RandomState};
 
 /// Maximum finite clock value in milliseconds (`2^53 - 1`, IEEE 754 exact integer ceiling).
 pub const MAX_WALL_CLOCK_MS: f64 = 9_007_199_254_740_991.0;
@@ -138,6 +139,7 @@ pub(crate) fn launch_facts(
             if clock {
                 sample.apply(dst, 0.0);
                 copy_wall_clock_facts(&mut facts, dst);
+                dst.seed = f64::from(RandomState::new().hash_one(0) as u32);
             }
             if let Some((name, code)) = sample.installed_version.as_ref().filter(|_| version) {
                 dst.delivery.version.clone_from(name);

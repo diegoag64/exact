@@ -392,6 +392,18 @@ book! {
         }
     }
 
+    /// Whether the value on screen is an answer, perhaps to earlier arguments.
+    #[cfg(not(exact_core_product))]
+    fn has_answer(&self, index: usize) -> bool {
+        self.resources[index].held.answered.is_some()
+    }
+
+    /// The value went back to its placeholder, so the arguments it answered are not `current`.
+    #[cfg(not(exact_core_product))]
+    fn forget_answer(&mut self, index: usize) {
+        self.resources[index].held.answered = None;
+    }
+
     #[cfg(any(not(exact_core_product), exact_localized))]
     fn replace_resolved_locale(&mut self, tag: String) -> Option<String> {
         let sample = &mut self.host_facts.as_mut()?.sample;

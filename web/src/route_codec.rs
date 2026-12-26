@@ -41,6 +41,8 @@ pub(crate) struct CodecSpec {
 pub(crate) struct Options {
     pub(crate) external_paths: contract_syntax::ExternalPaths,
     pub(crate) client_shell: bool,
+    /// The document of an embedded app stands for all of its routes.
+    pub(crate) embedded: bool,
     pub(crate) sheets: std::collections::BTreeSet<String>,
     pub(crate) slide: bool,
     preserve_query_order: bool,

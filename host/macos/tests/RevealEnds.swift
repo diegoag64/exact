@@ -112,13 +112,17 @@ MainActor.assumeIsolated {
   host.testWindow = window
   expect(["10 removed"], at: 0)
 
-  if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+  // AppKit does not advance animations while the display sleeps.
+  if CGDisplayIsAsleep(CGMainDisplayID()) != 0 {
+    print("The display is asleep: no smooth reveal was followed.")
+  } else if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
     /// Start an animation from the beginning and wait until it is under way.
     @MainActor func glide(_ ticket: UInt32, tag: UInt32 = 100) {
       scroll.revealPosition(.zero)
       follow(ticket, 12, smooth, tag: tag)
       precondition(scroll.contentView.scrollPosition.y < 50, "the smooth reveal jumped")
       run { scroll.contentView.scrollPosition.y > 50 }
+      precondition(scroll.contentView.scrollPosition.y > 50, "the smooth reveal did not start")
     }
     glide(4)
     expect(["4 arrived"], at: 250)

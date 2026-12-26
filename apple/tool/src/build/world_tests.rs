@@ -1041,9 +1041,12 @@ fn linux_world_archive_checks_the_rewritten_macho() {
 }
 
 #[test]
-fn macos_release_world_enables_fat_lto_while_leaving_dev_and_ios_unchanged() {
-    assert!(world_release_cargo_configs("aarch64-apple-darwin", false).is_empty());
-    assert!(world_release_cargo_configs("aarch64-apple-ios", false).is_empty());
+fn every_world_unwinds_and_only_a_macos_release_enables_fat_lto() {
+    let unwind = "profile.release.panic=\"unwind\"";
+    for target in ["aarch64-apple-darwin", "aarch64-apple-ios"] {
+        assert_eq!(world_release_cargo_configs(target, false), [unwind]);
+        assert!(world_release_cargo_configs(target, true).contains(&unwind));
+    }
 
     let ios_dbg = world_release_cargo_configs("aarch64-apple-ios", true);
     assert!(ios_dbg.contains(&"profile.release.debug=\"line-tables-only\""));

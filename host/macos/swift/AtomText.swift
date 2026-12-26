@@ -83,12 +83,12 @@ struct MacAtom: Hashable {
   fileprivate static let key = NSAttributedString.Key("MacAtom")
   private static let token = NSObject()
   fileprivate var range = NSRange()
-  fileprivate let label: String, room: AtomRoom, paint: AtomPaint
+  fileprivate let label: String, room: AtomRoom, paint: AtomPaint, press: PillPress
   fileprivate weak var host: SessionView?
 
   static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.range == rhs.range && lhs.label == rhs.label && lhs.room == rhs.room
-      && lhs.paint == rhs.paint
+      && lhs.paint == rhs.paint && lhs.press == rhs.press
   }
 
   func hash(into hasher: inout Hasher) { hasher.combine(label) }
@@ -114,6 +114,7 @@ struct MacAtom: Hashable {
       guard let font = attributes[.font] as? NSFont else { return nil }
       attributes[key] = nil
       let atom = mark.atom
+      markPress(&attributes, atom.press)
       return (
         range, AtomPill(atom.label, font, atom.room, atom.paint, in: atom.host, view), attributes
       )
@@ -158,7 +159,9 @@ struct MacAtoms {
     if row.range.location == start {
       rows.removeFirst()
       let label = source.substring(with: row.range)
-      found.append((run, MacAtom(label: label, room: row.room, paint: row.paint, host: host)))
+      let atom = MacAtom(
+        label: label, room: row.room, paint: row.paint, press: row.press, host: host)
+      found.append((run, atom))
     }
     start += length
   }

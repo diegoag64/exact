@@ -1,5 +1,6 @@
 //! Local documents (LLP 1253.002 D1 and D4 and LLP 1231.000 D20).
 use exact_core_plan::vocab::{NodeType, PropId};
+use exact_core_plan::FRAME_EVENTS;
 use exact_plan::EventKind::{Close, Load, Message, Navigate};
 use exact_plan::{BindingKind, EventKind, Opcode, Plan, StrId};
 use std::{fs, path::Path};
@@ -62,9 +63,19 @@ pub fn documents(
     if root.join("delivery.json").is_file() {
         return Err(format!("{host} iframe documents must ship with their plan. Remove delivery.json and distribute a new app bundle when the document changes."));
     }
+    // A page of the web refuses the last two with a reason of its own.
+    let of_pages = [&FRAME_EVENTS[..], &[Message, Close]].concat();
     for (index, node) in plan.nodes.iter().enumerate() {
         if node.node_type != NodeType::WebView as u8 {
             continue;
+        }
+        let page = web && web_page(plan, &node);
+        let mut heard = node.handlers.iter().map(|id| plan.handler(id).event);
+        if let Some(event) = heard.find(|e| web && !page && FRAME_EVENTS[1..].contains(e)) {
+            return Err(refuse(&format!(
+                "reports `{}=` only of a web page. Give the iframe an https:// address, or remove the handler",
+                event.name()
+            )));
         }
         let Frame {
             messages,
@@ -72,8 +83,11 @@ pub fn documents(
             navigates,
             sandbox,
             src,
-        } = frame(plan, node, events, &refuse)?;
-        if web && web_page(plan, &node) {
+        } = frame(plan, node, if page { &of_pages } else { events }, &refuse)?;
+        if page {
+            if navigates && vetoes(plan, node) {
+                return Err(refuse(FOLLOWS));
+            }
             if messages || closes || !matches!(sandbox, Some("" | "allow-scripts")) {
                 return Err(refuse(
                     r#"with a web page needs sandbox="" or sandbox="allow-scripts", and no `message=` or `close=`. Only a document of the app exchanges messages"#,
@@ -253,12 +267,10 @@ fn html_data(src: &str) -> bool {
 }
 
 pub(crate) fn android(plan: &Plan, node: exact_plan::NodesRow) -> Result<(), String> {
-    use exact_core_plan::{binding_closed_values, node_bindings, BindingKey, FRAME_EVENTS};
+    use exact_core_plan::{binding_closed_values, node_bindings, BindingKey};
     let refuse = |reason: &str| format!("Android iframe {reason}.");
     if frame(plan, node, &FRAME_EVENTS, refuse)?.navigates && vetoes(plan, node) {
-        return Err(refuse(
-            "follows a link after `navigate=` runs. Remove `preventDefault()` from its action",
-        ));
+        return Err(refuse(FOLLOWS));
     }
     for b in node_bindings(plan, &node) {
         if b.is_prop(PropId::Sandbox) && !matches!(b.direct_text(plan), Some("" | "allow-scripts"))
@@ -282,6 +294,9 @@ pub(crate) fn android(plan: &Plan, node: exact_plan::NodesRow) -> Result<(), Str
     }
     Ok(())
 }
+
+const FOLLOWS: &str =
+    "follows a link after `navigate=` runs. Remove `preventDefault()` from its action";
 
 fn vetoes(plan: &Plan, node: exact_plan::NodesRow) -> bool {
     node.handlers

@@ -13,11 +13,13 @@ pub(crate) mod local_ids;
 mod motion;
 mod styles;
 mod summary;
+mod view_targets;
 pub(crate) use calls::fill_shape_field_defaults;
 pub use calls::{qualify_data, record_call};
 pub use summary::{
     component_sources, component_sources_with_commands, sources, summary, FileRefSummary,
 };
+pub use view_targets::{is_view_address, VIEW_ADDRESS};
 
 /// Status intrinsics resolve their target before looking up a function.
 pub const STATUS_CALLS: &[&str] = &[

@@ -73,6 +73,10 @@ impl AndroidGestureSession {
         node: u64,
         dsl: &str,
     ) -> Result<(Vec<ProgramId>, Option<GestureId>), String> {
+        // Nothing gives this session the width of a view.
+        if dsl.contains('%') {
+            return Err("this host takes a `knee` as a number".into());
+        }
         let (pids, _) = self
             .runtime
             .register_host(&mut self.engine, node, dsl)
@@ -453,5 +457,6 @@ mod tests {
         );
         assert_eq!(shared.handoff_bounds(22), Some((-240.0, 0.0)));
         assert_eq!(shared.handoff_bounds(20), None);
+        assert!(shared.register_dsl(23, "swipe(right, knee=25%)").is_err());
     }
 }

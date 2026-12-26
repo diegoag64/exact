@@ -166,6 +166,11 @@ impl LayoutRow {
             precise: None,
             #[cfg(exact_typography)]
             content_baseline: self.content_baseline,
+            #[cfg(exact_item_order)]
+            order: match style.position {
+                2 | 4 => 0,
+                _ => style.order(),
+            },
             text,
             appearance: style.appearance
                 | (u8::from(style.appearance != 0 && style.written(StylePropId::APPEARANCE)) << 3)

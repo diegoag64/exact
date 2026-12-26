@@ -305,6 +305,48 @@ test('reduced motion skips swipe returns without changing tracking, commits or a
   }
 });
 
+test('a percent knee takes the layout width that each contact begins with', async () => {
+  const saved = globalThis.__files;
+  globalThis.__files = () => wasmBytes;
+  const el = makeFakeElement(1), views = new Map([[1, el]]), commits = [];
+  el.$swipe = () => commits.push(el.offsetWidth);
+  let now = 0, mo;
+  try {
+    mo = await engine({views, viewId: () => 1, wall: () => now, controller: {animate() {}}});
+    for (const dsl of ['swipe(both, knee=25%)', 'swipe(both, knee=64)']) {
+      mo.gesture(el, dsl);
+      for (const [width, distance] of [[320, 75], [320, 85], [600, 145], [600, 155], [undefined, 145]]) {
+        el.offsetWidth = width;
+        const send = (type, x) => el.dispatch({type, clientX: 112 + x, clientY: 20, timeStamp: now += 200});
+        send('pointerdown', -12);
+        send('pointermove', 0);
+        el.offsetWidth = 40;
+        send('pointermove', distance);
+        el.offsetWidth = width;
+        send('pointerup', distance);
+        now += 5000;
+        mo.observe(1, ['0px 0px', 1, 0, 1, null]);
+      }
+      expect(commits.splice(0)).toEqual(dsl.includes('%') ? [320, 600] : [320, 320, 600, 600, undefined]);
+    }
+    // A second finger lands before the first one has moved. The knee stays at 80.
+    mo.gesture(el, 'swipe(both, knee=25%)');
+    const send = (type, pointerId, x) => el.dispatch({type, pointerId, clientX: 100 + x, clientY: 20, timeStamp: now += 200});
+    el.offsetWidth = 320;
+    send('pointerdown', 1, 0);
+    el.offsetWidth = 600;
+    send('pointerdown', 2, 50);
+    for (const x of [12, 112]) send('pointermove', 1, x);
+    send('pointerup', 1, 112);
+    send('pointerup', 2, 50);
+    expect(commits.splice(0)).toEqual([600]);
+    for (const percent of ['0%', '101%', '-5%', 'x%']) expect(mo.gesture(el, `swipe(both, knee=${percent})`)).toBeNull();
+  } finally {
+    mo?.close();
+    globalThis.__files = saved;
+  }
+});
+
 test('motion can open and close with a static media query or an empty module', async () => {
   const {matchMedia, __files} = globalThis;
   try {

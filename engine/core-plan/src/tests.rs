@@ -497,8 +497,9 @@ component App:
     let poll_plan = Plan::decode(&poll_builder.finish().unwrap().encode()).unwrap();
     let clock = &poll_plan.resources[0];
     assert_eq!((clock.args.len, clock.context), (1, 1));
+    const LITERAL_TIMERS: Decoder = Decoder::new(TIMERS, false);
     let literals = Links {
-        decoder: Decoder::new(TIMERS, false),
+        decoder: LITERAL_TIMERS,
         ..DYNAMIC
     };
     assert_eq!(
@@ -1271,4 +1272,41 @@ fn component_frame_arity_uses_the_first_definition_frame() {
             ..
         })
     ));
+}
+
+#[test]
+fn a_percent_knee_is_found_without_a_handler_and_in_text_that_the_app_puts_together() {
+    for (gesture, found) in [
+        (r#""swipe(both, knee=25%, commit=200)""#, true),
+        (
+            r#""tap(taps=2); swipe(left, resistance=0.4, knee = 25%)""#,
+            true,
+        ),
+        (r#"(n > 1 ? "swipe(both, knee=25%)" : "swipe(both)")"#, true),
+        ("`swipe(both, knee=${n}%)`", true),
+        (r#""swipe(both, knee=64)""#, false),
+        (r#""pan""#, false),
+    ] {
+        let source = format!(
+            "component App:\n  state n = 0\n  action more:\n    n = n + 1\n  view:\n    column width=\"50%\" gesture={gesture}:\n      button \"25% off, knee\" press=more\n"
+        );
+        let plan = contract::compile(&source).unwrap();
+        let found_there = crate::presentation::percent_knees(&plan);
+        assert_eq!(found_there, found, "{gesture}");
+    }
+}
+
+#[test]
+fn a_swipe_is_found_among_the_clauses_of_a_gesture() {
+    use crate::presentation::swipes;
+    for (spec, found) in [
+        ("swipe(both, knee=64)", true),
+        ("tap(taps=2); swipe(left); exclusive(0, 1)", true),
+        ("tap(taps=2);swipe(left)", true),
+        ("pan", false),
+        ("detents(translate, 0, 300)", false),
+        ("", false),
+    ] {
+        assert_eq!(swipes(spec), found, "{spec}");
+    }
 }

@@ -380,7 +380,7 @@ fn press_and_close(space: &str, count: &str, windows: bool) {
     });
     match windows {
         true => run::<false, _>(app, plan, LaunchUrl::default(), false, |_| Ok(())),
-        false => show::<false, ()>(app, plan, LaunchUrl::default(), false, |_| Ok(())),
+        false => start::show::<false, ()>(app, plan, LaunchUrl::default(), false, |_| Ok(())),
     }
     .unwrap();
 }

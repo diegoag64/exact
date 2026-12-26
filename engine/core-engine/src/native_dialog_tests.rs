@@ -1125,8 +1125,11 @@ fn dialog_edits_match_a_full_projection_across_refused_and_delayed_revisions() {
           text (s7 ? "Inner" : "Nested")
         button command="close" commandfor="help" width=(s8 ? 50 : 40)
           text (s6 ? "Done" : "OK")
+      if s1
+        row anchor-name="--field"
+          text "Page field"
       if s17
-        column id="late" popover="auto" width=(s2 ? 120 : 110)
+        column id="late" popover="auto" position-anchor="--field" width=(s2 ? 120 : 110)
           text (s18 ? "Late" : "Later")
           button popovertarget="late" popovertargetaction="hide"
             text "X"
@@ -1136,7 +1139,10 @@ fn dialog_edits_match_a_full_projection_across_refused_and_delayed_revisions() {
         row height=(s19 ? 20 : 30)
           button popovertarget=`p-${{r}}` contextmenu=aim contextPopover=(s10 ? `p-${{r}}` : "menu-a")
             text r
-          column id=`p-${{r}}` popover="auto" width=(s2 ? 60 : 50)
+          if s9
+            row anchor-name="--field" height=10
+              text "Field"
+          column id=`p-${{r}}` popover="auto" position-anchor="--field" width=(s2 ? 60 : 50)
             text (s18 ? r : `${{r}}!`)
 {}
 "#,
@@ -1230,4 +1236,74 @@ fn logical_area_tracks_the_containing_direction() {
         host.apply(&Op::Press("turn"));
         host.apply(&Op::Present);
     }
+}
+
+#[cfg(exact_popover_anchor)]
+fn anchor(host: &mut Host, popover: &str) -> Option<u32> {
+    let id = host.node(popover);
+    let part = host.scene.row::<exact_scene::DialogPart>(id)?;
+    assert_eq!(part.0.part, 5);
+    Some(part.0.owner)
+}
+
+#[cfg(exact_popover_anchor)]
+#[test]
+fn a_popover_stands_at_the_named_box_of_its_own_row_or_of_a_row_around_it() {
+    let mut host = presented(
+        r#"component App:
+  state away = false
+  state more = false
+  action leave:
+    away = true
+  action grow:
+    more = !more
+  view:
+    column:
+      row anchor-name="--page" testId="page":
+        button "Open" popovertarget="free"
+      column id="free" testId="free" popover="auto" position-anchor="--field":
+        text "No field stands outside the rows"
+      for id in ["A", "B"] key=id:
+        column:
+          if !(away && id == "A"):
+            row anchor-name="--field" testId=`field-${id}`:
+              text id
+          if more && id == "B":
+            row anchor-name="--field" testId="last":
+              text "Later in the tree"
+          button "Choose" popovertarget="m"
+          column id="m" testId=`panel-${id}` popover="auto" position-anchor="--field":
+            text "Hidden with its popover" anchor-name="--field"
+          for part in ["x"] key=part:
+            column:
+              button "Inner" popovertarget="n"
+              column id="n" testId=`inner-${id}` popover="auto" position-anchor="--field":
+                text "Around it"
+              column id="o" testId=`outer-${id}` popover="auto" position-anchor="--page":
+                text "Outside"
+"#,
+    );
+    let page = host.node("page");
+    let [a, b] = ["field-A", "field-B"].map(|n| host.node(n));
+    let anchors = |host: &mut Host| {
+        [
+            "panel-A", "inner-A", "panel-B", "inner-B", "outer-A", "free",
+        ]
+        .map(|p| anchor(host, p))
+    };
+    let first = [Some(a), Some(a), Some(b), Some(b), Some(page), None];
+    assert_eq!(anchors(&mut host), first);
+
+    host.engine.act_by_name("grow", &[]).unwrap();
+    host.apply(&Op::Present);
+    let last = Some(host.node("last"));
+    assert_eq!(anchors(&mut host)[2..4], [last, last]);
+    host.engine.act_by_name("grow", &[]).unwrap();
+    host.apply(&Op::Present);
+    assert_eq!(anchors(&mut host), first);
+
+    host.engine.act_by_name("leave", &[]).unwrap();
+    host.apply(&Op::Present);
+    assert_eq!(anchors(&mut host)[..4], [None, None, Some(b), Some(b)]);
+    crate::work_tests::in_place_equals_rebuild(&mut host.engine);
 }

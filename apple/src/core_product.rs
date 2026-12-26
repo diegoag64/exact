@@ -416,6 +416,10 @@ fn wall_clock(
     {
         let (zone, locale) = clock_place::device();
         clock_place::apply(facts, (&zone, &locale, clock_place::first_weekday()));
+        if facts.seed == 0. {
+            // SAFETY: arc4random has no preconditions.
+            facts.seed = unsafe { libc::arc4random() }.into();
+        }
     }
     #[cfg(not(target_vendor = "apple"))]
     let _ = facts;

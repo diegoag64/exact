@@ -290,14 +290,19 @@ fn described_controls_select_the_hint_publisher() {
 
 #[test]
 fn uikit_release_links_stacking_only_when_the_plan_needs_paint_order() {
-    for (sibling, stacking) in [("", false), ("      box height=80\n", true)] {
+    let badge = r#"      column height=40:
+        text "Badge" position="absolute" top=0 left=0
+"#;
+    for (children, stacking) in [
+        (badge.to_owned(), false),
+        (format!("      box height=80\n{badge}"), true),
+        ("      box height=80\n      box order=1\n".to_owned(), true),
+    ] {
         let plan = contract::compile(&format!(
             r#"component App:
   view:
     column position="relative":
-{sibling}      column height=40:
-        text "Badge" position="absolute" top=0 left=0
-"#
+{children}"#
         ))
         .unwrap();
         let selected = registered_product(&plan, Own::Core, false, false);
@@ -310,6 +315,8 @@ fn uikit_release_links_stacking_only_when_the_plan_needs_paint_order() {
                 "{target}"
             );
         }
+        // UIKit reads the ranks in the appearance sources.
+        assert!(!children.contains("order") || crate::selection::appearance(&plan));
     }
 }
 

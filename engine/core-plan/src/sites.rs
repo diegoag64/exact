@@ -859,21 +859,22 @@ pub(super) fn editor_sizing(plan: &Plan, node: &NodesRow, binding: &BindingsRow)
 }
 
 /// Whether a native host can shrink this text to its box.
-pub fn shrinks_one_line(p: &Plan, id: NodesId, fit: &BindingsRow) -> bool {
+pub fn shrinks_one_line(
+    p: &Plan,
+    id: NodesId,
+    fit: &BindingsRow,
+    leaf: impl Fn(NodesId) -> bool,
+) -> bool {
     let none = |fit: &str| fit.trim().eq_ignore_ascii_case("none");
-    fit.direct_text(p).is_some_and(none) || plain_line(p, id)
+    fit.direct_text(p).is_some_and(none) || plain_line(p, id, leaf)
 }
 
 /// A line of its own that never wraps. A paragraph with nested elements has several sizes, and a
 /// native control lays out its own text.
-pub fn plain_line(p: &Plan, id: NodesId) -> bool {
+pub fn plain_line(p: &Plan, id: NodesId, leaf: impl Fn(NodesId) -> bool) -> bool {
     use NodeType::{Control, Text, TextInput};
     let node = p.node(id);
     let white_space = styles(p, &node).filter(|(id, _)| *id == StyleId::WhiteSpace);
-    let nested = || {
-        p.nodes.iter().any(|child| child.parent == Some(id))
-            || mount_parents(p).any(|parent| parent == id)
-    };
     // The compiler expands a component inside a paragraph, so its text has the paragraph around it.
     let owned = || {
         enclosing(p, id).is_some_and(|at| {
@@ -887,7 +888,7 @@ pub fn plain_line(p: &Plan, id: NodesId) -> bool {
                 .is_some_and(|v| v.as_str() == Some("nowrap"))
         })
         && !node_bindings(p, &node).any(|b| b.is_prop(PropId::Markup))
-        && !nested()
+        && leaf(id)
         && !owned()
 }
 

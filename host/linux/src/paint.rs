@@ -135,6 +135,8 @@ pub struct Painted {
     /// Each element painted, when the view asks for them.
     #[cfg(feature = "places")]
     pub places: Vec<Control>,
+    /// The boxes that the open menus name, with the part of each that shows.
+    anchors: Vec<(u32, Rect, Rect)>,
     /// What the frame draws over the focused field.
     #[cfg(feature = "native-fields")]
     pub covers: Option<fields::Covers>,
@@ -466,6 +468,8 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
     }
     let spare = previous.and_then(|old| old.rows.as_ref());
     let controls = spare.map(|run| std::mem::take(&mut *run.spare.lock().unwrap()));
+    let menus = || view.menus.into_iter().flat_map(|m| m.layers());
+    let named = menus().filter_map(|m| view.companion.anchor(m.root.node));
     let mut out = Painted {
         frame,
         controls: controls.unwrap_or_default(),
@@ -476,6 +480,9 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
         hovers: Vec::new(),
         #[cfg(feature = "places")]
         places: Vec::new(),
+        anchors: named
+            .map(|b| (b, Rect::default(), Rect::default()))
+            .collect(),
         #[cfg(feature = "native-fields")]
         covers: None,
         #[cfg(feature = "pages")]
@@ -514,8 +521,7 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
         );
     }
     let dialogs = open_dialogs(view.companion).map(|id| (id, None));
-    let menus = view.menus.into_iter().flat_map(|m| m.layers());
-    let menus = menus.map(|m| (m.root.node, Some(m)));
+    let menus = menus().map(|m| (m.root.node, Some(m)));
     for (id, menu) in dialogs.chain(menus) {
         let Some(item) = scene.item(id) else {
             if menu.is_some() {
@@ -528,6 +534,9 @@ pub(crate) fn paint_with<const HARDWARE: bool>(
             let opener = menu.opener.node;
             let button = || out.controls.iter().find(|c| c.node == opener);
             let asked = menu.anchor.map(|[x, y, w, h]| Rect::new(x, y, w, h));
+            let named = view.companion.anchor(id);
+            let named = named.and_then(|named| out.anchors.iter().find(|b| b.0 == named));
+            let asked = asked.or(named.filter(|b| !b.2.is_empty()).map(|b| b.1));
             let r = match asked.or_else(|| Some(button()?.rect)) {
                 Some(anchor) => anchor,
                 // A menu lifted above a folded pane keeps its projected anchor.
@@ -946,6 +955,9 @@ fn node<'scene, const HARDWARE: bool>(
     #[cfg(feature = "toggles")]
     if kind == Kind::Box && meta.is_some_and(|m| m.semantic_tag.as_deref() == Some("label")) {
         out.labels.push(target());
+    }
+    for named in out.anchors.iter_mut().filter(|b| b.0 == id) {
+        *named = (id, rect, rect.intersect(from.clip.rect));
     }
     #[cfg(feature = "places")]
     if view.places {

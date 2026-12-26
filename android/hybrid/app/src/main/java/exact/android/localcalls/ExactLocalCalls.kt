@@ -224,7 +224,15 @@ internal class LocalCalls(context: Activity) {
             val end = frame.position() + size
             val id = frame.long
             if (id < 0L) {
-                retire(-id)
+                if (frame.position() == end) {
+                    retire(-id)
+                } else {
+                    frame.position(end)
+                    leases[-id]?.let {
+                        it.orphaned = true
+                        it.orphan?.invoke()
+                    }
+                }
                 continue
             }
             val activation = frame.long
@@ -271,7 +279,9 @@ internal class LocalCalls(context: Activity) {
                     lease.finishSamples()
                     owner.post {
                         if (retire(id, lease) && !worker.isShutdown && handle() == h) {
-                            complete(h, id, result.getOrNull(), now())
+                            // An answer can already wait here when its screen goes.
+                            val gone = lease.orphaned && lease.orphan != null
+                            complete(h, id, if (gone) ByteArray(0) else result.getOrNull(), now())
                             drain()
                         }
                     }
@@ -290,6 +300,10 @@ internal class LocalCalls(context: Activity) {
                                 entry.prompts(pkg, op)?.let { permit(id, activation, observed, lease, it) }
                                 invoke.startCoroutine(reply)
                             } else {
+                                lease.orphan = {
+                                    reply.resumeWith(Result.failure(IllegalStateException("The presenting screen is gone")))
+                                }
+                                if (lease.orphaned) lease.orphan?.invoke()
                                 lease.postMain {
                                     val present: suspend () -> ByteArray = {
                                         authorize(id, activation, observed, lease, permissions)

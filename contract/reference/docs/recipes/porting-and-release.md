@@ -36,10 +36,10 @@ for k in AutomationEnabled AccessibilityEnabled ApplicationAccessibilityEnabled;
 Time the installed bundle directly with `xcrun simctl launch --console-pty <udid> <bundle id>`
 after building with `exact build ios --sdk simulator`.
 
-**Porting music apps.** Use [scheduled sounds](sequencer.md) for short
-takes. Replace the built-in sampler and transport calls before checking
-the target. For MIDI input, install the
-[MIDI module](../../../../modules/AUTHORING.md#read-notes-from-a-midi-keyboard)
+**Porting music apps.** Keep `sound` declarations and `playSound` calls for
+the web, macOS, and standalone iOS and Android. Replace `sequence` and
+`exactTransport()` with [scheduled sounds](sequencer.md). For MIDI input,
+install the [MIDI module](../../../../modules/AUTHORING.md#read-notes-from-a-midi-keyboard)
 in place of `exactMIDI()` and `requestMIDIAccess()`. Contract cannot import
 `@exact/media-capture` or the live `pcmTap` stream from `@exact/media`.
 

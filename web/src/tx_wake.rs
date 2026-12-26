@@ -10,8 +10,8 @@
 //! A failed load refuses the presses held for it, keeps the drafts and is tried again
 //! (`data_split::RETRY`).
 use crate::{
-    control_emission::pick, events::unique_hook, plan::Plan, region_tx::TxDoc, regions,
-    routes::external_guard,
+    control::Inert, control_emission::pick, events::unique_hook, plan::Plan, region_tx::TxDoc,
+    regions, routes::external_guard,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,7 +62,7 @@ pub(crate) fn maybe_defer_boot(
     if doc.has_cold_handlers && raw_body.len() < MIN_WAKE_BOOT_BYTES {
         return Ok(None);
     }
-    let Some(mut boot_body) = boot.body(raw_body, false) else {
+    let Some(mut boot_body) = boot.body(raw_body, false, plan) else {
         return Ok(None);
     };
     let loader = inline_loader();
@@ -166,10 +166,16 @@ pub(crate) const NOTE_EDIT: &str = "(dirty.get(t)??dirty.set(t,new Map()).get(t)
 /// Reads the fields before the session replaces their values.
 pub(crate) const HELD_EDITS: &str = "const vs=[...dirty].map(([n,k])=>{const p=n.type==='checkbox'||n.type==='radio'?'checked':'value';return[n,k,p,n[p]];});dirty.clear();";
 
+/// The parts of a page in which a press does nothing.
+pub(crate) const CLOSED: &str = "[inert],:disabled:not(fieldset)";
+
+/// The same for a press before the page wakes, which leaves a link to the browser.
+pub(crate) const CLOSED_OR_LINK: &str = "a,[inert],:disabled:not(fieldset)";
+
 /// Restore edits before the actions that read them. An event still on its way to a field
 /// needs no replay. A cancelled click needs the browser to run the button's command too.
 const REPLAY: &str = "for(const[n,k,p,v]of vs){if(!r.contains(n))continue;if(n[p]!==v)n[p]=v;if(n.model!==v)for(const[t,e]of k)e.eventPhase||ev(n,t);}\
-for(const[k,t,e]of q.splice(0)){if(!r.contains(t)||t.closest('[inert],:disabled:not(fieldset)'))continue;\
+for(const[k,t,e]of q.splice(0)){if(!r.contains(t)||/*closed*/)continue;\
 /*deliver*/}";
 
 // Inline startup can let a click finish. Only a script that arrives later holds clicks.
@@ -183,11 +189,14 @@ pub(crate) fn replay(plan: &Plan, held_clicks: bool) -> String {
     } else {
         "ev(t,'submit');".into()
     };
-    REPLAY.replace("/*deliver*/", &delivery)
+    let closed = Inert::for_plan(plan).closest("t", CLOSED);
+    REPLAY
+        .replace("/*closed*/", &closed)
+        .replace("/*deliver*/", &delivery)
 }
 
 fn build_wake_door(plan: &Plan) -> String {
-    let script = "(()=>{const s=document.currentScript,r=s.parentElement,iu=location.pathname+location.search;s.remove();\
+    let script = "(()=>{const s=document.currentScript,r=s.parentElement,/*address*/s.remove();\
 async function verifiedRegion(p,i){if(!('integrity'in Request.prototype))throw Error('SRI');\
 const q=await fetch('/'+p,{integrity:i,mode:'same-origin'});\
 if(!q.ok)throw Error(p);\
@@ -211,18 +220,24 @@ on(r,'pointerdown',e=>{/*out*/if(e.target?.closest?.('a,'+btn+','+inp))load().ca
 on(r,'focusin',e=>{if(e.target?.matches?.(inp))load().catch(()=>{})});\
 const mk=e=>{const t=e.target;if(t?.matches?.(inp)){/*note*/go()}};\
 on(r,'input',mk);on(r,'change',mk);\
-on(r,'click',e=>{const t=e.target?.closest?.(btn);if(!t||t.closest('a,[inert],:disabled:not(fieldset)'))return;/*point*/hold(e,0,t)});\
+on(r,'click',e=>{const t=e.target?.closest?.(btn);if(!t||/*closed*/)return;/*point*/hold(e,0,t)});\
 on(r,'submit',e=>{if(e.target)hold(e,1,e.target)});\
+const tr=e=>{if(!aw&&e.navigationType==='traverse')wake().then(b=>b.onEntryChange(e),()=>location.reload());};\
 if(nv){\
 on(nv,'navigate',e=>{if(aw||!r.isConnected||!e.canIntercept||e.hashChange||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
-const a=e.sourceElement?.closest('a');if(a?.matches('/*native-link*/'))return;\
-const u=new URL(e.destination.url);if(u.origin!==location.origin)return;/*external*/\
+const a=e.sourceElement?.closest('a'),u=new URL(e.destination.url);\
+if(a?.matches('/*native-link*/')||u.origin!==location.origin)return;/*external*/\
 /*leave*/e.intercept({focusReset:'manual',scroll:/*scroll*/,async handler(){try{const b=await wake();e.signal.throwIfAborted();await b.runLink(e,u,a);}catch{if(!e.signal.aborted)location.reload();}}});});\
-on(nv,'currententrychange',e=>{if(!aw&&e.navigationType==='traverse')wake().then(b=>b.onEntryChange(e),()=>location.reload());});\
-}else on(self,'popstate',()=>{if(!aw)wake().then(b=>b.onEntryChange({navigationType:'traverse'}),()=>location.reload());});\
+on(nv,'currententrychange',tr);\
+}else on(self,'popstate',()=>tr({navigationType:'traverse'}));\
 })();";
     let script = script
+        .replace("/*address*/", &crate::tx_opt::door_address(plan, true))
         .replace("/*held*/", HELD_EDITS)
+        .replace(
+            "/*closed*/",
+            &Inert::for_plan(plan).closest("t", CLOSED_OR_LINK),
+        )
         .replace("/*retry*/", regions::data_split::RETRY)
         .replace(
             "/*point*/",

@@ -130,10 +130,9 @@ paths = [
   "contract/syntax/src/parser/properties.rs",
   "contract/syntax/src/parser/steps.rs",
   "contract/syntax/src/test_steps.rs",
-  "docs/site/pages/contract-grammar.md",
-  "docs/site/pages/pitfalls.md",
-  "docs/site/pages/porting.md",
-  "docs/site/pages/testing.md",
+  "docs/site/pages",
+  "modules/schema/src/local/install",
+  "web/tests/fixtures/InterVariable.ttf",
 ]
 warm_wall_seconds = 0.28
 passed = 6

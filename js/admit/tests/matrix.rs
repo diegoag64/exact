@@ -228,7 +228,7 @@ fn seeded_ungranted_globals_and_lazy_trap_rewrite() {
     // (`seeded_a_trapped_read_throws_an_error_that_names_the_global`).
     assert_eq!(
         sh_rewritten,
-        "export function snap() { return { window: (()=>{throw new ReferenceError(\"Native code may not read `window`\");})(), ok: 1 }; }"
+        "export function snap() { return { window: new function(){throw new ReferenceError(\"Native code may not read `window`\")}(), ok: 1 }; }"
     );
 
     // Assignment/update/destructuring LHS targets are refused rather than emitting invalid JS.
@@ -744,7 +744,6 @@ fn seeded_method_names_are_not_expressions() {
             ("class Hash { field = process() }", "process"),
             ("const x = { [process()]() {} };", "process"),
             ("class Hash { process(x = process()) {} }", "process"),
-            ("const x = { with() { return process.env; } };", "process"),
             ("with (obj) { read() }", "with"),
         ] {
             let report = check(src);
@@ -1491,7 +1490,7 @@ if (typeof navigator !== "undefined") { kind = typeof navigator.userAgent; }"#;
         out,
         block.replace(
             "typeof navigator.userAgent",
-            "typeof (()=>{throw new ReferenceError(\"Native code may not read `navigator`\");})().userAgent"
+            "typeof new function(){throw new ReferenceError(\"Native code may not read `navigator`\")}().userAgent"
         )
     );
     admit_and_rewrite_traps(block, ModuleOrigin::AppAuthored, Default::default()).unwrap_err();

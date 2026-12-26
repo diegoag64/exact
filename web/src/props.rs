@@ -199,7 +199,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::PathLength => Attribute("pathLength", Printer::Number, Target::Svg("path circle ellipse rect line polyline polygon")),
         P::Text => Text,
         P::Markup => Elsewhere("constant reader pieces lower into ordinary child elements"),
-        P::Atoms | P::AtomStyles | P::AtomFaces => Elsewhere("the editor projects atoms over source ranges"),
+        P::Atoms | P::AtomStyles | P::AtomFaces => Elsewhere("the editor projects atoms over source ranges, and read text draws them as labels"),
         P::SemanticTag => Element,
         P::NavigationKey => Route,
         P::NavigationSelectedDetent | P::NavigationDetentRequest | P::NavigationGrabber => Inert("the browser has no native sheet detents or grabber"),
@@ -1094,7 +1094,7 @@ pub(crate) fn attribute_at(
         return Err(super::nodes::FILE_INPUT.into());
     }
     if id == PropId::Atoms {
-        return Ok(" data-exact-atoms data-exact-editor".into());
+        return Ok(pick(tag == "textarea", " data-exact-atoms data-exact-editor").into());
     }
     if id == PropId::Value && matches!(tag, "select" | "textarea") {
         return Ok(String::new());

@@ -377,8 +377,8 @@ pub struct Host<
     given: HashMap<String, Picture>,
     /// The system's keyboard, where the system has one.
     keyboard: Option<Keyboard>,
-    /// The field the system's keyboard is up for.
-    typing: Option<u32>,
+    /// The text the system's keyboard opened on, while it is up.
+    typing: Option<String>,
     /// What the system does when Back has no step left.
     leave: Option<Leave>,
     /// Which keys the display's keyboard is, and the modifier keys held on it.
@@ -701,9 +701,8 @@ impl<
                     Mail::Sent(call, line) => drop((call, line)),
                     Mail::Fetched(capability, reply) => self.deliver_fetch(capability, reply),
                     Mail::Typed(field, text) => {
-                        self.typing = None;
-                        if let Some(text) = text {
-                            self.type_text(field, text);
+                        if let Some((old, text)) = self.typing.take().zip(text) {
+                            self.type_within_limit(field, &old, text);
                         }
                     }
                 }
@@ -864,6 +863,12 @@ impl<
         let answer = {
             let mut answer = answer;
             answer.activated = _activated;
+            answer
+        };
+        #[cfg(feature = "script-worker")]
+        let answer = {
+            let mut answer = answer;
+            answer.target = Some((call.target.clone(), call.capability.info().kind));
             answer
         };
         let mut reader = exact_plan::bytes::Reader::new(&call.args);
@@ -1295,7 +1300,7 @@ impl<
         };
         let title = self.snapshot.name(field).unwrap_or_default();
         let text = field_value(&self.snapshot, &self.companion, &self.typed, field);
-        self.typing = Some(field);
+        self.typing = Some(text.to_string());
         keyboard(&title, text, Typed::into(field, self.mailbox.clone()));
     }
 

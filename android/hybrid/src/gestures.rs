@@ -120,6 +120,11 @@ impl HybridGestureSession {
             .unwrap_or(0)
     }
 
+    /// Gives the layout width of `node` before a contact begins on it.
+    pub fn measure(&mut self, node: u64, width: f64) {
+        self.runtime.measure(node, width);
+    }
+
     /// A named sheet reports its measured height. Only the action chooses the stop.
     pub fn register_height_handle(&mut self, node: u64) -> u32 {
         use exact_motion::gesture::{GestureProgram, ReleaseRule, ScrollPolicy, TransferBounds};
@@ -277,9 +282,9 @@ impl HybridGestureSession {
         let _ = self.record_events(evs);
     }
 
-    /// Samples `[tx, ty, scale, rotate_deg, opacity, height, tx_pct, ty_pct]` at `now_s`;
+    /// Samples `[tx, ty, scale, rotate_deg, opacity, height, tx_pct, ty_pct, scale_y]` at `now_s`;
     /// returns `true` while this node is active.
-    pub fn sample_transform(&mut self, node: u64, now_s: f64) -> ([f64; 8], bool) {
+    pub fn sample_transform(&mut self, node: u64, now_s: f64) -> ([f64; 9], bool) {
         // All nodes in a frame share one clock. Advancing resamples every running track.
         if now_s > self.engine.now() {
             let _ = self.engine.advance(now_s);
@@ -287,7 +292,8 @@ impl HybridGestureSession {
         }
         let value = |property| self.engine.value(node, property);
         let tr = value(Property::Translate).unwrap_or(Value::ZERO);
-        let scale = value(Property::Scale).map_or(1.0, |v| v.x);
+        // A gesture sets only the first factor.
+        let [scale, scale_y] = value(Property::Scale).map_or([1.0; 2], |v| [v.x, v.y]);
         let rotation = value(Property::Rotate).map_or(0.0, |v| v.x);
         let opacity = value(Property::Opacity).map_or(1.0, |v| v.x);
         let height = value(Property::Height)
@@ -297,7 +303,9 @@ impl HybridGestureSession {
             .iter()
             .any(|p| self.engine.is_active(node, *p));
         (
-            [tr.x, tr.y, scale, rotation, opacity, height, tr.z, tr.w],
+            [
+                tr.x, tr.y, scale, rotation, opacity, height, tr.z, tr.w, scale_y,
+            ],
             active,
         )
     }

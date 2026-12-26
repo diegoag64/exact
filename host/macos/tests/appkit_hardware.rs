@@ -541,6 +541,10 @@ fn build_window_fixture(
             "FormControls",
         ),
         (chrome, "Chrome"),
+        (
+            selected.context_menus && selected.native_hints && chrome,
+            "ToolbarMenu",
+        ),
         (selected.archive_plan.images, "Images"),
         (selected.tier2, "GlyphText"),
         (selected.character_ranges, "CharacterRange"),

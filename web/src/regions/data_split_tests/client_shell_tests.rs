@@ -1,0 +1,298 @@
+//! What splits a client shell, what keeps it whole and what its report says.
+use super::*;
+
+/// `local_routes` in a shell, with lines before the component, in its actions and in its view.
+fn shell_with(app: &tempfile::TempDir, manifest: Value, parts: [&str; 3]) {
+    let [top, action, view] = parts;
+    let path = app.path().join("app.contract");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let source = source
+        .replace("component App:\n", &format!("{top}component App:\n"))
+        .replace("  view:\n", &format!("{action}  view:\n"))
+        .replace(
+            "      button \"Next\"",
+            &format!("{view}      button \"Next\""),
+        );
+    std::fs::write(path, source).unwrap();
+    let path = app.path().join("app.json");
+    let mut json: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let extra = manifest.as_object().unwrap().clone();
+    json.as_object_mut().unwrap().extend(extra);
+    std::fs::write(path, json.to_string()).unwrap();
+}
+
+const OUT: &str = "type Out = { value: number }\n";
+const TWICE: &str = "  resource out = twice(count) as shape Out else empty()\n";
+const SEND: &str = "  mutation out as shape Out\n  action ask:\n    send out = twice(count)\n";
+const TWICE_TS: &str = "export function twice(n: number): { value: number } { return { value: ";
+
+/// Each of these keeps a page with documents of its own whole.
+#[test]
+fn a_client_shell_splits_with_a_press_command_a_mode_media_motion_or_a_module() {
+    use serde_json::json;
+    let forma = "forma pins\n\naxes\n  density = roomy | compact\n\ntheme\n  space = 4px\n    when density=roomy: 8px\n";
+    let twice = format!("{TWICE_TS}n * 2 }}; }}\n");
+    let gesture = "      column width=300 height=64 gesture=\"swipe(both, knee=64, commit=110)\" swipeleft=left\n";
+    let copy = "  action copy:\n    copyText(\"copied\")\n";
+    let cases = [
+        (
+            "focus",
+            json!({}),
+            [
+                "",
+                "  action find:\n    focus(\"q\")\n",
+                "      input id=\"q\" aria-label=\"Q\"\n      button \"Find\" press=find\n",
+            ],
+            None,
+        ),
+        (
+            "copy",
+            json!({"grants": ["clipboard.write"]}),
+            ["", copy, "      button \"Copy\" press=copy\n"],
+            None,
+        ),
+        (
+            "mode",
+            json!({}),
+            [
+                "",
+                "  action pack:\n    setMode(\"density\", \"compact\")\n",
+                "      button \"Pack\" press=pack\n",
+            ],
+            Some(("app.forma", forma)),
+        ),
+        (
+            "media",
+            json!({}),
+            ["", "", "      audio src=\"assets/a.mp3\" paused=true\n"],
+            Some(("assets/a.mp3", "ID3")),
+        ),
+        (
+            "motion",
+            json!({}),
+            ["", "  action left:\n    count = 0\n", gesture],
+            None,
+        ),
+        (
+            "module",
+            json!({"modules": ["app-sources"]}),
+            [OUT, TWICE, "      text out.value.toString()\n"],
+            Some(("app.ts", twice.as_str())),
+        ),
+        (
+            "module press",
+            json!({"modules": ["app-sources"]}),
+            [OUT, SEND, "      button \"Twice\" press=ask\n"],
+            Some(("app.ts", twice.as_str())),
+        ),
+    ];
+    for (name, manifest, parts, file) in cases {
+        let app = local_routes(true, 48);
+        shell_with(&app, manifest, parts);
+        if let Some((path, body)) = file {
+            let path = app.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+        let dir = app.path().to_str().unwrap();
+        let (result, temp) = publish(dir, ColdEntries::Automatic, Default::default());
+        assert_eq!(result.exit_code, 0, "{name}: {:?}", result.findings);
+        let pages: Vec<String> = (1..8).map(|i| format!("page{i}")).collect();
+        assert_eq!(
+            result.result["route_loading"],
+            json!({"separate": pages}),
+            "{name}"
+        );
+        let regions = &result.result["regions"];
+        let runtime = regions["continuation"].as_str().unwrap();
+        let runtime = std::fs::read_to_string(site(&temp).join(&runtime[1..])).unwrap();
+        assert!(!runtime.contains("Screen "), "{name}");
+        // Only an app with such a press checks the presses it replays.
+        let checks = matches!(name, "focus" | "copy" | "module press");
+        assert_eq!(runtime.contains("!late(n)"), checks, "{name}");
+        // Only a gesture program needs Wasm.
+        let policy = regions["policies"]["index.html"].as_str().unwrap();
+        assert_eq!(
+            policy.contains("wasm-unsafe-eval"),
+            name == "motion",
+            "{name}"
+        );
+    }
+}
+
+/// The compiler writes a `notfound` route for an app that draws its stack. The report lists only
+/// the routes of the author.
+#[test]
+fn a_client_shell_leaves_out_the_notfound_route_that_the_compiler_wrote() {
+    let mut source = String::from(
+        r#"component App:
+  action visit(url: string):
+    nav = push(nav, url)
+  view:
+    main navigationKey=top(nav).id.toString():
+      for e in stack(nav) key=e.id:
+        column navigationKey=e.id.toString():
+          button "Next" press=visit("/page1")
+"#,
+    );
+    let pages: Vec<String> = (1..8).map(|i| format!("page{i}")).collect();
+    for page in &pages {
+        source.push_str(&format!("          if e.name == \"{page}\":\n"));
+        for row in 0..48 {
+            source.push_str(&format!("            text \"Screen {page} row {row}\"\n"));
+        }
+    }
+    let app = local_app(true, &source);
+    let dir = app.path().to_str().unwrap();
+    let (result, _temp) = publish(dir, ColdEntries::Automatic, Default::default());
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let result = &result.result;
+    assert!(result["regions"]["templates"]["notfound"].is_string());
+    let separate = &result["route_loading"]["separate"];
+    assert_eq!(separate, &serde_json::json!(pages));
+}
+
+/// The other operation of each package, or the package beside `app.ts`, needs a press.
+#[test]
+fn a_held_press_waits_only_for_the_operation_it_calls() {
+    use serde_json::json;
+    let twice = format!("{TWICE_TS}n * 2 }}; }}\n");
+    let files = [
+        (
+            "modules/bell/module.contract",
+            "module:\n  async tune() -> unit\n  present ring() -> unit\n",
+        ),
+        (
+            "modules/bell/web/index.mjs",
+            "export async function tune() {}\nexport async function ring() {}\n",
+        ),
+        ("app.ts", &twice),
+    ];
+    let send = "    send out = twice(count)\n";
+    for (press, late) in [
+        ("    tune()\n", false),
+        ("    ring()\n", true),
+        (send, false),
+    ] {
+        let app = local_routes(true, 48);
+        let top = format!("use tune, ring from \"local/bell\"\n{OUT}");
+        let action = format!("  mutation out as shape Out\n  action near(on: bool):\n    ring()\n  action act:\n{press}");
+        let button = "      button \"Act\" press=act\n      text \"Near\" hover=near\n";
+        shell_with(
+            &app,
+            json!({"packages": ["local/bell"]}),
+            [&top, &action, button],
+        );
+        for (path, text) in files {
+            let path = app.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let dir = app.path().to_str().unwrap();
+        let (result, temp) = publish(dir, ColdEntries::Automatic, Default::default());
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let runtime = result.result["regions"]["continuation"].as_str().unwrap();
+        let runtime = std::fs::read_to_string(site(&temp).join(&runtime[1..])).unwrap();
+        assert_eq!(runtime.contains("!late(n)"), late, "{press}");
+    }
+}
+
+#[test]
+fn a_whole_client_shell_names_its_reasons() {
+    use serde_json::json;
+    let wasm = format!("{TWICE_TS}typeof WebAssembly === \"object\" ? n : 0 }}; }}\n");
+    let module = local_routes(true, 48);
+    let parts = [OUT, TWICE, "      text out.value.toString()\n"];
+    shell_with(&module, json!({"modules": ["app-sources"]}), parts);
+    std::fs::write(module.path().join("app.ts"), wasm).unwrap();
+    let entry = local_routes(true, 48);
+    shell_with(&entry, json!({"web_entries": ["/page1"]}), [""; 3]);
+    for (app, why) in [
+        (module, crate::route_loading::MODULE_POLICY),
+        (
+            entry,
+            "A route has a document of its own for its head or web_entries",
+        ),
+        (local_routes(true, 1), crate::route_loading::OWN_VIEW),
+    ] {
+        let dir = app.path().to_str().unwrap();
+        let (result, _temp) = publish(dir, ColdEntries::Automatic, Default::default());
+        assert!(result.result["regions"].is_null(), "{why}");
+        let loading = &result.result["route_loading"];
+        assert_eq!(loading["blocked_by"], json!([why]));
+    }
+}
+
+/// The policy of the split page would refuse the provider's code.
+#[test]
+fn a_client_shell_stays_whole_for_a_provider_that_evaluates_text() {
+    use serde_json::json;
+    let ring = "  action ring:\n    call()\n";
+    let button = "      button \"Ring\" press=ring\n";
+    let write = |app: &tempfile::TempDir, path: &str, text: &str| {
+        let path = app.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let code = "document.title = new Function('return `rung`')();";
+    let local = local_routes(true, 48);
+    let call = "use call from \"local/bell\"\n";
+    shell_with(
+        &local,
+        json!({"packages": ["local/bell"]}),
+        [call, ring, button],
+    );
+    let declaration = "module:\n  present call() -> unit\n";
+    write(&local, "modules/bell/module.contract", declaration);
+    let provider = format!("export async function call() {{ {code} }}\n");
+    write(&local, "modules/bell/web/index.mjs", &provider);
+    let installed = local_routes(true, 48);
+    let call = "use call from \"bell\"\n";
+    shell_with(
+        &installed,
+        json!({"packages": ["bell"]}),
+        [call, ring, button],
+    );
+    let names = json!([{"send": "call", "answers": null}]);
+    let web = json!({"kind": "implementation", "implements": "bell@1.x", "targets": ["web"],
+        "names": names, "sources": {"javascript": ["index.js"]}});
+    for (name, exact) in [
+        (
+            "bell",
+            json!({"kind": "interface", "name": "bell", "names": names}),
+        ),
+        ("bell-web", web),
+    ] {
+        let package = json!({"name": name, "version": "1.0.0", "exports": "./exact.json"});
+        let at = |file: &str| format!("node_modules/{name}/{file}");
+        write(&installed, &at("package.json"), &package.to_string());
+        write(&installed, &at("exact.json"), &exact.to_string());
+    }
+    let needs = json!({"dependencies": {"bell": "1.0.0", "bell-web": "1.0.0"}});
+    write(&installed, "package.json", &needs.to_string());
+    let provider =
+        format!("export const implementation = () => ({{ async call() {{ {code} }} }});\n");
+    write(&installed, "node_modules/bell-web/index.js", &provider);
+    for app in [local, installed] {
+        let dir = app.path().to_str().unwrap();
+        let (result, _temp) = publish(dir, ColdEntries::Automatic, Default::default());
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        assert!(result.result["regions"].is_null());
+        let why = json!([crate::route_loading::MODULE_POLICY]);
+        assert_eq!(result.result["route_loading"]["blocked_by"], why);
+    }
+}
+
+#[test]
+fn a_client_shell_with_one_route_has_no_route_loading_result() {
+    let app = tempfile::tempdir().unwrap();
+    let manifest =
+        r#"{"app":{"id":"test.one.route","name":"One"},"web_routes":{"client_shell":true}}"#;
+    std::fs::write(app.path().join("app.json"), manifest).unwrap();
+    let source = "routes nav:\n  home \"/\" render=client\ncomponent App:\n  state on = false\n  action flip:\n    on = !on\n  view:\n    button top(nav).name press=flip\n";
+    std::fs::write(app.path().join("app.contract"), source).unwrap();
+    let dir = app.path().to_str().unwrap();
+    let (result, _temp) = publish(dir, ColdEntries::Automatic, Default::default());
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    assert!(result.result["route_loading"].is_null());
+}

@@ -127,6 +127,8 @@ fn name_helper(why: &str, mark: &str) -> String {
 
 pub(super) struct Bundle {
     pub path: String,
+    /// The operations that work without a recent press.
+    pub press_free: Vec<String>,
     pub needs_activation: bool,
     /// The provider can start a worker of `modules/web`.
     pub workers: bool,
@@ -293,8 +295,11 @@ pub(super) fn bundle(
     let digest = Sha256::digest(bytes.as_bytes());
     let name = format!("exact-pkg/local/{slug}/{digest:x}.mjs");
     assets.insert(name.clone(), bytes.into_bytes());
+    let free = schema.operations.iter();
+    let free = free.filter(|op| !op.requires_user_activation);
     Ok(Bundle {
         path: name,
+        press_free: free.map(|op| op.name.clone()).collect(),
         needs_activation: schema
             .operations
             .iter()
@@ -336,7 +341,14 @@ pub(super) fn provider_api(schema: &ModuleSchema) -> Value {
         api["types"][&shape.name] = serde_json::json!(fields(&shape.fields));
     }
     for st in &schema.streams {
-        api["streams"][&st.name] = serde_json::json!([wire_type(&st.item), st.contract]);
+        let mut row = vec![
+            serde_json::json!(wire_type(&st.item)),
+            serde_json::json!(st.contract),
+        ];
+        if !st.args.is_empty() {
+            row.push(serde_json::json!(fields(&st.args)));
+        }
+        api["streams"][&st.name] = row.into();
     }
     for value in &schema.published_values {
         api["values"][&value.name] = serde_json::json!(wire_type(&value.ty));

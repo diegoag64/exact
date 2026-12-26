@@ -12,6 +12,7 @@ use exact_engine_api::Ticket;
 use exact_plan::{Plan, Value};
 use exact_terminal::image::Decoded;
 use exact_terminal::inline::Inline;
+use exact_terminal::keys::{Decoder, TermInput};
 use exact_terminal::reload::{render_overlay_grid, OverlayTone};
 use exact_terminal::{CallHandler, Host, Key, Mode, MouseEvent, MouseKind, Vt};
 use std::collections::HashMap;
@@ -893,4 +894,80 @@ fn a_hidden_run_takes_no_width_in_its_paragraph() {
     host.handle_key(Key::Char('t')).unwrap();
     let _ = host.frame();
     assert_eq!(width(&mut host, "toggled"), shown);
+}
+
+#[test]
+fn shortcuts_match_modifiers_in_any_order_and_the_key_without_case() {
+    // Each button adds its own digit, so the sum names the buttons that ran.
+    let src = r#"
+component App
+  state ran = 0
+  action add(n: number)
+    ran = ran + n
+  view
+    column width="100%" height="100%"
+      input id="field" aria-label="Field"
+      button press=add(1) aria-keyshortcuts="Meta+S"
+        text "1"
+      button press=add(10) aria-keyshortcuts="Meta+Shift+S"
+        text "2"
+      button press=add(100) aria-keyshortcuts="Control+S"
+        text "3"
+      button press=add(1000) aria-keyshortcuts="Shift+Control+S"
+        text "4"
+      button press=add(10000) aria-keyshortcuts="Alt+S"
+        text "5"
+      button press=add(100000) aria-keyshortcuts="Shift+Alt+S"
+        text "6"
+      button press=add(1000000) aria-keyshortcuts="Mod+K Control+Plus"
+        text "7"
+      text `ran=${ran}.`
+"#;
+    let ran = |bytes: &[u8], in_field: bool| {
+        let mut host =
+            Host::boot(compile_terminal(src), "/", (), (), Mode::Fullscreen, 40, 12).unwrap();
+        let _ = host.frame();
+        // The field has the focus at first.
+        if !in_field {
+            host.handle_key(Key::Named("Tab")).unwrap();
+        }
+        assert_eq!(host.focused() == host.find_by_id("field"), in_field);
+        for input in Decoder::new().feed(bytes) {
+            let TermInput::Key(key) = input else {
+                panic!("{input:?} is no key");
+            };
+            host.handle_key(key).unwrap();
+        }
+        let screen = host.frame().grid.text();
+        let (_, after) = screen.split_once("ran=").unwrap();
+        after.split_once('.').unwrap().0.parse::<u32>().unwrap()
+    };
+    // `CSI code ; modifiers u` is the kitty protocol. The other bytes are what a
+    // terminal without it sends.
+    for (bytes, expected) in [
+        (&b"\x1b[115;9u"[..], 1),  // Meta+S
+        (b"\x1b[115;10u", 10),     // Shift+Meta+S
+        (b"\x1b[115;5u", 100),     // Control+S
+        (b"\x13", 100),            // Control+S, or Control+Shift+S unreported
+        (b"\x1b[115;6u", 1000),    // Control+Shift+S
+        (b"\x1b[107;5u", 1000000), // Control+K
+        (b"\x1b[43;5u", 1000000),  // Control and the plus key
+        (b"\x1b[115;13u", 0),      // Control+Meta+S
+        (b"\x1b[120;9u", 0),       // Meta+X
+    ] {
+        for in_field in [false, true] {
+            assert_eq!(ran(bytes, in_field), expected, "{bytes:?} {in_field}");
+        }
+    }
+    // Alt can type a character, so a field keeps it.
+    for (bytes, expected) in [
+        (&b"\x1b[115;3u"[..], 10000), // Alt+S
+        (b"\x1bs", 10000),
+        (b"\x1b[115;4u", 100000), // Alt+Shift+S
+        (b"\x1bS", 100000),
+        (b"s", 0),
+    ] {
+        assert_eq!(ran(bytes, false), expected, "{bytes:?}");
+        assert_eq!(ran(bytes, true), 0, "{bytes:?} in the field");
+    }
 }

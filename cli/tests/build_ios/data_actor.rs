@@ -388,7 +388,7 @@ fn seeded_data_actor_admission() {
             let check = findings(dir, &[&["check", host][..], mode].concat());
             let build = findings(dir, &[&["build", host, "--plan"][..], mode].concat());
             assert!(
-                check.iter().any(|s| s.contains("physical iPhone")
+                check.iter().any(|s| s.contains("Release builds refuse it")
                     && s.contains("exact build ios --sdk simulator")
                     && build.contains(s)),
                 "{check:?} {build:?}"

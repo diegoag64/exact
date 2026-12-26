@@ -730,4 +730,12 @@ fn android_checks_and_build_plans_apply_the_direct_apk_version_rules() {
             assert!(play.status.success(), "{play:?}");
         }
     }
+    // `verify` starts a session that outlives it. One left running can keep the output of a
+    // command that another test starts at the same moment open for ever.
+    let closed = Command::new(env!("CARGO_BIN_EXE_exact"))
+        .current_dir(root)
+        .arg("close")
+        .output()
+        .unwrap();
+    assert!(closed.status.success(), "{closed:?}");
 }

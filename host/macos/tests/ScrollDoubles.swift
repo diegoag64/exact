@@ -6,7 +6,7 @@ let macosHasVisualEffects = false
 final class MacRowImages { var active = false }
 final class SceneTextView: NSView {}
 struct MacPointerTarget {
-  let listens = false
+  let takesDrag = false
 }
 func macClippedRowImage(_ view: NSView) -> Bool { false }
 final class SceneBoxView: NSView {

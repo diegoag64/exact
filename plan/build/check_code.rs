@@ -17,13 +17,19 @@ pub(super) fn write_check_code(
         self.check_code_admitted_in::<{ table_id::ALL_MASK }>(code, c, &mut Default::default())
     }
     fn check_code_admitted_in<const ADMITTED: u128>(&self, code: &mut crate::code_pool::CodeReader<'_>, c: Code, scratch: &mut JumpChecks) -> Result<(), CodeError> {
-        // Only page support affects operands. Specializing on the full table
-        // mask would duplicate this loop in the loader and the engine.
+        // Only page support affects operands. The two calls are not generic, so the
+        // loader, the engine and the product's crate share one copy of this loop.
         if ADMITTED & table_id::PAGINATED_MASK == 0 {
-            self.check_instructions_in::<false>(code, c, scratch)
+            self.check_ordinary_code_in(code, c, scratch)
         } else {
-            self.check_instructions_in::<true>(code, c, scratch)
+            self.check_paged_code_in(code, c, scratch)
         }
+    }
+    fn check_ordinary_code_in(&self, code: &mut crate::code_pool::CodeReader<'_>, c: Code, scratch: &mut JumpChecks) -> Result<(), CodeError> {
+        self.check_instructions_in::<false>(code, c, scratch)
+    }
+    fn check_paged_code_in(&self, code: &mut crate::code_pool::CodeReader<'_>, c: Code, scratch: &mut JumpChecks) -> Result<(), CodeError> {
+        self.check_instructions_in::<true>(code, c, scratch)
     }
     fn check_instructions_in<const PAGES: bool>(&self, code: &mut crate::code_pool::CodeReader<'_>, c: Code, scratch: &mut JumpChecks) -> Result<(), CodeError> {
         let bytes = code.get(c).ok_or(CodeError::Truncated { pc: 0 })?;

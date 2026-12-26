@@ -2,12 +2,12 @@
 // with only the source engine's hidden and replaced ranges elided.
 function editorRuns(field){
   const source=field.value,plain=()=>[[0,source.length,source,'']];
-  field._pairs=[];
+  field._pairs=[];field._lines=field._indents=null;
   if(!source)return [];
   if(!liveReader/*atoms{*/?.parse||field._atoms?.plain/*}else{*//*}atoms*/)return plain();
-  const rows=liveMarkdown(source,'editor',2);
+  const rows=liveMarkdown(source,'editor',3);
   if(!rows)return plain();
-  const [syntax,pairs]=editorFacts({value:source},'projection');
+  const [syntax,pairs,content]=editorFacts({value:source},'projection');
   const pieces=[
     ...syntax.h.map(([a,b])=>[a,b,'','']),
     ...syntax.r.map(([a,b,k,t])=>[a,b,['•','☐','☑','────────',t][k],'']),
@@ -16,18 +16,52 @@ function editorRuns(field){
   ].sort((a,b)=>a[0]-b[0]);
   const runs=[];
   let last=0;
+  // The level of an item draws its indentation in place of the spaces after any quote markers.
+  const indents=syntax.p.filter(isItem).map(([a,b])=>{
+    const [all,quote]=source.slice(a,b).match(/^((?:\s*>)*(?<=>) ?|)\s*/);
+    return [a+quote.length,a+all.length];
+  });
+  // Each line break is a run of its own.
+  function literal(to){
+    while(last<to){
+      const indent=indents.find(([i,j])=>i<=last&&last<j);
+      if(indent){last=Math.min(indent[1],to);continue}
+      const next=source.indexOf('\n',last),b=next===last?last+1:next<0?to:Math.min(next,to);
+      runs.push([last,b,source.slice(last,b),'']);
+      last=b;
+    }
+  }
   for(const p of pieces){
     const [a,b]=p;
     if(a<last||b<a||b>source.length)return plain();
-    if(a>last)runs.push([last,a,source.slice(last,a),'']);
+    literal(a);
     if(p[2])runs.push(p);
     last=b;
   }
-  if(last<source.length)runs.push([last,source.length,source.slice(last),'']);
+  literal(source.length);
   if(!runs.length)return plain();
-  field._pairs=pairs;return runs;
+  field._lines=editorLines(source,syntax.p,content);
+  field._pairs=pairs;field._indents=indents;return runs;
 }
-
+const lineKinds=['body','h','bullet','ordered','task','rule','fence','code','footnote','table','embed','image','video'];
+const isItem=([,,kind])=>kind>1&&kind<5;
+// Cover the source with whole lines, one entry for each paragraph and for each blank line between
+// two. The entry of an item also has its level and the offset where its text starts.
+function editorLines(source,paragraphs,content){
+  const lines=[];
+  let at=0;
+  function blank(to){
+    while(at<to)lines.push([at=source.indexOf('\n',at)+1||source.length+1]);
+  }
+  for(const [i,p] of paragraphs.entries()){
+    const [a,b,kind,level,depth,quote]=p;
+    blank(a);
+    at=source.indexOf('\n',b)+1||source.length+1;
+    lines.push([at,kind===4&&level?'done':lineKinds[kind]+(kind===1?level:''),quote,...isItem(p)?[depth+1,content[i]]:[]]);
+  }
+  blank(source.length+1);
+  return lines;
+}
 // One source value and a pair of UTF-16 offsets outlive each DOM projection.
 function styledEditor(){
   const n=document.createElement('div');
@@ -42,9 +76,18 @@ function styledEditor(){
     const r=document.createRange();
     function point(offset){
       for(const [i,j,text,,node] of runs){
-/*atoms{*/        if(node._token&&offset<=j)return [n,Array.prototype.indexOf.call(n.childNodes,node)+(offset>i?1:0)];
+        if(n._lines&&offset===j&&text.endsWith('\n'))continue;
+        if(node.hidden&&offset<=j)return [node.parentNode,0];
+        // The gap after a marker belongs before the caret.
+        const mark=n._lines&&offset===j&&!node.nextSibling&&node.closest('[data-exact-marker]');
+        if(mark){
+          if(mark.nextSibling.nodeName==='BR')return [mark.parentNode,1];
+          continue;
+        }
+/*atoms{*/        if(node._token&&offset<=j)return [node.parentNode,Array.prototype.indexOf.call(node.parentNode.childNodes,node)+(offset>i?1:0)];
 /*}else{*//*}atoms*/        if(offset<=j)return [node.firstChild,offset<=i?0:offset===j?text.length:Math.min(offset-i,text.length)];
       }
+      if(n._lines&&!n.lastChild.textContent)return [n.lastChild,0];
       const text=runs.at(-1)?.[4].firstChild;
       return text?[text,text.length]:[n,0];
     }
@@ -80,6 +123,18 @@ function styledEditor(){
     }
     return value.length;
   }
+  function shownBefore(node,k){
+    const prefix=document.createRange();prefix.setStart(n,0);prefix.setEnd(node,k);
+    return prefix.toString().length;
+  }
+  function visibleAt(offset){
+    let pos=0;
+    for(const [i,j,text] of runs){
+      if(offset<=i)break;
+      pos+=offset<j?Math.min(offset-i,text.length):text.length;
+    }
+    return pos;
+  }
   function read(){
     if(document.activeElement!==n||composing)return;
     const s=document.getSelection(),points=s&&[s.anchorNode,s.anchorOffset,s.focusNode,s.focusOffset];
@@ -88,8 +143,7 @@ function styledEditor(){
     const r=s.getRangeAt(0);
     function offset(node,k,right){
       if(node===n&&(k===0||k===n.childNodes.length))return k?value.length:0;
-      const prefix=document.createRange();prefix.setStart(n,0);prefix.setEnd(node,k);
-      return sourceAt(prefix.toString().length,node.nodeType===3?k===0:right);
+      return sourceAt(shownBefore(node,k),node.nodeType===3?k===0:right);
     }
     start=offset(r.startContainer,r.startOffset,true);
     end=r.collapsed?start:offset(r.endContainer,r.endOffset,false);
@@ -113,9 +167,43 @@ function styledEditor(){
 /*atoms{*/      if(run[5])drawAtom(span,run);
 /*}else{*//*}atoms*/      return run[4]=span;
     });
-    if(value.endsWith('\n'))nodes.push(document.createElement('br'));
-    n.replaceChildren(...nodes);
+    if(n._lines)n.replaceChildren(...drawLines(nodes));
+    else{
+      if(value.endsWith('\n'))nodes.push(document.createElement('br'));
+      n.replaceChildren(...nodes);
+    }
     restore();notify();
+  }
+  function drawLines(nodes){
+    let k=0;
+    return n._lines.map(([end,kind,quote,level,text])=>{
+      const block=document.createElement('div');
+      if(kind)block.setAttribute('data-exact-line',kind);
+      for(const [name,value] of [['quote',quote],['level',level]])if(value){
+        block.setAttribute('data-exact-'+name,value);
+        block.style.setProperty('--exact-'+name,value);
+      }
+      let mark;
+      for(;runs[k]?.[0]<end;k++){
+        if(level&&runs[k][0]<text){
+          if(!mark){
+            mark=document.createElement('span');
+            mark.setAttribute('data-exact-marker','');
+            block.append(mark);
+          }
+          mark.append(nodes[k]);
+        }else{
+          // A caret cannot always enter a line that has only its line break.
+          if(block.lastChild===(mark??null)&&runs[k][2]==='\n'){
+            block.append(document.createElement('br'));
+            nodes[k].hidden=true;
+          }
+          block.append(nodes[k]);
+        }
+      }
+      if(block.lastChild===(mark??null))block.append(document.createElement('br'));
+      return block;
+    });
   }
   function input(type,data=null){
     n.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:type,data}));
@@ -153,6 +241,14 @@ function styledEditor(){
   }
   function splice(a,b,data,type,prior){
     return write(...replace(a,b,data),type,data,prior);
+  }
+  // Replace a range of the visible text. All of it stands for the whole source.
+  function edit(a,b,size,data,type,prior){
+    const all=a===0&&b===size;
+    let left=all?0:sourceAt(a,true);
+    // The start of an item's line is before the spaces that its level replaces.
+    if(/LineBackward$/.test(type))left=n._indents?.find(([,j])=>j===left)?.[0]??left;
+    return splice(left,all?value.length:b===a?left:sourceAt(b,false),data,type,prior);
   }
 /*beforeinput{*/  // An edit that the editor makes itself has no event of the browser before it.
   function propose(type,data=null){
@@ -263,6 +359,32 @@ function styledEditor(){
         }
       }
     }/*}else{*//*}atoms*/
+    if(n._lines&&e.inputType.startsWith('delete')){
+      // Each line is an element, and browsers join elements in ways of their own.
+      const shown=runs.map(p=>p[2]).join('');
+      const back=e.inputType.endsWith('Backward'),near=e.getTargetRanges()[0];
+      let a=visibleAt(start),b=visibleAt(end),done;
+      if(a===b){
+        // The indentation of an item goes before its line joins another, one character at a time
+        // unless a word or the line is deleted.
+        const indent=back&&n._indents.find(([i,j])=>i<start&&start<=j);
+        if(indent)done=splice(e.inputType==='deleteContentBackward'?start-1:indent[0],start,'',e.inputType);
+        else if(shown[back?a-1:b]==='\n')back?a--:b++;
+        else if(near&&!near.collapsed){
+          // Firefox also removes the line break after a space that ends its line.
+          const from=back?shownBefore(near.startContainer,near.startOffset):a;
+          let to=back?b:shownBefore(near.endContainer,near.endOffset);
+          if(!back&&shown[to-1]==='\n')to--;
+          if(shown[to]==='\n')[a,b]=[from,to];
+        }
+      }
+      // A browser that did not clear the field itself can refuse the next key.
+      if(done!==undefined||a<b&&b-a<shown.length){
+        e.preventDefault();
+        if(done??edit(a,b,shown.length,'',e.inputType))input(e.inputType);
+        return;
+      }
+    }
     if(e.inputType==='historyRedo'||e.inputType==='historyUndo'){
       e.preventDefault();history(e.inputType==='historyUndo');
     }else if(e.inputType==='insertText'&&e.data!=null){
@@ -300,9 +422,7 @@ function styledEditor(){
     }
     while(a<b&&a<c&&a<limit&&visible[a]===next[a])a++;
     while(b>a&&c>a&&visible[b-1]===next[c-1]){b--;c--}
-    const left=a===0&&b===visible.length?0:sourceAt(a,true);
-    const right=a===0&&b===visible.length?value.length:b===a?left:sourceAt(b,false);
-    if(!splice(left,right,next.slice(a,c),e.inputType,prior))draw();
+    if(!edit(a,b,visible.length,next.slice(a,c),e.inputType,prior))draw();
   },true);
   return n;
 }

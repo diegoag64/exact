@@ -12,9 +12,10 @@ pub fn extract_applier_animation_helpers(applier_swift: &str) -> String {
     let end = rest
         .find("\n#endif\nfinal class SessionView:")
         .expect("closing #endif before SessionView in Applier.swift");
-    // Standalone probes omit the hierarchy reader emitted by the window hooks.
+    // Standalone probes omit the hierarchy reader emitted by the window hooks. Their page fills
+    // the session.
     format!(
-        "import UIKit\n\ntypealias RouteStack = UINavigationController\n{}\n",
+        "import UIKit\n\ntypealias RouteStack = UINavigationController\nextension SessionView {{ var contentRect: CGRect {{ bounds }} }}\n{}\n",
         &rest[..end]
     )
 }

@@ -19,6 +19,7 @@ mod adopt;
 #[path = "control/doors.rs"]
 mod doors;
 pub(crate) use doors::{cold_doors, RECORDER};
+pub(crate) use facts::Inert;
 #[path = "control/ordinary.rs"]
 mod ordinary;
 #[path = "control/submit.rs"]
@@ -154,6 +155,7 @@ pub(crate) struct ColdControls {
     pub frames: bool,
     /// The module schedules activation in a later task while the boot holds input.
     pub deferred_media: bool,
+    pub inert: Inert,
 }
 
 impl ColdControls {
@@ -285,7 +287,10 @@ impl ColdControls {
         .to_owned()
             + &clear
             + &optional(self.choice_reader, || {
-                self.logged("for(const [n,e,p] of log)if(e===0)p.open=!n.matches(':disabled,[inert],[inert] *');")
+                self.logged(&format!(
+                    "for(const [n,e,p] of log)if(e===0)p.open=!{};",
+                    self.inert.closes(true)
+                ))
             });
         let drain = if self.ordered() {
             include_str!("control/drain.js").replace("/*control.clear*/", &clear)
@@ -400,6 +405,8 @@ pub(crate) struct Hooks {
     /// A route pane, a dialog command, an `inert` property, or a host's ancestor around a
     /// fragment, can make a control's ancestor inert.
     inert: bool,
+    /// What makes a control inert, where `inert` is true.
+    blocking: Inert,
     /// A managed control's row, as lowered, installs neither an `input` nor a `change` reader.
     /// Every editable field is one; so is a control whose `input` release lowered to a press.
     unread_row: bool,
@@ -494,6 +501,7 @@ impl Hooks {
                 || plan.router.is_some()
                 || crate::commands::enabled(plan)
                 || any_prop(PropId::Inert),
+            blocking: Inert::for_plan(plan),
             removable: fragment || plan.router.is_some(),
             ..Self::default()
         };

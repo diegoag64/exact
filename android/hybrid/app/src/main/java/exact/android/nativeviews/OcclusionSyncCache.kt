@@ -76,8 +76,8 @@ internal class OcclusionSyncCache {
     ): Boolean {
         if (hiddenReorderRowId != 0 && id == hiddenReorderRowId) return true
         val gt = transformFor(id)
-        if (gt != null && gt.scale <= 0f) return true
-        if ((gt != null && (gt.tx != 0f || gt.ty != 0f || gt.scale != 1f || gt.rotateDeg != 0f || !gt.heightOverride.isNaN())) ||
+        if (gt != null && gt.collapsed) return true
+        if ((gt != null && (gt.tx != 0f || gt.ty != 0f || gt.scaled || gt.rotateDeg != 0f || !gt.heightOverride.isNaN())) ||
             scene.columnOf(id) != null
         ) {
             return false
@@ -343,8 +343,8 @@ internal class OcclusionSyncCache {
     ): Boolean {
         if (hiddenReorderRowId != 0 && id == hiddenReorderRowId) return true
         val gt = transformFor(id)
-        if (gt != null && gt.scale <= 0f) return true
-        if ((gt != null && (gt.tx != 0f || gt.ty != 0f || gt.scale != 1f || gt.rotateDeg != 0f || !gt.heightOverride.isNaN())) ||
+        if (gt != null && gt.collapsed) return true
+        if ((gt != null && (gt.tx != 0f || gt.ty != 0f || gt.scaled || gt.rotateDeg != 0f || !gt.heightOverride.isNaN())) ||
             scene.columnOf(id) != null
         ) {
             return false

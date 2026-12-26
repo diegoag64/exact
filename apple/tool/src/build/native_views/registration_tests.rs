@@ -380,3 +380,76 @@ fn seeded_installed_provider_cannot_import_a_removed_sibling() {
         [out.join("ExactRegistration.o").display().to_string()]
     );
 }
+
+#[test]
+fn an_installed_provider_awaits_a_continuation_beside_the_sdk() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let sdk = crate::run("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"])).unwrap();
+    // The flags of an iOS pack, built for the Mac so that the test can run the result.
+    let ctx = Build {
+        out: dir,
+        cache: dir,
+        resources: dir,
+        sdk: &sdk,
+        sdk_name: "iphonesimulator",
+        triple: "arm64-apple-macos14",
+        has_exact_modules: false,
+    };
+    let flags = development_flags(ctx.sdk_name, dir, "");
+    let runtime = root().join("modules/apple-runtime");
+    for (name, sources) in [
+        ("ExactModules", &["ExactModules"][..]),
+        ("ExactAppModules", &["ExactAppModules", "ExactSDK"]),
+    ] {
+        let sources: Vec<_> = sources
+            .iter()
+            .map(|file| runtime.join(format!("{file}.swift")))
+            .collect();
+        ctx.compile(name, &sources, &[], Product::PublicAPI, &flags)
+            .unwrap();
+    }
+    let plan = provider_plan(dir, &["one"], "open");
+    let provider = dir.join("modules/one/macos/Provider.swift");
+    let mut source = fs::read_to_string(&provider).unwrap();
+    source.push_str(
+        r#"
+import Foundation
+@MainActor func answer() async -> String {
+  await withCheckedContinuation { done in
+    Task { @MainActor in done.resume(returning: "answered") }
+  }
+}
+@_cdecl("probe") public func probe() {
+  Task { @MainActor in
+    print(await answer())
+    exit(0)
+  }
+  dispatchMain()
+}
+"#,
+    );
+    fs::write(&provider, source).unwrap();
+    let links = macos(&plan, dir)
+        .unwrap()
+        .attach_installed(&ctx, dir)
+        .unwrap();
+    let main = dir.join("main.c");
+    fs::write(&main, "void probe(void); int main(void) { probe(); }").unwrap();
+    let object = dir.join("main.o").display().to_string();
+    let compile = ["clang", "-c", main.to_str().unwrap(), "-o", &object];
+    crate::run("xcrun", &strings(&compile)).unwrap();
+    let bin = dir.join("probe").display().to_string();
+    let mut command = strings(&["swiftc", "-sdk", &sdk, "-target", ctx.triple, "-o", &bin]);
+    command.push(object);
+    command.extend(links);
+    for name in ["ExactAppModules", "ExactModules"] {
+        let archive = dir.join(format!("lib{name}.a")).display().to_string();
+        command.extend(crate::build::swift_args(
+            "-Xlinker",
+            ["-force_load", &archive],
+        ));
+    }
+    crate::run_swift(&command, dir).unwrap();
+    assert_eq!(crate::run(&bin, &[]).unwrap(), "answered");
+}

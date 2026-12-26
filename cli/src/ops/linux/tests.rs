@@ -127,6 +127,8 @@ fn presenter_verification_and_handoff_keep_their_scopes() {
         Regions,
         Script,
         MotionWindow(Window::Script),
+        ScriptHttp,
+        MotionWindow(Window::ScriptHttp),
         Facts,
         TimedFacts,
         TimedCommands,
@@ -206,6 +208,36 @@ fn seeded_account_notes_uses_checked_typescript_imports() {
     notebook_script("release", "exact-linux-account-script");
 }
 
+#[test]
+fn seeded_a_package_that_sends_from_typescript_needs_certificates() {
+    if exact_js_ts_build::Tools::resolve().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name, text| std::fs::write(dir.path().join(name), text).unwrap();
+    write(
+        "app.json",
+        r#"{"app":{"id":"org.example.sends","name":"Sends"}}"#,
+    );
+    write(
+        "app.contract",
+        "component App:\n  mutation reply as shape string\n  action go:\n    send reply = ask()\n  view:\n    button \"Ask\" press=go\n",
+    );
+    for (code, sends) in [
+        ("export const ask = (): string => \"\";", false),
+        (
+            "import { fetch } from \"exact:http\";\nexport const grants = \"net.fetch https://a.test\";\nexport const ask = (): string => String(fetch(\"https://a.test/\", {}).status);",
+            true,
+        ),
+    ] {
+        write("app.ts", code);
+        let (app, plan, _) = super::compile(dir.path(), false, None).unwrap();
+        assert_eq!(app.provider(&plan).app_http(), sends);
+        let depends = super::debian_dependencies(&app, &plan, false);
+        assert_eq!(depends.contains("ca-certificates"), sends, "{depends}");
+    }
+}
+
 fn notebook_script(path: &str, runner: &str) {
     use std::fs;
     let dir = tempfile::tempdir().unwrap();
@@ -222,13 +254,10 @@ fn notebook_script(path: &str, runner: &str) {
         )
         .replace("    column gap=8:", "    column gap=8:\n      text summary");
     fs::write(root.join("app.contract"), &source).unwrap();
-    fs::write(
-        root.join("app.ts"),
-        r#"import type { TypeScriptSources } from "./app.contract";
+    let script = r#"import type { TypeScriptSources } from "./app.contract";
 import { preview } from "./preview";
-export const heading: TypeScriptSources["heading"] = preview;"#,
-    )
-    .unwrap();
+export const heading: TypeScriptSources["heading"] = preview;"#;
+    fs::write(root.join("app.ts"), script).unwrap();
     let build = || super::compile(root, false, None);
     let module = root.join("preview.ts");
     let preview = "export const preview = (s: string) => s.trim();";
@@ -246,6 +275,13 @@ export const heading: TypeScriptSources["heading"] = preview;"#,
     assert_eq!(presenter.runner(), runner);
     assert!(super::needs_verification(presenter, false));
     assert!(!super::can_prelaunch(presenter));
+    let sends = r#"import { fetch } from "exact:http";
+export const grants = "net.fetch https://a.test";
+export const heading = (s: string) => s + fetch("https://a.test/", {}).status;"#;
+    fs::write(root.join("app.ts"), sends).unwrap();
+    let refusal = build().err().unwrap();
+    assert!(refusal.contains("without a collection"), "{refusal}");
+    fs::write(root.join("app.ts"), script).unwrap();
     fs::write(
         &module,
         "export const preview = (s: string): string => s.length;",

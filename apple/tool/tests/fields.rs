@@ -466,6 +466,13 @@ fn atoms_draw_speak_and_copy_as_one_item() -> Result<()> {
 }
 
 #[test]
+#[ignore = "presses inline atoms on the iOS simulator"]
+fn a_press_on_an_atom_runs_its_action() -> Result<()> {
+    let source = include_str!("fields/press-atoms.contract");
+    run_checks("press-atoms", "press-atoms", source, &[]).map(drop)
+}
+
+#[test]
 #[ignore = "edits the inline atoms of a Markdown field on the iOS simulator"]
 fn a_field_edits_each_atom_as_one_character() -> Result<()> {
     let source = include_str!("fields/field-atoms.contract");

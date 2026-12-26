@@ -44,7 +44,7 @@ The last screen is for Palo Alto.
 
 `app.test.contract` holds the app's own tests, which use the same steps:
 
-```contract
+```contract-test
 test "changing the station goes through the stations screen":
   tap "change-station"
   clock settle
@@ -87,7 +87,7 @@ See [testing](testing.md) for more steps and expectations.
 In Contract, a `resource` calls a function of the data crate by name and states
 the type of the answer:
 
-```contract
+```text
 resource station = station(selectedId, location) as shape Station
 resource northBoard = board(selectedId, "north", nowMs) as shape Departure[]
 ```

@@ -50,7 +50,7 @@ impl CapturedInputs {
             || exact_core_link::plan_uses_refresh(plan)
             || plan.handlers.iter().any(|h| match h.event {
                 Press | Input | Change | Key | Keycapture | Hover | Submit => true,
-                Intersect | Resize | Scrolldragstart | Load | Error | Message => true,
+                Intersect | Resize | Scrolldragstart | Load | Error | Message | Atompress => true,
                 event => super::swift_hooks::is_gesture_commit(event),
             });
         (clock || shown || scroll || companion).then_some(Self { clock, shown })
@@ -331,6 +331,8 @@ impl super::swift_hooks::SwiftHooks {
         sources.swift(self.field_decorations, "controls/DecoratedTextArea");
         sources.swift(self.field_atoms, "fonts/FieldAtoms");
         sources.swift(self.field_atoms, "selection/AtomTextArea");
+        sources.swift(self.field_presses, "fonts/FieldPress");
+        sources.swift(self.field_presses, "selection/PressTextArea");
         sources.swift(self.growing_textarea, "swift/GrowingTextArea");
         sources.swift(self.field_selection, "swift/TextAreaSelection");
         sources.swift(self.padded_fields, "swift/InsetTextField");

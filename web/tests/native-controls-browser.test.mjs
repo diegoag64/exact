@@ -97,6 +97,21 @@ test('a disclosure that takes the press of a control in its summary is refused',
   for (const [from, to] of [['button,label,', 'button,'], ['e => e.stopPropagation(), {once', '() => {}, {once']])
     await expect(page('disclosure-small', smallDisclosure, s => once(s, from, to))).rejects.toThrow(/toEqual/);
 });
+async function groupedDisclosure(e, send) {
+  const see = () => e(`(() => {
+    const [row, note, cell, field] = ['#row', '#note', '#cell', 'textarea'].map(s => document.querySelector(s));
+    const at = n => n.getBoundingClientRect(), style = getComputedStyle, inset = at(field).left - at(row).left;
+    return {cell: [at(cell).width - at(row).width, at(cell).height - at(row).height], marker: style(cell).display,
+      row: at(note).height - at(row).height, content: [inset, at(row).right - at(field).right, at(note).bottom - at(field).bottom], line: style(note).backgroundPosition.split(',')[0]};
+  })()`);
+  const line = 'calc(0% + 16px) 100%', marker = 'list-item', cell = [0, 0];
+  expect(await see()).toMatchObject({cell, marker, row: 0, line});
+  await pointer(e, send, '#cell');
+  expect(await see()).toMatchObject({cell, marker, content: [16, 16, 15], line});
+}
+test('a disclosure in a grouped list is one row, and its content stands at the inset', () => page('disclosure-grouped', groupedDisclosure));
+test('a grouped disclosure with its line at the edge is refused', () =>
+  expect(page('disclosure-grouped', groupedDisclosure, s => once(s, 'details[data-exact-grouped-row]', 'gone'))).rejects.toThrow(/toMatchObject/));
 test('a disclosure that the browser toggles, opens in silence, keeps open or draws on two lines is refused', async () => {
   const seeds = ['event.preventDefault();', 'summary.click();', 'target.open = open();',
     '[data-exact-layout=s]{display:inline}', 'display:-webkit-inline-box!important;'];

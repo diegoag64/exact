@@ -266,6 +266,9 @@ pub struct SingleProgram {
     pub initial_value: Option<Value>,
     /// Scroll arbitration policy for the underlying recognizer.
     pub scroll: ScrollPolicy,
+    /// Percentage of the element's layout width that a swipe takes as its knee, over 0 and at
+    /// most 100.
+    pub knee_percent: Option<f64>,
 }
 
 /// Paired `(Translate, Scale)` Gesture Program for photo pan+pinch (`LLP 1215.001` D1, D3).
@@ -389,6 +392,7 @@ impl GestureProgram {
             companions: Vec::new(),
             initial_value: None,
             scroll: ScrollPolicy::DirectionalLock,
+            knee_percent: None,
         })
     }
 
@@ -437,6 +441,7 @@ impl GestureProgram {
             companions: Vec::new(),
             initial_value: None,
             scroll: ScrollPolicy::DirectionalLock,
+            knee_percent: None,
         })
     }
 
@@ -472,6 +477,7 @@ impl GestureProgram {
             companions: Vec::new(),
             initial_value: None,
             scroll: ScrollPolicy::DirectionalLock,
+            knee_percent: None,
         })
     }
 

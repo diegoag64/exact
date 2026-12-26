@@ -477,6 +477,7 @@ pub(crate) fn project(
                         document_plan,
                         &runner,
                         can_change_route || writes_router || development_open,
+                        live_page && census.motion.leaves_copies(),
                     );
                 }
                 if !options.development && options.fragment.is_none() {

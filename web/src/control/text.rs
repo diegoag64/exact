@@ -131,7 +131,9 @@ impl Hooks {
         let gone = tested(&gone, "||", "return 'Dropped';");
         let live = pick(self.removable, "if(!n._retired)");
         let closed = self.closed();
-        let open = closed.map_or_else(String::new, |closed| format!("!n.matches('{closed}')"));
+        let open = closed
+            .as_ref()
+            .map_or_else(String::new, |closed| format!("!{closed}"));
         let mut runtime = self.text_writer_script()?;
         runtime.push_str(&self.typed_script());
         runtime.push_str(&compact_parts(
@@ -255,9 +257,9 @@ impl Hooks {
             let absent = pick(!all_read, "!read||");
             let remember = self.remember_restoration();
             // A field that cannot act is adopted as untouched, where the page can close one.
-            let disabled = closed.map_or_else(String::new, |closed| {
-                format!(",disabled=n.matches('{closed}')")
-            });
+            let disabled = closed
+                .as_ref()
+                .map_or_else(String::new, |closed| format!(",disabled={closed}"));
             let or_disabled = pick(closed.is_some(), "||disabled");
             let sampled = [(!all_read, "read"), (closed.is_some(), "!disabled")];
             let sampled = tested(&sampled, "&&", "");

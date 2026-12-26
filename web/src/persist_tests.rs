@@ -125,3 +125,25 @@ fn a_page_says_once_that_a_value_was_not_saved_and_keeps_the_last_one() {
         )
     );
 }
+
+#[test]
+fn a_page_says_why_it_did_not_read_a_kept_value_and_shows_nothing_of_it() {
+    let read = "const said=[];console.warn=m=>said.push(m);\
+                console.log(JSON.stringify([persistHydrate(0,[]),persistHydrate(1,null),said]))";
+    let key = "exact:persist:v1:dev.exact.test:last";
+    let kept = |text: &str| format!("[[{key:?},{text:?}]]");
+    let why = format!("{key} was not read, so the state starts from its declared value.");
+    let other = r#"["?{letter:s,by:?s,seen:n,}",["Private",null,1]]"#;
+    for text in [other, "Private"] {
+        assert_eq!(
+            on_page(GAMES, "", &kept(text), read),
+            format!(
+                r#"[[],null,["{why} What was saved is too long or does not fit the state's type."]]"#
+            )
+        );
+    }
+    assert_eq!(on_page(GAMES, "", "[]", read), "[[],null,[]]");
+    let blocked = format!("localStorage.getItem=()=>{{throw Error('blocked')}};{read}");
+    let said = on_page(GAMES, "", "[]", &blocked);
+    assert!(said.contains(&format!("{why} Error: blocked")), "{said}");
+}

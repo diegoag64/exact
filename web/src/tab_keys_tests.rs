@@ -388,6 +388,7 @@ component Item:
         keys: Some(Keys::Menus),
         menu: true,
         fieldset: false,
+        inert: Default::default(),
         replace: false,
         ends: true,
         press: false,

@@ -113,6 +113,13 @@ extension ExactMacAppDelegate {
     until("undo in the toolbar") { text("echo") == "Query: 仮名" && field.stringValue == "仮名" }
     editor.undoManager!.redo()
     until("redo in the toolbar") { text("echo") == "Query: fuji" }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    editor.breakUndoCoalescing()
+    editor.insertText("mount fuji", replacementRange: NSRange(location: 0, length: 4))
+    until("limit in the toolbar") { text("echo") == "Query: mount fu" }
+    check(field.stringValue == "mount fu")
+    editor.undoManager!.undo()
+    until("undo at the limit") { text("echo") == "Query: fuji" && field.stringValue == "fuji" }
     // The field hears the plain paste shortcut, and the app's own item keeps it.
     let own = NSMenuItem(
       title: "Own", action: #selector(NSText.selectAll(_:)), keyEquivalent: "V")

@@ -139,5 +139,77 @@ extension ExactMacAppDelegate {
     NSLog(
       "pasted %d characters in %.0f ms", long.utf16.count, Date().timeIntervalSince(start) * 1000)
     precondition(text("size") == "\(long.utf16.count)")
+    let paste = macReplacement(long, NSRange(location: 2 + long.utf16.count, length: 0), "🌊" + long)
+    guard paste.utf8.count < long.utf8.count + 64 else { fatalError("a paste is sent twice") }
+    guard macReplacement(long, NSRange(location: 2, length: 0), "🌊" + long).contains(long + "2 2")
+    else { fatalError("a paste that ends elsewhere is not sent") }
+
+    // The edits that AppKit makes have the names of a browser.
+    precondition(window.makeFirstResponder(area))
+    area.selectAll(nil)
+    area.insertText("teh cat sat", replacementRange: typing)
+    check("teh cat sat", "insertText[teh cat sat]11-11;")
+    area.setSelectedRange(NSRange(location: 0, length: 3))
+    area.changeSpelling(SpellingChoice())
+    check("the cat sat", "insertReplacementText[the]3-3;")
+    // AppKit inserts the dropped text and then takes it from its old place.
+    area.smartInsertDeleteEnabled = false
+    area.setSelectedRange(NSRange(location: 0, length: 4))
+    board.clearContents()
+    precondition(board.setString("the ", forType: .string))
+    let end = area.firstRect(
+      forCharacterRange: NSRange(location: 11, length: 0), actualRange: nil)
+    let drag = FieldDrag(
+      window, board, area, window.convertPoint(fromScreen: NSPoint(x: end.minX + 2, y: end.midY)))
+    // A drag that begins in the view leaves its ranges here. Only then does a drop move the text.
+    let shared = area.value(forKey: "sharedData") as! NSObject
+    _ = shared.perform(
+      Selector(("setDragAndDropCharRanges:")), with: [NSValue(range: area.selectedRange())])
+    guard area.draggingEntered(drag) != [], area.draggingUpdated(drag) != [],
+      area.prepareForDragOperation(drag), area.performDragOperation(drag)
+    else { fatalError("the field took no drop") }
+    area.concludeDragOperation(drag)
+    check("cat satthe ", "insertFromDrop[the ]15-15;deleteByDrag[-]7-11;")
+    // The answer of the spelling server comes in a later turn.
+    area.isAutomaticQuoteSubstitutionEnabled = true
+    area.selectAll(nil)
+    area.insertText("a", replacementRange: typing)
+    check("a", "insertText[a]1-1;")
+    for part in [" ", "\"", "b", " "] { area.insertText(part, replacementRange: typing) }
+    expected += "insertText[ ]2-2;insertText[\"]3-3;insertText[b]4-4;insertText[ ]5-5;"
+    check("a “b ", "insertReplacementText[“]5-5;")
   }
+}
+
+/// The spelling menu asks its sender for the chosen word.
+private final class SpellingChoice: NSObject {
+  @objc func selectedCell() -> Any? { NSTextFieldCell(textCell: "the") }
+}
+
+private final class FieldDrag: NSObject, NSDraggingInfo {
+  let draggingPasteboard: NSPasteboard
+  let draggingSource: Any?
+  let draggingLocation: NSPoint
+  weak var draggingDestinationWindow: NSWindow?
+  let draggingSourceOperationMask: NSDragOperation = [.move, .copy, .generic]
+  let draggingSequenceNumber = 7
+  var draggedImageLocation: NSPoint { draggingLocation }
+  var draggedImage: NSImage? { nil }
+  var draggingFormation = NSDraggingFormation.default
+  var animatesToDestination = false
+  var numberOfValidItemsForDrop = 1
+  var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+
+  init(_ window: NSWindow, _ board: NSPasteboard, _ source: NSView, _ point: NSPoint) {
+    (draggingDestinationWindow, draggingPasteboard) = (window, board)
+    (draggingSource, draggingLocation) = (source, point)
+  }
+
+  func slideDraggedImage(to _: NSPoint) {}
+  func resetSpringLoading() {}
+  func enumerateDraggingItems(
+    options _: NSDraggingItemEnumerationOptions, for _: NSView?, classes _: [AnyClass],
+    searchOptions _: [NSPasteboard.ReadingOptionKey: Any],
+    using _: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+  ) {}
 }

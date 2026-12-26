@@ -278,7 +278,7 @@ fn features(
 }
 
 /// Every file under `root`, by its path from there.
-fn files(root: &Path) -> Result<BTreeMap<String, PathBuf>> {
+pub(crate) fn files(root: &Path) -> Result<BTreeMap<String, PathBuf>> {
     let mut found = BTreeMap::new();
     let mut folders = vec![root.to_owned()];
     while let Some(folder) = folders.pop().filter(|folder| folder.is_dir()) {

@@ -49,6 +49,16 @@ pub(crate) fn emit_live_regions(selected: &SelectedPlan, swift: &mut String) {
         else "struct MacLiveRegions { @inline(__always) func applied(_: SessionView, _: Revision? = nil) {} }\n");
 }
 
+pub(crate) fn emit_disclosures(selected: &SelectedPlan, swift: &mut String) {
+    use exact_scene::state::{COLLAPSED, EXPANDED};
+    swift_sources!(swift; selected.disclosures => [include_str!("../swift/Disclosure.swift"), &format!(
+        "let macExpandedMask: UInt32 = {EXPANDED}\nlet macCollapsedMask: UInt32 = {COLLAPSED}\n"
+    )] else r#"typealias MacDisclosureBox = SceneBoxView
+@inline(__always) func syncMacDisclosure(_ view: SceneControlView, _ snapshot: Snapshot) {}
+@inline(__always) func returnMacDisclosureFocus(_ host: SessionView, _ snapshot: Snapshot) {}
+"#);
+}
+
 pub(crate) fn emit_default_focus(selected: &SelectedPlan, swift: &mut String) {
     if selected.default_focus {
         let mask = exact_scene::state::DEFAULTFOCUS;
@@ -194,6 +204,11 @@ struct MacExportCommand {
     swift_sources!(swift; selected.archive_plan.inline_atoms => [
         include_str!("../../../apple/fonts/AtomPill.swift"),
         include_str!("../swift/AtomText.swift"),
+        if selected.archive_plan.atom_press {
+            concat!(include_str!("../../../apple/fonts/AtomPress.swift"), include_str!("../swift/AtomPress.swift"))
+        } else {
+            include_str!("../../../apple/fonts/NoAtomPress.swift")
+        },
         optional(selected.text_selection && selected.native_hints, include_str!("../swift/AtomReader.swift"))
     ]);
     swift_sources!(swift; selected.inline_paragraphs || selected.origin => [
@@ -681,6 +696,10 @@ fn emit_shortcut_and_context_menu_links(selected: &SelectedPlan, swift: &mut Str
 }"#], "false";
     }
 
+    hooks! { swift, selected.toolbar_menus();
+        "toolbarMenuButton(_ title: String, _ target: AnyObject, _ action: Selector) -> NSButton?" =>
+            "MacToolbarMenuButton(title: title, target: target, action: action)", "nil";
+    }
     hooks! { swift, selected.context_menus && selected.native_hints;
         "snapshotContextMenuTarget(_ snapshot: Snapshot, _ id: UInt32) -> UInt32?" => [r#"{
   let row: ExactSceneContextMenu? = snapshot.row(id, .contextmenu)

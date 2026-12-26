@@ -296,7 +296,12 @@ pub(crate) struct Anchors {
 }
 
 impl Anchors {
-    pub fn record(&mut self, attrs: &[Attr], web: bool, has_box: bool) -> Result<(), LowerError> {
+    pub fn record(
+        &mut self,
+        attrs: &[Attr],
+        platform: Option<&str>,
+        has_box: bool,
+    ) -> Result<(), LowerError> {
         for a in attrs {
             let key = a.name.as_str();
             match key {
@@ -308,8 +313,10 @@ impl Anchors {
                 "anchor-name" | "position-anchor" => {}
                 _ => continue,
             }
-            if !web {
-                return err("lower-attr-tag", format!("`{key}` is available on the web. Remove `anchor-name` and `position-anchor` to anchor the popover to its button."), a.span);
+            if let Some(platform) =
+                platform.filter(|p| !matches!(*p, "web" | "ios" | "macos" | "linux"))
+            {
+                return err("lower-attr-tag", format!("`{key}` works on the web, iOS, macOS and Linux, not on {platform}. Remove `anchor-name` and `position-anchor` to anchor the popover to its button."), a.span);
             }
             if !has_box {
                 return err(

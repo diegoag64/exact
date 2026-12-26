@@ -311,6 +311,50 @@ fn seeded_disallowed_mime_bypass_is_refused() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn the_native_host_refuses_a_library_query_and_names_the_picker() {
+    use crate::native::{NativePhotosHost, PickPolicy};
+    use exact_module_door::lease::HostCoordinatorRegistry;
+    use exact_module_door::{
+        Binding, CallOrigin, DoorError, ModuleDoor, PermissionState, SessionGrants,
+    };
+
+    let grants = SessionGrants {
+        capabilities: BTreeSet::from(["photos.library".into()]),
+        ..Default::default()
+    };
+    let mut door = ModuleDoor::new(1, 1, Target::Ios, vec![schema()], grants, false).unwrap();
+    door.bind_package(
+        PACKAGE_ID,
+        "default",
+        Binding::Real,
+        BTreeSet::from(["library".into()]),
+        true,
+        PermissionState::Granted,
+    )
+    .unwrap();
+    let mut coords = HostCoordinatorRegistry::default();
+    let root = temp_dir("library");
+    let mut host = NativePhotosHost::new(1, 1, &root, PickPolicy::default());
+    let refused = host.call_through_door(
+        &mut door,
+        &mut coords,
+        "queryLibrary",
+        BTreeMap::new(),
+        1,
+        CallOrigin::App,
+        true,
+        true,
+    );
+    assert!(
+        matches!(&refused, Err(DoorError::Custom { code, message })
+            if code == "UnsupportedOperation" && message.contains("`pickMedia`")),
+        "{refused:?}"
+    );
+    host.destroy();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The text of `src` from the first `start` up to the next `end` after it.
 fn section<'a>(src: &'a str, start: &str, end: &str) -> &'a str {
     let Some(from) = src.find(start) else {

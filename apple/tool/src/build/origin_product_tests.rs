@@ -20,10 +20,11 @@ fn only_a_collection_on_the_device_gets_the_preference_store() {
 
 #[test]
 fn a_mac_app_with_a_collection_gets_the_parts_its_plan_selects() {
-    let parts: [(fn(&mut CoreArchivePlan), &str); 8] = [
+    let parts: [(fn(&mut CoreArchivePlan), &str); 9] = [
         (|p| p.mac_table = true, "exact_mac_table"),
         (|p| p.mac_type_select = true, "exact_mac_type_select"),
         (|p| p.font_smoothing = true, "exact_font_smoothing"),
+        (|p| p.mac_swipes = true, "exact_mac_swipes"),
         (|p| p.mac_focus = true, "exact_mac_focus"),
         (|p| p.mac_characters = true, "exact_mac_characters"),
         (|p| p.select_control = true, "exact_select_control"),
@@ -68,16 +69,19 @@ fn origin_archives_have_distinct_directories_under_a_shared_target() {
 #[test]
 fn origin_archive_matches_the_swift_readers() {
     let out = tempfile::tempdir().unwrap();
-    for (press_detail, context_events, background_layers) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
+    for (press_detail, context_events, background_layers, popover) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (false, true, false, false),
+        (false, false, true, false),
+        (true, false, false, true),
     ] {
         let mut hooks = swift_hooks::SwiftHooks {
             press_detail,
             context_events,
             background_layers,
+            popover_side: popover,
+            popover_anchor: popover,
             ..Default::default()
         };
         let mut swift = String::new();
@@ -125,6 +129,10 @@ fn origin_archive_matches_the_swift_readers() {
             ("-context", context_events),
             ("exact_background_layers", background_layers),
             ("-background-layers", background_layers),
+            ("exact_popover_side", popover),
+            ("-popover-side", popover),
+            ("exact_popover_anchor", popover),
+            ("-popover-anchor", popover),
             ("exact_native", native),
             ("exact_typography", native),
         ] {

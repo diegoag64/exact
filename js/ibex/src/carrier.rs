@@ -5,6 +5,7 @@
 //! declared source signatures, and [`IbexEngine`] with zero process-wide mutable state and
 //! zero compile-time/Oxc dependencies.
 
+use crate::capsec_carriers::{CarrierError, HttpRequest, HttpResponse, HttpTransport};
 use crate::{verify_ibc_bytes, CachedEntry, IbexEngine};
 use exact_engine_api::{Call, CallFailure, CallFailureKind, Kind, Reply};
 use exact_js_api::{BytecodeFormat, CallSignature, CompiledModule, EngineConfig, RuntimeFault};
@@ -79,6 +80,24 @@ fn sent_operations(plan: &Plan) -> Vec<(String, String)> {
     sends.sort();
     sends.dedup();
     sends
+}
+
+/// Loading a module sends no request, so a check of one needs no network.
+struct Unsent;
+
+impl HttpTransport for Unsent {
+    fn resolve_ips(&self, _: &str) -> Result<Vec<std::net::IpAddr>, String> {
+        Err("a check sends nothing".into())
+    }
+
+    fn send_hop(
+        &self,
+        _: &HttpRequest,
+        _: std::net::IpAddr,
+        _: &mut dyn FnMut(usize) -> Result<(), CarrierError>,
+    ) -> Result<HttpResponse<Box<dyn std::io::Read>>, CarrierError> {
+        Err(CarrierError::Transport("a check sends nothing".into()))
+    }
 }
 
 // A durable replay can have the same mutation and source as a one-shot send.
@@ -179,8 +198,19 @@ impl IbexAppCarrier {
         ibc_bytes: &[u8],
         native: &[String],
     ) -> Result<(), String> {
-        let mut carrier =
-            Self::from_plan(plan.clone(), ibc_bytes.to_vec(), EngineConfig::default())?;
+        let carrier = Self::from_plan(plan.clone(), ibc_bytes.to_vec(), EngineConfig::default())?;
+        carrier.verify_exports(native)
+    }
+
+    /// As [`Self::verify_partition`], for a host that gives `exact:http` a transport.
+    pub fn verify_sending(plan: &Plan, ibc_bytes: &[u8], native: &[String]) -> Result<(), String> {
+        let carrier = Self::from_plan(plan.clone(), ibc_bytes.to_vec(), EngineConfig::default())?;
+        let carrier = carrier.with_http_transport(std::sync::Arc::new(Unsent))?;
+        carrier.verify_exports(native)
+    }
+
+    fn verify_exports(self, native: &[String]) -> Result<(), String> {
+        let mut carrier = self;
         for name in native {
             if carrier.sources.remove(name).is_none() {
                 return Err(format!("Unknown or repeated native source {name}"));

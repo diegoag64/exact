@@ -16,6 +16,8 @@ pub(super) fn read(json: &Value, digest: &str, span: Span, file: &mut File) -> R
             module.extension = package.to_owned();
         }
         module.request = format!("schema:{slice}:{digest}");
+        let command = &entry["substitute"]["viewCommand"];
+        module.command_view = command["tag"].as_str().map(str::to_owned);
         if package == webview::PACKAGE_ID && slice == webview::BROWSER {
             module.extension.clone_from(&module.request);
         }

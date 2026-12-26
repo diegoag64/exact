@@ -72,7 +72,7 @@ internal class ExactPredictiveBackRenderer(
         if (gt != null && gt.hasNonIdentity()) {
             canvas.translate(gt.tx * density, gt.ty * density)
             if (gt.rotateDeg != 0f) canvas.rotate(gt.rotateDeg, wPx * 0.5f, hPx * 0.5f)
-            if (gt.scale != 1f) canvas.scale(gt.scale, gt.scale, wPx * 0.5f, hPx * 0.5f)
+            if (gt.scaled) canvas.scale(gt.scale, gt.scaleY, wPx * 0.5f, hPx * 0.5f)
             if (gt.opacity < 0.999f && node.kind != KIND_VIDEO) {
                 canvas.saveLayerAlpha(0f, 0f, wPx, hPx, (gt.opacity * 255f).roundToInt().coerceIn(0, 255))
             }

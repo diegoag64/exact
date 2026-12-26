@@ -175,7 +175,7 @@ pub fn decode(bytes: &[u8]) -> Result<(App, CollectionPlan), String> {
 #[cfg(feature = "script")]
 fn script_plan(bytes: &[u8], module: &[u8]) -> Result<CollectionPlan, String> {
     let envelope = validated(bytes, true, false)?;
-    script::IbexAppCarrier::verify_plan_exports(envelope.plan(), module)?;
+    script::verify(envelope.plan(), module, &[])?;
     Ok(envelope)
 }
 

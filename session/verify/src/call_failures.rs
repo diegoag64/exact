@@ -16,6 +16,8 @@ pub struct Checks {
     pub releases: u64,
     pub outcomes: u64,
     pub cancelled: u64,
+    /// Calls that answer nothing: the app names no mutation whose failure it could show.
+    pub unnamed: u64,
     pub candidates: Vec<Candidate>,
     pub gap: Option<String>,
     #[cfg(test)]
@@ -45,8 +47,12 @@ impl Checks {
                 self.cancelled += 1;
                 continue;
             }
-            self.releases += 1;
             let call = &calls.all[&ticket];
+            if call.target == contract_lower::EFFECTS {
+                self.unnamed += 1;
+                continue;
+            }
+            self.releases += 1;
             let Some(target) = Target::of(ctx.plan, &call.target) else {
                 self.gap.get_or_insert_with(|| {
                     format!(

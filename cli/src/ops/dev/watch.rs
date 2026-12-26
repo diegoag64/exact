@@ -154,6 +154,15 @@ impl InputWatch {
             }
             None => unchanged(path, &self.root, self.captured - TIME_STEP),
         });
+        // A listing does not name a file that was deleted during the build.
+        let watched = |path: &Path| {
+            let mut above = path.ancestors().skip(1);
+            above.any(|folder| data.paths.iter().any(|paths| paths.contains(folder)))
+        };
+        let deleted = before.into_iter().filter(|(path, known)| {
+            known.is_some() && watched(path) && fs::symlink_metadata(path).is_err()
+        });
+        data.seen.extend(deleted);
     }
 
     pub fn observe(&mut self, target: SourceTarget, paths: Vec<PathBuf>, complete: bool) {

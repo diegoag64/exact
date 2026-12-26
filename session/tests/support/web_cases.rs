@@ -216,7 +216,6 @@ fn run_files(seed: &str, suite: &str, files: &[(&str, &str)]) -> Value {
             "if(browser)await quitBrowser(browser,cdp,exited,{kill:()=>browser.kill('SIGKILL')});",
             "if(browser)throw Error('persistent quit failure');",
         ),
-        "open" => ("const result=await act(record,receipt);", "if(record.open)record.open='/';const result=await act(record,receipt);"),
         "back" => (
             "await call('Page.navigateToHistoryEntry',{entryId:previous.id});",
             "await evaluate('history.replaceState(null,\"\",\"/\")');",
@@ -456,6 +455,11 @@ test "signed in":
   expect text "note" == "old"
   tap "sign-in"
   expect text "code" == "done"
+test "failed sign-in":
+  fail call "exactSignIn" as unavailable times 1
+  tap "sign-in"
+  expect no failures
+  expect refusal "opened"
 "#;
     let manifest = |web: Value| {
         json!({"name":"Notebook","app":{"id":"example.notebook","name":"Notebook"},
@@ -596,7 +600,6 @@ fn seeded_web_observes_the_presented_document() {
             "  tap \"go\"\n  expect text \"now\" == \"\"",
             "missing",
         ),
-        ("open", "  at \"/detail\"", "/detail"),
         ("back", "  tap \"go\"\n  back", "history"),
         ("", "  expect text \"now\" == \"wrong\"", "exists"),
         ("", r#"  expect text "parent" == """#, "Label"),

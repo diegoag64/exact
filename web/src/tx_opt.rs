@@ -442,12 +442,41 @@ fn split_scope(session: &str) -> Result<(&str, &str), String> {
         .ok_or_else(|| "defer_nav: expected a complete scopeKey declaration".into())
 }
 
+/// Drop the undeclared query of the address as a page with a deferred router opens
+/// (LLP 1172.007 E10). Such a page declares none, and its codec arrives with the first link.
+/// In an app with tab contexts, the reserved names stay for that codec to check. An address that
+/// keeps its whole query is not replaced: `replaceState` clears the entry's Navigation API state,
+/// which holds its visits, focus and scroll.
+pub(crate) fn open_address(plan: &Plan) -> &'static str {
+    choose(
+        crate::routes::tab_contexts(plan),
+        r"(q=>q!==location.search&&history.replaceState(history.state,'',location.pathname+q+location.hash))(location.search.slice(1).split('&').filter(p=>/^_(context$|outlet\.)/.test([...new URLSearchParams(p).keys()][0])).map((p,i)=>(i?'&':'?')+p).join(''));",
+        "location.search&&history.replaceState(history.state,'',location.pathname+location.hash);",
+    )
+}
+
+/// Declare `iu`, the address that a sleeping page opened at. A page with a deferred router reads
+/// it as `open_address` leaves it.
+pub(crate) fn door_address(plan: &Plan, deferred: bool) -> String {
+    const READ: &str = "location.pathname+location.search";
+    if !deferred {
+        format!("iu={READ};")
+    } else if crate::routes::tab_contexts(plan) {
+        let open = open_address(plan).trim_end_matches(';');
+        format!("iu=({open},{READ});")
+    } else {
+        "{pathname:iu,search:qs,hash:hs}=location;qs&&history.replaceState(history.state,'',iu+hs);"
+            .into()
+    }
+}
+
 /// Emit the minimal inline cold route-session core (~1.1 KB raw / ~530 B br) that preserves
 /// startup history restoration, `routeScope`, `routeTop()`, and cold `routeCommit()` while
 /// deferring `routeURL`, `routeMove`, `route-scroll`, and `route-focus` to `regions/nav-<hash>.js`.
 pub(crate) fn cold_nav_core(plan: &Plan, full_session: &str) -> Result<String, String> {
     let (scope_key, _) = split_scope(full_session)?;
     let external = crate::routes::external_return(plan).unwrap_or_default();
+    let open = open_address(plan);
     // Timers read this binding before navigation loads. The module increments it
     // through the same session context as the router.
     let revision = ",routeRevision=0";
@@ -478,7 +507,7 @@ let record,writing,published,traversing,publishing=0{revision},navMod,navLoad,ro
 let routeHref=r=>{{{external}if(typeof r!='string'||/\\p{{Cc}}/u.test(r)||(r=r.replace(/^ +| +$/g,''),/^[/\\\\]{{2}}|^(?!(?:https?|mailto|tel):)[^/?#\\\\:]*:/i.test(r)))throw Error('Unsafe href');return /^[/\\\\]/.test(r)?r.replace(/^[^?]*/,p=>p.replace(/\\\\/g,'/')):r;}};\
 const current=()=>record??=readRecord();\
 function readRecord(){{const s=historyEntry().getState();if(!s)return {{}};if(typeof s.scope==='string'&&s.scope.startsWith(scopeKey))return s;const {{scope,router,visitState,focus,focusVisit,focusFrame,scroll,kept,at,left,...host}}=s;return host;}}\
-const routeAddress=()=>location.pathname+location.search;\
+const routeAddress=()=>location.pathname+location.search;{open}\
 const start=current(),routeScope=start.scope||scopeKey+crypto.randomUUID();\
 let nav={TX_COLD_NAV_MARK};\
 if(start.router?.stack?.at(-1)?.[2]===routeAddress())nav={restore_router};\

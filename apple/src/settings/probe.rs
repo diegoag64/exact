@@ -71,7 +71,7 @@ impl RootSettings for Probe {
             file.take(PERSIST_LIMIT as u64 + 1).read_to_end(&mut bytes)
         });
         match read {
-            Ok(n) if n <= PERSIST_LIMIT => restore(plan, plan.slot(id).ty, &bytes),
+            Ok(n) if n <= PERSIST_LIMIT => restore_state(plan, id, &bytes, log),
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
                 refuse(&format!(
                     "could not read {FLAG}, check the settings files ({e})"

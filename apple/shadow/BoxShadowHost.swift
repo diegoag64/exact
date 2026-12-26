@@ -3,6 +3,29 @@ import UIKit
 
 private func inheritShadowKeyframes(_: some CALayer, _: CALayer) {}
 private func joinLayout(_: some UIView, _: CALayer, _: [String], _ change: () -> Void) { change() }
+private func drawnAlpha<T>(_: T, _ effect: ExactSceneEffect?) -> CGFloat {
+  CGFloat(effect?.opacity ?? 1)
+}
+
+/// Whether the shadow behind a box can show through it, at rest or in a motion.
+@MainActor private func showsThrough(
+  _ node: ExactSceneNode, _ paint: ExactScenePaint, _ snapshot: Snapshot, _ before: Bool
+) -> Bool {
+  let id = node.node
+  if drawnAlpha(node, snapshot.row(id, .effect)) < 1 { return true }
+  if paint.background_light & paint.background_dark & 255 != 255 { return true }
+  if snapshot.row(id, .keyframeanim) as ExactSceneKeyframeAnim? != nil { return true }
+  // Flag 1 is a pressed opacity and 8 a pressed background.
+  let press: ExactScenePressFeedback? = snapshot.row(id, .pressfeedback)
+  if let press, press.flags & 1 != 0 { return true }
+  if let press, press.flags & 8 != 0, press.bg_light & press.bg_dark & 255 != 255 { return true }
+  // Style 8 is an opacity that a gesture drives.
+  let gesture: ExactSceneGesture? = snapshot.row(id, .gesture)
+  if let gesture, gesture.style_mask & 8 != 0 { return true }
+  // A transition of opacity (2) or background (64) keeps the mask while the box turns opaque.
+  let motion: ExactSceneTransform? = snapshot.row(id, .transform)
+  return before && (motion?.transitions ?? 0) & 66 != 0
+}
 
 /// Session-owned outer and inset shadows (LLP 1258.003 D2).
 @MainActor final class BoxShadowHost {
@@ -17,7 +40,7 @@ private func joinLayout(_: some UIView, _: CALayer, _: [String], _ change: () ->
     var dynamic = false, dark = false
     var wire: String?
     var outerSpecs = [ShadowLayer](), insetSpecs = [ShadowLayer]()
-    var box = (CGSize.zero, SIMD4<Float>.zero, SIMD8<Float>.zero)
+    var box = (CGSize.zero, SIMD4<Float>.zero, SIMD8<Float>.zero, false)
 
     @MainActor mutating func paint(for view: UIView, wireChanged: Bool = false) {
       let isDark = view.traitCollection.userInterfaceStyle == .dark
@@ -40,14 +63,15 @@ private func joinLayout(_: some UIView, _: CALayer, _: [String], _ change: () ->
     }
 
     @MainActor mutating func shape(
-      _ session: SessionView, _ size: CGSize, _ p: ExactScenePaint, _ wireChanged: Bool
+      _ session: SessionView, _ size: CGSize, _ p: ExactScenePaint, _ cut: Bool,
+      _ wireChanged: Bool
     ) {
       let edges = SIMD4(p.top, p.right, p.bottom, p.left)
       let corners = SIMD8(
         p.top_left_x, p.top_left_y, p.top_right_x, p.top_right_y,
         p.bottom_right_x, p.bottom_right_y, p.bottom_left_x, p.bottom_left_y)
-      guard wireChanged || box != (size, edges, corners) else { return }
-      box = (size, edges, corners)
+      guard wireChanged || box != (size, edges, corners, cut) else { return }
+      box = (size, edges, corners, cut)
 
       let (w, h) = (size.width, size.height)
       let radii = paintRadii(p)
@@ -56,6 +80,19 @@ private func joinLayout(_: some UIView, _: CALayer, _: [String], _ change: () ->
         if layer.shadowPath != path {
           joinLayout(session, layer, ["shadowPath"]) { layer.shadowPath = path }
         }
+        // A box that stays opaque hides the shadow under it. Only other boxes pay for a mask.
+        guard cut else {
+          layer.mask = nil
+          continue
+        }
+        let mask = layer.mask as? CAShapeLayer ?? CAShapeLayer()
+        suppressLayerActions(mask)
+        mask.fillRule = .evenOdd
+        let outside = BoxShadowHost.outside(
+          size, radii, path, CGSize(width: CGFloat(spec.offsetX), height: CGFloat(spec.offsetY)),
+          CGFloat(spec.blur))
+        joinLayout(session, mask, ["path"]) { mask.path = outside }
+        layer.mask = mask
       }
 
       guard !inset.isEmpty else { return }
@@ -155,13 +192,18 @@ private func joinLayout(_: some UIView, _: CALayer, _: [String], _ change: () ->
       entry.owner = observed
       entry.unregister = observed.map { observeAppearance(of: $0, id: id) }
     }
-    entry.shape(session, frame.size, snapshot.row(id, .paint) ?? ExactScenePaint(), wireChanged)
+    let paint = snapshot.row(id, .paint) ?? ExactScenePaint()
+    let cut = showsThrough(node, paint, snapshot, entry.box.3)
+    entry.shape(session, frame.size, paint, cut, wireChanged)
     let (z, transform) = (targetHostLayer?.zPosition ?? 0, targetHostLayer?.transform)
     let anchor = paintLayer?.superlayer == nil ? targetView?.layer : paintLayer
 
     // Render outer layers in reverse authored order so layer 0 paints topmost behind the box.
     for layer in entry.outer {
       session.frameLayer(layer, frame)
+      if let mask = layer.mask, mask.contentsScale != session.traitCollection.displayScale {
+        mask.contentsScale = session.traitCollection.displayScale
+      }
       if let transform, !CATransform3DEqualToTransform(layer.transform, transform) {
         layer.transform = transform
       }
@@ -258,6 +300,19 @@ private func joinLayout(_: some UIView, _: CALayer, _: [String], _ change: () ->
     let fit = radiusScale(r, size.width, size.height)
     let radii = r.map { (spread($0.0 * fit, s), spread($0.1 * fit, s)) }
     return roundedBoxPath(b.minX, b.minY, b.width, b.height, radii)
+  }
+
+  // CSS cuts an outer shadow off inside the border box (CSS Backgrounds 3 §7.1.1). Fill, with the
+  // even-odd rule, all that the shadow reaches except the box.
+  static func outside(
+    _ size: CGSize, _ r: Radii, _ caster: CGPath, _ offset: CGSize, _ blur: CGFloat
+  ) -> CGPath {
+    let reach = caster.boundingBox.offsetBy(dx: offset.width, dy: offset.height)
+      .union(CGRect(origin: .zero, size: size)).insetBy(dx: -2 * blur - 1, dy: -2 * blur - 1)
+    let path = CGMutablePath()
+    path.addRect(reach)
+    path.addPath(BoxShadowHost.path(size, r, 0))
+    return path
   }
 
   static func spread(_ r: CGFloat, _ s: CGFloat) -> CGFloat {

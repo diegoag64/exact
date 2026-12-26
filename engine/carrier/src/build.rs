@@ -184,7 +184,7 @@ fn compile(
     })
 }
 
-/// The profile of the drawing presenter. It unwinds, because [`crate::Adapter`] catches a panic.
+/// The profile of the drawing presenter.
 const RELEASE: &str = "\n[profile.release]\nopt-level = 2\nstrip = true\n";
 
 /// The path by which the data crate in `data` takes Exact's crates in `tree`. It can lead through
@@ -410,6 +410,10 @@ impl Inputs {
     /// Cargo's `command` on the package in `dir`, with the crates that [`Inputs::lock`] pinned.
     pub fn cargo(&self, command: &str, dir: &Path, root: &Path) -> Result<Command, String> {
         let mut cargo = self.tool(command, dir, root)?;
+        // [`crate::Adapter`] catches a panic, and the app's configuration can ask for an abort.
+        for profile in ["dev", "release"] {
+            cargo.args(["--config", &format!("profile.{profile}.panic=\"unwind\"")]);
+        }
         if self.supply != Supply::Sdk {
             cargo.arg("--locked");
         }
@@ -988,6 +992,7 @@ fn hash_dir(root: &Path, hash: &mut CacheKey) -> Result<(), String> {
     walk(root, &mut BTreeSet::new(), &mut |path, file| {
         let relative = path.strip_prefix(root).unwrap_or(path);
         let relative = relative.as_os_str().as_encoded_bytes();
+        let file = file?;
         let bytes = file.then(|| std::fs::read(path)).transpose();
         let bytes = bytes.map_err(|e| format!("{}: {e}", path.display()))?;
         hash.frame(if file { b"file".as_slice() } else { b"dir" });
@@ -999,11 +1004,12 @@ fn hash_dir(root: &Path, hash: &mut CacheKey) -> Result<(), String> {
     })
 }
 
-/// `path` and, if it is a folder, what the key of a carrier reads in it.
+/// `path` and, if it is a folder, what the key of a carrier reads in it. A link that leads nowhere
+/// is listed too: it fails the build until its target appears.
 pub fn contents(path: &Path) -> Vec<PathBuf> {
     let mut found = vec![path.to_owned()];
     if path.is_dir() {
-        // A folder that cannot be read fails the build, which says so.
+        // `visit` refuses nothing, so the walk goes on after an entry that cannot be read.
         let _ = walk(path, &mut BTreeSet::new(), &mut |path, _| {
             found.push(path.to_owned());
             Ok(())
@@ -1013,18 +1019,21 @@ pub fn contents(path: &Path) -> Vec<PathBuf> {
 }
 
 /// Give `visit` each folder and file under `dir` that [`unread`] does not leave out, in order, and
-/// whether it is a file.
+/// whether it is a file or why it cannot be read. The walk ends when `visit` fails.
 fn walk(
     dir: &Path,
     ancestors: &mut BTreeSet<PathBuf>,
-    visit: &mut dyn FnMut(&Path, bool) -> Result<(), String>,
+    visit: &mut dyn FnMut(&Path, Result<bool, String>) -> Result<(), String>,
 ) -> Result<(), String> {
     if ancestors.is_empty() {
         ancestors.insert(dir.to_owned());
     }
-    let mut entries = std::fs::read_dir(dir)
-        .and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>())
-        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let entries =
+        std::fs::read_dir(dir).and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>());
+    let mut entries = match entries {
+        Ok(entries) => entries,
+        Err(e) => return visit(dir, Err(format!("{}: {e}", dir.display()))),
+    };
     entries.sort_by_cached_key(|entry| entry.file_name());
     for entry in entries {
         let name = entry.file_name();
@@ -1036,7 +1045,13 @@ fn walk(
         let mut file_type = entry.file_type().map_err(fail)?;
         let mut linked_dir = None;
         if file_type.is_symlink() {
-            file_type = path.metadata().map_err(fail)?.file_type();
+            file_type = match path.metadata() {
+                Ok(target) => target.file_type(),
+                Err(e) => {
+                    visit(&path, Err(fail(e)))?;
+                    continue;
+                }
+            };
             if file_type.is_dir() {
                 let target = path.canonicalize().map_err(fail)?;
                 if !ancestors.insert(target.clone()) {
@@ -1046,13 +1061,13 @@ fn walk(
             }
         }
         if file_type.is_dir() {
-            visit(&path, false)?;
+            visit(&path, Ok(false))?;
             walk(&path, ancestors, visit)?;
             if let Some(target) = linked_dir {
                 ancestors.remove(&target);
             }
         } else if file_type.is_file() {
-            visit(&path, true)?;
+            visit(&path, Ok(true))?;
         }
     }
     Ok(())
