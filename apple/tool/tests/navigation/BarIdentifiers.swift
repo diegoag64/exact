@@ -244,10 +244,34 @@ func check(_ cond: Bool, _ msg: String) {
 @MainActor
 final class TabFrames: NSObject {
   let window: UIWindow
+  /// Whether UIKit's own tab controller changes tabs with a transition. From iOS 27 it does not,
+  /// and the host asks for none with Reduce Motion.
+  let animates: Bool
   var sampled = 0
   var gaps = 0
 
-  init(_ window: UIWindow) { self.window = window }
+  init(_ window: UIWindow) {
+    self.window = window
+    animates =
+      !UIAccessibility.isReduceMotionEnabled
+      && window.windowScene.map(Self.animatesTabs) ?? false
+  }
+
+  private static func animatesTabs(in scene: UIWindowScene) -> Bool {
+    let window = UIWindow(windowScene: scene)
+    let tabs = UITabBarController()
+    tabs.viewControllers = [UIViewController(), UIViewController()]
+    window.windowLevel = .normal - 1
+    window.rootViewController = tabs
+    window.isHidden = false
+    window.layoutIfNeeded()
+    tabs.selectedIndex = 1
+    defer {
+      window.isHidden = true
+      window.windowScene = nil
+    }
+    return tabs.transitionCoordinator?.isAnimated == true
+  }
 
   // Let UIKit commit the change and present it before reading the last frame.
   private var nextFrame: CheckedContinuation<Void, Never>?
@@ -354,8 +378,15 @@ final class TabFrames: NSObject {
     sampled = 0
     gaps = 0
     guard let transition = controller.transitionCoordinator else {
+      check(!animates, "the active tab change needs a native transition")
+      print("UIKit changes tabs at once")
       check(
-        UIAccessibility.isReduceMotionEnabled, "the active tab change needs a native transition")
+        controller.selectedViewController === to && to.viewIfLoaded?.window === window,
+        "a tab change without a transition must show the new tab at once")
+      while sampled < 12 {
+        await presented()
+        sample()
+      }
       return
     }
     check(
@@ -363,8 +394,8 @@ final class TabFrames: NSObject {
         && transition.viewController(forKey: .to) === to,
       "UIKit must transition between the two tab slots")
     check(
-      transition.isAnimated || UIAccessibility.isReduceMotionEnabled,
-      "the active tab change must animate with motion enabled")
+      transition.isAnimated || !animates,
+      "the active tab change must animate where UIKit animates its own")
     await withCheckedContinuation { done in
       let link = CADisplayLink(target: self, selector: #selector(sample))
       link.add(to: .main, forMode: .common)
@@ -376,9 +407,7 @@ final class TabFrames: NSObject {
       check(registered, "UIKit declined the tab completion callback")
     }
     print("Tab transition sampled \(sampled) frames with \(gaps) blank frames")
-    check(
-      sampled > 0 || UIAccessibility.isReduceMotionEnabled,
-      "the tab change must present an intermediate frame")
+    check(sampled > 0 || !animates, "the tab change must present an intermediate frame")
   }
 }
 
@@ -771,6 +800,7 @@ enum Main {
         "a tab tap must send one press to the authored control")
 
       let selected = controller.tabs[1]
+      let frames = TabFrames(window)
       #if NATIVE_HINTS
         check(
           !allowed && controller.selectedViewController === initial && nav.parent === initial,
@@ -790,7 +820,6 @@ enum Main {
         let root = UIViewController()
         session.controllers[300] = root
         other.setViewControllers([root], animated: false)
-        let frames = TabFrames(window)
         detailVC.view.backgroundColor = .green
         root.view.backgroundColor = .green
         if hosted {
@@ -829,7 +858,7 @@ enum Main {
           realized && session.pressed.count == beforeReturn + 1 && session.pressed.last?.0 == 41,
           "a realized tab must select directly and send one press")
         // The engine refuses this tap without publishing another revision.
-        let animate = hosted && !UIAccessibility.isReduceMotionEnabled
+        let animate = hosted && frames.animates
         if animate {
           controller.selectedTab = controller.tabs[0]
         } else {
@@ -927,7 +956,7 @@ enum Main {
         }
       }
       let outgoing = previews()
-      if nav.view.window !== window || (hosted && !UIAccessibility.isReduceMotionEnabled) {
+      if nav.view.window !== window || (hosted && frames.animates) {
         guard let transition = controller.transitionCoordinator, transition.isAnimated,
           transition.viewController(forKey: .to) === target,
           let source = transition.viewController(forKey: .from)?.viewIfLoaded,
