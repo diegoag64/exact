@@ -62,6 +62,56 @@ fn video_hashes_local_assets_and_wires_controlled_playback_runtime() {
 }
 
 #[test]
+fn a_player_keeps_the_files_of_its_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let page = |name: &str, view: &str| {
+        let app = temp.path().join(name);
+        std::fs::create_dir_all(app.join("assets")).unwrap();
+        for file in ["a.mov", "a.webm", "b.webm"] {
+            std::fs::write(app.join("assets").join(file), file).unwrap();
+        }
+        std::fs::write(
+            app.join("app.json"),
+            r#"{"name":"Clip","app":{"id":"dev.exact.clip","name":"Clip"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("app.contract"),
+            format!("component App:\n  state other = false\n  action swap:\n    other = !other\n  view:\n    column:\n{view}      button \"Swap\" press=swap\n"),
+        )
+        .unwrap();
+        let out = temp.path().join(format!("{name}-site"));
+        crate::tests::publish(&app, &out);
+        std::fs::read_to_string(out.join("index.html")).unwrap()
+    };
+    let listed = page(
+        "listed",
+        "      video muted=true:\n        source \"assets/a.mov\" type=\"video/quicktime; codecs=hvc1\"\n        source src=(other ? \"assets/b.webm\" : \"assets/a.webm\") type=\"video/webm\"\n",
+    );
+    let at = |text: &str| {
+        listed
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {listed}"))
+    };
+    assert!(at("<video") < at("type=\"video/quicktime; codecs=hvc1\""));
+    assert!(at("type=\"video/quicktime; codecs=hvc1\"") < at("type=\"video/webm\""));
+    assert!(at("type=\"video/webm\"") < at("</video>"));
+    let sources = &listed[at("<source")..at("</video>")];
+    assert!(!sources.contains("</source>"), "{sources}");
+    assert!(!sources.contains("display"), "{sources}");
+    // Each file is a published one, also the one that no page shows yet.
+    assert!(!sources.contains("\"assets/"), "{sources}");
+    at("\"assets/b.webm\":\"assets/b.");
+    // A player with one file carries nothing for several.
+    let single = page("single", "      video \"assets/a.webm\" muted=true\n");
+    for (page, several) in [(listed.as_str(), true), (single.as_str(), false)] {
+        assert_eq!(page.contains("lastElementChild"), several);
+        assert_eq!(page.contains("replaceChildren()"), several);
+        assert_eq!(page.contains("new MutationObserver("), several);
+    }
+}
+
+#[test]
 fn fast_seek_needs_a_player() {
     let built = |command: &str, player: &str| {
         let source = format!(

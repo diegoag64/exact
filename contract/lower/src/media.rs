@@ -1,6 +1,6 @@
 //! Media-specific validation; the schema still owns every prop declaration.
 use crate::{err, expr, values::numeric_literal, LowerError, Lowerer};
-use contract_syntax::{Attr, Expr, Span};
+use contract_syntax::{Attr, Expr, Node, Span};
 use contract_types::{Scope, Ty};
 use exact_kernel_style::PropId;
 use exact_plan::{asm::Asm, BindingsRow};
@@ -158,6 +158,98 @@ pub(crate) fn audio_rows(
         }
     }
     Ok(Some(rows))
+}
+
+/// HTML's `<source>`: one file of the `video` or `audio` that holds it, never a box.
+pub(crate) const SOURCE: crate::tags::Tag = crate::tags::Tag {
+    node_type: exact_kernel_style::NodeType::View,
+    fixed_styles: &[(exact_kernel_style::StyleId::Display, "none")],
+    fixed_props: &[(exact_kernel_style::PropId::SemanticTag, "source")],
+    positional: Some(exact_kernel_style::PropId::Src),
+};
+
+/// Whether a node names one file of a player.
+pub(crate) fn is_source(node: &Node) -> bool {
+    matches!(node, Node::Element { tag, .. } if tag == "source")
+}
+
+const SOURCE_FORM: &str =
+    "`source \"assets/clip.webm\" type=\"video/webm; codecs=vp9\"`, directly in the `video` or `audio`";
+
+/// The files of a player. A browser takes the first that it can play when the player appears, and
+/// reads no later `source`, so they are fixed children. The hosts that draw the player themselves
+/// take one `src`.
+pub(crate) fn check_sources(
+    (tag, parent): (&str, Option<&str>),
+    has_src: bool,
+    attrs: &[Attr],
+    children: &[Node],
+    host: Option<&str>,
+    span: Span,
+) -> Result<(), LowerError> {
+    let refuse = |message: String, at| err("lower-media-source", message, at);
+    if tag == "source" {
+        if !matches!(parent, Some("video" | "audio")) {
+            return refuse(format!("Write {SOURCE_FORM}."), span);
+        }
+        if let Some(a) = attrs.iter().find(|a| {
+            !matches!(a.name.as_str(), "src" | "type" | "id" | "testId")
+                && !a.name.starts_with("data-")
+        }) {
+            return refuse(
+                format!(
+                    "`source` takes no `{}`. It names a file: {SOURCE_FORM}.",
+                    a.name
+                ),
+                a.span,
+            );
+        }
+        if !has_src {
+            return refuse(format!("`source` needs its file: {SOURCE_FORM}."), span);
+        }
+        if let Some(child) = children.first() {
+            return refuse(
+                format!("`source` names a file and holds nothing: {SOURCE_FORM}."),
+                child.span(),
+            );
+        }
+        return match attrs.iter().find(|a| a.name == "type").map(|a| &a.value) {
+            Some(Expr::Str(kind, at)) if !kind.contains('/') => refuse(
+                format!("`{kind}` is no MIME type. Write {SOURCE_FORM}."),
+                *at,
+            ),
+            Some(Expr::Str(..)) | None => Ok(()),
+            Some(other) => refuse(
+                format!("Write the `type` of a `source` as text, as in {SOURCE_FORM}. Only its address can change."),
+                other.span(),
+            ),
+        };
+    }
+    if !matches!(tag, "video" | "audio") {
+        return Ok(());
+    }
+    let Some(first) = Node::walk(children).find(|node| is_source(node)) else {
+        return Ok(());
+    };
+    if let Some(other) = children.iter().find(|child| !is_source(child)) {
+        return refuse(
+            format!("Write each `source` directly in the `{tag}`, which holds nothing else. To play other files, change the `src` of a `source`, or write one `{tag}` in each arm of an `if`."),
+            other.span(),
+        );
+    }
+    if has_src {
+        return refuse(
+            format!("A `{tag}` with a `src` plays no `source`. Remove one of the two."),
+            first.span(),
+        );
+    }
+    if let Some(host) = host.filter(|host| *host != "web") {
+        return refuse(
+            format!("`source` works on the web. For {host}, give the `{tag}` one `src`. An app for both puts the `{tag}` in a component and loads that file `by platform`."),
+            first.span(),
+        );
+    }
+    Ok(())
 }
 
 /// The media session's actions, by `setActionHandler`'s names (LLP 1098 D2).

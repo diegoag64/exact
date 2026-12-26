@@ -230,7 +230,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::TimeFormat => Attribute("data-exact-time", Printer::String, Target::Html(&["time"])),
         P::Dataset => Elsewhere("declared data words project to individual HTML attributes"),
         P::NativeId | P::Sandbox => NotYet("this element or compound value needs its browser cases"),
-        P::Src => Attribute("src", Printer::Media, media),
+        P::Src => Attribute("src", Printer::Media, Target::Html(&["video", "audio", "source"])),
         P::Poster => Attribute("poster", Printer::Image, Target::Html(&["video"])),
         P::Autoplay => Attribute("autoplay", Printer::Presence, media),
         P::Controls => Attribute("controls", Printer::Presence, media),

@@ -1022,8 +1022,9 @@ pub(crate) fn collect(
     let mut dynamic_seeds: [Vec<(Code, Option<ArmsId>)>; 2] = Default::default();
     for (_, node) in plan.view_nodes() {
         for binding in crate::plan::bindings(plan, &node) {
+            // A player's own, or that of a `source` in it.
             let is_media_src = binding.id == PropId::Src as u16
-                && node.node_type == exact_kernel_style::NodeType::Video as u8;
+                && node.node_type != exact_kernel_style::NodeType::WebView as u8;
             if binding.kind != BindingKind::Prop
                 || !(binding.id == PropId::ImageSource as u16
                     || binding.id == PropId::HeadImage as u16 && manifest.is_some()

@@ -684,7 +684,7 @@ impl LayoutSeam {
     }
     pub(crate) fn require_container(&self, id: SlotId) -> Result<(), CoreFault> {
         let kind = self.row(id)?.kind;
-        if kind.is_leaf() && kind != LayoutKind::Select {
+        if kind.is_leaf() && !kind.holds_unlaid() {
             return Err(CoreFault::TypeMismatch);
         }
         Ok(())

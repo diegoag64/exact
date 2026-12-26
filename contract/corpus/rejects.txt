@@ -2153,6 +2153,12 @@ component A:
   view:
     audio "assets/a.mp3" seekforward=skip
 ---
+== lower-media-source
+component A:
+  view:
+    video "assets/a.mp4":
+      source "assets/a.webm" type="video/webm"
+---
 == contract-sequence-body
 component A:
   state on = false

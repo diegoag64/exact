@@ -7831,6 +7831,19 @@ component A:
 6:26 [lower-media-session] `seekforward=` belongs to a media session: give this `audio` a `metadata=`
 ```
 
+### `lower-media-source`
+
+```contract
+component A:
+  view:
+    video "assets/a.mp4":
+      source "assets/a.webm" type="video/webm"
+```
+
+```text
+4:7 [lower-media-source] A `video` with a `src` plays no `source`. Remove one of the two.
+```
+
 ### `lower-media-state-literal`
 
 ```contract

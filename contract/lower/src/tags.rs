@@ -210,6 +210,7 @@ pub fn tag(name: &str) -> Option<Tag> {
             positional: Some(PropId::Src),
         },
         "audio" => crate::media::AUDIO,
+        "source" => crate::media::SOURCE,
         "image" => Tag {
             node_type: NodeType::Image,
             fixed_styles: &[],

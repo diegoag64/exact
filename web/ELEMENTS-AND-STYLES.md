@@ -192,8 +192,8 @@ Use a Contract `keyframes` declaration and the `animation` shorthand on a standa
 | `canvas` | Drawing only. Otherwise refused because a drawing surface needs its renderer and lifecycle. |
 | `article`, `aside`, `audio`, `button`, `caption`, `dd`, `details`, `dialog`, `dl`, `dt`, `em`, `fieldset` | HTML element of the same name |
 | `footer`, `h1`, `h2`, `h3`, `h4`, `h5`, `h6`, `header`, `hr`, `iframe`, `input`, `label` | HTML element of the same name |
-| `legend`, `li`, `main`, `nav`, `ol`, `optgroup`, `option`, `progress`, `section`, `select`, `strong`, `summary` | HTML element of the same name |
-| `table`, `tbody`, `td`, `textarea`, `tfoot`, `th`, `thead`, `time`, `tr`, `ul`, `video` | HTML element of the same name |
+| `legend`, `li`, `main`, `nav`, `ol`, `optgroup`, `option`, `progress`, `section`, `select`, `source`, `strong` | HTML element of the same name |
+| `summary`, `table`, `tbody`, `td`, `textarea`, `tfoot`, `th`, `thead`, `time`, `tr`, `ul`, `video` | HTML element of the same name |
 | `input type="radio"` | Refused. control Radio projection: radio needs controlled group selection; use a select. |
 | `circle`, `clipPath`, `defs`, `ellipse`, `feBlend`, `feColorMatrix`, `feComponentTransfer`, `feComposite`, `feConvolveMatrix`, `feDiffuseLighting`, `feDisplacementMap`, `feDistantLight` | SVG element of the same name |
 | `feDropShadow`, `feFlood`, `feFuncA`, `feFuncB`, `feFuncG`, `feFuncR`, `feGaussianBlur`, `feMergeNode`, `feMerge`, `feMorphology`, `feOffset`, `fePointLight` | SVG element of the same name |

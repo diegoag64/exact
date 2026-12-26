@@ -251,6 +251,60 @@ fn an_option_group_stands_in_a_select_with_a_label_and_options() {
 }
 
 #[test]
+fn a_source_names_a_file_directly_in_a_player_without_a_src() {
+    let app = |view: &str| format!("component App:\n  state on = true\n  view:\n    {view}\n");
+    let file = "source \"assets/a.webm\" type=\"video/webm; codecs=vp9\"";
+    for player in ["video", "audio"] {
+        let source = app(&format!("{player} muted=true:\n      {file}\n      {file}"));
+        let file = contract_syntax::parse(&source).unwrap();
+        let checked = contract_types::check(&file, contract_lower::tags::style).unwrap();
+        let analysis = contract_analyze::check(&checked).unwrap();
+        contract_lower::lower(&checked, &analysis, None).unwrap();
+    }
+    for (view, text) in [
+        (file.to_owned(), "directly in the `video` or `audio`"),
+        (
+            format!("video:\n      column:\n        {file}"),
+            "directly in the `video`",
+        ),
+        (
+            format!("video:\n      if on:\n        {file}"),
+            "directly in the `video`",
+        ),
+        (
+            format!("video \"assets/a.mp4\":\n      {file}"),
+            "with a `src`",
+        ),
+        (
+            format!("audio src=\"assets/a.mp3\":\n      {file}"),
+            "with a `src`",
+        ),
+        (
+            "video:\n      source type=\"video/webm\"".into(),
+            "needs its file",
+        ),
+        (format!("video:\n      {file} width=10"), "takes no `width`"),
+        (
+            "video:\n      source \"assets/a.webm\" type=\"vp9\"".into(),
+            "no MIME type",
+        ),
+        (
+            "video:\n      source \"assets/a.webm\" type=(on ? \"video/webm\" : \"video/mp4\")"
+                .into(),
+            "`type` of a `source` as text",
+        ),
+        (
+            "video:\n      source \"assets/a.webm\":\n        text \"Clip\"".into(),
+            "holds nothing",
+        ),
+    ] {
+        let (found, message) = compile_err(&app(&view));
+        assert_eq!(found, "lower-media-source", "{view}: {message}");
+        assert!(message.contains(text), "{view}: {message}");
+    }
+}
+
+#[test]
 fn the_lint_beside_another_error_knows_the_label_of_a_group() {
     let lint = |view: &str| -> Vec<_> {
         let source = format!("component App:\n  view:\n    {view}\n");

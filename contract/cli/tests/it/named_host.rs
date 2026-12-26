@@ -53,6 +53,41 @@ fn said(source: &str, ships: &str, host: Option<&str>) -> Vec<String> {
     ids
 }
 
+/// The hosts that play a file themselves refuse a player with several, but not in a file or an arm
+/// that they never load.
+#[test]
+fn only_the_web_takes_several_files_for_one_player() {
+    const CLIP: &str = "component Clip:\n  view:\n    video:\n      source \"assets/a.webm\"\n";
+    let dir = std::env::temp_dir().join(format!("exact-clip-sources-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("app.contract");
+    let check = |host| {
+        let mut session = contract::CompileSession::new();
+        let refused = session.check_target(&app, Some(host), &mut Default::default());
+        refused.err().map(|errors| errors[0].message.clone())
+    };
+    let manifest = r#"{"app":{"id":"org.example.clip","name":"Clip"},"host":{"web":{},"ios":{}}}"#;
+    std::fs::write(dir.join("app.json"), manifest).unwrap();
+    std::fs::write(&app, CLIP).unwrap();
+    assert_eq!(check("web"), None);
+    for host in ["ios", "macos", "android", "linux", "windows"] {
+        let message = check(host).unwrap();
+        let want = format!("For {host}, give the `video` one `src`");
+        assert!(message.contains(&want), "{message}");
+    }
+    let whole =
+        "use Clip from \"./clip.contract\" by platform\ncomponent App:\n  view:\n    Clip()\n";
+    std::fs::write(&app, whole).unwrap();
+    std::fs::write(dir.join("clip.contract"), CLIP).unwrap();
+    std::fs::write(
+        dir.join("clip.ios.contract"),
+        "component Clip:\n  view:\n    video \"assets/a.mov\"\n",
+    )
+    .unwrap();
+    assert_eq!((check("web"), check("ios")), (None, None));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_warning_of_one_host_is_said_for_that_host() {
     let all = r#""ios":{},"macos":{},"web":{},"android":{}"#;

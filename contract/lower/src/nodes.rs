@@ -504,6 +504,14 @@ impl Lowerer<'_> {
         // As written: the refusal of a `class` names it, not the rows it expands to.
         controls::check_optgroup(tag, attrs, *span)?;
         controls::multiple::check_options(tag, expanded, children)?;
+        media::check_sources(
+            (tag, parent_tag),
+            !positional.is_empty() || attrs.iter().any(|a| a.name == "src"),
+            attrs,
+            children,
+            self.cx.shortcut_platform,
+            *span,
+        )?;
         search::check_results(tag, parent_tag, expanded)?;
         search::check_placement(tag, self.in_header, expanded)?;
         search::check_scopes(tag, self.in_header, expanded)?;
@@ -1180,7 +1188,8 @@ impl Lowerer<'_> {
             .iter()
             .map(|(e, a, c)| (*e, *a, c.as_slice()))
             .collect();
-        if !children.is_empty() && !t.node_type.can_hold_children() {
+        let listed = t.node_type == NodeType::Video && children.iter().all(media::is_source);
+        if !children.is_empty() && !t.node_type.can_hold_children() && !listed {
             return err(
                 "lower-leaf-children",
                 format!("`{tag}` cannot hold children"),
