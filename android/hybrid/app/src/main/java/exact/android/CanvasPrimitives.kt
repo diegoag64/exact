@@ -379,6 +379,13 @@ internal class CanvasPrimitives(
         }
     }
 
+    /** Cuts to what [node] shows of its content: its viewport, its clip box or both. */
+    fun clipContent(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float) {
+        if (node.isScrollable) canvas.clipRect(0f, 0f, wPx, hPx)
+        val hasRadius = node.radiusTL > 0f || node.radiusTR > 0f || node.radiusBR > 0f || node.radiusBL > 0f
+        if (node.clipEnabled && (hasRadius || !node.isScrollable)) clipChildren(canvas, node, wPx, hPx, hasRadius)
+    }
+
     fun clipChildren(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, hasRadius: Boolean) {
         val left = node.clipX * density
         val top = node.clipY * density

@@ -142,7 +142,7 @@ class ExactCanvasView(
 
     // Give the ripple its own display list so its frames can reuse the recorded scene.
     private val rippleLayer = object : View(context) {
-        override fun onDraw(canvas: Canvas) { ripple.drawForTarget(canvas, scene, renderRootOverride) }
+        override fun onDraw(canvas: Canvas) { ripple.drawForTarget(canvas, scene, renderRootOverride, primitives) }
     }
     private val ripple: PressRipple = PressRipple(rippleLayer, density)
     private val press = if (PRESS_FEEDBACK) {
