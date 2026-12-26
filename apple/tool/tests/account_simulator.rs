@@ -19,6 +19,8 @@
 mod link;
 #[path = "account_simulator/one_scene.rs"]
 mod one_scene;
+#[path = "account_simulator/window_close.rs"]
+mod window_close;
 
 use exact_apple_tool::build::{self, account_origin};
 use exact_apple_tool::{root, simulator};

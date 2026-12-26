@@ -72,6 +72,7 @@ pub enum HostCommand<Id = u32, Target = u32> {
     BlurField(Id),
     FocusWindow,
     HideWindow,
+    CloseWindow,
     SetWindowOpacity(u32),
     SetPageZoom(u64),
     /// The window enters or leaves full screen.
@@ -517,6 +518,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     && (apple || exact_core_plan::ANDROID_URL_BRIDGE || cfg!(feature = "web-links"))
             }
             "removeAllRanges" => appkit,
+            "close" => n == 0 && appkit,
             // Keep its place among the commands that show the window.
             "hideWindow" if cfg!(feature = "kept-window") => true,
             "requestFullscreen" => n == 0 && (appkit || cfg!(feature = "full-screen")),
@@ -617,6 +619,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
                 ("blur", args) if args.is_empty() || !cfg!(exact_field_commands) => Blur,
                 ("hideWindow", []) => HideWindow,
+                ("close", []) => CloseWindow,
                 ("requestFullscreen", []) => Fullscreen(true),
                 ("exitFullscreen", []) => Fullscreen(false),
                 (exact_core_plan::PAGE_ZOOM_COMMAND, [Value::Number(value)]) => {
@@ -959,6 +962,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 BlurBeforeModal(id) => Some(node(&id).map_or(Blur, BlurBeforeModal)),
                 FocusWindow => Some(FocusWindow),
                 HideWindow => Some(HideWindow),
+                CloseWindow => Some(CloseWindow),
                 SetPageZoom(bits) => Some(SetPageZoom(bits)),
                 SetWindowOpacity(bits) => Some(SetWindowOpacity(bits)),
                 Fullscreen(on) => Some(Fullscreen(on)),

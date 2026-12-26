@@ -12,6 +12,8 @@ final class ShadowCarrier: NSView {
   }
 }
 
+@MainActor func drainAppWindowIntents(_: SessionView) {}
+
 final class SessionView: NSView {
   let shadowCarrier = ShadowCarrier()
   var pageZoom = MacPageZoom()

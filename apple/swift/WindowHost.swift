@@ -69,6 +69,9 @@ final class WindowHost {
 
   func drainIntents(_ view: SessionView) {
     guard let session = view.session else { return }
+    let scene = view.window?.windowScene?.session
+    // UIKit adds a new scene to openSessions after this turn.
+    var opened = false
     while true {
       var uPtr: UnsafePointer<UInt8>?
       var tPtr: UnsafePointer<UInt8>?
@@ -104,6 +107,7 @@ final class WindowHost {
           } else if !flag {
             activity.targetContentIdentifier = "\(Self.newTargetPrefix)\(UUID().uuidString)"
           }
+          opened = opened || existingSession != scene
           UIApplication.shared.requestSceneSessionActivation(
             existingSession, userActivity: activity, options: nil, errorHandler: nil)
         } else {
@@ -114,11 +118,13 @@ final class WindowHost {
             view.take()
           }
         }
-      } else if kind == 2, UIApplication.shared.supportsMultipleScenes,
-        let sceneSession = view.window?.windowScene?.session
+      } else if kind == 2, UIApplication.shared.supportsMultipleScenes, let scene,
+        // A sign-out sets the flag. An action leaves the only window, as on an iPhone.
+        flag || opened
+          || UIApplication.shared.openSessions.count(where: { $0.role == .windowApplication }) > 1
       {
         UIApplication.shared.requestSceneSessionDestruction(
-          sceneSession, options: nil, errorHandler: nil)
+          scene, options: nil, errorHandler: nil)
       }
     }
   }

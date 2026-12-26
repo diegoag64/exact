@@ -291,7 +291,13 @@ fn window_command(name: &str, argc: u64) -> bool {
 
 /// Only a bare focus() brings a window forward. Named focus targets a field.
 pub fn plan_uses_window_commands(p: &Plan) -> bool {
-    exact_core_plan::any_command(p, window_command)
+    plan_closes_window(p) || exact_core_plan::any_command(p, window_command)
+}
+
+/// Whether an action closes its window. `close("id")` closes a dialog instead. Only a Mac takes
+/// this from its host commands.
+pub fn plan_closes_window(p: &Plan) -> bool {
+    exact_core_plan::any_command(p, |name, argc| name == "close" && argc == 0)
 }
 
 /// Host commands share one ordered drain (LLP 1258.001 D3).

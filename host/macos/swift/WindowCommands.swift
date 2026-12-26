@@ -31,6 +31,16 @@
       return
     }
     window.toggleFullScreen(nil)
+  case 99:
+    // The app ends with its last window, so the windows of the same action open first.
+    drainAppWindowIntents(host)
+    // performClose does nothing under a sheet, which a dialog and a modal page can be, so ask the
+    // delegate as the close button does. An edited document alone needs AppKit's own review.
+    if window.windowController != nil, window.attachedSheet == nil || window.isDocumentEdited {
+      window.performClose(nil)
+    } else if window.delegate?.windowShouldClose?(window) != false {
+      window.close()
+    }
   default:
     break
   }

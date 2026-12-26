@@ -763,6 +763,11 @@ impl Links {
         native_tables::uikit_scene(self.admission_host(), self.style_column)
     }
 
+    /// Whether `close()` reaches this host among its window intents, beside `openWindow`.
+    pub fn closes_by_intent(self) -> bool {
+        self.uikit_scene() || self.admission_host().presenter() == AdmissionHost::AndroidCanvas
+    }
+
     fn admission_host(self) -> AdmissionHost {
         // The test runner can select UIKit without a presenter. Linux can select GTK.
         #[cfg(any(not(exact_core_product), not(exact_native), target_os = "linux"))]

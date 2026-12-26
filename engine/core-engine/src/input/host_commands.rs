@@ -1,5 +1,5 @@
 //! The window a link opens, and the commands a host drains.
-use super::*;
+use super::{windows::Asked, *};
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
@@ -33,7 +33,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         } else {
             (None, false)
         };
-        self.push_open_intent(url.to_owned(), target_id, reuse);
+        self.push_window_intent(Asked::Open(url.to_owned(), target_id, reuse));
         Some(Verdict::Accepted)
     }
 
@@ -52,17 +52,27 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         Some((key, reuse))
     }
 
-    pub(super) fn push_open_intent(&mut self, url: String, target_id: Option<String>, reuse: bool) {
+    pub(super) fn push_window_intent(&mut self, asked: Asked) {
         #[cfg(not(exact_core_no_std))]
         let issued_epoch = self.window.seen_auth_epoch;
         #[cfg(exact_core_no_std)]
         let issued_epoch = 0u64;
-        self.window.intents.push(WindowIntent::Open {
-            url,
-            target_id,
-            reuse,
-            issued_epoch,
-        });
+        let intent = match asked {
+            Asked::Open(url, target_id, reuse) => WindowIntent::Open {
+                url,
+                target_id,
+                reuse,
+                issued_epoch,
+            },
+            Asked::Close => WindowIntent::Close {
+                force: false,
+                issued_epoch,
+            },
+        };
+        // A window closes once, however often it asks before the host hears it.
+        if matches!(intent, WindowIntent::Open { .. }) || !self.window.intents.contains(&intent) {
+            self.window.intents.push(intent);
+        }
     }
 
     /// Current shared app-level scheme preference (`0 = system`, `1 = light`, `2 = dark`).

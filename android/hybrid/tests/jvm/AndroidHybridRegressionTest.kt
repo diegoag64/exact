@@ -94,6 +94,7 @@ object AndroidHybridRegressionTest {
         testOwnerResultsBeforeDraw()
         testSplashExit()
         testOwnerSettleWaiters()
+        testClosesWindow()
         testWindowScheme()
         testNativePress()
         testVectorIconReuse()
@@ -179,6 +180,16 @@ object AndroidHybridRegressionTest {
     }
 
     @Suppress("DEPRECATION")
+    private fun testClosesWindow() {
+        // An action closes the first window too, while another one stays.
+        check(closesWindow(signedOut = false, isPrimaryWindow = true, windows = 2))
+        check(closesWindow(signedOut = false, isPrimaryWindow = false, windows = 2))
+        check(!closesWindow(signedOut = false, isPrimaryWindow = false, windows = 1))
+        // A sign-out leaves the first window alone.
+        check(!closesWindow(signedOut = true, isPrimaryWindow = true, windows = 2))
+        check(closesWindow(signedOut = true, isPrimaryWindow = false, windows = 1))
+    }
+
     private fun testWindowRefresh() {
         // The SDK hides the constructors. The JVM doubles expose them for this fixture.
         val window = Window::class.java.getConstructor().newInstance()

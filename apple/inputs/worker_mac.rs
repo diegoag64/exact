@@ -1,8 +1,8 @@
 //! AppKit projections and queued input for the Apple engine owner (LLP 1252 §8).
 use super::*;
-#[cfg(all(exact_native, exact_host_appkit))]
-use exact_apple_session::host_command_wire;
 use exact_apple_session::host_viewport;
+#[cfg(all(exact_native, exact_host_appkit))]
+use exact_apple_session::{host_command_wire, HostCommand};
 #[path = "worker_identifiers.rs"]
 mod names;
 pub use names::exact_worker_identifiers;
@@ -438,6 +438,7 @@ impl WorkerCore {
                     || self.meta.0.lock().unwrap().appkit.keys.finish(request)
             });
         let dialogs = commands.into_iter().map(WindowUpdate::Dialog);
+        self.publish_opens_before_close(&host);
         let effects = host.into_iter().flat_map(host_command_wire);
         self.publish_updates(
             dialogs
@@ -445,6 +446,17 @@ impl WorkerCore {
                 .chain(shortcut.map(WindowUpdate::Shortcut)),
         );
         Verdict::Accepted
+    }
+
+    /// The main thread opens the windows of a turn before it closes this one. The update that
+    /// carries the close wakes it.
+    fn publish_opens_before_close(&mut self, host: &[HostCommand]) {
+        #[cfg(exact_core_product)]
+        if host.contains(&HostCommand::CloseWindow) {
+            self.publish_window_intents();
+        }
+        #[cfg(not(exact_core_product))]
+        let _ = host;
     }
 
     // A take with no revision can mean an older frame still awaits acknowledgement.
@@ -488,6 +500,7 @@ impl WorkerCore {
         self.requests.resized = false;
         self.refresh_displayed_frame();
         let host = self.loaded.engine.take_host_commands();
+        self.publish_opens_before_close(&host);
         let effects = host.into_iter().flat_map(host_command_wire);
         let menu = self.requests.menu.take().map(WindowUpdate::Menu);
         let key = self.take_shortcut().map(WindowUpdate::Shortcut);

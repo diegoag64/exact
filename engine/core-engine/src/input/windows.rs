@@ -6,14 +6,21 @@ use super::*;
 pub(crate) struct WindowCommit {
     routed: bool,
     reset: bool,
-    opened: Vec<(String, Option<String>, bool)>,
+    asked: Vec<Asked>,
+}
+
+/// What an action asked of its windows, in the order of its calls.
+pub(super) enum Asked {
+    Open(String, Option<String>, bool),
+    /// Closes the window that the action ran in.
+    Close,
 }
 
 impl WindowCommit {
     pub(crate) fn append(&mut self, next: Self) {
         self.routed |= next.routed;
         self.reset |= next.reset;
-        self.opened.extend(next.opened);
+        self.asked.extend(next.asked);
     }
 }
 
@@ -63,15 +70,20 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
             }
         }
-        let commands = session.drain_named_commands("openWindow");
-        let mut opened = Vec::new();
-        for args in commands {
-            if let Some(url) = args.first().and_then(Value::as_str) {
+        let closes = ROUTES && self.admitted.links().closes_by_intent();
+        let commands = session.drain_command_overloads(|name, n| {
+            name == "openWindow" || closes && name == "close" && n == 0
+        });
+        let mut asked = Vec::new();
+        for (_, args) in commands {
+            if args.is_empty() {
+                asked.push(Asked::Close);
+            } else if let Some(url) = args[0].as_str() {
                 let reuse_override = args.get(1).and_then(Value::as_bool);
                 let (target_id, reuse) =
                     Self::window_target(session, &self.window, url, reuse_override)
                         .unwrap_or((None, reuse_override.unwrap_or(false)));
-                opened.push((url.to_owned(), target_id, reuse));
+                asked.push(Asked::Open(url.to_owned(), target_id, reuse));
             }
         }
         if offset_only {
@@ -82,7 +94,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         WindowCommit {
             routed,
             reset: session.take_did_reset() && self.record_reset(),
-            opened,
+            asked,
         }
     }
 
@@ -114,8 +126,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if windows.reset {
             self.broadcast_auth_fence_if_attached();
         }
-        for (url, target_id, reuse) in windows.opened {
-            self.push_open_intent(url, target_id, reuse);
+        for asked in windows.asked {
+            self.push_window_intent(asked);
         }
         #[cfg(all(exact_native, not(exact_core_no_std)))]
         self.collect_dialog_commands();

@@ -133,7 +133,8 @@ pub enum WindowIntent {
         reuse: bool,
         issued_epoch: u64,
     },
-    /// Internal-only close request (emitted on secondary guarded windows when auth-fence fires).
+    /// Closes this window. An action asks with `close()`. A sign-out in another window asks the
+    /// secondary windows of a guarded app with `force`.
     Close { force: bool, issued_epoch: u64 },
 }
 

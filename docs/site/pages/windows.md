@@ -67,19 +67,21 @@ Linux and Windows refuse `target` and `window` on a link, so use `openWindow` in
 
 ## What each host does
 
-| Host | `openWindow(location)` |
-| --- | --- |
-| Web | Opens a browser tab or window. Call it directly from a press, or the browser may block it. |
-| macOS | Opens a window |
-| iPad | Opens a second scene in [an app built with the standalone `core` host](platforms/ios.md#build-the-app), and otherwise opens the route in place |
-| iPhone | Opens the route in place |
-| Android | Opens a second task |
-| Linux | Opens a window |
+| Host | `openWindow(location)` | `close()` |
+| --- | --- | --- |
+| Web | Opens a browser tab or window. Call it directly from a press, or the browser may block it. | Refused by `exact check web` |
+| macOS | Opens a window | Closes the window, as its close button does |
+| iPad | Opens a second scene in [an app built with the standalone `core` host](platforms/ios.md#build-the-app), and otherwise opens the route in place | Closes the scene |
+| iPhone | Opens the route in place | Does nothing |
+| Android | Opens a second task | Ends the task |
+| Linux | Opens a window | Closes the window |
 
 - On an iPad, a link goes to the root's `navigate` action first, so `window="new"` opens in place. Call `openWindow` from a button to get a second scene.
 - An iPad app with an [account collection](sign-in.md#keep-records-per-account) has one window, because only one at a time can hold the rows of an account. Its links and `openWindow` calls open in place, and `exact check ios` warns about it once.
 - On macOS, `exact check macos` refuses an account collection in an app that can open a second window.
-- `close()` closes the window it is called in. On an iPhone it does nothing, and the web refuses it.
+- `close()` closes the window whose action calls it, also from a dialog or a modal page, and in the action that takes an answer. On macOS, a document with unsaved edits stays open while a dialog covers it. `close(id)` closes a dialog and leaves the window open.
+- On an iPad and on Android, the app's only window stays open. On macOS and Linux, the app ends with its last window.
+- On macOS, `keepRunning` or a status item keeps the app running, and `close()` then hides its first window as `hideWindow()` does.
 
 ## Share state between windows
 
