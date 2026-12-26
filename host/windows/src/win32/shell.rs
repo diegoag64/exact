@@ -271,16 +271,16 @@ pub struct Motion {
     at: (i32, i32),
     #[cfg(feature = "pointers")]
     held: crate::Held,
-    /// Whether the primary button is down.
+    /// While the primary button is down, the place farthest from the press.
     #[cfg(feature = "pointers")]
-    down: bool,
+    far: Option<(i32, i32)>,
 }
 
 impl From<Motion> for Input {
     fn from(motion: Motion) -> Self {
         let (x, y) = motion.at;
         #[cfg(feature = "pointers")]
-        return Input::MouseMove(x, y, motion.held, motion.down);
+        return Input::MouseMove(x, y, motion.held, motion.far);
         #[cfg(not(feature = "pointers"))]
         Input::Move(x, y)
     }
@@ -291,19 +291,35 @@ pub type Moved = Arc<Mutex<Option<Motion>>>;
 
 /// The slot that a queued message shares with the moves after it.
 #[derive(Default)]
-pub(super) struct Moves(std::cell::RefCell<Moved>);
+pub(super) struct Moves {
+    slot: std::cell::RefCell<Moved>,
+    /// Where the primary button went down.
+    #[cfg(feature = "pointers")]
+    down: std::cell::Cell<(i32, i32)>,
+}
 
 impl Moves {
     /// Keep `motion`, and give the slot when no queued message has it yet.
     fn keep(&self, motion: Motion) -> Option<Moved> {
-        let slot = self.0.borrow();
-        let first = slot.lock().unwrap().replace(motion).is_none();
-        first.then(|| slot.clone())
+        let slot = self.slot.borrow();
+        let mut newest = slot.lock().unwrap();
+        #[cfg(feature = "pointers")]
+        let motion = {
+            let (left, top) = self.down.get();
+            let distance =
+                |&(x, y): &(i32, i32)| i64::from(x - left).pow(2) + i64::from(y - top).pow(2);
+            let before = newest.as_ref().and_then(|m| m.far);
+            Motion {
+                far: before.into_iter().chain(motion.far).max_by_key(distance),
+                ..motion
+            }
+        };
+        newest.replace(motion).is_none().then(|| slot.clone())
     }
 
     /// Start a new slot, so that a later move cannot overtake the message queued next.
     fn part(&self) {
-        self.0.take();
+        self.slot.take();
     }
 }
 
@@ -396,7 +412,7 @@ pub(super) unsafe fn handle(port: &Port, message: u32, w: usize, l: isize) -> Op
                 #[cfg(feature = "pointers")]
                 held: super::modifiers(),
                 #[cfg(feature = "pointers")]
-                down: w & MK_LBUTTON != 0,
+                far: (w & MK_LBUTTON != 0).then_some((x, y)),
             };
             if let Some(slot) = port.moved.keep(motion) {
                 let mut event = port.targets.capture(Input::Tick);
@@ -415,6 +431,10 @@ pub(super) unsafe fn handle(port: &Port, message: u32, w: usize, l: isize) -> Op
         }
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CAPTURECHANGED | WM_KILLFOCUS | WM_CANCELMODE => {
             port.moved.part();
+            #[cfg(feature = "pointers")]
+            if message == WM_LBUTTONDOWN {
+                port.moved.down.set((x, y));
+            }
             return None;
         }
         WM_MOUSELEAVE => {
@@ -464,7 +484,7 @@ mod tests {
                 #[cfg(feature = "pointers")]
                 held: Default::default(),
                 #[cfg(feature = "pointers")]
-                down: false,
+                far: None,
             })
         };
         let read = |slot: &Moved| slot.lock().unwrap().take().map(|motion| motion.at.0);
@@ -474,6 +494,32 @@ mod tests {
         moves.part();
         let after = keep(3).expect("a move after the press takes its own turn");
         assert_eq!((read(&before), read(&after)), (Some(2), Some(3)));
+    }
+
+    #[cfg(feature = "pointers")]
+    #[test]
+    fn seeded_a_move_keeps_the_farthest_place_of_those_it_replaces() {
+        let moves = Moves::default();
+        moves.down.set((10, 10));
+        let keep = |x| {
+            moves.keep(Motion {
+                at: (x, 10),
+                held: Default::default(),
+                far: Some((x, 10)),
+            })
+        };
+        let slot = keep(12).unwrap();
+        for x in [-30, 40, 10] {
+            assert!(keep(x).is_none());
+        }
+        let read = slot.lock().unwrap().take().unwrap();
+        assert_eq!((read.at, read.far), ((10, 10), Some((-30, 10))));
+        let next = keep(11).unwrap().lock().unwrap().take().unwrap();
+        assert_eq!(
+            next.far,
+            Some((11, 10)),
+            "the engine has read the farther place"
+        );
     }
 
     #[test]

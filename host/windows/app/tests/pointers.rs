@@ -32,6 +32,11 @@ fn send<const N: usize>(display: &mut Display, inputs: [Input; N]) {
     }
 }
 
+/// A move with the button down.
+fn drag(x: i32, y: i32, held: Held) -> Input {
+    MouseMove(x, y, held, Some((x, y)))
+}
+
 /// What the page heard since the last call.
 fn heard(display: &mut Display) -> String {
     let log = display.host.text("log").unwrap_or_default();
@@ -86,17 +91,17 @@ fn handle() -> String {
 fn seeded_a_drag_keeps_its_element_and_ends_without_a_press() {
     let mut display = open(&handle());
     send(&mut display, [MouseDown(30, 20, NONE)]);
-    send(&mut display, [MouseMove(60, 25, NONE, true)]);
+    send(&mut display, [drag(60, 25, NONE)]);
     // Outside the element, and outside the window.
-    send(&mut display, [MouseMove(190, 120, NONE, true)]);
-    send(&mut display, [MouseMove(-20, 400, NONE, true)]);
+    send(&mut display, [drag(190, 120, NONE)]);
+    send(&mut display, [drag(-20, 400, NONE)]);
     send(&mut display, [MouseUp(-20, 400, NONE)]);
     assert_eq!(
         heard(&mut display),
         "down 10,10 move 40,15 move 170,110 move -40,390 up -40,390"
     );
     // The release is the end. Nothing hears moves outside the element any more.
-    send(&mut display, [MouseMove(190, 120, NONE, false)]);
+    send(&mut display, [MouseMove(190, 120, NONE, None)]);
     assert_eq!(heard(&mut display), "");
 }
 
@@ -107,7 +112,7 @@ fn seeded_offsets_are_layout_units_at_any_scale() {
         &mut display,
         [
             MouseDown(60, 40, NONE),
-            MouseMove(120, 50, NONE, true),
+            drag(120, 50, NONE),
             MouseUp(121, 50, NONE),
         ],
     );
@@ -122,7 +127,7 @@ fn seeded_a_click_ends_before_its_press() {
         &mut display,
         [
             MouseDown(30, 20, NONE),
-            MouseMove(33, 20, NONE, true),
+            drag(33, 20, NONE),
             MouseUp(33, 20, NONE),
         ],
     );
@@ -132,11 +137,21 @@ fn seeded_a_click_ends_before_its_press() {
         &mut display,
         [
             MouseDown(30, 20, NONE),
-            MouseMove(60, 20, NONE, true),
+            drag(60, 20, NONE),
             MouseUp(30, 20, NONE),
         ],
     );
     assert_eq!(heard(&mut display), "down 10,10 move 40,10 up 10,10");
+    // Also when one message stands for both of its moves.
+    send(
+        &mut display,
+        [
+            MouseDown(30, 20, NONE),
+            MouseMove(30, 20, NONE, Some((60, 20))),
+            MouseUp(30, 20, NONE),
+        ],
+    );
+    assert_eq!(heard(&mut display), "down 10,10 up 10,10");
 }
 
 #[test]
@@ -147,7 +162,7 @@ fn seeded_without_pointermove_a_long_way_still_presses() {
         &mut display,
         [
             MouseDown(30, 20, NONE),
-            MouseMove(90, 20, NONE, true),
+            drag(90, 20, NONE),
             MouseUp(90, 20, NONE),
         ],
     );
@@ -161,7 +176,7 @@ fn seeded_a_lost_pointer_ends_the_press_once() {
         &mut display,
         [
             MouseDown(30, 20, NONE),
-            MouseMove(60, 25, NONE, true),
+            drag(60, 25, NONE),
             Cancel,
             Cancel,
             MouseUp(60, 25, NONE),
@@ -208,10 +223,10 @@ fn seeded_the_innermost_element_that_listens_hears_the_pointer() {
     send(
         &mut display,
         [
-            MouseMove(21, 50, NONE, false),
-            MouseMove(21, 50, NONE, false),
-            MouseMove(120, 90, NONE, false),
-            MouseMove(120, 110, NONE, false),
+            MouseMove(21, 50, NONE, None),
+            MouseMove(21, 50, NONE, None),
+            MouseMove(120, 90, NONE, None),
+            MouseMove(120, 110, NONE, None),
         ],
     );
     assert_eq!(heard(&mut display), "move 21,50 move 120,90");
@@ -220,7 +235,7 @@ fn seeded_the_innermost_element_that_listens_hears_the_pointer() {
         &mut display,
         [
             MouseDown(120, 120, NONE),
-            MouseMove(120, 90, NONE, true),
+            drag(120, 90, NONE),
             MouseUp(120, 90, NONE),
         ],
     );
@@ -242,11 +257,11 @@ fn seeded_an_event_has_the_buttons_and_the_keys() {
         control: true,
         ..NONE
     };
-    send(&mut display, [MouseMove(29, 20, NONE, false)]);
+    send(&mut display, [MouseMove(29, 20, NONE, None)]);
     assert_eq!(heard(&mut display), "29,20 -1 0 0 mouse false false false");
     send(&mut display, [MouseDown(30, 20, shift)]);
     assert_eq!(heard(&mut display), "30,20 0 1 0.5 mouse true false false");
-    send(&mut display, [MouseMove(60, 20, control, true)]);
+    send(&mut display, [drag(60, 20, control)]);
     assert_eq!(heard(&mut display), "60,20 -1 1 0.5 mouse false true false");
     send(&mut display, [MouseUp(60, 20, NONE)]);
     assert_eq!(heard(&mut display), "60,20 0 0 0 mouse false false false");
@@ -262,7 +277,7 @@ fn seeded_what_covers_an_element_keeps_the_pointer_from_it() {
     send(
         &mut display,
         [
-            MouseMove(20, 20, NONE, false),
+            MouseMove(20, 20, NONE, None),
             MouseDown(20, 20, NONE),
             MouseUp(20, 20, NONE),
         ],
@@ -279,6 +294,60 @@ fn seeded_what_covers_an_element_keeps_the_pointer_from_it() {
 }
 
 #[test]
+fn seeded_an_element_over_a_control_keeps_the_pointer_from_it() {
+    let over = |control: &str| {
+        page(&format!(
+            r##"      column width=200 height=100 position="relative":
+{control}
+        box pointerdown=down pointerup=up position="absolute" top=0 left=0 width=200 height=100"##
+        ))
+        .replace(
+            "  action go:",
+            "  action set(v: number):\n    log = `${log}set `\n  action toggled(v: bool):\n    log = `${log}toggled `\n  action go:",
+        )
+    };
+    let button = "        button \"Delete\" press=go width=100 height=40";
+    let slider = r#"        input type="range" min=0 max=100 value=5 input=set aria-label="Level" width=100 height=40"#;
+    let label = r#"        label width=100 height=40:
+          input type="checkbox" checked=false change=toggled
+          text "Loud""#;
+    for control in [button, slider, label] {
+        let mut display = open(&over(control));
+        send(
+            &mut display,
+            [MouseDown(60, 20, NONE), MouseUp(60, 20, NONE)],
+        );
+        assert_eq!(heard(&mut display), "down 60,20 up 60,20", "{control}");
+    }
+}
+
+#[test]
+fn seeded_a_waiting_press_does_not_reach_a_replacement() {
+    let source = page(
+        r#"      if wide == 100:
+        box pointerdown=down width=100 height=60
+      else:
+        box pointerdown=inner width=100 height=60
+      button press=narrow testId="swap" position="absolute" top=180 left=100 width=40 height=20:
+        text "s""#,
+    )
+    .replace(
+        "  action go:",
+        "  action narrow:\n    wide = 60\n  action go:",
+    );
+    let mut display = open(&source);
+    let press = display.targets().capture(MouseDown(20, 20, NONE));
+    send(
+        &mut display,
+        [MouseDown(110, 190, NONE), MouseUp(110, 190, NONE), Expose],
+    );
+    assert!(display.deliver(press, |frame, _| Ok(frame)).unwrap());
+    assert_eq!(heard(&mut display), "");
+    send(&mut display, [MouseDown(20, 20, NONE)]);
+    assert_eq!(heard(&mut display), "inner");
+}
+
+#[test]
 fn seeded_an_element_that_moves_under_a_drag_measures_from_its_new_place() {
     let mut display = open(&page(
         r#"      row:
@@ -286,7 +355,7 @@ fn seeded_an_element_that_moves_under_a_drag_measures_from_its_new_place() {
         box pointerdown=down pointermove=slide pointerup=up width=40 height=40"#,
     ));
     send(&mut display, [MouseDown(110, 10, NONE)]);
-    send(&mut display, [MouseMove(70, 10, NONE, true)]);
+    send(&mut display, [drag(70, 10, NONE)]);
     // The first move shifted the element from 100 to 60.
     send(&mut display, [MouseUp(70, 10, NONE)]);
     assert_eq!(heard(&mut display), "down 10,10 slide up 10,10");
@@ -303,8 +372,8 @@ fn seeded_a_removed_element_hears_no_end() {
         &mut display,
         [
             MouseDown(10, 10, NONE),
-            MouseMove(20, 10, NONE, true),
-            MouseMove(25, 10, NONE, true),
+            drag(20, 10, NONE),
+            drag(25, 10, NONE),
             MouseUp(25, 10, NONE),
         ],
     );
@@ -317,11 +386,19 @@ fn seeded_a_scroll_bar_keeps_the_pointer() {
         r#"      scroll width=100 height=100:
         box pointerdown=down pointermove=move pointerup=up width=100 height=400"#,
     ));
+    // Beside the thumb, a press moves one page.
+    send(
+        &mut display,
+        [MouseDown(94, 80, NONE), MouseUp(94, 80, NONE)],
+    );
+    assert_eq!(display.host.presented().unwrap().scrollers[0].offset, 90.);
+    assert_eq!(heard(&mut display), "");
+    send(&mut display, [Wheel(20, 20, -400.)]);
     send(
         &mut display,
         [
             MouseDown(94, 10, NONE),
-            MouseMove(94, 40, NONE, true),
+            drag(94, 40, NONE),
             MouseUp(94, 40, NONE),
         ],
     );

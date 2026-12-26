@@ -27,14 +27,21 @@ struct Hold {
     dragged: bool,
 }
 
+impl Hold {
+    fn travel(&mut self, to: (f32, f32)) {
+        self.dragged |= (to.0 - self.down.0).hypot(to.1 - self.down.1) > DRAG;
+    }
+}
+
 impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u32>
     Host<C, H, D, E, R, S>
 {
     /// The primary button went down with these keys held.
     pub fn pointer_down_with(&mut self, x: f32, y: f32, keys: Held) -> Result<(), String> {
         self.end_hold(None)?;
+        let bar = self.bar_at(x, y).is_some();
         self.pointer_down(x, y)?;
-        if self.gripping() || self.slider_position().is_some() {
+        if bar || self.slider_position().is_some() {
             return Ok(());
         }
         let Some((node, rect)) = self.pointer_target(x, y, |_| true) else {
@@ -57,16 +64,20 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         self.point_at(node, rect, EventKind::Pointerdown, at, keys, true)
     }
 
-    /// The pointer moved. `down` says whether the primary button is held.
+    /// The pointer moved. While the primary button is down, `far` is the place farthest from
+    /// the press among the moves that this one stands for.
     pub fn pointer_move_with(
         &mut self,
         x: f32,
         y: f32,
         keys: Held,
-        down: bool,
+        far: Option<(f32, f32)>,
     ) -> Result<(), String> {
         self.pointer_move(x, y)?;
         let at = (x, y);
+        if let (Some(hold), Some(far)) = (&mut self.mouse.held, far) {
+            hold.travel(far);
+        }
         if self.mouse.last.replace(at) == Some(at) || self.gripping() {
             return Ok(());
         }
@@ -77,7 +88,10 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
             };
         }
         // A press that began elsewhere keeps its moves from the elements it crosses.
-        match self.pointer_target(x, y, |p| p.moves).filter(|_| !down) {
+        match self
+            .pointer_target(x, y, |p| p.moves)
+            .filter(|_| far.is_none())
+        {
             Some((node, rect)) => {
                 self.point_at(node, rect, EventKind::Pointermove, at, keys, false)
             }
@@ -132,7 +146,7 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         });
         c.rect = painted.unwrap_or(c.rect);
         (c.at, c.keys) = (at, keys);
-        c.dragged |= (at.0 - c.down.0).hypot(at.1 - c.down.1) > DRAG;
+        c.travel(at);
         self.mouse.held = Some(c);
         live.then_some(c)
     }

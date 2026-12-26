@@ -419,16 +419,24 @@ impl<
         }
         let (x, y) = (x.floor() as i32, y.floor() as i32);
         let frame = self.presented()?;
-        let hit = frame.controls.iter().rfind(|c| c.covers(x, y));
+        let mut controls = frame.controls.iter();
+        let hit = controls.rposition(|c| c.covers(x, y));
+        let hit = hit.map(|at| (at, frame.controls[at].node));
         #[cfg(feature = "toggles")]
         let hit = hit.or_else(|| {
             let label = frame.labels.iter().rfind(|c| c.covers(x, y))?;
-            frame
-                .controls
-                .iter()
-                .find(|c| !c.pointer_ignored && self.inside(c.node, label.node))
+            let mut controls = frame.controls.iter();
+            let at =
+                controls.position(|c| !c.pointer_ignored && self.inside(c.node, label.node))?;
+            Some((at, label.node))
         });
-        hit.map(|c| c.node)
+        #[cfg(feature = "pointer-events")]
+        let hit = hit.filter(|&(at, node)| {
+            // An element that takes the pointer and lies over the control.
+            let mut over = frame.pointers.iter().filter(|(_, before)| *before > at);
+            !over.any(|(p, _)| p.covers(x, y) && !self.inside(p.node, node))
+        });
+        hit.map(|(at, _)| frame.controls[at].node)
     }
 
     /// The scrollers at a point that take input, from the back to the front.

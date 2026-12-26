@@ -664,9 +664,10 @@ pub enum Input {
     /// Primary press with the modifiers from the window message.
     #[cfg(feature = "pointers")]
     MouseDown(i32, i32, Held),
-    /// A move with the modifiers, and whether the primary button is down.
+    /// A move with the modifiers. While the primary button is down, it has the place
+    /// farthest from the press among the moves that it stands for.
     #[cfg(feature = "pointers")]
-    MouseMove(i32, i32, Held, bool),
+    MouseMove(i32, i32, Held, Option<(i32, i32)>),
     /// A primary release over a page that moved since the message, which presses nothing.
     #[cfg(feature = "pointers")]
     Lift(i32, i32, Held),
