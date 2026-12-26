@@ -19,6 +19,7 @@
 //! is held to its type (`contract-view-prop`).
 
 use crate::cx::LowerCx;
+use crate::module_sources::authored;
 use crate::{err, LowerError, Lowerer};
 use contract_syntax::{Attr, Expr};
 use contract_types::native_view::{cases, check_handler, fits, Mismatch};
@@ -34,6 +35,8 @@ pub use exact_plan::EVENT_MARKER;
 pub struct DeclaredView {
     /// The interface whose implementation serves the view.
     pub extension: String,
+    /// The full id of that interface.
+    pub package: String,
     /// Each declared prop's type as the interface writes it
     /// (`option<MapMarker[]>`).
     pub props: BTreeMap<String, String>,
@@ -53,13 +56,15 @@ pub(crate) fn declarations(cx: &LowerCx) -> BTreeMap<String, DeclaredView> {
     cx.declared_views.clone()
 }
 
-pub(crate) fn used_extensions(
+/// The extension and the package of each placed view.
+pub(crate) fn used_views(
     cx: &LowerCx,
     nodes: &[contract_syntax::Node],
-) -> std::collections::BTreeSet<String> {
+) -> std::collections::BTreeSet<(String, String)> {
     crate::native::module_tags_in(nodes)
         .iter()
-        .filter_map(|(tag, _)| cx.declared_views.get(tag).map(|v| v.extension.clone()))
+        .filter_map(|(tag, _)| cx.declared_views.get(tag))
+        .map(|v| (v.extension.clone(), authored(&v.package).to_owned()))
         .collect()
 }
 

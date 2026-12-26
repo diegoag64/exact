@@ -392,6 +392,8 @@ fn compile_loaded_once(
     holes_out: Option<&mut TypedHoles>,
     refused: &mut sources::Refused,
 ) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
+    // Arms of different platforms can use different packages of one short name.
+    let every_arm = cx.selected.is_some();
     crate::search_controls::check(&file, host)
         .and_then(|()| selection_actions(&file, host))
         .and_then(|()| sidebar_tabs(&file, host))
@@ -745,6 +747,10 @@ fn compile_loaded_once(
                 &binds,
                 &v.agent,
             );
+        }
+        if !every_arm {
+            package_views::check_names(plan, &file, &sources)
+                .map_err(|e| vec![sources.resolve(e.into())])?;
         }
         native::implementation_imports(path, &app_root, plan, &manifest.json)?;
         reach::from_manifest(path, &app_root, &file, plan, manifest, &sources)

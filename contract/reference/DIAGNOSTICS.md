@@ -10254,6 +10254,12 @@ bake-native-source: … names …: …
 bake-native-twice: … and … each declare a native module (exact.json "native"), and an app has one: depend on one of them
 ```
 
+### `bake-package-twice`
+
+```text
+`…` and `…` share the short name `…`: a host finds a package by this name, so the app uses one of them
+```
+
 ### `bake-page-field`
 
 ```contract

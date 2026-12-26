@@ -60,6 +60,55 @@ pub(crate) fn placed(plan: &exact_plan::Plan) -> BTreeSet<String> {
         .collect()
 }
 
+/// Refuse the second of two linked packages that share a short name, the name after the scope.
+/// A host finds a package by this name, so one would replace the other.
+pub(crate) fn check_names(
+    plan: &exact_plan::Plan,
+    file: &contract_syntax::File,
+    sources: &crate::sources::Sources,
+) -> Result<(), contract_lower::LowerError> {
+    use exact_module_schema::local::provider_interface;
+    let rows = (plan.modules.iter().map(|m| m.package))
+        .chain(plan.module_events.iter().map(|e| e.package))
+        .chain(plan.views.iter().map(|v| v.package));
+    let linked: BTreeSet<&str> = rows.map(|id| provider_interface(plan.str(id))).collect();
+    let mut named: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for package in linked {
+        // An app's own module keeps its `local/` id.
+        let name = match package.starts_with("local/") {
+            true => package.to_owned(),
+            false => extension_of(package),
+        };
+        named.entry(name).or_default().push(package);
+    }
+    let Some((name, packages)) = named.into_iter().find(|(_, all)| all.len() > 1) else {
+        return Ok(());
+    };
+    let tags = contract_lower::module_tags(file);
+    // Only a `use` or a view has a place in Contract. A package of `app.ts` alone has none.
+    let place = |package: &str| {
+        let imported = |id: &str| provider_interface(id) == package;
+        let mut calls = file.modules.iter().filter(|m| imported(&m.package));
+        let mut views = plan.views.iter().filter(|v| imported(plan.str(v.package)));
+        calls
+            .find_map(|m| Some(sources.imports.iter().find(|i| i.name == m.name)?.span))
+            .or_else(|| {
+                views.find_map(|v| Some(tags.iter().find(|(tag, _)| tag == plan.str(v.tag))?.1))
+            })
+            .unwrap_or_default()
+    };
+    let mut uses: Vec<_> = packages.into_iter().map(|p| (place(p), p)).collect();
+    uses.sort_by_key(|(span, _)| (span.source_id, span.line, span.col));
+    let (first, (span, second)) = (uses[0].1, uses[1]);
+    Err(contract_lower::LowerError {
+        id: "bake-package-twice",
+        message: format!(
+            "`{first}` and `{second}` share the short name `{name}`: a host finds a package by this name, so the app uses one of them"
+        ),
+        span,
+    })
+}
+
 pub struct DeclarationError {
     pub id: &'static str,
     pub message: String,
@@ -194,6 +243,7 @@ fn views(
                 .unwrap_or_default(),
             declared: contract_lower::DeclaredView {
                 extension: extension.to_owned(),
+                package: package.to_owned(),
                 ..decl
                     .map(|d| declared_view(d, tag, package))
                     .transpose()?
