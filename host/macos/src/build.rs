@@ -565,7 +565,10 @@ impl PresentedApp {
             selected.captured = None;
             selected.archive_plan.piece = if let Some(account) = &self.account {
                 // The account door owns the carrier and supplies exactTime.
-                selected.account = Some(account.clone());
+                let mut account = account.clone();
+                account.windows = selected.multi_window;
+                selected.archive_plan.account_windows = account.windows;
+                selected.account = Some(account);
                 selected.transport = false;
                 selected.archive_plan.wall_clock = false;
                 "account-origin".into()

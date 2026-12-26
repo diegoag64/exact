@@ -425,6 +425,10 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
     /// committed.
     pub fn views_gone(&mut self) {
         if let Some(answers) = self.leaving.take() {
+            // The place a window was opened for belongs to the login that ended.
+            for url in self.windows.open.values_mut() {
+                *url = "/".into();
+            }
             for (call, reply) in answers {
                 self.hand(&call, reply);
             }

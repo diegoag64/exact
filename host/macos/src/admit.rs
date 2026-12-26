@@ -56,12 +56,13 @@ pub(crate) fn collection_product(
     let name = &collection.declaration().name;
     reject_if!(dir.join("app.ibc").is_file() =>
         "Remove bundled `app.ibc` from the macOS account collection `{name}`.");
-    reject_if!(selected.multi_window
-        || selected.workspace
+    reject_if!(selected.workspace
         || selected.keep_running
         || selected.accessory
         || crate::launches_documents(&contract::Manifest::read(dir)?.json) =>
-        "The macOS account collection `{name}` supports one window. Remove new window links, window commands, workspaces and document windows. Leave keepRunning and accessory off.");
+        "The macOS account collection `{name}` supports plain windows. Remove workspaces and document windows. Leave keepRunning and accessory off.");
+    reject_if!(selected.multi_window && selected.window_name =>
+        "The windows of the macOS account collection `{name}` have no name to read. Remove `exactPage().name`.");
     reject_if!(dir.join("delivery.json").exists()
         || dir.join("app.ts").exists()
         || config.store

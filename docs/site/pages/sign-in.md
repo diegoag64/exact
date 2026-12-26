@@ -7,7 +7,7 @@ The sign-in flow depends on the host.
 - **iOS** signs in with OAuth 2.0 and PKCE, in an app that keeps its records per account (see [Keep records per account](#keep-records-per-account)). The host stores the tokens in the Keychain.
 - **The web** can use a public OAuth client on a static site or a server-managed cookie session. The page never sees a token (see [Sign in on the web](#sign-in-on-the-web)).
 - **Linux** supports a local provider for testing with an account-partitioned collection. Use `http://127.0.0.1:<port>` as the issuer, `/oauth/authorize` and `/oauth/token` on that issuer as the endpoints and `<app.id>:/oauth` as the callback. The only API request allowed is `GET <issuer>/api/me` with `Authorization: Bearer {secret:<auth.secret>}`.
-- **macOS** can build a [single-window account app](#try-sign-in-on-macos). The AppKit flow is **unverified for distribution**.
+- **macOS** can build an [account app](#try-sign-in-on-macos), whose [windows share the sign-in](windows.md#share-an-account-between-mac-windows). The AppKit flow is **unverified for distribution**.
 - **Android** can [sign in and read an account](#sign-in-on-android) for the current activity using a browser Auth Tab.
 
 ## Show screens only to signed-in people
@@ -426,7 +426,7 @@ have a provider session.
 
 Start with `apps/notes/release`. Its `host.macos` block sets the minimum system version and window size. The app uses the same account partition, callback and provider as on iOS. Configure [UserInfo or identity fields](#what-the-token-endpoint-returns) for both sign-in and refresh.
 
-Run `exact check macos` in the app directory. Use one window, plain fields with one `input` handler and a virtualized list. The checker refuses a second window and features the account archive cannot serve, including images, gestures, dialogs and bundled bytecode. Leave out `app.ts`, native stores and `delivery.json`.
+Run `exact check macos` in the app directory. Use plain fields with one `input` handler and a virtualized list. The app can [open several windows](windows.md#share-an-account-between-mac-windows). The checker refuses document windows and features the account archive cannot serve, including images, gestures, dialogs and bundled bytecode. Leave out `app.ts`, native stores and `delivery.json`.
 
 Run one copy of the app. A second process launched with `open -n` shares the login and the account directory. Each account has a single writer. If the first copy has the collection open, the second cannot open it. Quit the first copy before reopening the app.
 
@@ -437,7 +437,7 @@ We tested Notes against the loopback provider with stand-ins for the system shee
 - Check a clean signed-out launch for an account directory and Keychain writes. The shared store currently writes a one-byte `lease.mark` to distinguish a locked Keychain from a storage error. It holds no credentials. The zero-item launch check is still open. Verify that the signature satisfies `anchor apple generic` and the embedded profile authorizes the app identifier. Check this device’s data protection Keychain after first unlock, the app’s private group, refusal without access, and no login Keychain item or prompt. An update with the same identity must retain access and a differently signed copy must fail.
 - Try the system sheet on the requesting window, close it to cancel, then sign in and fetch the profile. Test both loopback and a real HTTPS provider. Relaunch online and offline with a saved note. Offline, show the note without contacting the provider. Force a 401 and check for one refresh, a rotated token pair and one retry.
 - Sign out and relaunch. Check that the signed-out marker replaces the token slots, that drafts disappear and that another account cannot see the first account’s rows. Sign back in to recover those rows. Check a second process with `open -n` and scan files and logs for tokens, including after a failed request.
-- Recheck the size, launch time and absence of sign-in code in Hello and ordinary Notes on macOS and iOS. Keep second windows disabled until signing out refuses pending requests exactly once, blocks further use of the old token and clears both windows.
+- Recheck the size, launch time and absence of sign-in code in Hello and ordinary Notes on macOS and iOS. In an app with several windows, sign out in one while another waits for a request. Check that both clear, that the request is refused once and that no request uses the old token.
 
 ## Sign in on the web
 

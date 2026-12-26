@@ -8,6 +8,13 @@ use exact_plan::collection::CollectionPlan;
 pub(super) const C_HEADER: &str =
     include_str!("../../../account-origin/include/exact_apple_account_origin.h");
 const HOOKS: &str = include_str!("../../../account-origin/swift/Hooks.swift");
+/// The C entries for an app with several windows, and the one-window entries in [`HOOKS`] that
+/// they replace.
+const WINDOWS_HEADER: &str =
+    include_str!("../../../account-origin/include/exact_apple_account_windows.h");
+const ONE_WINDOW: &str = "      mount: { exact_account_origin_mount($0) },
+      view: { exact_account_origin_view($0) },
+";
 const EXAMPLE: &str = "\"com.example.app:/record\"";
 /// The unit's Swift host, compiled only into an account product.
 const SOURCES: [&str; 2] = ["AccountOriginHost", "AccountOriginStartup"];
@@ -119,6 +126,8 @@ fn unsupported(plan: &exact_plan::Plan, ios: bool) -> Vec<&'static str> {
 pub struct Account {
     callback: String,
     pub(super) record: String,
+    /// The app can open a second window, so its windows share one origin (LLP 1172.009.001).
+    pub windows: bool,
 }
 
 pub const ACCOUNT_SIGNING_REMEDY: &str =
@@ -132,6 +141,9 @@ impl Account {
     pub fn appkit_sources(&self, sources: &mut Vec<PathBuf>) {
         let unit = root().join("apple/account-origin/swift");
         sources.push(unit.join("AccountStartup.swift"));
+        if self.windows {
+            sources.push(unit.join("AccountWindows.swift"));
+        }
         sources.push(unit.join("AccountOriginHost.swift"));
         sources.push(root().join("apple/auth/swift/AuthHost.swift"));
     }
@@ -140,14 +152,31 @@ impl Account {
         *header += C_HEADER;
         *header += super::auth::C_HEADER;
         *swift += &super::auth::hooks(&self.callback);
-        *swift += &hooks(&self.record);
+        let hooks = hooks(&self.record);
+        *swift += &if self.windows {
+            *header += WINDOWS_HEADER;
+            // `MacAccountWindows` shows each window's mount itself.
+            hooks.replace(
+                ONE_WINDOW,
+                "      mount: { _ in 0 },\n      view: { _ in nil },\n",
+            )
+        } else {
+            hooks
+        };
         *swift += include_str!("../../../auth/swift/AccountSigning.swift");
         *swift += &format!("let macAccountSigningRemedy = {ACCOUNT_SIGNING_REMEDY:?}\n");
         *swift += r#"let exact_session_identifiers = exact_account_view_identifiers
 let queryAppScrollQuiet = exact_account_view_scroll_quiet
 let setAppScrollInteractive = exact_account_view_scroll_interactive
-@MainActor func startAppOriginSession(_ host: SessionView) { MacAccountStartup.begin(in: host) }
 "#;
+        *swift += if self.windows {
+            r#"let exact_session_url = exact_account_view_url
+@MainActor func startAppOriginSession(_ host: SessionView) { MacAccountWindows.begin(in: host) }
+@MainActor func drainAppWindowIntents(_ host: SessionView) { MacAccountWindows.open(askedBy: host) }
+"#
+        } else {
+            "@MainActor func startAppOriginSession(_ host: SessionView) { MacAccountStartup.begin(in: host) }\n"
+        };
     }
 }
 
@@ -180,6 +209,7 @@ pub(super) fn select_for(
     Ok(Some(Account {
         record: record(&auth, &contract::kept_secret_names(dir))?,
         callback: auth.callback,
+        windows: false,
     }))
 }
 

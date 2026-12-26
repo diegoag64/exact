@@ -498,6 +498,33 @@ component App:
     assert!(!probe_texts(&back).contains(&"note"), "{back}");
 }
 
+/// The windows of a signed-in app call entries that only its own archive carries.
+#[test]
+#[ignore = "builds a release of an account app"]
+fn an_account_app_with_a_second_window_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes = workspace_root().join("apps/notes/release");
+    let app = dir.path().join("app");
+    fs::create_dir(&app).unwrap();
+    fs::copy(notes.join("app.json"), app.join("app.json")).unwrap();
+    let mut source = fs::read_to_string(notes.join("app.contract")).unwrap();
+    for (at, more) in [
+        (
+            "  action signOut:\n",
+            "  action other:\n    openWindow(path(\"note\", \"other\"))\n",
+        ),
+        (
+            "        button \"Sign out\"",
+            "        button \"Other\" press=other testId=\"other\"\n",
+        ),
+    ] {
+        assert_eq!(source.matches(at).count(), 1);
+        source = source.replace(at, &format!("{more}{at}"));
+    }
+    fs::write(app.join("app.contract"), source).unwrap();
+    build_app(&app, &release_in(dir.path().join("out"))).unwrap();
+}
+
 #[test]
 #[ignore = "builds and launches a collection app"]
 fn a_collection_app_keeps_its_saved_state() {

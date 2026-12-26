@@ -31,6 +31,8 @@ impl Collecting {
         pub fn take_terminal_dialog_change(&mut self) -> bool;
         pub fn take_prevented(&mut self) -> bool;
         pub fn take_window_close(&mut self) -> bool;
+        /// The next window that the app asked for, on a host that opens one.
+        pub fn pop_window_intent(&mut self) -> Option<WindowIntent>;
         pub fn take_clipboard_writes(&mut self, emit: impl FnMut(&str));
         pub fn take_delivery_check(&mut self) -> bool;
         /// Drain committed feedback from the collection's current engine.

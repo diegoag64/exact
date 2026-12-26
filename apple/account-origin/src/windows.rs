@@ -52,6 +52,8 @@ impl Mount {
 
 /// The windows an origin shows its door in: [`One`] or [`Many`].
 pub trait Shows: Windows + Sized + 'static {
+    /// Whether a location that the app asked another window for opens in the window that asked.
+    const OPENS_HERE: bool;
     type Mounts: Default;
     /// What names an engine's request. The engines of two windows number theirs alike.
     type Asked: PartialEq;
@@ -97,6 +99,7 @@ pub trait Shows: Windows + Sized + 'static {
 }
 
 impl Shows for One {
+    const OPENS_HERE: bool = true;
     type Mounts = Mount;
     type Asked = Ticket;
 
@@ -158,12 +161,17 @@ impl Mounts {
         self.windows.remove(&id);
     }
 
+    pub(crate) fn ids(&self) -> Vec<u64> {
+        self.windows.keys().copied().collect()
+    }
+
     pub(crate) fn mount(&self, id: u64) -> u64 {
         self.windows.get(&id).map_or(0, |(_, mount)| mount.id)
     }
 }
 
 impl Shows for Many {
+    const OPENS_HERE: bool = false;
     type Mounts = Mounts;
     type Asked = (u64, Ticket);
 

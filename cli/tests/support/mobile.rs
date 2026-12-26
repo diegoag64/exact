@@ -533,7 +533,7 @@ component Notes:
         assert_eq!(build, finding.message);
     };
     refuse(&bundled, "bundled `app.ibc`");
-    let window = "one window";
+    let window = "supports plain windows";
     let inputs = "Remove delivery.json";
     let native = "supports plain text";
     for file in ["delivery.json", "app.ts"] {
@@ -584,12 +584,11 @@ component Notes:
         "a field's `submit` handler",
     );
     let column = "column gap=8:";
-    change(
-        column,
-        "column:\n      link href=\"/\" target=\"_blank\":\n        text \"Open\"",
-        window,
-    );
     for (from, to) in [
+        (
+            column,
+            "column:\n      link href=\"/\" target=\"_blank\":\n        text \"Open\"",
+        ),
         (
             column,
             "column:\n      link href=\"/\":\n        text \"Open\"",

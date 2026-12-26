@@ -26,6 +26,9 @@ use std::{
 /// What a view reaches of its origin.
 pub(crate) trait Shown {
     fn engine_for(&mut self, mount: u64) -> Result<&mut ViewEngine, String>;
+    /// Open in `mount` what the app asked another window for: whether there was any. An app
+    /// with several windows opens one for it.
+    fn open_here(&mut self, mount: u64) -> bool;
     /// Ask the host to pump.
     fn woke(&self);
 }
@@ -35,6 +38,11 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Shows> Shown
 {
     fn engine_for(&mut self, mount: u64) -> Result<&mut ViewEngine, String> {
         AccountOrigin::engine_for(self, mount)
+    }
+
+    fn open_here(&mut self, mount: u64) -> bool {
+        W::OPENS_HERE
+            && (AccountOrigin::engine_for(self, mount)).is_ok_and(|e| e.open_windows_here())
     }
 
     fn woke(&self) {
@@ -50,6 +58,8 @@ pub(crate) struct View {
     mount: u64,
     error: String,
     output: String,
+    #[cfg(feature = "windows")]
+    window: exact_apple_session::window::WindowIo,
     /// The host's clock reading where the engine's session clock reads zero.
     base: f64,
 }
@@ -82,6 +92,8 @@ impl View {
             mount,
             error: String::new(),
             output: String::new(),
+            #[cfg(feature = "windows")]
+            window: Default::default(),
             base: 0.,
         };
         Box::into_raw(Box::new(view)).cast()
@@ -110,10 +122,11 @@ impl View {
         ran
     }
 
-    /// The next revision. The scene of an account is the app's only one, so a location that the app
-    /// asked another window for opens here first.
+    /// The next revision. A location that the app asked another window for opens first, in an
+    /// app that has no other.
     fn take_revision(&mut self) -> Option<Revision> {
-        if self.call(|engine| Ok(engine.open_windows_here())) == Some(true) {
+        let mount = self.mount;
+        if self.origin().open_here(mount) {
             self.prune();
             self.origin().woke();
         }
@@ -357,6 +370,15 @@ entry!(exact_account_view_url(v, len: *mut usize) -> *const u8 {
     v.output = v.call(|engine| Ok(engine.url())).unwrap_or_default();
     *len = v.output.len();
     v.output.as_ptr()
+});
+
+/// What the app asked of its windows next: 1 opens one, 2 closes this one, and 0 is nothing. What
+/// it lends lasts until the next call.
+#[cfg(feature = "windows")]
+entry!(exact_account_view_take_window_intent(v, url: *mut *const u8, url_len: *mut usize, target: *mut *const u8, target_len: *mut usize, reuse: *mut bool, epoch: *mut u64) -> u32 {
+    let intent = v.call(|engine| Ok(engine.pop_window_intent())).flatten();
+    let io = &mut v.window;
+    exact_apple_session::window::write_window_intent_out(io, intent, url, url_len, target, target_len, reuse, epoch)
 });
 
 entry!(exact_account_view_back(v) -> bool {

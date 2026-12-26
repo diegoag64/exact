@@ -321,7 +321,7 @@ A trace writes two files. `frames.gray` holds one picture after another, one byt
 
 Open the database once per login. Let the application delegate retain it, and give each window’s [Swift module](../../../@main/modules/AUTHORING.md#choose-the-public-interface) its own observation. Closing a window ends just that observation. Signing out ends all observations before releasing the database.
 
-This example simulates a login in an ordinary Mac app. Exact’s [built-in account collection](../sign-in.md#try-sign-in-on-macos) supports one window. No `app.ts` is needed.
+This example simulates a login in an ordinary Mac app. For records that Exact keeps itself, [share an account between windows](../windows.md#share-an-account-between-mac-windows) instead. No `app.ts` is needed.
 
 ### Open one database
 

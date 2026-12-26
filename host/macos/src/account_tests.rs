@@ -61,28 +61,129 @@ fn seeded_macos_account_selects_one_archive_and_its_own_startup() {
     }
 }
 
-/// AppKit opens a window for a link to a named target too, where UIKit stays in place.
-#[test]
-fn a_macos_account_app_that_can_open_another_window_is_refused() {
-    let app = tempfile::tempdir().unwrap();
+/// The release editor in `app`, with a button for the note `other` whose action runs `line`.
+#[cfg(test)]
+fn editor_with(app: &std::path::Path, line: &str) -> std::path::PathBuf {
     let notes = super::root().join("apps/notes/release");
-    fs::copy(notes.join("app.json"), app.path().join("app.json")).unwrap();
-    let source = fs::read_to_string(notes.join("app.contract")).unwrap();
-    let at = "        button \"Sign out\"";
-    assert_eq!(source.matches(at).count(), 1);
-    let path = app.path().join("app.contract");
-    for (target, opens) in [("_self", false), ("_blank", true), ("editor", true)] {
-        let link =
-            format!("        link \"Other\" href=\"/notes/other\" target=\"{target}\"\n{at}");
-        fs::write(&path, source.replace(at, &link)).unwrap();
+    fs::copy(notes.join("app.json"), app.join("app.json")).unwrap();
+    let mut source = fs::read_to_string(notes.join("app.contract")).unwrap();
+    for (at, more) in [
+        (
+            "  action signOut:\n",
+            format!("  action other:\n    {line}\n"),
+        ),
+        (
+            "        button \"Sign out\"",
+            "        button \"Other\" press=other\n".into(),
+        ),
+    ] {
+        assert_eq!(source.matches(at).count(), 1);
+        source = source.replace(at, &(more + at));
+    }
+    let path = app.join("app.contract");
+    fs::write(&path, source).unwrap();
+    path
+}
+
+/// The windows of an account app share its origin, and an app with one window links nothing for it.
+#[test]
+fn a_macos_account_app_that_can_open_another_window_shares_its_origin() {
+    use super::{compile_presented_app, emit_links, host_sources, MacosAppConfig};
+    let work = tempfile::tempdir().unwrap();
+    for (line, several) in [
+        ("nav = push(nav, path(\"note\", \"other\"))", false),
+        ("openWindow(path(\"note\", \"other\"))", true),
+    ] {
+        let app = tempfile::tempdir().unwrap();
+        let path = editor_with(app.path(), line);
         let compiled = contract::compile_path_collection_mapped(&path).unwrap();
-        let refused = crate::admit::admit_collection(&compiled).err();
-        let refused = refused.unwrap_or_default();
-        assert_eq!(
-            refused.contains("supports one window"),
+        crate::admit::admit_collection(&compiled).unwrap();
+        let presented = compile_presented_app(app.path(), None, false).unwrap();
+        for release in [false, true] {
+            let mut config = MacosAppConfig::load(app.path()).unwrap();
+            let selected = presented.select(&mut config, release);
+            let (header, swift) = emit_links(&selected);
+            let sources = host_sources(&selected, work.path(), false);
+            let begins = |name: &str| swift.contains(&format!("{name}.begin(in: host)"));
+            let found = [
+                selected.archive_plan.account_windows,
+                sources.iter().any(|p| p.ends_with("AccountWindows.swift")),
+                header.contains("exact_account_origin_open_window"),
+                begins("MacAccountWindows"),
+                swift.contains("MacAccountWindows.open(askedBy: host)"),
+                !begins("MacAccountStartup"),
+                !swift.contains("exact_account_origin_mount("),
+                !swift.contains("func drainAppWindowIntents(_ host: SessionView) {}"),
+            ];
+            assert_eq!(found, [several; 8], "{line}, release={release}");
+        }
+    }
+}
+
+/// Document windows and a window that stays when it closes need what the account's windows lack,
+/// and so does a window's name.
+#[test]
+fn a_macos_account_app_is_refused_the_windows_that_it_cannot_have() {
+    let opens = "openWindow(path(\"note\", \"other\"))";
+    let stays = "nav = push(nav, path(\"note\", \"other\"))";
+    let kept = |on: bool| {
+        (
+            "\"window\": {",
+            format!("\"window\": {{ \"keepRunning\": {on},"),
+        )
+    };
+    let documents = r#""launch_handler": { "client_mode": "navigate-new" }, "auth": {"#;
+    let same = || ("\"auth\": {", "\"auth\": {".to_owned());
+    let named = [
+        (
+            "type Clock = {",
+            "type Page = {\n  name: string,\n}\n\ntype Clock = {",
+        ),
+        (
+            "  mutation signInAttempt",
+            "  resource page = exactPage() as shape Page\n  mutation signInAttempt",
+        ),
+        (
+            "        button \"Sign out\"",
+            "        text page.name\n        button \"Sign out\"",
+        ),
+    ];
+    for (line, manifest, name, why) in [
+        (opens, kept(false), false, ""),
+        (opens, kept(true), false, "supports plain windows"),
+        (
             opens,
-            "{target}: {refused}"
+            ("\"auth\": {", documents.into()),
+            false,
+            "supports plain windows",
+        ),
+        (opens, same(), true, "Remove `exactPage().name`"),
+        (stays, same(), true, ""),
+    ] {
+        let app = tempfile::tempdir().unwrap();
+        let path = editor_with(app.path(), line);
+        let file = app.path().join("app.json");
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(text.matches(manifest.0).count(), 1, "{}", manifest.0);
+        fs::write(&file, text.replace(manifest.0, &manifest.1)).unwrap();
+        if name {
+            let mut source = fs::read_to_string(&path).unwrap();
+            for (at, more) in named {
+                assert_eq!(source.matches(at).count(), 1, "{at}");
+                source = source.replace(at, more);
+            }
+            fs::write(&path, source).unwrap();
+        }
+        let compiled = contract::compile_path_collection_mapped(&path).unwrap();
+        let refused = crate::admit::admit_collection(&compiled)
+            .err()
+            .unwrap_or_default();
+        assert_eq!(
+            refused.is_empty(),
+            why.is_empty(),
+            "{line} {manifest:?}: {refused}"
         );
+        assert!(refused.contains(why), "{refused}");
     }
 }
 
@@ -282,41 +383,91 @@ precondition(!allows(id, app, app))
         .success());
 }
 
+/// The account startup's `startup` sources with the check `main`, as one program; none when they do not
+/// compile.
 #[cfg(target_os = "macos")]
-#[test]
-fn seeded_macos_account_retires_the_view_before_another_login() {
-    use std::process::Command;
-    let dir = tempfile::tempdir().unwrap();
-    let plist = dir.path().join("Info.plist");
-    fs::write(
-        &plist,
-        "<plist><dict><key>CFBundleIdentifier</key><string>com.exact.notes</string></dict></plist>",
-    )
-    .unwrap();
-    let probe = dir.path().join("mount");
-    assert!(Command::new("xcrun")
-        .args([
-            "swiftc",
-            "../../apple/account-origin/swift/AccountStartup.swift",
-            "tests/AccountMount.swift",
-            "-Xlinker",
-            "-sectcreate",
-            "-Xlinker",
-            "__TEXT",
-            "-Xlinker",
-            "__info_plist",
-            "-Xlinker",
-        ])
+fn account_check(
+    dir: &std::path::Path,
+    startup: &[std::path::PathBuf],
+    main: &str,
+) -> std::path::PathBuf {
+    let plist = dir.join("Info.plist");
+    let id =
+        "<plist><dict><key>CFBundleIdentifier</key><string>com.exact.notes</string></dict></plist>";
+    fs::write(&plist, id).unwrap();
+    let probe = dir.join(main);
+    let linker = ["-sectcreate", "__TEXT", "__info_plist"];
+    let compiled = std::process::Command::new("xcrun")
+        .args(["swiftc", "tests/account/Doubles.swift"])
+        .arg(format!("tests/account/{main}.swift"))
+        .args(startup)
+        .args(linker.iter().flat_map(|arg| ["-Xlinker", arg]))
+        .arg("-Xlinker")
         .arg(plist)
         .arg("-o")
         .arg(&probe)
         .status()
-        .unwrap()
-        .success());
-    let run = |mode: &str| Command::new(&probe).arg(mode).status().unwrap().code();
-    assert_eq!(run("unsigned"), Some(0));
-    assert_eq!(run("swap"), Some(0));
-    assert_eq!(run("keep-old-view"), Some(2));
+        .unwrap();
+    assert!(compiled.success(), "{main}");
+    probe
+}
+
+#[cfg(target_os = "macos")]
+fn exits(probe: &std::path::Path, mode: &str) -> Option<i32> {
+    let mut command = std::process::Command::new(probe);
+    command.arg(mode).status().unwrap().code()
+}
+
+#[cfg(target_os = "macos")]
+const STARTUP: &str = "../../apple/account-origin/swift/AccountStartup.swift";
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_macos_account_retires_the_view_before_another_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = account_check(dir.path(), &[STARTUP.into()], "Mount");
+    assert_eq!(exits(&probe, "unsigned"), Some(0));
+    assert_eq!(exits(&probe, "swap"), Some(0));
+    assert_eq!(exits(&probe, "keep-old-view"), Some(2));
+}
+
+/// Every window's page is gone before the origin may answer a change of login, and none goes back
+/// to a place of the login that ended.
+#[cfg(target_os = "macos")]
+#[test]
+fn seeded_macos_account_windows_leave_together() {
+    let source = "../../apple/account-origin/swift/AccountWindows.swift";
+    let source = fs::read_to_string(source).unwrap();
+    let gone = "    exact_account_origin_views_gone(origin)\n";
+    let place = "      windows[id]?.url = \"/\"\n";
+    for (from, to, code) in [
+        ("", "", Some(0)),
+        (
+            "    logins += 1\n",
+            &*format!("    logins += 1\n{gone}"),
+            Some(2),
+        ),
+        (place, "", Some(3)),
+        ("    if windows.isEmpty { finish() }\n", "", Some(4)),
+        (
+            "      window.sheets.forEach(window.endSheet)\n",
+            "",
+            Some(2),
+        ),
+        ("    Self.registry()?.forgetRequests()\n", "", Some(2)),
+        (
+            "    while let session = host.session, !host.retired {\n",
+            "    guard let session = host.session else { return }\n    while true {\n",
+            Some(5),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(from.is_empty() || source.matches(from).count() == 1);
+        let windows = dir.path().join("AccountWindows.swift");
+        fs::write(&windows, source.replacen(from, to, 1)).unwrap();
+        let probe = account_check(dir.path(), &[STARTUP.into(), windows], "Windows");
+        assert_eq!(exits(&probe, "swap"), code, "without {from:?}");
+    }
 }
 
 #[test]

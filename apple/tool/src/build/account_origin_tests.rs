@@ -176,6 +176,7 @@ fn seeded_missing_auth_manifest_for_account_origin_is_refused() {
         Ok(plan.account_partition().map(|_| Account {
             callback: "com.example.app:/oauth".into(),
             record: "unsigned".into(),
+            windows: false,
         }))
     }
     assert!(!refuses_unsigned(ignoring), "the check passed the seed");

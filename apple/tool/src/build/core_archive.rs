@@ -452,6 +452,8 @@ pub struct CoreArchivePlan {
     /// Resources that read one live stream share its provider call (LLP 1172.008.003 D4).
     pub shared_streams: bool,
     pub app_module_views: bool,
+    /// The windows of a signed-in app share its account origin (LLP 1172.009.001).
+    pub account_windows: bool,
     pub clipboard_writer: bool,
     /// The plan binds `wakelock`: the archive compiles its holders (`exact_wakelock`) and
     /// the app links `Wakelock.swift`.

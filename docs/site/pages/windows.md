@@ -78,18 +78,29 @@ Linux and Windows refuse `target` and `window` on a link, so use `openWindow` in
 
 - On an iPad, a link goes to the root's `navigate` action first, so `window="new"` opens in place. Call `openWindow` from a button to get a second scene.
 - An iPad app with an [account collection](sign-in.md#keep-records-per-account) has one window, because only one at a time can hold the rows of an account. Its links and `openWindow` calls open in place, and `exact check ios` warns about it once.
-- On macOS, `exact check macos` refuses an account collection in an app that can open a second window.
+- On macOS, the windows of an app with an account collection [share its rows and its sign-in](#share-an-account-between-mac-windows).
 - `close()` closes the window whose action calls it, also from a dialog or a modal page, and in the action that takes an answer. On macOS, a document with unsaved edits stays open while a dialog covers it. `close(id)` closes a dialog and leaves the window open.
 - On an iPad and on Android, the app's only window stays open. On macOS and Linux, the app ends with its last window.
 - On macOS, `keepRunning` or a status item keeps the app running, and `close()` then hides its first window as `hideWindow()` does.
 
 ## Share state between windows
 
-Each window has its own `nav`, state and tasks. A [saved collection](data.md#read-records) works in one window only.
+Each window has its own `nav`, state and tasks. A [saved collection](data.md#read-records) works in one window only, except in a [Mac app with accounts](#share-an-account-between-mac-windows).
 
 Changing a root `persist` setting updates the app's other windows. In an iOS or macOS app with a saved collection, a window reads the setting only when it opens. Web tabs do the same unless you scope the setting to a window.
 
 On the Mac, `exactPage().name` is the window's name: `main` for the first window, the link's `target` for a named one, and empty for the rest. It is empty on iOS. On the web it is the tab's [`window.name`](https://developer.mozilla.org/en-US/docs/Web/API/Window/name), which is empty in a tab that the reader opened.
+
+### Share an account between Mac windows
+
+The windows of a Mac app with an [account collection](sign-in.md#keep-records-per-account) share one sign-in and the account's records. A record that one window saves appears in the others.
+
+- Open a window with `openWindow` in the action of a button. These apps cannot show a `link` or call `close()` yet, with one window or with several.
+- Two windows can show the same record. Change it with [`set`](data.md#change-records), which changes only the fields that you name. `put` replaces the whole record, so it can undo what another window saved.
+- When a person signs out in one window, every window drops the account's records and returns to `/`. The same happens when another account signs in, or when the server ends the login. Text that a window has not saved is lost, and so is a write that has not finished.
+- Text that a person is dragging to another app at that moment stays with the drag.
+- An app closes its last window, or quits, only after its writes have finished, for up to three seconds.
+- An account app that opens windows cannot read `exactPage().name`, and `exact check macos` refuses it.
 
 ### Let one window do the shared work
 

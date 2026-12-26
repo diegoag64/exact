@@ -2,8 +2,12 @@
 //! and one carrier (LLP 1172.009.001). Each scenario runs with every fault that it must notice.
 use super::*;
 use crate::carrier::{Request, SendDone};
-use crate::view::{exact_account_view_error, exact_account_view_free, exact_account_view_run};
+use crate::view::{
+    exact_account_view_error, exact_account_view_free, exact_account_view_run,
+    exact_account_view_take,
+};
 use crate::windows::Mount;
+use exact_engine_api::Engine as _;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -74,7 +78,11 @@ impl App {
     }
 
     fn open(&mut self, id: u64) {
-        self.origin.open_window(id, "/");
+        self.open_at(id, "/");
+    }
+
+    fn open_at(&mut self, id: u64, url: &str) {
+        self.origin.open_window(id, url);
         self.views.insert(id, 0);
     }
 
@@ -360,4 +368,72 @@ fn a_window_whose_partition_is_refused_shows_its_engine_again() {
     assert_eq!(mount.id, 2);
     assert!(mount.follow(inside, true, &mut count));
     assert_eq!(mount.id, 3);
+}
+
+#[test]
+fn a_window_that_the_app_asks_for_is_the_hosts_to_open() {
+    let world = World::with_another_window();
+    let mut app = App::launch(&world);
+    app.carrier.pick("acct-a");
+    app.press(A, "sign-in");
+    let view = app.view(A);
+    post(app.engine(A), "another", None);
+    // SAFETY: the origin made the view and is live.
+    let revision = unsafe { exact_account_view_take(view) };
+    if !revision.is_null() {
+        // SAFETY: the entry gives the revision to its caller.
+        drop(unsafe { Box::from_raw(revision.cast::<exact_scene::Revision>()) });
+    }
+    // SAFETY: nothing calls the view again.
+    unsafe { exact_account_view_free(view) };
+    assert_eq!(app.engine(A).url(), "/", "the window that asked stays");
+    let intent = app.engine(A).pop_window_intent();
+    let Some(exact_engine_api::WindowIntent::Open { url, .. }) = intent else {
+        panic!("the app asked for no window: {intent:?}");
+    };
+    app.open_at(5, &url);
+    app.settle();
+    assert_eq!(app.engine(5).url(), "/notes/other");
+    assert_eq!(app.engine(A).url(), "/");
+    app.press(B, "sign-out");
+    assert_eq!(
+        app.engine(5).url(),
+        "/",
+        "the place of the login that ended"
+    );
+}
+
+#[test]
+fn the_sheet_belongs_to_the_window_that_signs_in() {
+    let world = World::local();
+    let mut app = App::launch(&world);
+    assert_eq!(app.origin.signing_in(), 0);
+    app.carrier.hold_tokens.store(true, SeqCst);
+    app.carrier.pick("acct-a");
+    app.press(B, "sign-in");
+    assert_eq!(app.origin.signing_in(), B);
+    app.carrier.release();
+    app.settle();
+    assert_eq!(
+        (app.origin.signing_in(), app.states()),
+        (0, vec!["signed-in".into(); 2])
+    );
+}
+
+#[test]
+fn quitting_saves_what_every_window_added() {
+    let world = World::local();
+    let mut app = App::launch(&world);
+    app.carrier.pick("acct-a");
+    app.press(A, "sign-in");
+    for (id, title) in [(A, "from A"), (B, "from B")] {
+        post(app.engine(id), "draft", Some(title));
+        post(app.engine(id), "add", None);
+    }
+    app.origin.finish(BOUND);
+    assert_eq!(app.origin.phase(), Some(Phase::Outside));
+    drop(app);
+    let mut notes = App::launch(&world).notes();
+    notes.iter_mut().for_each(|titles| titles.sort());
+    assert_eq!(notes, [["from A", "from B"]; 2]);
 }
