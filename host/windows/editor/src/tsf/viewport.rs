@@ -731,12 +731,13 @@ impl Layout {
     }
 
     pub(super) fn scrolls(&self, up: bool) -> bool {
+        // Fractional line heights can leave a rounding error at either pixel boundary.
         let row = |row: Option<&Paragraph>| row.map(|p| (p.number, p.y, p.y + p.height));
         let height = (self.bounds.bottom - self.bounds.top) as f32;
         match up {
-            true => row(self.paragraphs.front()).is_some_and(|(n, y, _)| n > 0 || y < 0.),
+            true => row(self.paragraphs.front()).is_some_and(|(n, y, _)| n > 0 || y.round() < 0.),
             false => row(self.paragraphs.back())
-                .is_some_and(|(n, _, end)| n + 1 < self.line_count || end > height),
+                .is_some_and(|(n, _, end)| n + 1 < self.line_count || end.round() > height),
         }
     }
 

@@ -225,6 +225,35 @@ fn seeded_typing_goes_on_when_the_app_rewrites_a_textarea_and_its_label() -> Res
 
 #[test]
 #[ignore = "requires a signed-in Windows session for UI Automation"]
+fn seeded_a_textarea_hands_the_wheel_to_the_page_after_fractional_rows() -> Result<()> {
+    const PAGE: &str = r#"component App:
+  view:
+    scroll width=300 height=200:
+      textarea value="NOTE" aria-label="Note" width=200 height=90 appearance="none" padding=0 font-size=16 line-height=1.4 flex-shrink=0
+      box height=600 width=20 flex-shrink=0
+"#;
+    unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
+        let window = Window::open(desktop, program)?;
+        let editor = focus(&window)?;
+        until("first row", || {
+            first_line(&window.client, editor).filter(|s| s == "row 0")
+        });
+        let _ = scroll_past_start(&window, editor)?;
+        window.close()
+    }
+    let lines = (0..40)
+        .map(|n| format!("row {n}"))
+        .collect::<Vec<_>>()
+        .join("\\n");
+    packaged(
+        env!("CARGO_BIN_EXE_exact-windows-standard"),
+        &PAGE.replace("NOTE", &lines),
+        check,
+    )
+}
+
+#[test]
+#[ignore = "requires a signed-in Windows session for UI Automation"]
 fn seeded_a_textarea_returns_to_the_line_it_was_left_at() -> Result<()> {
     const PAGE: &str = r#"component App:
   state note = "NOTE"
