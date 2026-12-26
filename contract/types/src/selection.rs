@@ -87,7 +87,9 @@ pub fn event_record(attr: &str) -> Option<&'static str> {
     match attr {
         // A `contextmenu` is DOM's `PointerEvent` too (UI Events): where the secondary click
         // was.
-        "pointerdown" | "pointerup" | "pointermove" | "contextmenu" => Some("PointerEvent"),
+        "pointerdown" | "pointerup" | "pointercancel" | "pointermove" | "contextmenu" => {
+            Some("PointerEvent")
+        }
         "dblclick" => Some("TapEvent"),
         "panrelease" => Some("PanEvent"),
         "hover" => Some("HoverEvent"),

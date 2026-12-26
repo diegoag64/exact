@@ -234,6 +234,17 @@ fn seeded_forms_keep_boolean_state_and_commit_a_stepped_range_once() {
         assert_eq!(scene.row::<Text>(summary).unwrap().1, expected);
     }
     assert_eq!(scene.row::<Text>(steps).unwrap().1, "Adjustments 2 / 1");
+    // A drag that ends sends only `change`.
+    for (value, delivered) in [(f64::NAN, false), (16., true)] {
+        let edit = ControlEdit::Commit(value);
+        assert_eq!(engine.edit_control(amount, edit).unwrap(), delivered);
+    }
+    update(&mut engine, &mut scene);
+    assert_eq!(
+        scene.row::<Text>(summary).unwrap().1,
+        "Status flagged unread 15"
+    );
+    assert_eq!(scene.row::<Text>(steps).unwrap().1, "Adjustments 2 / 2");
     assert_eq!(engine.post(Event::Press { node: lock }), Verdict::Queued);
     assert_eq!(engine.run(), Verdict::Accepted);
     update(&mut engine, &mut scene);

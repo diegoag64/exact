@@ -188,7 +188,7 @@ pub(super) struct Native {
     pub child: Option<views::Mount>,
     pub widget: Widget,
     #[cfg(feature = "commands")]
-    pub select: Option<forms::Select>,
+    pub kept: Option<forms::Kept>,
     #[cfg(feature = "commands")]
     picker: Option<forms::picker::Field>,
     #[cfg(feature = "commands")]
@@ -566,7 +566,7 @@ impl Native {
             .as_ref()
             .map(|_| forms::picker::Field::new(target, tx.clone()));
         #[cfg(feature = "commands")]
-        let select = (c.kind == Kind::Select).then(|| forms::Select::new(target, tx.clone()));
+        let kept = forms::Kept::new(c.kind, target, &tx, &applying);
         #[cfg(feature = "providers")]
         let mut child = None;
         let fresh = revealed.is_none();
@@ -605,9 +605,9 @@ impl Native {
                 picker.as_ref().unwrap().button.clone().upcast()
             }
             #[cfg(feature = "commands")]
-            Kind::Select => select.as_ref().unwrap().widget.clone().upcast(),
+            Kind::Select | Kind::Range => kept.as_ref().unwrap().widget(),
             #[cfg(feature = "commands")]
-            Kind::Checkbox | Kind::Switch | Kind::Range => {
+            Kind::Checkbox | Kind::Switch => {
                 forms::input(c.kind, target, tx.clone(), applying.clone())
             }
             #[cfg(feature = "reader")]
@@ -768,7 +768,7 @@ impl Native {
             #[cfg(feature = "reader")]
             reader,
             #[cfg(feature = "commands")]
-            select,
+            kept,
             #[cfg(feature = "commands")]
             picker,
             #[cfg(feature = "commands")]
@@ -1014,7 +1014,7 @@ impl Native {
         #[cfg(feature = "commands")]
         if let Some(form) = c.form.as_deref() {
             self.applying.set(true);
-            forms::apply(w, form);
+            forms::apply(w, form, self.kept.as_ref());
             self.applying.set(false);
         }
         if pressable.is_some_and(|button| button.update_caption(c, sources)) {

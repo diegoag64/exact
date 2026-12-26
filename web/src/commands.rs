@@ -158,7 +158,12 @@ fn admits(event: EventKind, name: &str) -> bool {
     crate::events::keyboard(event)
         || matches!(
             event,
-            E::Contextmenu | E::Press | E::Pointerdown | E::Pointerup | E::Pointermove
+            E::Contextmenu
+                | E::Press
+                | E::Pointerdown
+                | E::Pointerup
+                | E::Pointercancel
+                | E::Pointermove
         )
         || name == "preventDefault"
             && matches!(

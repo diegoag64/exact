@@ -783,6 +783,12 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                 {
                     Some("handlers.hover-event")
                 }
+                #[cfg(not(exact_core_no_std))]
+                E::Pointerdown | E::Pointerup | E::Pointercancel
+                    if host == AdmissionHost::Gtk && !sites::range_input(p, &n) =>
+                {
+                    Some("handlers.pointer-target")
+                }
                 E::Drop => match node_bindings(p, &n).find(|b| b.is_prop(PropId::DropAccept)) {
                     None => Some("handlers.drop-target"),
                     // Only the web takes a list, or a type that the app did not name.

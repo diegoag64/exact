@@ -581,6 +581,34 @@ component App:
       text `${speed}×`
 ```
 
+On the web and in a GTK window on Linux, a drag sends `input` for each new value, and `change` once if it ends at another value. To show a preview only while the person holds the slider, use the pointer events of the range. They also run when the drag ends at the value it began from, which sends no `change`:
+
+```contract
+component App:
+  state page = 2
+  state saved = 2
+  state previewing = false
+  action begin:
+    previewing = true
+  action preview(n: number):
+    page = n
+  action commit(n: number):
+    saved = n
+  action finish:
+    previewing = false
+  action cancel:
+    previewing = false
+    page = saved
+  view:
+    column gap=12 padding=16:
+      input type="range" min=1 max=5 value=page pointerdown=begin pointerup=finish pointercancel=cancel input=preview change=commit aria-label="Page"
+      if previewing:
+        text `Preview of page ${page}`
+      text `Page ${saved}`
+```
+
+`pointerup` comes before `change`. `pointercancel` comes instead of `pointerup` when the system takes the pointer, and no `change` follows. A key sends `input` and `change` and no pointer event. The web and Linux accept all three events. On Linux, a slider that the app disables or hides with `display="none"` during a drag also sends `pointercancel`. A slider that an `if` removes sends nothing more, so end the preview in the action that removes it. For the other hosts, show the preview while `page != saved`.
+
 `appearance="-exact-stepper"` draws a range as the platform's stepper on iOS and macOS: two buttons that move the value by `step` and repeat while held. The bounds, the value and the events are the slider's: the action hears `input` for each step and `change` once, when the button is let go. The stepper shows no number, so write it in the text beside. `contract vocab native-stepper` has an example. `contract vocab stepper` shows plus and minus buttons for every host.
 
 On Android a slider is 48 px high in the nearest `accent-color`. A press on its track moves the thumb there. A drag along the slider moves the thumb, and a drag that starts across it scrolls the page. The action hears `input` for each new value and `change` when the finger lifts. If the system takes the touch back, the slider returns to the value it had, with one more `input` and no `change`.

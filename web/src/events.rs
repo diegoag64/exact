@@ -164,6 +164,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Panrelease => Disposition::Lowered(Lowered { dom: "panrelease", inline: false, carried: Carried::Fixed(PAN_RELEASE_ARGS), attachment: Attachment::LayoutPan }),
         E::Pointerdown => Disposition::Lowered(Lowered { dom: "pointerdown", inline: false, carried: Carried::Fixed(POINTER_ARGS), attachment: Attachment::Pointer }),
         E::Pointerup => Disposition::Lowered(Lowered { dom: "pointerup", inline: false, carried: Carried::Fixed(POINTER_ARGS), attachment: Attachment::Pointer }),
+        E::Pointercancel => Disposition::Lowered(Lowered { dom: "pointercancel", inline: false, carried: Carried::Fixed(POINTER_ARGS), attachment: Attachment::Pointer }),
         E::Pointermove => Disposition::Lowered(Lowered { dom: "pointermove", inline: false, carried: Carried::Fixed(POINTER_ARGS), attachment: Attachment::Pointer }),
         E::Copy => Disposition::Lowered(Lowered { dom: "copy", inline: false, carried: Carried::Fixed(COPY_ARGS), attachment: Attachment::Clipboard }),
         E::Cut => Disposition::Refused("cut needs its own web delivery mechanism"),
@@ -524,10 +525,13 @@ pub(crate) mod drops;
 #[path = "reach.rs"]
 pub(crate) mod reach;
 use drops::DropTokens;
-/// Keeps an event from the elements around its handler. They hear a press and its lift too, unless
+/// Keeps an event from the elements around its handler. They hear a press and its end too, unless
 /// the action calls `stopPropagation()`.
 pub(crate) fn stop(kind: EventKind) -> &'static str {
-    let passes = matches!(kind, EventKind::Pointerdown | EventKind::Pointerup);
+    let passes = matches!(
+        kind,
+        EventKind::Pointerdown | EventKind::Pointerup | EventKind::Pointercancel
+    );
     pick(!passes, "e.stopPropagation();")
 }
 pub(crate) fn handles(plan: &Plan, node: &NodesRow, kind: EventKind) -> bool {
@@ -562,6 +566,7 @@ pub(crate) fn extended_events(
         EventKind::Pointerdown,
         EventKind::Pointermove,
         EventKind::Pointerup,
+        EventKind::Pointercancel,
     ];
     nodes.any(|n| n.handlers.len > 1) || events.any(|event| EXTENDED.contains(&event))
 }

@@ -421,6 +421,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         action: &exact_engine_api::FieldAction,
         writes: &mut Vec<Write>,
     ) -> Verdict {
+        #[cfg(feature = "contact-input")]
+        if let exact_engine_api::FieldAction::Contact(contact) = action {
+            return match self.contact_event(node, contact) {
+                Some((id, kind, record)) => self.deliver_action_args(id, kind, &[record], writes),
+                None => Verdict::Dropped,
+            };
+        }
         let session = self.session.as_ref().expect("mounted target");
         let reader = session.reader();
         let Some(id) = reader.resolve(node) else {
@@ -773,13 +780,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return Verdict::Dropped;
         };
         let mut picker = None;
-        let (value, commit) = match action {
+        let (value, kinds): (String, &[_]) = match action {
             Control(edit) => match self.control_edit(node, *edit) {
                 Some(value) => value,
                 None => return Verdict::Dropped,
             },
             Choose(choice) if self.choice_target(node, choice) == Ok(Some(target)) => {
-                (choice.value.clone(), true)
+                (choice.value.clone(), &crate::forms::COMMITTED)
             }
             Files(wire) => {
                 picker = self
@@ -788,11 +795,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 if picker.is_none() {
                     return Verdict::Dropped;
                 }
-                (wire.clone(), true)
+                (wire.clone(), &crate::forms::COMMITTED)
             }
             _ => return Verdict::Dropped,
         };
-        let events = self.control_events(id, commit);
+        let mut events = self.control_events(id, kinds.contains(&EventKind::Change));
+        events.0 &= kinds.contains(&EventKind::Input);
         let Some((payload, record)) = self.control_value(id, &value) else {
             return Verdict::Dropped;
         };

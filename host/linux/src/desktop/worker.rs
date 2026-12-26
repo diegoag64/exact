@@ -957,6 +957,14 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     changed |= !matches!(edit, Adjust { commit: false, .. });
                 }
                 #[cfg(feature = "commands")]
+                Action::Contact(t, contact)
+                    if shown(*t) == Some(Kind::Range)
+                        // A press also ends on a slider that is disabled or covered by now.
+                        || contact.edge != exact_engine_api::ContactEdge::Down
+                            && surface.view.snapshot.item(t.node).is_some_and(|i| {
+                                i.node.generation == t.generation
+                            }) => {}
+                #[cfg(feature = "commands")]
                 Action::Pick(t, picker, text) => {
                     changed = true;
                     if shown(*t) != Some(picker.kind)

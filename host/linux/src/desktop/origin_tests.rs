@@ -521,8 +521,8 @@ fn seeded_collection_hover_writes_only_from_live_pointer_targets() {
 
 #[cfg(feature = "commands")]
 #[test]
-fn seeded_collection_range_saves_one_normalized_commit_before_close() {
-    use exact_core_engine::forms::ControlEdit::Adjust;
+fn seeded_collection_range_saves_each_normalized_commit_before_close() {
+    use exact_core_engine::forms::ControlEdit::{Adjust, Commit};
     let saved = saved_by_controls(
         r#"  state level = 0
   state inputs = 0
@@ -534,14 +534,62 @@ fn seeded_collection_range_saves_one_normalized_commit_before_close() {
         r#"input type="range" value=level min=0 max=10 step=2 input=preview change=commit aria-label="Level""#,
         |list, input| {
             let t = target(list, "Level").unwrap();
-            for (value, commit) in [(3.8, false), (7.8, false), (7.8, true)] {
-                input
-                    .send(Action::Control(t, Adjust { value, commit }))
-                    .unwrap();
+            let slide = |value, commit| Adjust { value, commit };
+            for edit in [
+                slide(3.8, false),
+                slide(7.8, false),
+                Commit(7.8),
+                slide(2.1, true),
+            ] {
+                input.send(Action::Control(t, edit)).unwrap();
             }
         },
     );
-    assert_eq!(saved, ["8/8/3"]);
+    assert_eq!(saved, ["2/2/3", "8/8/2"]);
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_collection_range_ends_a_press_that_disables_it() {
+    use exact_engine_api::{Contact, ContactEdge, MouseRelease, PointerType};
+    let saved = saved_by_controls(
+        r#"  state held = false
+  action begin:
+    held = true
+    write notes.add(Note(title="Begin", updatedAt=1))
+  action finish(e: PointerEvent):
+    write notes.add(Note(title=`End ${e.pointerType} ${e.buttons}`, updatedAt=1))"#,
+        r#"input type="range" value=4 disabled=held pointerdown=begin pointerup=finish aria-label="Level""#,
+        |list, input| {
+            let level = target(list, "Level").unwrap();
+            let replaced = Target {
+                generation: level.generation + 1,
+                ..level
+            };
+            // The slider hears one press: it is disabled when the second starts.
+            for (t, edge) in [
+                (level, ContactEdge::Down),
+                (level, ContactEdge::Down),
+                (replaced, ContactEdge::Cancel),
+                (level, ContactEdge::Cancel),
+            ] {
+                let at = MouseRelease {
+                    client: [8., 8.],
+                    border: Some([4., 4.]),
+                    modifiers: 0,
+                    detail: 1,
+                };
+                let contact = Contact {
+                    edge,
+                    at,
+                    pointer: PointerType::Touch,
+                    pressure: 0.,
+                };
+                input.send(Action::Contact(t, Box::new(contact))).unwrap();
+            }
+        },
+    );
+    assert_eq!(saved, ["Begin", "End touch 0"]);
 }
 
 #[cfg(feature = "commands")]

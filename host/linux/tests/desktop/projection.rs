@@ -1275,7 +1275,7 @@ component Inbox:
 #[cfg(feature = "commands")]
 #[test]
 fn seeded_interactive_motion_preserves_a_range_until_release() {
-    use exact_core_engine::forms::ControlEdit::Adjust;
+    use exact_core_engine::forms::ControlEdit::{Adjust, Commit};
     let plan = contract::compile(
         r#"component Editor:
   state size = 25
@@ -1305,13 +1305,7 @@ fn seeded_interactive_motion_preserves_a_range_until_release() {
                 },
             ),
             Action::Presented(2),
-            Action::Control(
-                slider,
-                Adjust {
-                    value: 10.,
-                    commit: true,
-                },
-            ),
+            Action::Control(slider, Commit(10.)),
             Action::Presented(3),
             Action::End,
         ],
@@ -1370,4 +1364,87 @@ fn seeded_virtual_list_reserves_the_mounted_control_pairs() {
     let before = controls.capacity();
     reserve_list(&mut controls, usize::MAX);
     assert_eq!(controls.capacity(), before);
+}
+
+#[cfg(feature = "commands")]
+#[test]
+fn a_range_hears_the_start_and_one_end_of_each_press() {
+    use exact_engine_api::ContactEdge::{Cancel, Down, Up};
+    let plan = contract::compile(
+        r#"component App:
+  state log = "log: "
+  state off = false
+  action down(e: PointerEvent):
+    log = log + `down ${e.pointerType} ${e.offsetX} ${e.clientX} ${e.buttons} ${e.pressure} ${e.shiftKey}, `
+  action up(e: PointerEvent):
+    log = log + `up ${e.buttons}, `
+  action cancel:
+    log = log + "cancel, "
+  action lock:
+    off = true
+  view:
+    column:
+      input type="range" pointerdown=down pointerup=up pointercancel=cancel disabled=off aria-label="Page" testId="page"
+      input type="range" pointerdown=down pointerup=up aria-label="Volume" testId="volume"
+      button "Lock" press=lock testId="lock"
+      text log
+"#,
+    )
+    .unwrap();
+    let policy = commands::Policy::read(&plan);
+    let mut links = exact_core_link::dynamic_window(exact_core_plan::StyleColumn::Neutral, true);
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::GTK);
+    let host: Host = Host::boot_product(plan, "/", (), (), (320, 200), links).unwrap();
+    let [page, volume, lock] = ["page", "volume", "lock"].map(|id| target(&host, id));
+    let replaced = Target {
+        generation: page.generation + 1,
+        ..page
+    };
+    let contact = |target, edge| {
+        let at = exact_engine_api::MouseRelease {
+            client: [30., 9.],
+            border: Some([10., 5.]),
+            modifiers: 1,
+            detail: 1,
+        };
+        let contact = exact_engine_api::Contact {
+            edge,
+            at,
+            pointer: exact_engine_api::PointerType::Pen,
+            pressure: 0.25,
+        };
+        Action::Contact(target, Box::new(contact))
+    };
+    let frames = replies_with::<true>(
+        host,
+        [
+            Action::Presented(1),
+            contact(page, Down),
+            Action::Presented(2),
+            contact(page, Cancel),
+            Action::Presented(3),
+            // Without a `pointercancel` handler the press ends with `pointerup`.
+            contact(volume, Cancel),
+            Action::Presented(4),
+            contact(lock, Down),
+            Action::Press(lock),
+            Action::Presented(5),
+            // A disabled range starts no press, and ends the one it had.
+            contact(page, Down),
+            contact(replaced, Up),
+            contact(page, Up),
+            Action::Presented(6),
+            Action::End,
+        ],
+        Options {
+            commands: Some(policy),
+            ..Default::default()
+        },
+    );
+    let last = frames.last().unwrap();
+    let log = last.controls.iter().find(|c| c.title.starts_with("log: "));
+    assert_eq!(
+        log.unwrap().title,
+        "log: down pen 10 30 1 0.25 true, cancel, up 0, up 0,"
+    );
 }

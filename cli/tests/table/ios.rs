@@ -1289,6 +1289,49 @@ fn compositionstart_needs_the_web_or_android() {
 }
 
 #[test]
+fn pointercancel_needs_the_web_or_a_range_on_linux() {
+    let app = |handles: &str, around: &str| {
+        format!(
+            r#"component App:
+  state page = 2
+  state saved = 2
+  action begin:
+    page = saved
+  action preview(n: number):
+    page = n
+  action commit(n: number):
+    saved = n
+  view:
+    column {around}:
+      input type="range" min=1 max=5 value=page {handles} input=preview change=commit aria-label="Page"
+"#
+        )
+    };
+    let press = "pointerdown=begin pointerup=begin pointercancel=begin";
+    let check = |host: &str, source: &str| {
+        let (report, _) = run(
+            &format!("exact check {host}"),
+            &[
+                ("app.contract", source.as_bytes()),
+                ("app.json", include_bytes!("../../../apps/hello/app.json")),
+            ],
+        );
+        (report.exit_code == 0, format!("{:?}", report.findings))
+    };
+    for host in ["web", "linux", "macos", "ios", "android", "windows"] {
+        let (admitted, text) = check(host, &app(press, "gap=0"));
+        assert_eq!(admitted, matches!(host, "web" | "linux"), "{host} {text}");
+        for part in ["pointercancel", "the value from its last `change`"] {
+            assert_eq!(text.contains(part), !admitted, "{host} {text}");
+        }
+    }
+    let (admitted, text) = check("linux", &app("", press));
+    assert!(!admitted && text.contains("only on an `input`"), "{text}");
+    let (admitted, text) = check("linux", &app("pointermove=begin", "gap=0"));
+    assert!(!admitted && text.contains("pointermove"), "{text}");
+}
+
+#[test]
 fn writingsuggestions_needs_the_web() {
     let app = br#"component App:
   state answer = ""

@@ -54,6 +54,7 @@ handlers! {
     // held (LLP 1056 §3 stage 3). Each may hand its action a `PointerEvent`.
     "pointerdown",
     "pointerup",
+    "pointercancel",
     "pointermove",
     // DOM's clipboard events at the focused node;
     // each may hand its action a `ClipboardEvent`.

@@ -169,6 +169,59 @@ fn shipping_ios_no_std_session_and_apple_tool_compile_without_warnings() {
     );
 }
 
+/// The engine that `android/hybrid/build.sh` selects for an app with a `select`, a `checkbox`, a
+/// `switch` or a range. The code that only a desktop window calls does not compile for Android.
+#[test]
+fn an_android_app_with_form_controls_compiles() {
+    let plan = contract::compile(
+        "component App:
+  state on = false
+  state level = 2
+  state size = \"s\"
+  view:
+    column:
+      input type=\"checkbox\" bind=on aria-label=\"Checkbox\"
+      input type=\"checkbox\" role=\"switch\" bind=on aria-label=\"Switch\"
+      input type=\"range\" bind=level aria-label=\"Level\"
+      select bind=size aria-label=\"Size\":
+        option \"Small\" value=\"s\"
+        option \"Large\" value=\"l\"
+",
+    )
+    .expect("compile the form controls");
+    let target_dir = check_target_dir("android-forms");
+    fs::create_dir_all(&target_dir).expect("create the build folder");
+    let links = target_dir.join("core-links.rs");
+    let source = exact_core_link::emit_android(&plan).expect("emit the links");
+    fs::write(&links, source).expect("write the links");
+    let out = Command::new("cargo")
+        .current_dir(repo_root())
+        .args([
+            "check",
+            "--offline",
+            "--locked",
+            "--lib",
+            "--target",
+            "aarch64-linux-android",
+            "-p",
+            "exact-android",
+            "--features",
+            "select,toggles",
+            "--target-dir",
+        ])
+        .arg(&target_dir)
+        .env("EXACT_CORE_LINKS", &links)
+        .env(
+            "RUSTFLAGS",
+            "--cfg exact_core_product --cfg exact_native --cfg exact_android_canvas \
+             --cfg exact_scene_admission --cfg exact_select_control --cfg exact_android_toggles \
+             --cfg exact_control_label --cfg exact_android_slider --cfg exact_slider_text",
+        )
+        .output()
+        .expect("check the Android host with form controls");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 #[test]
 fn seeded_std_leak_in_ios_no_std_crate_is_refused() {
     let seed_src =

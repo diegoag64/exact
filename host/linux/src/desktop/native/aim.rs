@@ -413,7 +413,7 @@ pub(in super::super) fn click(button: &Button) -> Option<gtk4::GestureClick> {
 // Read the button's own gesture while it emits clicked. A keyboard or
 // accessibility activation has no current release, even after a cancelled drag.
 pub(super) fn button_release(button: &Button) -> Result<impl Fn() -> Option<MouseRelease>, String> {
-    use gdk::{EventType, ModifierType as M};
+    use gdk::EventType;
     let gesture = click(button).ok_or("button has no click gesture")?;
     let count = Rc::new(Cell::new(1));
     let presses = count.clone();
@@ -434,29 +434,38 @@ pub(super) fn button_release(button: &Button) -> Result<impl Fn() -> Option<Mous
         ) {
             return None;
         }
-        let (x, y) = event.position()?;
-        let button = gesture.widget()?;
-        let window = button.native().and_downcast::<Window>()?;
-        let (dx, dy) = window.surface_transform();
-        let point = gtk4::graphene::Point::new((x - dx) as f32, (y - dy) as f32);
-        // The root overlay sits below the title and menu bars, outside page scrolling.
-        let root = window.child()?;
-        let viewport = if root.is::<gtk4::Box>() {
-            root.last_child()?
-        } else {
-            root
-        };
-        let client = window.compute_point(&viewport, &point)?;
-        let local = window.compute_point(&button, &point)?;
-        let bounds = button.compute_bounds(&button)?;
-        let mask = event.modifier_state();
-        let held = crate::Held {
-            shift: mask.contains(M::SHIFT_MASK),
-            control: mask.contains(M::CONTROL_MASK),
-            alt: mask.contains(M::ALT_MASK),
-            meta: mask.intersects(M::SUPER_MASK | M::META_MASK),
-        };
-        let border = [local.x() - bounds.x(), local.y() - bounds.y()];
-        Some(held.release([client.x(), client.y()], Some(border), count.get()))
+        place(&gesture.widget()?, &event, count.get())
     })
+}
+
+/// Where an event of the pointer is in the page and in the widget.
+pub(in super::super) fn place(
+    widget: &Widget,
+    event: &gdk::Event,
+    detail: u32,
+) -> Option<MouseRelease> {
+    use gdk::ModifierType as M;
+    let (x, y) = event.position()?;
+    let window = widget.native().and_downcast::<Window>()?;
+    let (dx, dy) = window.surface_transform();
+    let point = gtk4::graphene::Point::new((x - dx) as f32, (y - dy) as f32);
+    // The root overlay sits below the title and menu bars, outside page scrolling.
+    let root = window.child()?;
+    let viewport = if root.is::<gtk4::Box>() {
+        root.last_child()?
+    } else {
+        root
+    };
+    let client = window.compute_point(&viewport, &point)?;
+    let local = window.compute_point(widget, &point)?;
+    let bounds = widget.compute_bounds(widget)?;
+    let mask = event.modifier_state();
+    let held = crate::Held {
+        shift: mask.contains(M::SHIFT_MASK),
+        control: mask.contains(M::CONTROL_MASK),
+        alt: mask.contains(M::ALT_MASK),
+        meta: mask.intersects(M::SUPER_MASK | M::META_MASK),
+    };
+    let border = [local.x() - bounds.x(), local.y() - bounds.y()];
+    Some(held.release([client.x(), client.y()], Some(border), detail))
 }

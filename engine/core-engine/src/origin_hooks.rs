@@ -200,22 +200,33 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         node: u32,
         release: exact_engine_api::MouseRelease,
     ) -> Value {
-        let scene = view.scene.snapshot();
         let [x, y] = release.client.map(f64::from);
-        let offset = if let Some([u, v]) = release.border {
+        let offset = Self::release_offset(view, session, node, release);
+        exact_core_plan::mouse_record(release.modifiers, x, y, release.detail.into(), offset)
+    }
+
+    /// The place of a pointer in the padding box of an element.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(super) fn release_offset(
+        view: &PublicationState<SELECT>,
+        session: &Session<DATA, SELECT>,
+        node: u32,
+        release: exact_engine_api::MouseRelease,
+    ) -> [f64; 2] {
+        let scene = view.scene.snapshot();
+        if let Some([u, v]) = release.border {
             let [left, top] = scene.padding_edge(node);
             [f64::from(u) - left, f64::from(v) - top]
         } else {
             let reader = session.reader();
             scene
-                .press_offset(node, [x, y], |port| {
+                .press_offset(node, release.client.map(f64::from), |port| {
                     view.numbers
                         .resolve(&reader, port)
                         .map_or([0.; 2], |slot| Self::travel(session, &view.numbers, slot))
                 })
                 .unwrap_or_default()
-        };
-        exact_core_plan::mouse_record(release.modifiers, x, y, release.detail.into(), offset)
+        }
     }
 
     /// The answer of `scrollMetrics`, in the order of its record. A browser counts the

@@ -408,6 +408,11 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
                 self.settle()
             }
             #[cfg(feature = "commands")]
+            Action::Contact(t, contact) => {
+                self.engine.contact(t.node, &contact)?;
+                self.settle()
+            }
+            #[cfg(feature = "commands")]
             Action::Pick(t, _, text) => {
                 use exact_engine_api::Engine;
                 self.engine

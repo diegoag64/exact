@@ -288,6 +288,9 @@ pub enum FieldAction {
     Blur,
     Submit,
     Control(ControlEdit),
+    /// The start or the end of a press on a shown range.
+    #[cfg(feature = "contact-input")]
+    Contact(Box<Contact>),
     Choose(Box<FieldChoice>),
     /// The session's Picked metadata. Only the presenting window can resolve its handles.
     Files(String),
@@ -328,6 +331,31 @@ impl MouseRelease {
     }
 }
 
+/// The start or the end of a press that a host tells an app.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Contact {
+    pub edge: ContactEdge,
+    pub at: MouseRelease,
+    pub pointer: PointerType,
+    /// From 0 to 1.
+    pub pressure: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContactEdge {
+    Down,
+    Up,
+    /// The system or the app ended the press.
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointerType {
+    Mouse,
+    Touch,
+    Pen,
+}
+
 /// A displayed command button, or a dismissal request addressed to the
 /// dialog itself when there is no button. The worker retains the visit.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -343,7 +371,12 @@ pub struct DialogInput {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ControlEdit {
     Toggle,
-    Adjust { value: f64, commit: bool },
+    Adjust {
+        value: f64,
+        commit: bool,
+    },
+    /// The end of a drag. Its adjustments already sent `input`, so only `change` follows.
+    Commit(f64),
 }
 
 /// The displayed option. Equal titles or values need not identify the same child.
