@@ -510,6 +510,21 @@ fn seeded_typing_in_a_tall_textarea_keeps_the_same_row_visible() {
 }
 
 #[test]
+fn seeded_ctrl_enter_in_a_textarea_presses_the_button_that_names_it() {
+    let named = r#"press=load aria-keyshortcuts="Control+Enter""#;
+    let mut window = Window::open(&NOTE.replace("press=load", named));
+    window.click("note");
+    let field = window.active().face.field;
+    let held = Held {
+        control: true,
+        ..Default::default()
+    };
+    let targets = window.display.targets();
+    window.deliver(targets.field_key(field, "Enter", held, false));
+    assert_eq!(window.text("note"), "new");
+}
+
+#[test]
 fn seeded_a_textarea_keeps_its_lines() {
     let mut window = Window::open(NOTE);
     window.click("note");

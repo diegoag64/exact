@@ -10,6 +10,23 @@ unsafe fn first_line(client: &IUIAutomation, editor: HWND) -> Option<String> {
     Some(shown.lines().next()?.trim_end().to_owned())
 }
 
+/// Where the page of a window starts on the display.
+unsafe fn corner(window: &Window) -> POINT {
+    let mut corner = POINT::default();
+    let found = windows::Win32::Graphics::Gdi::ClientToScreen(window.hwnd, &mut corner);
+    assert!(found.as_bool());
+    corner
+}
+
+/// Turn the wheel by one notch over the editor, near the page's corner.
+unsafe fn turn(window: &Window, editor: HWND, up: bool) {
+    let POINT { x, y } = corner(window);
+    let by = if up { 120 } else { -120i32 };
+    let by = WPARAM((by as u32 as usize) << 16 & 0xffff_ffff);
+    let at = LPARAM(((y + 60) as isize) << 16 | (x + 60) as u16 as isize);
+    SendMessageW(editor, WM_MOUSEWHEEL, Some(by), Some(at));
+}
+
 #[test]
 #[ignore = "requires a signed-in Windows session for UI Automation"]
 fn seeded_a_textarea_reveals_the_caret_after_an_app_rewrite() -> Result<()> {
@@ -28,16 +45,14 @@ fn seeded_a_textarea_reveals_the_caret_after_an_app_rewrite() -> Result<()> {
             let child = FindWindowExW(Some(window.hwnd), None, None, None).ok()?;
             IsWindowVisible(child).as_bool().then_some(child)
         });
-        let mut client = POINT::default();
-        windows::Win32::Graphics::Gdi::ClientToScreen(window.hwnd, &mut client).ok()?;
+        let page = corner(&window).y;
         let top = || {
             let mut area = RECT::default();
             GetWindowRect(editor, &mut area).ok()?;
-            Some(area.top - client.y)
+            Some(area.top - page)
         };
-        let down = WPARAM((-120i32 as u32 as usize) << 16 & 0xffff_ffff);
         until("the first row to leave the port", || {
-            SendMessageW(editor, WM_MOUSEWHEEL, Some(down), None);
+            turn(&window, editor, false);
             top().filter(|&y| y < 0)
         });
         PostMessageW(Some(editor), WM_CHAR, WPARAM(b'a' as usize), LPARAM(1))?;
@@ -221,22 +236,34 @@ fn seeded_the_page_follows_the_caret_and_not_a_write_of_the_apps_own() -> Result
             let child = FindWindowExW(Some(window.hwnd), None, None, None).ok()?;
             IsWindowVisible(child).as_bool().then_some(child)
         });
+        let page = corner(&window).y;
+        let top = || {
+            let mut area = RECT::default();
+            GetWindowRect(editor, &mut area).unwrap();
+            area.top - page
+        };
         let first = |line: &str| {
-            until(line, || {
-                first_line(&window.client, editor).filter(|l| l == line)
-            })
+            let mut seen = None;
+            let found = soon(|| {
+                seen = first_line(&window.client, editor);
+                (seen.as_deref() == Some(line)).then_some(())
+            });
+            assert!(
+                found.is_some(),
+                "{seen:?} is first, not {line:?}, at {}",
+                top()
+            );
         };
         first("row 0");
-        let start = area(&window, "Asked 0");
+        let shown = top();
+        assert!(shown >= 0, "the page shows the end of the field");
         key(editor, PAGE_DOWN)?;
-        until("the page to follow the caret", || {
-            (area(&window, "Asked 0") != start).then_some(())
+        until("the page to follow the caret", || (top() < 0).then_some(()));
+        until("the start of the page", || {
+            turn(&window, editor, true);
+            (top() > shown).then_some(())
         });
-        let up = WPARAM(120 << 16);
-        until("the page to turn back", || {
-            SendMessageW(editor, WM_MOUSEWHEEL, Some(up), None);
-            (area(&window, "Asked 0") == start).then_some(())
-        });
+        let start = area(&window, "Asked 0");
         // This puts the caret at the end of the text, below the page's edge.
         window.press("Write")?;
         first("new");

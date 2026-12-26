@@ -4,7 +4,8 @@ use super::*;
 impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u32>
     Host<C, H, D, E, R, S>
 {
-    /// Scroll each scroller above `node` the least that brings `node` into its port.
+    /// Scroll each scroller above `node` the least that brings `node` into its port. Of a
+    /// node longer than the port, the start is shown.
     pub(super) fn reveal(&mut self, node: u32) {
         self.reveal_part(node, None);
     }
@@ -35,7 +36,7 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
                 continue;
             };
             let nearest = |within: f32, length: f32, offset: f32, port: f32| {
-                if within < offset {
+                if within < offset || length > port {
                     within
                 } else if within + length > offset + port {
                     within + length - port

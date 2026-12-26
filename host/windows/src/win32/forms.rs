@@ -301,7 +301,8 @@ impl Editor {
         let (window, control) = (Window { port, editor: self }, &open.control);
         let same = || control.hwnd == hwnd && control.store().edit_target() == Some(target);
         control.menu_with(&window, LPARAM(-1), |_, _| if same() { id } else { 0 })?;
-        self.settle(port, &open)
+        self.settle(port, &open)?;
+        self.report(port, &open)
     }
 
     /// The window has already stopped handling messages.
@@ -396,6 +397,10 @@ impl Editor {
         if let Some(at) = click.filter(|&at| open.active.borrow().takes(at)) {
             self.click.take();
             open.press(at);
+        }
+        // An app write is painted by now, and no message to the editor has to follow.
+        if !self.busy.get() {
+            self.report(port, &open)?;
         }
         Ok(())
     }

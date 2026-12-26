@@ -211,6 +211,29 @@ fn tab_scrolls_the_focus_into_view() {
 }
 
 #[test]
+fn seeded_a_stop_taller_than_the_page_shows_its_start() {
+    let mut host = boot(
+        r#"component App
+  view
+    scroll height=100
+      button "First" height=30
+      button "Tall" height=300
+      button "Last" height=30
+"#,
+    );
+    let mut offsets = Vec::new();
+    for back in [false, false, false, true] {
+        if back {
+            chord(&mut host, SHIFT, TAB);
+        } else {
+            tab(&mut host);
+        }
+        offsets.push(host.presented().unwrap().scrollers[0].offset);
+    }
+    assert_eq!(offsets, [0., 30., 260., 30.]);
+}
+
+#[test]
 fn keys_type_into_the_focused_field_and_backspace_takes_the_last() {
     let mut host = boot(FORM);
     assert_eq!(tab(&mut host), "name");
