@@ -181,6 +181,20 @@ impl Playback {
         move |track, seconds| state.lock().unwrap().seek(track, seconds)
     }
 
+    /// DirectComposition reports a lost device through WM_PAINT. A paused
+    /// video has no next frame to wake the worker for a device check.
+    pub(super) fn expose(&self) {
+        let state = self.state.lock().unwrap();
+        if let Some(audio::FrameRequest {
+            target: Target::Visual(..),
+            paused: Some(_),
+            ..
+        }) = state.frame_request(state.load)
+        {
+            let _ = self.signal.try_send(());
+        }
+    }
+
     pub(super) fn update(
         &self,
         next: Option<&AudioTrack>,

@@ -235,6 +235,10 @@ pub(super) fn engine<C: crate::Sources>(
             let requested = matches!(input.input, Input::Close);
             #[cfg(feature = "picker-result")]
             let accepts = input.picker_acceptance();
+            #[cfg(feature = "player")]
+            if let (Input::Expose, Some(player)) = (&input.input, &playback) {
+                player.expose();
+            }
             let running = if cfg!(feature = "quads") {
                 let animation = app.animation.as_mut().map(|a| (a, start.elapsed()));
                 display.composed_text(input, animation, &show)?

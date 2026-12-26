@@ -10,7 +10,7 @@ use crate::{
         listen,
         still::{contrast, number},
         video::attach,
-        Player,
+        Playback, Player,
     },
     AudioEvent, AudioFile, AudioTrack, MediaFiles,
 };
@@ -140,6 +140,16 @@ fn play(handle: usize) -> Result<()> {
     next(&mut active)?;
     let first = lines.get();
     assert!(first.0 > 192 && first.1 < 20, "playing frame {first:?}");
+
+    // A decoder callback must not count as a wake from WM_PAINT.
+    let (signal, checks) = mpsc::sync_channel(1);
+    let playback = Playback {
+        state: state.clone(),
+        signal: Arc::new(signal),
+    };
+    playback.expose();
+    assert!(matches!(checks.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
     track.paused = true;
     {
         let mut mailbox = state.lock().unwrap();
@@ -165,10 +175,34 @@ fn play(handle: usize) -> Result<()> {
         count
     );
 
+    // The paused frame survives a repaint and a lost device without a seek.
+    let repaint = |active: &mut Player| {
+        playback.expose();
+        checks.try_recv().expect("check the paused surface");
+        turn(active)
+    };
+    lines.set((0, 0));
+    repaint(&mut active)?;
+    assert_eq!(
+        unsafe { surface(&active).chain.GetLastPresentCount()? },
+        count
+    );
+    assert_eq!(lines.get(), (0, 0), "a healthy surface needs no copy");
+
+    let frames = state.lock().unwrap().frames;
+    let reader = active.reader.as_mut().unwrap();
+    reader.surface.as_mut().unwrap().removed = true;
+    repaint(&mut active)?;
+    assert_eq!(lines.get(), after);
+    assert!(surface(&active).presented());
+    assert_eq!(state.lock().unwrap().frames, frames);
+
     // A caption can come and go without the decoder sending another frame.
     state.lock().unwrap().place(Target::Painter);
     turn(&mut active)?;
     assert!(active.reader.as_ref().unwrap().surface.is_none());
+    playback.expose();
+    assert!(matches!(checks.try_recv(), Err(mpsc::TryRecvError::Empty)));
     let picture = state.lock().unwrap().take_frame("film").unwrap();
     assert_eq!((picture.width, picture.height), (1920, 1080));
     assert_eq!(number(&picture), 20);
