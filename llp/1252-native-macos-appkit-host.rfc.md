@@ -2879,7 +2879,7 @@ text style's default if present and the heading's default otherwise.
 Select the weight override for a literal heading or a computed role.
 Hello and a label with only the status role omit it.
 
-The AppKit tests `mail::list_fonts_on_appkit` and `mail::list_fonts_on_main`
+The AppKit tests `mail::fonts::list_fonts_on_appkit` and `mail::fonts::list_fonts_on_main`
 compare the published width to the pixel-rounded CoreText advance of the
 drawn label at both ends of an 80-row list. They check the face, a
 missing family, a missing glyph, an intermediate weight, italic serif
