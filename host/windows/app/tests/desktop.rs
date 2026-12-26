@@ -302,6 +302,10 @@ fn seeded_the_smallest_program_names_its_page_and_takes_a_press() -> Result<()> 
 }
 
 #[cfg(feature = "standard")]
+#[path = "support/scroll.rs"]
+mod scroll;
+
+#[cfg(feature = "standard")]
 #[test]
 #[ignore = "requires a signed-in Windows session for UI Automation"]
 fn seeded_a_client_operates_every_control_and_a_setting_outlives_the_window() -> Result<()> {

@@ -183,7 +183,8 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         self.place(node, axis, wanted);
     }
 
-    pub(super) fn place(&mut self, node: u32, axis: Axis, wanted: f32) {
+    /// Set the offset on one axis, clamped to the current extent.
+    pub fn place(&mut self, node: u32, axis: Axis, wanted: f32) {
         match axis {
             Axis::Down => {
                 if let Some((_, most)) = self.port(node) {
@@ -196,9 +197,8 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         }
     }
 
-    /// The offset, the furthest offset and the length of the port on one axis. The offset can
-    /// be past the furthest one since the content or the port changed.
-    fn extent(&self, node: u32, axis: Axis) -> Option<(f32, f32, f32)> {
+    /// The displayed offset, maximum offset and length of the port on one axis.
+    pub fn extent(&self, node: u32, axis: Axis) -> Option<(f32, f32, f32)> {
         let (clip, most) = self.port(node)?;
         Some(match axis {
             Axis::Down => (self.offset(node).min(most), most, clip.height),
@@ -224,7 +224,8 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         }
     }
 
-    fn travel(&mut self, node: u32, axis: Axis, by: f32) {
+    /// Move one pane by a distance, respecting its snap positions.
+    pub fn travel(&mut self, node: u32, axis: Axis, by: f32) {
         if let Some(wanted) = self.destination(node, axis, by) {
             self.place(node, axis, wanted);
         }

@@ -5,7 +5,7 @@
 use super::*;
 #[cfg(feature = "toggles")]
 use display::host::choosing::Choice;
-use display::{frame::Grid, paint::Control, Rect};
+use display::{bars::Axis, frame::Grid, paint::Control, Rect};
 use exact_scene::{flag, state, Authored, Kind as SceneKind, Role, Snapshot, Text};
 use std::{
     collections::HashSet,
@@ -78,6 +78,8 @@ pub struct Element {
     pub keys: Option<String>,
     /// A slider's value, least, most, small step and large step.
     pub range: Option<[f64; 5]>,
+    /// Horizontal and vertical scroll percentages and visible shares.
+    pub scroll: Option<[Scroll; 2]>,
     /// The visible part in client pixels. It is empty when scrolled away.
     pub bounds: Rect,
     /// The bits of `exact_scene::state` that the page set.
@@ -121,6 +123,34 @@ impl Tree {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scroll {
+    pub position: Option<f64>,
+    pub view: f64,
+}
+
+impl Scroll {
+    fn read((at, limit, size): (f32, f32, f32)) -> Self {
+        let limit = f64::from(limit);
+        let size = f64::from(size);
+        Self {
+            position: (limit > 0.).then(|| 100. * f64::from(at) / limit),
+            view: if limit > 0. {
+                100. * size / (size + limit)
+            } else {
+                100.
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Movement {
+    Percent(f64),
+    Line(f32),
+    Page(f32),
+}
+
 /// What a client asks of one element.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -129,6 +159,7 @@ pub enum Action {
     Show,
     Write(String),
     Slide(f64),
+    Scroll([Option<Movement>; 2]),
     #[cfg(feature = "toggles")]
     Choose(Choice),
 }
@@ -232,6 +263,25 @@ impl Viewport {
             Action::Show => host.show_node(node),
             _ if !host.usable(node) => (),
             Action::Press => host.press(node)?,
+            Action::Scroll(moves) => {
+                // Resolve relative moves here so successive calls before a paint add up.
+                for axis in [Axis::Across, Axis::Down] {
+                    let Some(motion) = moves[axis as usize] else {
+                        continue;
+                    };
+                    let Some((_, limit, size)) = host.extent(node, axis) else {
+                        continue;
+                    };
+                    let line = display::font::LINE as f32;
+                    match motion {
+                        Movement::Percent(p) => {
+                            host.place(node, axis, (p * f64::from(limit) / 100.) as f32)
+                        }
+                        Movement::Line(by) => host.travel(node, axis, by * line),
+                        Movement::Page(by) => host.travel(node, axis, by * (size - line).max(line)),
+                    }
+                }
+            }
             Action::Focus => {
                 host.set_focus(Some(node));
                 host.show_node(node);
@@ -344,6 +394,13 @@ fn build<C: Sources>(
                 name,
                 value,
                 range: slider(host, node),
+                scroll: if flags & flag::SCROLLS != 0 {
+                    host.extent(node, Axis::Across)
+                        .zip(host.extent(node, Axis::Down))
+                        .map(|(x, y)| [Scroll::read(x), Scroll::read(y)])
+                } else {
+                    None
+                },
                 bounds: grid.rect(rect.intersect(*clip)),
                 state: states,
                 enabled: flags & flag::DISABLED == 0 && usable,

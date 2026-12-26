@@ -161,6 +161,38 @@ component App:
 }
 
 #[test]
+fn seeded_scroll_uses_the_inner_pane_even_when_partly_clipped() {
+    use exact_windows::tree::Movement::{Line, Percent};
+    let mut display = open(
+        r#"component App:
+  view:
+    scroll aria-label="Outer" width=250 height=100:
+      column width=250 height=300 flex-shrink=0:
+        box height=50
+        scroll aria-label="Inner" width=200 height=100 flex-shrink=0:
+          box width=200 height=400 flex-shrink=0
+"#,
+    );
+    let watch = read(&mut display);
+    let axis = |name| named(&watch.tree(), name).scroll.unwrap()[1];
+    assert_eq!(axis("Inner").view, 25.);
+    let scroll = |display: &mut Display<Standard>, by| {
+        act(display, &watch, "Inner", Action::Scroll([None, Some(by)]));
+    };
+    scroll(&mut display, Percent(50.));
+    assert_eq!(axis("Inner").position, Some(50.));
+    scroll(&mut display, Line(1.));
+    let first = axis("Inner").position.unwrap();
+    assert!(first > 50.);
+    scroll(&mut display, Line(-1.));
+    assert_eq!(axis("Inner").position, Some(50.));
+    scroll(&mut display, Percent(100.));
+    scroll(&mut display, Line(1.));
+    assert_eq!(axis("Inner").position, Some(100.));
+    assert_eq!(axis("Outer").position, Some(0.));
+}
+
+#[test]
 fn seeded_a_client_can_complete_a_journey_without_the_pointer() {
     let mut display = open(PAGE);
     let watch = read(&mut display);

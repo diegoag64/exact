@@ -3,7 +3,7 @@
 //! Every call here arrives on the window's thread. An action goes through the
 //! window's queue, as a press does.
 use super::{Message, Port, Sender, Targets};
-use crate::tree::{Action, Element, Id, Kind, Tree, Watch};
+use crate::tree::{Action, Element, Id, Kind, Movement, Scroll, Tree, Watch};
 use exact_scene::state;
 use std::{cell::RefCell, ptr::null_mut, sync::Arc};
 use windows::Win32::{
@@ -139,6 +139,7 @@ struct Root {
     IExpandCollapseProvider,
     IValueProvider,
     IRangeValueProvider,
+    IScrollProvider,
     IScrollItemProvider,
     Agile = false
 )]
@@ -378,6 +379,9 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
                 self.pattern::<IValueProvider>()
             }
             (UIA_RangeValuePatternId, Kind::Slider) => self.pattern::<IRangeValueProvider>(),
+            (UIA_ScrollPatternId, _) if self.read(|e, _| e.scroll.is_some())? => {
+                self.pattern::<IScrollProvider>()
+            }
             (UIA_ScrollItemPatternId, _) => self.pattern::<IScrollItemProvider>(),
             _ => Err(Error::empty()),
         }
@@ -706,6 +710,75 @@ impl IRangeValueProvider_Impl for Node_Impl {
     }
 }
 
+impl Node {
+    fn pane(&self) -> Result<[Scroll; 2]> {
+        self.read(|e, _| e.scroll)?.ok_or_else(retired)
+    }
+
+    fn scroll(&self, moves: [Option<Movement>; 2]) -> Result<()> {
+        for (axis, motion) in self.pane()?.into_iter().zip(moves) {
+            if motion.is_some() && axis.position.is_none() {
+                return Err(code(UIA_E_INVALIDOPERATION));
+            }
+        }
+        self.act(Action::Scroll(moves))
+    }
+}
+
+impl Scroll {
+    fn percent(self) -> f64 {
+        self.position.unwrap_or(UIA_ScrollPatternNoScroll)
+    }
+}
+
+#[allow(non_upper_case_globals)]
+impl IScrollProvider_Impl for Node_Impl {
+    fn Scroll(&self, x: ScrollAmount, y: ScrollAmount) -> Result<()> {
+        let step = |amount| match amount {
+            ScrollAmount_NoAmount => Ok(None),
+            ScrollAmount_SmallIncrement => Ok(Some(Movement::Line(1.))),
+            ScrollAmount_SmallDecrement => Ok(Some(Movement::Line(-1.))),
+            ScrollAmount_LargeIncrement => Ok(Some(Movement::Page(1.))),
+            ScrollAmount_LargeDecrement => Ok(Some(Movement::Page(-1.))),
+            _ => Err(Error::from(E_INVALIDARG)),
+        };
+        self.scroll([step(x)?, step(y)?])
+    }
+
+    fn SetScrollPercent(&self, x: f64, y: f64) -> Result<()> {
+        let set = |p| match p {
+            UIA_ScrollPatternNoScroll => Ok(None),
+            0.0..=100.0 => Ok(Some(Movement::Percent(p))),
+            _ => Err(Error::from(E_INVALIDARG)),
+        };
+        self.scroll([set(x)?, set(y)?])
+    }
+
+    fn HorizontalScrollPercent(&self) -> Result<f64> {
+        Ok(self.pane()?[0].percent())
+    }
+
+    fn VerticalScrollPercent(&self) -> Result<f64> {
+        Ok(self.pane()?[1].percent())
+    }
+
+    fn HorizontalViewSize(&self) -> Result<f64> {
+        Ok(self.pane()?[0].view)
+    }
+
+    fn VerticalViewSize(&self) -> Result<f64> {
+        Ok(self.pane()?[1].view)
+    }
+
+    fn HorizontallyScrollable(&self) -> Result<BOOL> {
+        Ok(self.pane()?[0].position.is_some().into())
+    }
+
+    fn VerticallyScrollable(&self) -> Result<BOOL> {
+        Ok(self.pane()?[1].position.is_some().into())
+    }
+}
+
 impl IScrollItemProvider_Impl for Node_Impl {
     fn ScrollIntoView(&self) -> Result<()> {
         self.act(Action::Show)
@@ -758,6 +831,34 @@ fn raise(root: &ComObject<Root>, active: bool, listening: bool) {
             continue;
         };
         let words = |s: &str| VARIANT::from(BSTR::from(s));
+        if let (Some(before), Some(after)) = (p.scroll, e.scroll) {
+            let properties = [
+                (
+                    UIA_ScrollHorizontalScrollPercentPropertyId,
+                    UIA_ScrollHorizontalViewSizePropertyId,
+                    UIA_ScrollHorizontallyScrollablePropertyId,
+                ),
+                (
+                    UIA_ScrollVerticalScrollPercentPropertyId,
+                    UIA_ScrollVerticalViewSizePropertyId,
+                    UIA_ScrollVerticallyScrollablePropertyId,
+                ),
+            ];
+            for ((old, new), (position, view, enabled)) in
+                before.into_iter().zip(after).zip(properties)
+            {
+                if old.position != new.position {
+                    turned(position, old.percent().into(), new.percent().into());
+                }
+                if old.view != new.view {
+                    turned(view, old.view.into(), new.view.into());
+                }
+                let (was, now) = (old.position.is_some(), new.position.is_some());
+                if was != now {
+                    turned(enabled, was.into(), now.into());
+                }
+            }
+        }
         if p.name != e.name {
             turned(UIA_NamePropertyId, words(&p.name), words(&e.name));
         }
