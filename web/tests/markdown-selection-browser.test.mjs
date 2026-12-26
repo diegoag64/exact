@@ -723,6 +723,41 @@ test.each(engines)('%s: changing Markdown and its field keep the lists, quotes a
     await put('- a\n  1. b\n     - [ ] c\n\n>   2. d',0);
     expect(await field.locator('[data-exact-level]').evaluateAll(n=>n.map(n=>n.textContent)))
       .toEqual(['• a\n','1. b\n','☐ c\n','2. d']);
+    // Every row of an item starts at the edge of its level, also beside a wide marker.
+    const rows=font=>field.evaluate((n,font)=>{
+      n.style.font=font;
+      return [...n.querySelectorAll('[data-exact-level]')].map(line=>{
+        const style=getComputedStyle(line),rtl=style.direction==='rtl',edge=line.getBoundingClientRect();
+        const text=document.createRange(),starts=new Map();
+        text.selectNodeContents(line.querySelector('[data-exact-marker]+span'));
+        for(const {top,left,right,width} of text.getClientRects())if(width>4){
+          const row=Math.round(top),start=rtl?edge.right-right:left-edge.left;
+          starts.set(row,Math.min(starts.get(row)??Infinity,Math.round(start-parseFloat(style.paddingInlineStart))));
+        }
+        return [...starts.values()];
+      });
+    },font);
+    for(const [dir,words] of [['ltr',long],['rtl','לשאול את שני הצוותים איזו רשימה הם שומרים']]){
+      await put(['- ','- [ ] ','- [x] ','1. ','10. ','- a\n  - ','- a\n  - [ ] ','> 10. '].map(mark=>mark+words).join('\n\n'),0);
+      await field.evaluate((n,dir)=>n.style.direction=dir,dir);
+      for(const font of ['16px system-ui','16px monospace','28px monospace']){
+        const starts=await rows(font);
+        expect(starts.filter(n=>n.length>1).length).toBeGreaterThanOrEqual(8);
+        expect(starts.map(n=>[...new Set(n)])).toEqual(Array(10).fill([0]));
+      }
+      // Seeded: the next tab stop is one hang too far beside a wide marker.
+      const seed=await page.addStyleTag({content:'[data-exact-line]>[data-exact-marker]{word-spacing:0;display:inline}'+
+        '[data-exact-line]>[data-exact-marker]::after{content:"\\9"}'});
+      const off=async font=>(await rows(font)).filter(([first,next])=>next!==undefined&&first!==next).length;
+      expect(await off('16px monospace')).toBeGreaterThan(4);
+      // Firefox places a tab of a right-to-left line wrongly in every font.
+      expect(await off('16px system-ui')>4).toBe(engine==='firefox'&&dir==='rtl');
+      await seed.evaluate(n=>n.remove());
+      await put('- a\n- '+words.slice(0,4),6+4);
+      for(const key of ['Home','End'])await page.keyboard.press(key);
+      expect((await state()).slice(1)).toEqual([10,10]);
+    }
+    await field.evaluate(n=>{n.style.font='';n.style.direction='';});
     // A quoted divider keeps the bar, which touches the edge that the text starts from.
     await put('> a\n>\n> ---',0);
     const bars=()=>field.locator('[data-exact-quote]').evaluateAll(n=>n.map(n=>{

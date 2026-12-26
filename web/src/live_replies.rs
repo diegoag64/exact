@@ -22,6 +22,9 @@ pub(crate) const AUTHOR_OPTIONS: [&str; 6] = [
 ];
 
 /// The lines of a styled Markdown field. An author's sheet overrides the layer.
+/// A tab needs room for its least width before a stop, which a fixed-width font leaves only after
+/// a narrower space. Firefox counts the stops of a right-to-left line from its left edge, so its
+/// marker is a box, in which the End key of Chromium would stop.
 const LINES: &str = "@layer{\
 [data-exact-editor]:empty::before{display:inline-block}\
 [data-exact-line]{--exact-bars:calc(14px*var(--exact-quote,0));\
@@ -31,7 +34,10 @@ var(--exact-rule,none) 0/100% 1px no-repeat content-box}\
 [data-exact-level]{--exact-hang:1.5em;text-indent:calc(-1*var(--exact-hang))}\
 [data-exact-line=ordered]{--exact-hang:2.5em}\
 [data-exact-line]:not([data-exact-quote])>[data-exact-marker]{opacity:.62}\
-[data-exact-marker]::after{content:'\\9';tab-size:var(--exact-hang)}\
+[data-exact-marker]{word-spacing:-.5ch}\
+[data-exact-marker]::after{content:'\\9';tab-size:var(--exact-hang);word-spacing:0}\
+@supports(-moz-appearance:none){[data-exact-marker]{display:inline-block;min-width:var(--exact-hang);text-indent:0;word-spacing:0}\
+[data-exact-marker]::after{content:none}}\
 [contenteditable=plaintext-only]>:is([data-exact-line=task],[data-exact-line=done])>[data-exact-marker]{cursor:pointer}\
 [data-exact-quote]{opacity:.62;--exact-bar:repeating-linear-gradient(90deg,currentColor 0 3px,transparent 3px 14px) 0}\
 [data-exact-quote]:dir(rtl){--exact-bar:repeating-linear-gradient(-90deg,currentColor 0 3px,transparent 3px 14px) 100%}\
