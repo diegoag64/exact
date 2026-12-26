@@ -2,8 +2,8 @@
 // Refuses direct `libloading`/`dlopen`/`dlopen2` Cargo dependencies, `crate-type = ["dylib"]`
 // app/game reload crates, and non-allowlisted `dlopen` / native hot-patching hooks in non-test
 // sources under `host/`, `data/`, `cli/`, and `game/`.
-// Two files may load a library: one takes the library that the build made for a provider of the
-// installed app, the other a library of the system.
+// Three files may load a library: two take one that the build made for the installed app, with its
+// provider or its surfaces, and the third takes a library of the system.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
@@ -41,7 +41,23 @@ const SYSTEM_LIBRARY_RULES = [
   ['library-path', 'takes a name that the program does not hold as a constant', code =>
     (code.match(/\bfn open\(/g) ?? []).length === 1 && /\bfn open\(name: &'static str\)/.test(code)],
 ];
-const LOADED_LIBRARIES = new Map([[PROVIDER_LIBRARY, PROVIDER_LIBRARY_RULES], [SYSTEM_LIBRARY, SYSTEM_LIBRARY_RULES]]);
+
+/** Loads the surfaces of an app, which is no reload while the file holds `SURFACE_LIBRARY_RULES`. */
+export const SURFACE_LIBRARY = 'host/linux/src/desktop/surface/library.rs';
+const SURFACE_LIBRARY_RULES = [
+  ['second-library-load', 'loads a library in more than one place', code =>
+    (code.match(FORBIDDEN_CRATES_ANYWHERE) ?? []).length === 2 && /\blibloading::Library::new\(file\)/.test(code) &&
+      /\blibloading::Error\b/.test(code) && !code.match(LOADERS)],
+  SYSTEM_LIBRARY_RULES[1],
+  ['library-path', 'takes another file than the one that its caller has checked', code =>
+    (code.match(/\bLibrary::open\(/g) ?? []).length === 1 &&
+      /pub fn open\(file: &Path, [^)]*\)[^{]*\{\s*let library = Library::open\(file\)/.test(code)],
+];
+const LOADED_LIBRARIES = new Map([
+  [PROVIDER_LIBRARY, PROVIDER_LIBRARY_RULES],
+  [SYSTEM_LIBRARY, SYSTEM_LIBRARY_RULES],
+  [SURFACE_LIBRARY, SURFACE_LIBRARY_RULES],
+]);
 
 const ALLOWED_OS_LIBC_NAMES = /(?:libSystem\.B\.dylib|libc\.so\.6|kernel32\.dll|process\.platform)/;
 const SCAN_DIRS = ['host', 'data', 'cli', 'game'];
