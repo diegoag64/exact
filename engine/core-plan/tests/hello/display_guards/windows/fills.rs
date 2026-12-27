@@ -102,6 +102,12 @@ fn share_fill(plan: &mut exact_plan::Plan, fill: exact_plan::ArmsId) -> exact_pl
     exact_plan::Plan::decode(&plan.encode()).unwrap()
 }
 
+fn with_second_caller(second: &str) -> String {
+    include_str!("../../../fixtures/display-length-fill.contract")
+        .replace("\r\n", "\n")
+        .replace("        Wrapper():\n          view height=8", second)
+}
+
 #[test]
 fn display_guard_checks_the_item_from_every_caller_of_a_shared_fill() {
     use exact_core::layout_seam::Constraints;
@@ -114,8 +120,7 @@ fn display_guard_checks_the_item_from_every_caller_of_a_shared_fill() {
         ),
         ("      Wrapper()", None),
     ] {
-        let source = include_str!("../../../fixtures/display-length-fill.contract")
-            .replace("        Wrapper():\n          view height=8", second);
+        let source = with_second_caller(second);
         let mut plan = contract::compile_at_tier(&source, contract::ComponentTier::Frames).unwrap();
         let fill = plan
             .component_use_frames
@@ -159,8 +164,7 @@ fn display_shared_fill_width_is_independent_of_caller_depth() {
 
     for count in [MAX_SITE_DEPTH, MAX_SITE_DEPTH + 1] {
         let loops = "      for other in [\"b\"] key=other:\n        Wrapper()\n".repeat(count - 1);
-        let source = include_str!("../../../fixtures/display-length-fill.contract")
-            .replace("        Wrapper():\n          view height=8\n", &loops);
+        let source = with_second_caller(loops.trim_end());
         let mut plan = contract::compile_at_tier(&source, contract::ComponentTier::Frames).unwrap();
         assert_eq!(plan.component_uses.len(), count);
         assert_eq!(plan.component_use_frames.len(), 1);
@@ -198,10 +202,7 @@ fn display_shared_fill_width_is_independent_of_caller_depth() {
 
 #[test]
 fn display_guard_refuses_a_shared_fill_that_calls_itself() {
-    let source = include_str!("../../../fixtures/display-length-fill.contract").replace(
-        "        Wrapper():\n          view height=8",
-        "        Wrapper()",
-    );
+    let source = with_second_caller("        Wrapper()");
     let root = source.replace("name.length", "query.length");
     let nested = root.replace(
         "          view height=24",
