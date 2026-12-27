@@ -265,6 +265,53 @@ fn seeded_an_action_ends_the_way_of_a_key() {
     );
 }
 
+/// The page and an open dialog hear a key that no focused element takes.
+#[test]
+fn seeded_a_disabled_listener_hears_no_key() {
+    use exact_engine_api::{Answered, Question};
+    let page = |part: &str| {
+        format!(
+            "component App:\n  state log = \"-\"\n  action hear(k: string):\n    log = k\n  view:\n    {part}\n"
+        )
+    };
+    for (part, id, hears) in [
+        ("button log keydown=hear testId=\"go\"", None, true),
+        (
+            "button log keydown=hear disabled=true testId=\"go\"",
+            None,
+            false,
+        ),
+        (
+            "button log keydown=hear disabled=true testId=\"go\"",
+            Some("go"),
+            false,
+        ),
+        (
+            "column keydown=hear inert=true:\n      button log testId=\"go\"",
+            None,
+            false,
+        ),
+    ] {
+        let mut engine = open_terminal(&page(part));
+        let mut node = |id: &str| match engine.sync(Question::Find { test_id: id.into() }) {
+            Ok(Answered::Node(node)) => node,
+            other => panic!("{id}: {other:?}"),
+        };
+        let (label, focus) = (node("go").unwrap(), id.and_then(&mut node));
+        assert_eq!(
+            engine.dispatch_terminal_key(focus, None, "a"),
+            Ok(hears),
+            "{part}"
+        );
+        let want = if hears { "a" } else { "-" };
+        assert_eq!(
+            engine.sync(Question::Text { node: label }),
+            Ok(Answered::Texts(vec![want.into()])),
+            "{part}"
+        );
+    }
+}
+
 #[test]
 fn terminal_admission_refuses_ordinary_absolute_child_under_constrained_root() {
     let source = "\

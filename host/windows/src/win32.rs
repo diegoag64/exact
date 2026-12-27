@@ -1018,9 +1018,13 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                 }
             }
             #[cfg(feature = "tray")]
-            if let Some(typed) = keys::typed(message, wparam as u16, held) {
-                post(Input::Typed(typed, held, repeat));
-                return 0;
+            match keys::typed(hwnd, held) {
+                Some(keys::Typed::Character(typed)) => {
+                    post(Input::Typed(typed, held, repeat));
+                    return 0;
+                }
+                Some(keys::Typed::Accent) => return 0,
+                None => {}
             }
             let Some(name) = keys::name(message, wparam as u16, held) else {
                 return DefWindowProcW(hwnd, message, wparam, lparam);

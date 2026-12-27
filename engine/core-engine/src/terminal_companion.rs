@@ -396,7 +396,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         key: &str,
         stroke: Option<([bool; 4], bool)>,
     ) -> Result<bool, String> {
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.session.as_ref() else {
             return Ok(false);
         };
         let reader = session.reader();
@@ -418,10 +418,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         // A modal bounds the search and takes keys when it has no focused child.
         if route.is_empty() {
             let mut roots = self.view.sites.roots.iter().copied();
-            route.extend(match modal {
+            let outermost = match modal {
                 Some(id) => handler(id),
                 None => roots.find_map(handler),
-            });
+            };
+            route.extend(outermost.filter(|&(slot, _)| self.takes_keys(&reader, slot)));
         }
         if route.is_empty() {
             return Ok(false);
@@ -481,12 +482,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return false;
         }
         let reader = session.reader();
-        let takes = |id| {
-            reader.get(id).is_some()
-                && !self.view.slot_disabled(&reader, id)
-                && !self.slot_inert(&reader, id)
-        };
+        let takes = |id| reader.get(id).is_some() && self.takes_keys(&reader, id);
         session.open_modals() == modals && takes(next) && target.is_none_or(takes)
+    }
+
+    fn takes_keys(&self, reader: &exact_core::scene_delta::ReaderProjection, id: SlotId) -> bool {
+        !self.view.slot_disabled(reader, id) && !self.slot_inert(reader, id)
     }
 
     /// Programmatically close an open modal `id` without firing `EventKind::Cancel`.

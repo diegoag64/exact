@@ -1,32 +1,42 @@
 use crate::Held;
 use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::WM_SYSKEYDOWN};
-
-/// The character that a key types now, as `KeyboardEvent.key` has it. None for a key with a
-/// name, for one held with Control, Alt or the Windows key, and for an accent that waits for its
-/// letter.
 #[cfg(feature = "tray")]
-pub fn typed(message: u32, key: u16, held: Held) -> Option<char> {
-    if message == WM_SYSKEYDOWN || !held.types() {
-        return None;
-    }
-    let capital = unsafe { GetKeyState(VK_CAPITAL.into()) } & 1 != 0;
-    let mut units = [0; 2];
-    let count = usize::try_from(translate(key, held, capital, &mut units)).ok()?;
-    let mut typed = char::decode_utf16(units.get(..count)?.iter().copied());
-    let (Some(Ok(typed)), None) = (typed.next(), typed.next()) else {
-        return None;
-    };
-    (!typed.is_control() && typed != ' ').then_some(typed)
+use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+
+/// What a key typed, as `KeyboardEvent.key` has it.
+#[cfg(feature = "tray")]
+#[derive(Debug, PartialEq)]
+pub enum Typed {
+    Character(char),
+    /// An accent that waits for its letter.
+    Accent,
 }
 
-/// How many UTF-16 units the key types.
+/// What the key that the window hears now has typed. `TranslateMessage` put it into the window's
+/// queue. None for a key with a name, and for one held with Control, Alt or the Windows key.
 #[cfg(feature = "tray")]
-fn translate(key: u16, held: Held, capital: bool, units: &mut [u16; 2]) -> i32 {
-    let mut keyboard = [0; 256];
-    keyboard[usize::from(VK_SHIFT)] = if held.shift { 0x80 } else { 0 };
-    keyboard[usize::from(VK_CAPITAL)] = capital.into();
-    // The last argument keeps an accent that waits for its letter.
-    unsafe { ToUnicode(key.into(), 0, keyboard.as_ptr(), units.as_mut_ptr(), 2, 4) }
+pub fn typed(hwnd: HWND, held: Held) -> Option<Typed> {
+    let (mut units, mut accent) = (Vec::new(), false);
+    let mut msg = MSG::default();
+    // Every key takes what it typed, so nothing is left for the next one.
+    while unsafe { PeekMessageW(&mut msg, hwnd, WM_CHAR, WM_DEADCHAR, PM_REMOVE) } != 0 {
+        match msg.message {
+            WM_CHAR => units.push(msg.wParam as u16),
+            WM_DEADCHAR => accent = true,
+            // This one comes in spite of the range, and it is for the message loop.
+            _ => {
+                unsafe { PostQuitMessage(msg.wParam as i32) };
+                break;
+            }
+        }
+    }
+    // An accent and a letter that do not combine come as two characters.
+    let character = char::decode_utf16(units).last().and_then(Result::ok);
+    let character = character.filter(|c| !c.is_control() && *c != ' ');
+    let typed = character.map(Typed::Character);
+    typed
+        .or(accent.then_some(Typed::Accent))
+        .filter(|_| held.types())
 }
 
 pub fn name(message: u32, key: u16, held: Held) -> Option<&'static str> {
@@ -81,8 +91,11 @@ pub fn name(message: u32, key: u16, held: Held) -> Option<&'static str> {
         #[cfg(feature = "tray")]
         _ if !held.alt => {
             use display::host::bar::TYPED;
-            let mut typed = [0; 2];
-            let count = translate(key, held, false, &mut typed);
+            let (mut keyboard, mut typed) = ([0; 256], [0; 2]);
+            keyboard[usize::from(VK_SHIFT)] = if held.shift { 0x80 } else { 0 };
+            // The last argument keeps an accent that waits for its letter.
+            let count =
+                unsafe { ToUnicode(key.into(), 0, keyboard.as_ptr(), typed.as_mut_ptr(), 2, 4) };
             let typed = char::from_u32(typed[0].into()).filter(|_| count == 1)?;
             let at = TYPED.find(typed.to_ascii_lowercase())?;
             &TYPED[at..at + 1]
