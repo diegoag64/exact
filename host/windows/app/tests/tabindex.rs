@@ -88,6 +88,25 @@ fn seeded_tab_takes_positive_indexes_first_and_skips_negative_ones() {
 }
 
 #[test]
+fn seeded_the_index_of_a_link_in_a_paragraph_orders_it() {
+    let mut display = page(
+        r##"      button "A" testId="a"
+      text tabindex=0 testId="paragraph":
+        text "Read "
+        text "one" href="/one" testId="one"
+        text " or "
+        text "two" href="/two" testId="two" tabindex=-1
+        text " or "
+        text "three" press=move role="button" testId="three" tabindex=1
+"##,
+    );
+    let order = ["three", "a", "paragraph", "one", "three"];
+    assert_eq!(tabs(&mut display, false, 5), order);
+    click(&mut display, "two");
+    assert_eq!(focused(&display), "two");
+}
+
+#[test]
 fn seeded_tab_stops_at_a_scroll_view_before_what_is_in_it() {
     let mut display = page(
         r##"      scroll testId="pane" tabindex=0 height=60:
