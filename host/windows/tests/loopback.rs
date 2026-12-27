@@ -64,6 +64,7 @@ fn seeded_key_handler_cannot_spend_a_press() {
   view:
     column keydown=key "#;
     let source = UI
+        .replace("\r\n", "\n")
         .replace(ORIGIN, &origin)
         .replace("  view:\n    column ", key_handler);
     let plan = contract::compile(&source).unwrap();
