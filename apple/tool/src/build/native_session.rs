@@ -325,7 +325,7 @@ impl Host {
         hooks.tap_positions = plan.uses_tap_positions();
         hooks.percent_knees = exact_core_plan::presentation::percent_knees(plan);
         hooks.field_length = selection::field_length(plan);
-        hooks.smart_typing = hooks.field && selection::smart_typing(plan);
+        hooks.select_typing(plan, false);
         hooks.middle_ellipsis = selection::middle_ellipsis(plan);
         hooks.line_room = selection::line_room(plan);
         hooks.scrolls_left = exact_core_plan::lists::scrolls_left(plan);

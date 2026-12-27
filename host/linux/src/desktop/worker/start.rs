@@ -127,6 +127,11 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
     {
         host.activities = activities;
     }
+    #[cfg(feature = "event-streams")]
+    host.read_streams(crate::event_streams::Declared {
+        rows: std::mem::take(&mut channels.streams),
+        interrupt: |_| {},
+    });
     host.take_native_aim();
     // GTK may have replaced its requested size while the session opened.
     // Stop at the first other input and never wait for another allocation.

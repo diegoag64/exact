@@ -135,7 +135,9 @@ pub(super) fn print_protocol(provider: api::Provider) {
     let tray = cfg!(feature = "tray").then_some(api::TRAY);
     let reader = cfg!(feature = "reader").then_some(api::READER);
     let surface = cfg!(feature = "surfaces").then_some(api::surfaces::PART);
-    let linked: String = tray.into_iter().chain(reader).chain(surface).collect();
+    let streams = cfg!(feature = "event-streams").then_some(api::STREAMS);
+    let parts = tray.into_iter().chain(reader).chain(surface);
+    let linked: String = parts.chain(streams).collect();
     println!("{}{linked}", provider.protocol());
 }
 

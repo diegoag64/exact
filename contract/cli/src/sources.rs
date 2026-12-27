@@ -392,6 +392,8 @@ impl Loader<'_, '_> {
                 file.package_designs = package_designs;
                 // A test without a target answers `exactPage().platform` as the web.
                 let tested = self.cx.authored_test.then_some("web");
+                let manifest = self.sources.manifest.as_ref();
+                let started = manifest.map_or_else(Vec::new, |m| m.started_actions());
                 let selected = self
                     .cx
                     .page_target
@@ -402,10 +404,11 @@ impl Loader<'_, '_> {
                             &file,
                             target,
                             &exact_plan::page::PLATFORMS,
+                            &started,
                         )
                     });
                 let dial_words = crate::dials::named(&self.sources.texts);
-                let manifest = self.sources.manifest.as_ref().map(|m| &m.json);
+                let manifest = manifest.map(|m| &m.json);
                 let finish =
                     |file: &mut File, normalized: Result<(), contract_syntax::SyntaxError>| {
                         normalized.map_err(|e| vec![e.into()])?;
@@ -729,6 +732,9 @@ struct Loader<'a, 'b> {
     edge_errors: Vec<CompileError>,
     declaration_diagnostics: Vec<crate::PreflightDiagnostic>,
     declaration_files: crate::declaration::DeclarationFiles,
+    /// Whether another target can make other package calls: a condition on the platform left out
+    /// one of them, or a file is chosen for the platform.
+    leaves_out_calls: bool,
     package_metadata:
         std::collections::BTreeMap<usize, Option<crate::preflight::PackageRequirements>>,
     imports: Option<uses::ImportScopes>,
@@ -802,6 +808,7 @@ impl<'a, 'b> Loader<'a, 'b> {
             edge_errors: Vec::new(),
             declaration_diagnostics: Vec::new(),
             declaration_files: Default::default(),
+            leaves_out_calls: false,
             package_metadata: Default::default(),
             imports: None,
             package_paths: HashMap::new(),

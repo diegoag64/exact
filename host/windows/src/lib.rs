@@ -138,6 +138,33 @@ mod web_pictures;
 mod wheel;
 use display::paint::Effects;
 
+/// The declared streams that a window reads.
+#[cfg(feature = "event-streams")]
+pub type Streams = display::event_streams::Declared;
+
+/// `rows` as `CoreEngine::declare_event_streams` reads them.
+#[cfg(feature = "event-streams")]
+pub fn streams(rows: &str) -> Streams {
+    Streams {
+        rows: rows.into(),
+        interrupt,
+    }
+}
+
+/// End the call in which a thread waits for a server. Socket shutdown can leave a synchronous
+/// receive waiting for the peer.
+#[cfg(any(feature = "event-streams", feature = "local-stream"))]
+fn interrupt(_thread: &std::thread::JoinHandle<()>) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        // SAFETY: the handle is open for as long as the borrow.
+        unsafe {
+            windows_sys::Win32::System::IO::CancelSynchronousIo(_thread.as_raw_handle());
+        }
+    }
+}
+
 type Sample<C> = dyn FnMut(&Host<C>, Duration, &mut HashMap<u32, Effect>) -> Result<Option<Duration>, String>
     + Send
     + std::panic::UnwindSafe;
@@ -942,19 +969,7 @@ impl<C: Sources> Display<C> {
                 }
                 #[cfg(feature = "local-stream")]
                 if let Some(stream) = &program.stream {
-                    host.stream_with(stream.clone(), |_thread| {
-                        // Socket shutdown can leave a synchronous receive waiting for the peer.
-                        #[cfg(windows)]
-                        {
-                            use std::os::windows::io::AsRawHandle;
-                            // SAFETY: the dedicated reader owns this thread until its handle drops.
-                            unsafe {
-                                windows_sys::Win32::System::IO::CancelSynchronousIo(
-                                    _thread.as_raw_handle(),
-                                );
-                            }
-                        }
-                    })?;
+                    host.stream_with(stream.clone(), interrupt)?;
                 }
             }
             host.wake_with(Box::new(move || {

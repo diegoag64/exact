@@ -12,6 +12,9 @@ pub(crate) enum Mail {
     Fetched(Capability, Reply),
     #[cfg(feature = "loopback-stream")]
     Records(crate::ndjson::Batch),
+    /// What this connection of a declared stream reports.
+    #[cfg(feature = "event-streams")]
+    Streamed(u64, crate::event_streams::Heard),
     /// The stream that this call opened has values.
     #[cfg(any(test, feature = "services"))]
     Sent(u64, Arc<crate::providers::Line>),
@@ -21,6 +24,10 @@ pub(crate) enum Mail {
 
 impl Mail {
     fn streamed(&self) -> bool {
+        #[cfg(feature = "event-streams")]
+        if let Self::Streamed(..) = self {
+            return true;
+        }
         #[cfg(any(test, feature = "services"))]
         if let Self::Sent(..) = self {
             return true;

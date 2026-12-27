@@ -459,11 +459,12 @@ component App
 More: `contract vocab navigation-stack` (a list, its detail, a create sheet, a delete alert)
 
 ## confirm: ask before what can't be undone (delete, close, cancel)
-names: confirmation, alert, alertdialog, delete-confirmation, Alert, showModal, prompt, rename, action sheet, action-sheet, actionSheet, ActionSheetIOS, showActionSheetWithOptions, UIAlertController
+names: confirmation, alert, alertdialog, delete-confirmation, Alert, showModal, prompt, rename, action sheet, action-sheet, actionSheet, ActionSheetIOS, showActionSheetWithOptions, UIAlertController, NSAlert.icon, dialogIcon
 
 A `dialog role="alertdialog"`: its `aria-label` the question, a `text` the message, each action
 a `button` with `press` that also closes it, and one Cancel (a closing button with no
-`press`). It is iOS's alert, the web's modal `dialog`, macOS's alert. Open it from an action
+`press`). It is iOS's alert, the web's modal `dialog`, macOS's alert, where one `image` in it
+replaces the app's icon. Open it from an action
 with `showModal(id)` (an action that asks first), or from a button with
 `commandfor=id command="show-modal"`. It takes no `open`: in HTML `open` alone shows a dialog
 non-modally, and a dialog that state holds open is not available yet.
@@ -748,7 +749,7 @@ where `event.newState` is `"open"` or `"closed"`. On iOS and macOS it also works
 More: `contract vocab list-rows` (search, filter, the long-press menu)
 
 ## task: a timer, once or repeating (every, after)
-names: every, after, timer, interval, setInterval, setTimeout, debounce
+names: every, after, timer, interval, setInterval, setTimeout, debounce, autosave
 
 `every(ms, action)` repeats, `after(ms, action)` fires once and `every(frame, action)`
 ticks each frame. The action takes no parameters. A computed `ms` is read when the
@@ -768,10 +769,11 @@ component App
 
 - Store `performanceNow()` in state. A derive does not update as time passes.
   Missed ticks fire once on resume. In tests, advance time with `clock +N`.
-- A new key in `Card() key=x` restarts state and timers. A keyed `for` row keeps
-  a stateful child's timers when it moves. Omit scheduling options in rows.
-  Hiding an unkeyed child with `if` or view `match` stops its timer but keeps
-  its state. Keep tasks outside option arms, tabs and routes.
+- A new key in `Card() key=x` restarts state and timers. A keyed row keeps its
+  timers as it moves. An unkeyed child hidden by `if` or view `match` stops its
+  timer, not its state.
+- A route's screen, tab panel or option arm cannot own a task. Put task and
+  state in the root. A screen reads them by `inject`.
 
 More: `contract vocab timers timer-in-a-component`
 

@@ -88,6 +88,8 @@ pub(super) fn run(
         scale: 1,
         whole: true,
         drain_on_close: options.drain_on_close,
+        #[cfg(feature = "event-streams")]
+        streams: options.streams,
         settings: options.settings,
         system,
         entry: options.entry,

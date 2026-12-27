@@ -493,6 +493,15 @@ fn check_needs(manifest: &BundleManifest, envelope: &BinaryEnvelope) -> Result<(
     if let Some(grant) = manifest.grants.difference(&envelope.grants).next() {
         return Err(Error::Envelope(format!("grant {grant}")));
     }
+    // Unlike a feature, a widget that the update no longer has is a difference too.
+    let (listed, installed) = (&manifest.linked_capabilities, &envelope.linked_capabilities);
+    let mut widgets = listed.symmetric_difference(installed);
+    if let Some(name) = widgets.find_map(|name| name.strip_prefix(IOS_WIDGET)) {
+        let kind = name.split('#').next().unwrap_or(name);
+        return Err(Error::Envelope(format!(
+            "widget {kind}, which only a new binary can change"
+        )));
+    }
     let unlisted = host.filter(|host| !manifest.linked_capabilities.contains(host.name));
     if let Some(cap) = manifest
         .linked_capabilities
@@ -650,6 +659,9 @@ pub const VECTORS: &str = "vectors.bin";
 /// An iOS build lists a feature only for a plan that needs it, so an app without one keeps
 /// taking updates in a binary that knows no such list. That is why it is no [`FeatureHost`].
 pub const IOS_VECTORS: &str = "host.ios.v1.vectors";
+/// Begins the name of a widget in an iOS build's list. Its kind and the digest of all that the
+/// binary holds of it follow, joined by `#`. An update brings nothing of a widget.
+pub const IOS_WIDGET: &str = "host.ios.v1.widget:";
 pub const IOS_FILES: [HostFile; 1] = [HostFile {
     feature: IOS_VECTORS,
     asset: VECTORS,

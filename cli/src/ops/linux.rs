@@ -52,7 +52,10 @@ fn parts(app: &api::App, plan: &exact_plan::Plan) -> Vec<Part> {
     let reader = api::iframe(plan).then_some((api::READER, api::READER_REPAIR));
     let surface = app.surfaces.is_some();
     let surface = surface.then_some((api::surfaces::PART, api::surfaces::REPAIR));
-    tray.into_iter().chain(reader).chain(surface).collect()
+    let streams = !app.streams.is_empty();
+    let streams = streams.then_some((api::STREAMS, api::STREAMS_REPAIR));
+    let parts = tray.into_iter().chain(reader).chain(surface);
+    parts.chain(streams).collect()
 }
 
 fn probe_runner(runner: &str, protocol: &str) -> Result<PathBuf, String> {
@@ -99,6 +102,7 @@ pub(super) fn collection(
         ));
     }
     let root = map.compiled_app_root();
+    contract::Manifest::read(root)?.native_streams(plan.plan(), false)?;
     if updates::setting(root, plan.plan())?.is_some() {
         return Err("Linux updates do not support collections.".into());
     }
@@ -186,7 +190,10 @@ fn ordinary(
     dev: bool,
     release: Option<api::delivery::Release<'_>>,
 ) -> Result<(api::App, Option<exact_plan::Plan>), String> {
+    let manifest = contract::Manifest::read(map.compiled_app_root())?;
+    let streams = manifest.native_streams(plan, true)?;
     let (mut app, folded) = described(map, plan, dev, release)?;
+    app.streams = streams;
     live::pin(map.compiled_app_root(), &mut app)?;
     Ok((app, folded))
 }

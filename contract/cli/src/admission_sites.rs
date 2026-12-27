@@ -543,6 +543,32 @@ fn style_refusals(
         .collect()
 }
 
+// Source and saved plans report reminders and route results at different positions.
+// Keep the checks on either side in the same order in both callers.
+fn check_layout_and_press(
+    plan: &Plan,
+    target: &str,
+    map: Option<&SourceMap>,
+    errors: &mut Vec<CompileError>,
+) {
+    errors.extend(writing_mode_refusals(plan, target, map));
+    errors.extend(column_refusals(plan, target, map));
+    errors.extend(pressed_child_refusal(plan, target, map));
+    errors.extend(second_press_refusal(plan, target, map));
+}
+
+fn check_node_features(
+    plan: &Plan,
+    target: &str,
+    map: Option<&SourceMap>,
+    errors: &mut Vec<CompileError>,
+) {
+    errors.extend(value_refusals(plan, target, map));
+    errors.extend(group_drop_refusals(plan, target, map));
+    errors.extend(status_place_refusals(plan, target, map));
+    errors.extend(drag_refusals(plan, target, map));
+}
+
 pub(crate) fn check_saved_host_support(
     plan: &Plan,
     target: &str,
@@ -551,17 +577,11 @@ pub(crate) fn check_saved_host_support(
 ) -> Result<(), Vec<CompileError>> {
     let mut errors = image_refusals(plan, target, None);
     errors.extend(crate::dials::refusals(plan, target, None));
-    errors.extend(writing_mode_refusals(plan, target, None));
-    errors.extend(column_refusals(plan, target, None));
-    errors.extend(pressed_child_refusal(plan, target, None));
-    errors.extend(second_press_refusal(plan, target, None));
+    check_layout_and_press(plan, target, None, &mut errors);
     errors.extend(middle_ellipsis_refusals(plan, target, None));
     errors.extend(crate::share::refusals(plan, target, None));
     errors.extend(route_result_refusal(plan, target, None));
-    errors.extend(value_refusals(plan, target, None));
-    errors.extend(group_drop_refusals(plan, target, None));
-    errors.extend(status_place_refusals(plan, target, None));
-    errors.extend(drag_refusals(plan, target, None));
+    check_node_features(plan, target, None, &mut errors);
     if exact_core_plan::lists::uses_section_reorder(plan) {
         errors.extend(section_reorder_error(target, Span::default()));
     }
@@ -719,17 +739,11 @@ impl SourceMap {
         let mut errors = image_refusals(full, target, Some(map));
         errors.extend(crate::dials::refusals(full, target, Some(map)));
         errors.extend(crate::module_targets::reminder_refusal(full, target));
-        errors.extend(writing_mode_refusals(full, target, Some(map)));
-        errors.extend(column_refusals(full, target, Some(map)));
-        errors.extend(pressed_child_refusal(full, target, Some(map)));
-        errors.extend(second_press_refusal(full, target, Some(map)));
+        check_layout_and_press(full, target, Some(map), &mut errors);
         errors.extend(route_result_refusal(full, target, Some(sites)));
         errors.extend(middle_ellipsis_refusals(full, target, Some(map)));
         errors.extend(crate::share::refusals(full, target, Some(map)));
-        errors.extend(value_refusals(full, target, Some(map)));
-        errors.extend(group_drop_refusals(full, target, Some(map)));
-        errors.extend(status_place_refusals(full, target, Some(map)));
-        errors.extend(drag_refusals(full, target, Some(map)));
+        check_node_features(full, target, Some(map), &mut errors);
         let refusal = |id, span, message| {
             CompileError::from(contract_lower::LowerError { id, message, span })
         };
@@ -1240,6 +1254,7 @@ impl SourceMap {
                     "requestFullscreen.window" => called == "requestFullscreen" && arity == 0,
                     "scrollIntoView.then" => called.starts_with(exact_plan::REVEAL_THEN),
                     "setSelectionRange.then" => called.starts_with(exact_plan::SELECTION_THEN),
+                    "motion.then" => called.starts_with(exact_plan::MOTION_THEN),
                     "openURL.reply" => called == "openURL" && arity == 2,
                     "setSelectionRange.direction" => called == "setSelectionRange" && arity == 4,
                     _ if host == "macos" && AppKit.is_text_export(plan, called, arity) => {

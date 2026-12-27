@@ -241,6 +241,43 @@ fn seeded_a_package_that_sends_from_typescript_needs_certificates() {
 }
 
 #[test]
+fn a_desktop_build_gives_its_package_the_declared_streams() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"source edits() -> string:
+  url "https://example.test/edits"
+  header "X-Token" "one"
+component App:
+  state last = ""
+  resource event = edits() as shape string else empty()
+  action record:
+    last = event
+  view:
+    text last
+"#;
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
+    let write = |streams: &str| {
+        let manifest = format!(r#"{{"app":{{"id":"org.example.feed","name":"Feed"}}{streams}}}"#);
+        std::fs::write(dir.path().join("app.json"), manifest).unwrap();
+    };
+    write(r#","event_streams":{"event":{"on_event":"record","reconnect":true}}"#);
+    let (app, plan, _) = super::compile(dir.path(), false, None).unwrap();
+    assert_eq!(app.streams, "event record - - 60000 1 0");
+    let parts = super::parts(&app, &plan);
+    assert_eq!(parts, [(super::api::STREAMS, super::api::STREAMS_REPAIR)]);
+    let package = super::super::windows::compile(dir.path(), false).unwrap();
+    assert_eq!(package.app.streams, app.streams);
+    assert_eq!(package.runner, exact_windows_api::Runner::Streams);
+    // `exact build` refuses a limit out of range.
+    write(r#","event_streams":{"event":{"on_event":"record","idle_ms":1}}"#);
+    let refused = super::compile(dir.path(), false, None).err().unwrap();
+    assert!(refused.contains("event/idle_ms"), "{refused}");
+    // Without the declaration no reader sends the header.
+    write("");
+    let refused = super::compile(dir.path(), false, None).err().unwrap();
+    assert!(refused.contains("custom headers"), "{refused}");
+}
+
+#[test]
 fn seeded_a_package_with_an_iframe_installs_its_library() {
     let dir = tempfile::tempdir().unwrap();
     for (view, page) in [
@@ -1010,6 +1047,7 @@ fn seeded_the_debian_package_has_the_rust_providers() {
         dev: false,
         world: None,
         surfaces: None,
+        streams: String::new(),
         regions: None,
         workspace: None,
         binding: None,

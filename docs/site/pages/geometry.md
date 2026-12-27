@@ -83,7 +83,6 @@ component App:
 - A virtualized list answers with its whole height, the rows it has measured and its estimate for the rest.
 - On iOS and macOS, the part of a scroller behind a bar or the keyboard counts neither as content nor as `clientHeight`. The `scroll` event counts it in both, so do not compare a height from one with a height from the other.
 - On iOS and macOS, a scroller that moves both down and across always answers 0 for `scrollLeft`, as its `scroll` event does.
-- In an iOS or macOS app that keeps a [collection](data.md#keep-records-in-a-collection), `exact check` refuses `scrollMetrics`.
 - To follow the position while it changes, use the `scroll` event.
 
 ## What is under the pointer?

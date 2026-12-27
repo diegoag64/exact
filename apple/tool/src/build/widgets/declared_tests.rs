@@ -60,6 +60,66 @@ fn card() -> (tempfile::TempDir, Entries) {
     (app, entries)
 }
 
+/// An update brings nothing of a widget (LLP 1126.000 D13).
+#[test]
+fn a_widget_has_another_digest_when_an_update_would_leave_it_behind() {
+    let digest = |edit: (&str, &str)| {
+        let app = tempfile::tempdir().unwrap();
+        let contract = r#"type Props = { title: string }
+type Entry = { date: number, props: Props }
+type Time = { epochAtZero: number }
+component App
+  resource clock = exactTime() as shape Time
+  resource other = exactTime() as shape Time
+  derive card = [Entry(date=clock.epochAtZero, props=Props(title="Tea"))]
+  view
+    text `Kettle ${other.epochAtZero}`
+component Card
+  props
+    title: string
+  view
+    text title font-size=20
+"#;
+        let manifest = json!({
+            "app": {"id": "example.card", "name": "Card"},
+            "widgets": [{"kind": "card", "title": "Tea", "families": ["systemSmall"],
+                "component": "Card", "props": "Props", "refresh": "card",
+                "preview": {"title": "Tea"}}]
+        });
+        for (name, text) in [
+            ("app.contract", contract.to_owned()),
+            ("app.json", manifest.to_string()),
+        ] {
+            fs::write(app.path().join(name), text.replace(edit.0, edit.1)).unwrap();
+        }
+        let manifest = contract::Manifest::read(app.path()).unwrap();
+        let plan = contract::compile_path(&app.path().join("app.contract")).unwrap();
+        let digests = digests(app.path(), &manifest, &plan).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(digests.len(), 1);
+        digests[0].clone()
+    };
+    let installed = digest(("", ""));
+    assert!(
+        installed.starts_with("host.ios.v1.widget:card#"),
+        "{installed}"
+    );
+    for edit in [
+        // What only the app shows, and a value that the app computes.
+        ("`Kettle ", "`The kettle is on "),
+        ("props=Props(title=\"Tea\")", "props=Props(title=\"Milk\")"),
+    ] {
+        assert_eq!(digest(edit), installed, "{edit:?}");
+    }
+    for edit in [
+        ("font-size=20", "font-size=24"),
+        ("text title", "text `${title}!`"),
+        (r#""title":"Tea""#, r#""title":"Milk""#),
+        ("date=clock.", "date=other."),
+    ] {
+        assert_ne!(digest(edit), installed, "{edit:?}");
+    }
+}
+
 #[test]
 fn a_session_opens_the_packaged_plan() {
     let (_app, entries) = card();

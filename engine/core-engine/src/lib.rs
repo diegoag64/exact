@@ -54,7 +54,7 @@ mod development;
 mod dialogs;
 #[cfg(not(exact_core_no_std))]
 pub use clock_arm::PostedInputs;
-#[cfg(any(exact_engine_development, exact_event_streams))]
+#[cfg(exact_live_streams)]
 pub use data::events::{StreamCommand, StreamInput, StreamTurn};
 #[cfg(exact_engine_development)]
 pub use development::{
@@ -134,6 +134,8 @@ mod range_commits;
     any(not(exact_core_product), exact_text_ranges)
 ))]
 pub use range_commits::RangeCommit;
+#[cfg(exact_motion_results)]
+mod motion_results;
 #[cfg(not(exact_native))]
 mod publisher;
 mod refusal;

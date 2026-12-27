@@ -788,6 +788,8 @@ struct Options {
     motion: Option<fn(&Window) -> Box<dyn motion::Play>>,
     reorder: bool,
     drain_on_close: bool,
+    #[cfg(feature = "event-streams")]
+    streams: String,
     settings: Option<settings::Store>,
     #[cfg(feature = "showcase")]
     sample_failure: Option<futures_channel::oneshot::Receiver<()>>,
@@ -850,6 +852,8 @@ impl Options {
             #[cfg(feature = "transfers")]
             photos: app.images.photos.clone(),
             settings: settings::open(plan, || data_dir(app)),
+            #[cfg(feature = "event-streams")]
+            streams: app.streams.clone(),
             #[cfg(feature = "reader")]
             pages: reader::App::shared(app),
             #[cfg(feature = "surfaces")]
@@ -1072,6 +1076,8 @@ async fn session(
         scale: window.scale_factor(),
         whole: false,
         drain_on_close,
+        #[cfg(feature = "event-streams")]
+        streams: options.streams,
         settings: options.settings,
         system,
         entry: options.entry,

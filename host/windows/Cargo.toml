@@ -98,6 +98,8 @@ local-stream = ["local-form", "display/loopback-stream", "windows-sys/Win32_Syst
 local-form = ["fields", "loopback", "display/loopback-post"]
 loopback = ["display/loopback", "dep:serde_json"]
 reads = ["display/web-reads", "dep:exact-linux-api"]
+# The streams that `event_streams` declares (LLP 1016.000 D11).
+event-streams = ["reads", "display/event-streams", "windows-sys/Win32_System_IO"]
 web-pictures = ["reads", "picture-preview", "exact-linux-api/local-photos"]
 # Run the native modules that an app's own program links. A provider can call
 # these parts of `windows-sys` (LLP 1271.008).

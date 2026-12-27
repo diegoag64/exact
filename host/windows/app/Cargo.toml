@@ -40,12 +40,21 @@ required-features = ["web"]
 bench = false
 test = false
 
+[[bin]]
+name = "exact-windows-streams"
+path = "src/streams.rs"
+required-features = ["streams"]
+bench = false
+test = false
+
 [features]
 # Link an app's native modules into a program of its own (LLP 1271.008).
 modules = ["standard", "exact-windows/modules", "exact-windows/own-pictures", "exact-windows-api/modules", "dep:windows-sys"]
 script = ["standard", "exact-windows/script-http"]
 # Show each `iframe` in a WebView2 (LLP 1271.009).
 web = ["script", "exact-windows/web"]
+# Read the streams that `event_streams` declares (LLP 1016.000 D11).
+streams = ["web", "exact-windows/event-streams"]
 standard = ["exact-windows/artwork", "exact-windows/controls", "exact-windows/forms", "exact-windows/hints", "exact-windows/outside", "exact-windows/place", "exact-windows/pointers", "exact-windows/storage", "exact-windows/tray", "dep:exact-core-plan", "dep:exact-plan-observe", "dep:serde_json", "dep:sha2"]
 
 [dependencies]

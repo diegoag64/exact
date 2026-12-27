@@ -324,6 +324,7 @@ pub(super) struct SwiftHooks {
     pub textarea: bool,
     pub field_selection: bool,
     pub smart_typing: bool,
+    pub writing_suggestions: bool,
     /// Buttons join the menu of selected text.
     pub selection_actions: bool,
     pub field_decorations: bool,
@@ -919,7 +920,11 @@ struct HistoryPop {
                 }
             }
             if self.native_hints {
-                out.push_str(&text_input_hints(self.field_selection, self.smart_typing));
+                out.push_str(&text_input_hints(
+                    self.field_selection,
+                    self.smart_typing,
+                    self.writing_suggestions,
+                ));
             }
             out.when(self.text_styles, TEXT_INPUT_ALIGNMENT);
             out.when(self.typography, TEXT_INPUT_DIRECTION);

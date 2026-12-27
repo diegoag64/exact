@@ -1456,10 +1456,19 @@ fn only_a_development_host_has_features_that_the_plan_does_not_use() {
         .unwrap();
     let probe = format!(
         r#"set -eu
-all_features=$1 profile=$2 has_tier2=$3 root=$4 installed=0 world_game= export_kit= sound_session=0
-for name in $(grep -o '^    has_[a-z_]*' "$root/android/hybrid/plan-features.sh"); do
-    [ $name = has_tier2 ] || eval "$name=0"
-done
+all_features=$1 profile=$2 tier=$3 root=$4 installed=0 world_game= export_kit=
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+app_dir='app with spaces'
+plan_answers() {{
+    for arg do
+        case "$arg" in
+            --tier2-text) echo "$tier" ;;
+            --*) printf '0 ' ;;
+        esac
+    done
+}}
+. "$root/android/hybrid/plan-features.sh"
 app_ibc=$has_ibc{take}
 set | sed -n 's/^\(has_[a-z_0-9]*\)=.*1.*/\1/p'"#
     );
@@ -1469,7 +1478,10 @@ set | sed -n 's/^\(has_[a-z_0-9]*\)=.*1.*/\1/p'"#
             .args(["-c", &probe, "sh", all, profile, tier2, root])
             .output()
             .unwrap();
-        assert!(output.stderr.is_empty(), "{output:?}");
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
         String::from_utf8(output.stdout).unwrap()
     };
     let every = taken("1", "host-dev", "0");

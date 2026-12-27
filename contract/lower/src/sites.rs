@@ -195,6 +195,8 @@ pub struct Sites {
     pub button_spinner: Option<Span>,
     /// First alert with a severity.
     pub severity: Option<Span>,
+    /// First picture in an alert.
+    pub alert_icon: Option<Span>,
     /// First box that moves the window.
     pub app_region: Option<Span>,
     /// Native buttons outside a menu that can stack two texts, for host admission.

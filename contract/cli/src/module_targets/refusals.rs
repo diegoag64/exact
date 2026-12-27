@@ -17,7 +17,7 @@ pub(crate) struct AppleOnly {
     message: &'static str,
 }
 
-pub(crate) const APPLE_ONLY: [AppleOnly; 11] = [
+pub(crate) const APPLE_ONLY: [AppleOnly; 12] = [
     AppleOnly {
         hosts: APPLE,
         used: exact_core_plan::button_role,
@@ -65,6 +65,12 @@ pub(crate) const APPLE_ONLY: [AppleOnly; 11] = [
         used: exact_core_plan::critical_alert,
         site: |sites| sites.severity,
         message: "has no caution symbol for an alert. Remove `-exact-severity`",
+    },
+    AppleOnly {
+        hosts: APPLE_AND_WEB,
+        used: exact_core_plan::alert_icon,
+        site: |sites| sites.alert_icon,
+        message: "has no place for a picture in an alert. Remove the `image`",
     },
     AppleOnly {
         hosts: APPLE_AND_WEB,
@@ -126,7 +132,7 @@ pub(crate) fn reminder_refusal(plan: &Plan, target: &str) -> Option<CompileError
         let shows_at_once = matches!(target, "android" | "linux" | "web");
         let mut times = local::REMINDER_TIMES.iter();
         let time = times.find(|option| shows_at_once && local::reminds_with(plan, option))?;
-        format!("Remove `{time}` from scheduleLocal on {target}, or make the call in a component file for iOS or macOS chosen with `by platform`. On {target} a reminder shows when the call runs.")
+        format!("Remove `{time}` from scheduleLocal on {target}, or make the call under `if page.platform == \"ios\":`, where `page` is the resource `exactPage()`. On {target} a reminder shows when the call runs.")
     };
     Some(name_error(
         "contract-module-target-unsupported",

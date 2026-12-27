@@ -196,6 +196,8 @@ pub(super) struct Channels {
     /// The presenter draws every box, so the ground stays one colour.
     pub whole: bool,
     pub drain_on_close: bool,
+    #[cfg(feature = "event-streams")]
+    pub streams: String,
     pub settings: Option<settings::Store>,
     pub system: appearance::System,
     pub entry: LaunchUrl,
@@ -229,6 +231,8 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
         scale: _,
         whole,
         drain_on_close,
+        #[cfg(feature = "event-streams")]
+            streams: _,
         settings,
         entry: _,
         mut system,

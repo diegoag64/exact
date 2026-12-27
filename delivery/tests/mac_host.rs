@@ -151,6 +151,58 @@ fn an_android_update_brings_the_files_its_features_need() {
     stage(&[], &["app.plan", "app.ibc"]).unwrap();
 }
 
+/// An update brings nothing of a widget, so its widgets have to be the installed ones.
+#[test]
+fn an_ios_update_with_another_widget_is_refused_by_its_name() {
+    let both = &["card#1", "pot#1"][..];
+    let refused = Some("widget pot, which only a new binary can change");
+    for (installed, listed, refused) in [
+        (both, both, None),
+        (both, &["card#1", "pot#2"], refused),
+        (both, &["card#1"], refused),
+        (&["card#1"], both, refused),
+        (&[], &["pot#1"], refused),
+    ] {
+        let mut fixture = Fixture::new();
+        let named = |rows: &[&str]| {
+            let rows = rows.iter().map(|row| format!("{IOS_WIDGET}{row}"));
+            rows.collect::<Vec<_>>()
+        };
+        let mut manifest = plain(&fixture, &FEATURE_HOSTS[0]);
+        manifest.linked_capabilities.extend(named(listed));
+        let caps = &mut fixture.envelope.linked_capabilities;
+        caps.retain(|cap| !cap.starts_with("host."));
+        caps.extend(named(installed));
+        let signed = fixture.signed(2, &manifest);
+        let staged = fixture.open().stage_update(signed.input(), SCHEMA);
+        let error = staged.map(drop).err().map(|error| error.to_string());
+        let said = |error: &String| refused.is_some_and(|reason| error.contains(reason));
+        assert_eq!(error.is_some(), refused.is_some(), "{listed:?}: {error:?}");
+        assert!(error.as_ref().is_none_or(said), "{listed:?}: {error:?}");
+    }
+}
+
+/// The release of an earlier binary would give the new one's widgets values of another shape.
+#[test]
+fn a_new_binary_with_another_widget_starts_with_its_own_release() {
+    for (kind, kept) in [("card#1", true), ("card#2", false)] {
+        let mut fixture = Fixture::new();
+        let widget = |row: &str| format!("{IOS_WIDGET}{row}");
+        let caps = &mut fixture.envelope.linked_capabilities;
+        caps.retain(|cap| !cap.starts_with("host."));
+        caps.insert(widget("card#1"));
+        let id = fixture.install(&mut fixture.open(), 2, &[("hello.plan", PLAN)]);
+        let caps = &mut fixture.envelope.linked_capabilities;
+        caps.remove(&widget("card#1"));
+        caps.insert(widget(kind));
+        let selected = match kept {
+            true => ActiveRelease::Staged(id),
+            false => ActiveRelease::Embedded,
+        };
+        assert_eq!(fixture.open().select_launch().unwrap(), selected, "{kind}");
+    }
+}
+
 /// A plan names a drawing by number, so an Apple app takes the drawings of the plan it runs.
 #[test]
 fn an_apple_update_brings_the_drawings_of_its_plan() {

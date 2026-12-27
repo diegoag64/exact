@@ -245,6 +245,8 @@ http-tls = ["dep:ureq", "ureq/rustls", "ureq/platform-verifier"]
 loopback = ["dep:ureq"]
 # The read carrier without a desktop presenter (LLP 1197 D1).
 web-reads = ["http-tls", "dep:exact-linux-api"]
+# The streams that `event_streams` declares (LLP 1016.000 D11).
+event-streams = ["http-tls", "dep:exact-linux-api", "exact-linux-api/event-streams", "exact-core-engine/event-streams"]
 # Writes and sample rows over storage that the host supplies.
 web-writes = ["web-reads", "dep:serde_json"]
 saved-state = []

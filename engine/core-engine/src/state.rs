@@ -84,6 +84,9 @@ pub(super) struct WindowState {
     pub(super) missed_reveal: Option<String>,
     #[cfg(not(exact_core_no_std))]
     pub(super) in_flight_host_commands: Option<(exact_scene::Acknowledgement, Vec<HostCommand>)>,
+    /// The motions that the host has yet to answer for.
+    #[cfg(exact_motion_results)]
+    pub(super) motions: Vec<super::motion_results::Motion>,
     /// The mutations that wait for the host's answer to a [`HostCommand::CommitRange`].
     #[cfg(all(
         not(exact_core_no_std),
@@ -723,7 +726,7 @@ pub(super) struct CallMetrics {
     pub(super) issuers: BTreeMap<Ticket, exact_plan::StrId>,
     #[cfg(feature = "app-modules")]
     pub(super) streams: data::subscriptions::Streams,
-    #[cfg(any(exact_engine_development, exact_event_streams))]
+    #[cfg(exact_live_streams)]
     pub(super) live: data::events::Live,
     pub(super) refusals: BTreeMap<Ticket, String>,
     pub(super) keep_finished: core::cell::Cell<bool>,
@@ -739,7 +742,7 @@ impl CallMetrics {
             self.activated.clear();
             self.streams = Default::default();
         }
-        #[cfg(any(exact_engine_development, exact_event_streams))]
+        #[cfg(exact_live_streams)]
         self.live.reset();
         #[cfg(exact_names_issuers)]
         self.issuers.clear();

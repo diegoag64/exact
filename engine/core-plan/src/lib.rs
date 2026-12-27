@@ -176,13 +176,14 @@ pub use mounts::{ancestor_nodes, leaf_test, ComponentCache, Mounts};
 pub use runs::{any_run, inline_pills, pads_runs, run_binds, symbol_runs};
 pub use sites::literal_text;
 pub use sites::{
-    alert_checkboxes, bound_overflow, bound_overflows, button_box, canvas_keyboard, clock_minutes,
-    cuts_middle, disclosures, enclosing_row, file_input, file_inputs, follows_box_around,
-    gaps_lines, handles, hosts_spinbutton, is_own_spinbutton, key_surfaces, keyboard_dismissal,
-    mount_parents, names_shortcut, needs_clips, needs_date_picker, needs_slider_text, needs_switch,
-    needs_time_picker, needs_toggle, node_bindings, own_spinbutton, permanent_title, plain_line,
-    pressed_look, pressed_row, pressed_rows, range_input, range_inputs, scroll_drags,
-    shrinks_one_line, sizing_titles, snap_changes, vertical_input, BindingKey, Site,
+    alert_checkboxes, alert_icon, bound_overflow, bound_overflows, button_box, canvas_keyboard,
+    clock_minutes, cuts_middle, disclosures, enclosing_row, file_input, file_inputs,
+    follows_box_around, gaps_lines, handles, hosts_spinbutton, is_own_spinbutton, key_surfaces,
+    keyboard_dismissal, mount_parents, names_shortcut, needs_clips, needs_date_picker,
+    needs_slider_text, needs_switch, needs_time_picker, needs_toggle, node_bindings,
+    own_spinbutton, permanent_title, plain_line, pressed_look, pressed_row, pressed_rows,
+    range_input, range_inputs, scroll_drags, shrinks_one_line, sizing_titles, snap_changes,
+    vertical_input, BindingKey, Site,
 };
 pub use sites::{
     button, button_metrics_eligible_nodes, button_size, button_size_binding, button_sizes,
@@ -973,8 +974,7 @@ impl Links {
                 .or_else(|| metadata(uikit && key == "handlers.event.selectionchange"))
                 .or_else(|| metadata((uikit || host == AdmissionHost::AndroidCanvas) && key == "handlers.event.scrolldragstart"))
                 .or_else(|| metadata(host == AdmissionHost::AndroidCanvas && matches!(key, "handlers.event.scrolldragend" | "handlers.event.scrollsnapchange")))
-                .or_else(|| metadata((apple || host == AdmissionHost::AndroidCanvas) && key == "handlers.event.compositionend"))
-                .or_else(|| metadata(host == AdmissionHost::AndroidCanvas && key == "handlers.event.compositionstart"))
+                .or_else(|| metadata((apple || host == AdmissionHost::AndroidCanvas) && matches!(key, "handlers.event.compositionstart" | "handlers.event.compositionend")))
                 .or_else(|| metadata(PASTES && apple && key == "handlers.event.paste"))
                 .or_else(|| metadata(SCROLL_METRICS && apple && key == "stdlib.scrollMetrics"))
                 .or_else(|| metadata(RANGE_FRAMES && apple && key == "stdlib.rangeFrame"))
@@ -1000,6 +1000,7 @@ impl Links {
                     "command.saveFile.text" => appkit && MAC_TEXT_EXPORT,
                     "command.fastSeek" => (apple && AUDIO_REPORTS) || (support::SEEK_ROWS && host == AdmissionHost::AndroidCanvas),
                     "command.motion" => support::MOTION_ROWS && host == AdmissionHost::AndroidCanvas,
+                    "command.motion.then" => support::MOTION_RESULTS,
                     "command.requestPictureInPicture" | "command.exitPictureInPicture" => apple && VIDEO_PICTURE,
                     "command.share" => matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) || (support::SHARE_ROWS && host == AdmissionHost::AndroidCanvas),
                     "command.scrollIntoView.then" | "command.setSelectionRange.then" => apple && REVEAL_RESULTS,

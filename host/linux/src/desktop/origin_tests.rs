@@ -66,6 +66,8 @@ pub(in crate::desktop) fn channels(
         scale: 1,
         whole: false,
         drain_on_close: true,
+        #[cfg(feature = "event-streams")]
+        streams: String::new(),
         settings: None,
         system: Default::default(),
         entry,

@@ -237,6 +237,10 @@ The list can also hold these names, which start with `host.ios.v1.`:
   `font-family` lists. An update cannot bring fonts, so the installed app
   refuses an update with another list and keeps its current release. Ship a
   new binary for new fonts.
+- `host.ios.v1.widget:<kind>#<sha256>`, for each entry of `widgets`. An
+  update cannot bring a widget, so the installed app takes only updates with
+  the same widgets, for example not one with
+  `widget card, which only a new binary can change`.
 
 An app refuses an update that lists a name its own `delivery.json` lacks,
 for example with `capability host.ios.v1.vectors`. A binary from a build

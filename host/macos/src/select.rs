@@ -214,11 +214,12 @@ selection_flags! {
         selection_events: true,
         mac_paragraph_menus: true derived(base.text_selection
             && plan.nodes.iter().any(|node| exact_core_plan::paragraph_context_menu(plan, &node))),
-        composition: true [shown] from handles(plan, &[Compositionend]),
+        composition: true [shown] from handles(plan, &[Compositionstart, Compositionend]),
         mac_file_drops: true [shown] derived(base.file_drops),
         paste: true [shown] derived(base.field && handles(plan, &[Paste])),
         paste_html: true [shown] derived(base.field && handles(plan, &[Paste])
             && exact_core_plan::paste_html_required(plan)),
+        writing_suggestions: true [hint] from selection::writing_suggestions(plan),
         field_length: true from selection::field_length(plan),
         range_frames: true from exact_core_plan::uses_range_frame(plan),
         scroll_metrics: true from exact_core_plan::uses_scroll_metrics(plan),
@@ -432,6 +433,7 @@ selection_flags! {
         prompt_fields: true,
         alert_default: true [hint] from selection::alert_default(plan),
         critical_alerts: true from exact_core_plan::critical_alert(plan),
+        alert_icon: true,
         alert_checkboxes: true,
         dialog_commands: true from exact_core_link::dialog_commands_required(plan),
         dialog_sheets: true,
@@ -446,6 +448,7 @@ selection_flags! {
         select_text: true,
         field_selection: true,
         textarea_input: true,
+        composition_start: true from handles(plan, &[Compositionstart]),
         document_selection: true,
         label_selection: false,
         range_frame: true derived(base.field && exact_core_plan::uses_range_frame(plan)),
@@ -753,6 +756,7 @@ pub(crate) fn select_with_modules(
         || s.archive_plan.interest;
     s.dialog_sheets = s.dialogs && selection::dialog_sheet(plan);
     s.prompt_fields = s.dialogs && s.field && selection::prompt_fields(plan);
+    s.alert_icon = s.dialogs && images && exact_core_plan::alert_icon(plan);
     s.alert_checkboxes = s.dialogs && s.form_controls && exact_core_plan::alert_checkboxes(plan);
     (s.layout_transitions, s.transitions, s.transform) = selection::appkit::motion(plan);
     s.native_chain |= s.auxiliary_areas;

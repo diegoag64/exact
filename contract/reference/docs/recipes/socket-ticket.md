@@ -7,9 +7,9 @@ Open a declared WebSocket on a web page, subscribe to a feed, and show the lates
 **Targets** Web
 
 Use a declared WebSocket when a feed waits for a subscription before it sends
-the first price. Only the web opens one. iOS and macOS read
+the first price. Only the web opens one. iOS, macOS, Linux and Windows read
 [server-sent events](../../../../web/DATA.md#follow-a-declared-stream) and
-refuse a `wss:` source. Android, Linux and Windows refuse `event_streams`.
+refuse a `wss:` source. Android refuses `event_streams`.
 
 In `app.contract`, point the subscription at the **source** `book`.
 The resource `last` starts empty. Each text message must contain one

@@ -23,6 +23,7 @@ pub mod photos;
 mod remote;
 #[cfg(feature = "wall-clock")]
 pub mod services;
+mod streams;
 pub mod surfaces;
 pub use metadata::{check_dataset, check_dataset_for};
 #[cfg(feature = "queries")]
@@ -55,6 +56,7 @@ pub use remote::{read_url, web_link};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
+pub use streams::{sends_headers, STREAMS, STREAMS_REPAIR};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,6 +68,10 @@ pub struct App {
     pub world: Option<World>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surfaces: Option<surfaces::Surfaces>,
+    /// A line for each stream that `event_streams` declares. It starts with the resource. The build
+    /// replaces it with the row that the engine reads (LLP 1016.000 D11).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub streams: String,
     /// Restored only by the linked registry after matching the package schema.
     #[serde(skip)]
     pub regions: Option<regions::Profile>,
@@ -304,6 +310,7 @@ fn describe_inner(
     let mut app = App {
         world: world::binding(&json)?,
         surfaces: surfaces::Surfaces::declared(&json, plan),
+        streams: streams::names(&json),
         regions: regions::request(&json)?,
         images: Images::collect(root, plan)?,
         vectors,
@@ -542,6 +549,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     #[cfg(feature = "transfers")]
     app.images.photos.check(p)?;
     let presenter = app.provider(p);
+    streams::admit(app, presenter)?;
     if exact_core_plan::native_tables::plan_uses_transfers(p) {
         #[cfg(not(feature = "transfers"))]
         return Err("Linux transfers need a transfer presenter".into());

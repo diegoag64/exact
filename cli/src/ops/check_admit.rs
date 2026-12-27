@@ -193,6 +193,7 @@ fn binding_repair(key: &str) -> Option<&'static str> {
         "stdlib.elementFromPoint" | "stdlib.elementsFromPoint" => "Only the web answers what is under a point. Put the handler on each element that can be under it, or compare the point with `frame(id)`.",
         "command.format" => FORMAT_REPAIR,
         "command.motion" => exact_core_link::MOTION_REPAIR,
+        "command.motion.then" => exact_core_link::MOTION_THEN_REPAIR,
         "command.openFind" => "Remove `openFind` from this entry. Only macOS opens the system's Find bar in an `iframe`.",
         "command.setSelectionRange.then" => "Remove `then=` from this call. Only the web, iOS and macOS can say what a field has selected.",
         "command.showModal.target" => "Give this id to a `dialog` for `showModal`. To open this popover, use a button with `popovertarget`.",

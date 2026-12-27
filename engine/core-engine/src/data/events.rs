@@ -3,7 +3,7 @@
 use super::event_decoder::Decoder;
 use super::*;
 use exact_core_plan::WorkFailure;
-use exact_plan::{ActionsId, Value};
+use exact_plan::ActionsId;
 
 /// A failure's code and message.
 type Why = (&'static str, String);
@@ -16,7 +16,7 @@ pub enum StreamTurn {
     Event(String, ActionsId),
     /// A test's value for every resource that reads the call.
     #[cfg(exact_engine_development)]
-    Sample(Value),
+    Sample(exact_plan::Value),
     /// The latest value of a test's call, for the resources that joined it.
     #[cfg(exact_engine_development)]
     Join,

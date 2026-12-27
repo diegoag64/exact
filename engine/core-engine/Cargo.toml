@@ -52,6 +52,9 @@ ssr = ["dep:exact-core-eval", "dep:exact-kernel-style", "dep:exact-plan-analysis
 development = ["ssr", "dep:serde", "dep:contract", "dep:exact-plan-observe", "app-modules"]
 state-schema = ["development"]
 document-reader = []
+# The streams that `event_streams` declares, for a general engine whose host reads the rows from
+# its package (LLP 1016.000 D11).
+event-streams = ["app-modules"]
 typed-drag = []
 form-controls = []
 painted-range = ["form-controls"]

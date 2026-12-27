@@ -53,7 +53,7 @@ pub use native::{
     refused_filter, uikit_filter_repair, uikit_paint_repair, unlinked_uikit_paint, AppkitGaps,
     IosArchive, PaintGap, PresenterRefusal, PresenterRefusal as AndroidPresenterRefusal,
     ProductGaps, ANDROID_FILTER_REPAIR, ANDROID_STYLES, COMPOSITION_START_REPAIR, COMPUTED,
-    FILTER_VALUE, MOTION_REPAIR, UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
+    FILTER_VALUE, MOTION_REPAIR, MOTION_THEN_REPAIR, UIKIT_FILTER_REPAIR, UIKIT_PAINT_REPAIR,
 };
 use native::{emit_for, NativeTarget};
 mod post_stream;

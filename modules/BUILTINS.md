@@ -62,15 +62,17 @@ component App:
   and display preferences.
 - `exactPage()` gives the platform and whether the page is visible or has
   focus. On the web, it also tells you whether the browser is online.
-  In a view, `if page.platform == "web":` keeps its content out of the
-  other hosts' builds. In an attribute or a derive, a build has only its
-  host's value of `page.platform == "web" ? a : b`.
+  In a view or an action, `if page.platform == "web":` keeps its content or
+  its statements out of the other hosts' builds. In an attribute or a derive,
+  a build has only its host's value of `page.platform == "web" ? a : b`.
 
-  Write the comparison with `==` or `!=`. To add a condition with `&&`, put
-  the comparison first, as in `if page.platform == "web" && wide:`. The other
-  hosts' builds then leave the content out. With `wide` first, every build
-  keeps it. To name two hosts, join two comparisons with `||`, as in
+  Write the comparison with `==` or `!=`, or as a `case` of
+  `match page.platform:`. You can add a condition with `&&`, as in
+  `if page.platform == "web" && wide:`. To name two hosts, join two
+  comparisons with `||`, as in
   `page.platform == "ios" || page.platform == "macos"`.
+
+  Use this for [a package that some hosts lack](PACKAGES.md#call-a-package-on-some-platforms-only).
 
   `exact test`, `exact open` and `exact verify` answer `"web"` on every
   machine. [`exact test --target ios`](../docs/site/pages/testing.md#run-the-tests-as-another-platform)

@@ -80,6 +80,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if shown.generation != self.view.generation {
             return Verdict::StaleGeneration;
         }
+        #[cfg(exact_motion_results)]
+        if !present {
+            self.drop_motions(shown);
+        }
         let Some(session) = &mut self.session else {
             return Verdict::OutOfOrder;
         };
@@ -516,6 +520,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         #[cfg(not(exact_core_no_std))]
         if const { SELECT & exact_core_plan::HOST_COMMANDS != 0 } {
+            #[cfg(exact_motion_results)]
+            if let Some(revision) = next {
+                self.note_motions(revision);
+            }
             self.resolve_host_commands();
             if let Some(rev) = next {
                 let h = rev.header;

@@ -7,6 +7,7 @@ mod action_related;
 mod activation_point;
 mod agent_manifest;
 mod ahead;
+mod alert_icon;
 mod alert_parts;
 mod alert_severity;
 mod align_self;

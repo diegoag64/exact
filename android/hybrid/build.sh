@@ -366,11 +366,11 @@ dev_host=0
 if [ "$all_features$profile$installed$has_tier2$world_game$export_kit" = 1host-dev00 ]; then
     dev_host=1 child_order=1 gestures=1 viewport_scheme=1 has_inputs=1 has_keyboard=1
     [ "$sound_session" != 0 ] || sound_session=ambient
-    for feature in $(sed -n 's/^    \(has_[a-z_]*\) .*/\1/p' "$root/android/hybrid/plan-features.sh"); do
+    for feature in $plan_variables; do
         case $feature in
             # These add a permission, a service or a declaration to the manifest, or another activity.
             has_background_playback | has_frame_tabs | has_media_artwork | has_share | has_tier2) ;;
-            *) eval "$feature=1" ;;
+            has_*) eval "$feature=1" ;;
         esac
     done
 fi

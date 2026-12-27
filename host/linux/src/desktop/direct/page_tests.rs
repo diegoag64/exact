@@ -37,6 +37,8 @@ impl Window {
             scale: 1,
             whole: true,
             drain_on_close: false,
+            #[cfg(feature = "event-streams")]
+            streams: String::new(),
             settings,
             system: Default::default(),
             entry: LaunchUrl::default(),

@@ -98,7 +98,7 @@ impl Configuration {
             || image_load
             || crate::selection::field_selection(plan)
             || crate::selection::marked_input(plan)
-            || crate::selection::composition_end(plan)
+            || crate::selection::composition(plan)
             || field_handles(Blur)
             || field_handles(Focus);
         Self {

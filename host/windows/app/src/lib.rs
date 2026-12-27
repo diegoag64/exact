@@ -151,6 +151,11 @@ impl Calls for Standard {
         ().call(source, args, answer);
     }
 
+    #[cfg(feature = "streams")]
+    fn event_streams(&self) -> Option<exact_windows::Streams> {
+        Some(exact_windows::streams(&self.app.as_ref()?.streams))
+    }
+
     #[cfg(feature = "standard")]
     fn settings(&self) -> Option<std::sync::Arc<dyn exact_core_plan::RootSettings>> {
         Some(self.kept.as_ref()?.settings.clone())

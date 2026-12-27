@@ -422,6 +422,16 @@ impl Manifest {
         Ok(())
     }
 
+    /// The actions of the root component that app.json starts.
+    pub(crate) fn started_actions(&self) -> Vec<&str> {
+        let streams = self.json["event_streams"].as_object();
+        let streams = streams.into_iter().flat_map(|streams| streams.values());
+        streams
+            .flat_map(|stream| ["on_event", "on_open", "on_end"].map(|on| stream[on].as_str()))
+            .flatten()
+            .collect()
+    }
+
     pub(crate) fn event_streams(
         &self,
         root: Option<&contract_syntax::Component>,

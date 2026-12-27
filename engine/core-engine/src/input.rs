@@ -829,6 +829,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
         #[cfg(any(not(exact_core_product), exact_reveal_results))]
         if kind == NativeEvent::RevealEnd {
+            #[cfg(exact_motion_results)]
+            if let Some(verdict) = self.finish_motion(target.revision, request, value, writes) {
+                return verdict;
+            }
             return self.finish_reveal(request, value, writes);
         }
         #[cfg(any(not(exact_core_product), exact_text_ranges))]

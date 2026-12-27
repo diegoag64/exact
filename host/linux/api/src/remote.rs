@@ -1,5 +1,5 @@
 //! The addresses a Linux app may open or read, and the requests its plan may declare.
-use super::{App, Provider};
+use super::{streams::sends_headers, App, Provider};
 use exact_plan::Plan;
 
 /// The compiler expands path arguments. An argument must never select an authority.
@@ -90,7 +90,10 @@ pub(crate) fn network(app: &App, plan: &Plan) -> Result<(), String> {
             }
         }
         let valid = match method {
-            "GET" => body.is_empty() && read.headers.is_empty(),
+            "GET" => {
+                body.is_empty()
+                    && (read.headers.is_empty() || sends_headers(&app.streams, plan, &read))
+            }
             "POST" | "PATCH" => {
                 matches!(body, "" | "json" | "graphql")
                     && read.headers.len <= 1

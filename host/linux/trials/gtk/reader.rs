@@ -38,6 +38,7 @@ fn main() -> Result<(), String> {
         payload: None,
         world: None,
         surfaces: None,
+        streams: String::new(),
         images: Default::default(),
         vectors: Default::default(),
         hint_delays: Default::default(),

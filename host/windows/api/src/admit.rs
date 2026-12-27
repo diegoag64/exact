@@ -24,10 +24,18 @@ pub enum Runner {
     Script,
     /// Everything in `Script`, and WebView2 for an `iframe` (LLP 1271.009).
     Web,
+    /// Everything in `Web`, and the reader of `event_streams` (LLP 1016.000 D11).
+    Streams,
 }
 
 impl Runner {
-    pub const ALL: [Self; 4] = [Self::Plain, Self::Standard, Self::Script, Self::Web];
+    pub const ALL: [Self; 5] = [
+        Self::Plain,
+        Self::Standard,
+        Self::Script,
+        Self::Web,
+        Self::Streams,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -35,6 +43,7 @@ impl Runner {
             Self::Standard => "standard",
             Self::Script => "script",
             Self::Web => "web",
+            Self::Streams => "streams",
         }
     }
 
@@ -433,6 +442,7 @@ const STANDARD: &[&str] = &[
     "shapes that follow state",
     "pointer targets",
     "key targets",
+    "event streams",
 ];
 
 /// The engine compares the plan's own schema digest when it admits the plan.
@@ -981,7 +991,12 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
                 None,
             );
         }
-        if let Some(action) = exact_plan::command_result(name) {
+        if let Some(action) = name.strip_prefix(exact_plan::MOTION_THEN) {
+            report.refuse(
+                format!("Remove `motion(…, then={action})` from the Windows entry. Windows plays no transition, so each change already shows at once: do what `{action}` does in this action."),
+                None,
+            );
+        } else if let Some(action) = exact_plan::command_result(name) {
             report.refuse(
                 format!("Windows does not run `{action}` when a command names it in `then=` yet."),
                 None,
@@ -1047,6 +1062,12 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     {
         report.refuse(format!("`local` under `host.windows`: {message}."), None);
     }
+    if app.local.is_some() && !app.streams.is_empty() {
+        report.refuse(
+            "Sample rows cannot answer a stream. Remove `local` under `host.windows`, or remove event_streams.".into(),
+            None,
+        );
+    }
     for resource in plan.resources.iter().filter(|_| app.local.is_none()) {
         let mut named = plan
             .fetches
@@ -1074,7 +1095,10 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     for request in plan.fetches.iter().filter(|_| app.local.is_none()) {
         let (method, url) = (plan.str(request.method), plan.str(request.url));
         let sent = match (method, plan.str(request.body)) {
-            ("GET", "") => request.headers.is_empty(),
+            ("GET", "") => {
+                request.headers.is_empty()
+                    || exact_linux_api::sends_headers(&app.streams, plan, &request)
+            }
             ("POST" | "PATCH", "" | "json") => request.headers.is_empty(),
             _ => false,
         };
@@ -1138,6 +1162,7 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     }
     let links = exact_core_link::dynamic_desktop(StyleColumn::Neutral).with_clipboard_writer(true);
     match supported(links.admit_selected::<true>(plan)) {
+        Ok(()) if !app.streams.is_empty() => Ok(Runner::Streams),
         Ok(()) if frames => Ok(Runner::Web),
         Ok(()) if calls => Ok(Runner::Script),
         Ok(()) => Ok(Runner::Standard),

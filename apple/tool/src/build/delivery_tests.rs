@@ -890,8 +890,8 @@ fn an_ios_update_keeps_the_font_table_of_the_installed_app() {
 
 /// Names that a host reads from the app's bundle, and why an update cannot make one wrong. Add
 /// a file here only if no number of a plan picks a row in it. Otherwise a release has to bring
-/// it (`record`) or the list has to name its digest (`font_table`).
-const BUNDLED: [(&str, &str); 9] = [
+/// it (`record`) or the list has to name its digest (`record_ios_needs`).
+const BUNDLED: [(&str, &str); 8] = [
     ("delivery.json", "describes the installed app"),
     ("delivery-assets.json", "describes the installed app"),
     ("hello.sites", "a development build only"),
@@ -903,8 +903,45 @@ const BUNDLED: [(&str, &str); 9] = [
         "String(document).html",
         "a build with an iframe takes no update",
     ),
-    ("font-stacks.json", "its digest is listed"),
 ];
+
+/// The files that the list of an iOS build names with a digest. An update that comes with
+/// another one is refused. The widget is of the kind `kind`, as the extension writes the name.
+fn listed() -> std::collections::BTreeSet<String> {
+    let app = tempfile::tempdir().unwrap();
+    let source = r#"type Props = { title: string }
+type Entry = { date: number, props: Props }
+component App
+  state card = [Entry(date=0, props=Props(title="Tea"))]
+  view
+    text "Tea" font-family="Georgia, serif"
+component Card
+  props
+    title: string
+  view
+    text title
+"#;
+    let manifest = serde_json::json!({
+        "app": {"id": "example.card", "name": "Card"},
+        "widgets": [{"kind": "kind", "families": ["systemSmall"], "component": "Card",
+            "props": "Props", "refresh": "card", "preview": {"title": "Tea"}}]
+    });
+    fs::write(app.path().join("app.contract"), source).unwrap();
+    fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    let manifest = contract::Manifest::read(app.path()).unwrap();
+    let plan = contract::compile_path(&app.path().join("app.contract")).unwrap();
+    let bootstrap = bootstrap(&signed_root()).to_string().into_bytes();
+    let bytes = record_ios_needs(Some(bootstrap), &plan, app.path(), &manifest).unwrap();
+    let list: exact_delivery::DeliveryBootstrap = serde_json::from_slice(&bytes.unwrap()).unwrap();
+    let names = list.linked_capabilities.iter().filter_map(|name| {
+        let (name, _digest) = name.split_once('#')?;
+        match name.strip_prefix(exact_delivery::IOS_WIDGET) {
+            Some(kind) => Some(format!("{kind}.plan")),
+            None => name.strip_prefix("host.ios.v1.file:").map(str::to_owned),
+        }
+    });
+    names.collect()
+}
 
 /// Every file that Swift asks the main bundle for by name.
 fn bundle_reads(dir: &Path, found: &mut BTreeMap<String, PathBuf>) {
@@ -964,11 +1001,12 @@ fn a_release_brings_every_file_that_a_plan_points_into() {
             serde_json::from_slice(&assets).unwrap();
         delivered.extend(assets.into_keys());
     }
+    delivered.extend(listed());
     let kept = |name: &str| BUNDLED.iter().any(|(bundled, _)| *bundled == name);
     for (name, path) in &read {
         assert!(
             delivered.contains(name) ^ kept(name),
-            "{} reads {name} from the app's bundle. An update with a new plan must bring it, or BUNDLED must say why it need not",
+            "{} reads {name} from the app's bundle. An update with a new plan must bring it, the list must name its digest, or BUNDLED must say why neither is needed",
             path.display()
         );
     }

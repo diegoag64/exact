@@ -144,6 +144,9 @@ pub(super) fn count<'a, const DATA: bool, const SELECT: u32>(
                     _ if name.starts_with(exact_plan::SELECTION_THEN) => {
                         record("command.setSelectionRange.then", count)
                     }
+                    _ if name.starts_with(exact_plan::MOTION_THEN) => {
+                        record("command.motion.then", count)
+                    }
                     _ => record(&format!("command.{name}"), count),
                 }
             }

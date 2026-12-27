@@ -73,7 +73,7 @@ component App:
 }
 
 #[test]
-fn only_the_web_and_apple_targets_read_an_event_stream() {
+fn a_target_without_a_stream_reader_refuses_the_declaration() {
     let app = App::new("event-stream-target");
     let source = r#"source updates() -> string:
   url "https://example.test/updates"
@@ -93,8 +93,8 @@ component App:
         ("ios", true),
         ("macos", true),
         ("android", false),
-        ("linux", false),
-        ("windows", false),
+        ("linux", true),
+        ("windows", true),
     ] {
         let mut args = PLAIN.to_vec();
         args.extend(["--target", target]);

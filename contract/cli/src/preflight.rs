@@ -713,6 +713,23 @@ impl ModuleRequirements {
         })
     }
 
+    /// How an app keeps a call for the platforms that `refused` does not name. One that the app
+    /// builds for is the example.
+    fn on_other_platforms(manifest: &Value, refused: impl Fn(&str) -> bool) -> String {
+        let supported = |targets: &[&'static str]| {
+            let mut targets = targets.iter().copied();
+            targets.find(|target| *target != "tvos" && !refused(target))
+        };
+        let declared: Vec<_> = (MODULE_TARGETS.iter().copied())
+            .filter(|target| !manifest["host"][*target].is_null())
+            .collect();
+        supported(&declared)
+            .or_else(|| supported(MODULE_TARGETS))
+            .map_or_else(String::new, |host| {
+                format!(" To keep it on other platforms, put the call or a component with it under `if page.platform == \"{host}\":` in Contract, where `page` is the resource `exactPage()`.")
+            })
+    }
+
     fn check(
         &self,
         app: &Path,
@@ -749,7 +766,7 @@ impl ModuleRequirements {
             && package.operations.contains_key(local::webview::VIEW);
         for target in targets {
             if let Some(reason) = self.target_refusals.get(*target) {
-                let remedy = if browser {
+                let mut remedy = if browser {
                     crate::module_targets::browser_refusal(target)
                 } else if name == local::media::PACKAGE_ID
                     && package.operations.contains_key(local::media::LEVEL)
@@ -764,6 +781,8 @@ impl ModuleRequirements {
                     );
                     format!("Remove {usage} for `{target}` or choose a supported target. {reason}")
                 };
+                let refused = |target: &str| self.target_refusals.contains_key(target);
+                remedy += &Self::on_other_platforms(manifest, refused);
                 issues.named("contract-module-target-unsupported", pointer, name, remedy);
             }
             for (operation, call) in &package.operations {
@@ -800,14 +819,19 @@ impl ModuleRequirements {
                             {
                                 continue;
                             }
+                            let refused = |target: &str| {
+                                self.target_refusals.contains_key(target)
+                                    || slice.target_refusals.contains_key(target)
+                            };
+                            let kept = Self::on_other_platforms(manifest, refused);
                             issues.diagnostics.push(PreflightDiagnostic {
                                 code: "contract-module-target-unsupported".into(),
                                 file: issues.path.into(),
                                 pointer: pointer.into(),
                                 remedy: if browser && slice_name == local::webview::BROWSER {
-                                    crate::module_targets::browser_refusal(target)
+                                    crate::module_targets::browser_refusal(target) + &kept
                                 } else {
-                                    format!("`{name}` does not support the `{slice_name}` slice on `{target}`. {reason}")
+                                    format!("`{name}` does not support the `{slice_name}` slice on `{target}`. {reason}{kept}")
                                 },
                                 name: Some(name.into()),
                                 call: call.map(|(file, span)| Box::new((file.into(), span))),

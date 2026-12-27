@@ -2541,9 +2541,9 @@
           "u32",
           [
             0,
-            7
+            15
           ],
-          "LLP 1253.000 D3. Disable smart quotes (1), smart dashes (2) or text replacement (4)."
+          "LLP 1253.000 D3. Disable smart quotes (1), smart dashes (2), text replacement (4) or writing suggestions (8)."
         ],
         [
           "search",
@@ -6387,6 +6387,7 @@
     "smartQuotes",
     "smartDashes",
     "textReplacement",
+    "writingSuggestions",
     "enterKeyHint",
     "inputMode",
     "accessibilityActions",

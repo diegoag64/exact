@@ -459,7 +459,7 @@ fn account_build() -> (exact_plan::Plan, contract::SourceMap, origin::Origin) {
 fn account_development_sites_match_the_running_collection_plan() {
     let (plan, map, origin) = account_build();
     let bytes = plan.encode();
-    let sites = development_sites(&map, &bytes, Some(&origin)).unwrap();
+    let sites = publication::development_sites(&map, &bytes, Some(&origin)).unwrap();
     let running = exact_engine_origin::Collecting::running_plan(&origin.envelope).unwrap();
     contract::SourceMap::read_development_table(&sites, &running.encode()).unwrap();
     assert!(contract::SourceMap::read_development_table(&sites, &bytes).is_err());
@@ -599,19 +599,31 @@ fn selected(edits: &[(&str, &str)]) -> std::result::Result<Option<Account>, Stri
 }
 
 #[test]
+fn an_account_app_reads_its_scroll_views_through_its_own_view() {
+    let port = ("list virtualized=true", "list id=\"port\" virtualized=true");
+    let record = [
+        ("type Note = {", "type Insets = { top: number }\ntype ScrollFact = { adjustedContentInset: Insets }\ntype Box = { scroll: ScrollFact? }\ntype Note = {"),
+        ("  resource account =", "  resource box = exactGeometry(\"port\") as shape Box\n  resource account ="),
+        port,
+    ];
+    let asks = [
+        ("    draft = v\n", "    draft = (match scrollMetrics(\"port\") { case some(m) => `${m.scrollTop}`, case none => v })\n"),
+        port,
+    ];
+    for edits in [&record[..], &asks] {
+        let app = account_app_with(edits);
+        assert!(super::selected(app.path()).unwrap().is_some());
+        let plan = collection(app.path()).unwrap();
+        assert!(crate::selection::geometry_scroll(plan.plan()));
+    }
+}
+
+#[test]
 fn an_account_app_using_what_the_account_archive_lacks_is_refused_at_build() {
     // A field with a value and one input handler is the session's own: the app is admitted.
     assert!(selected(&[]).unwrap().is_some());
     let input = "input value=draft input=typeTitle";
     let cases: &[(&[(&str, &str)], &str)] = &[
-        (
-            &[
-                ("type Note = {", "type Insets = { top: number }\ntype ScrollFact = { adjustedContentInset: Insets }\ntype Box = { scroll: ScrollFact? }\ntype Note = {"),
-                ("  resource account =", "  resource box = exactGeometry(\"port\") as shape Box\n  resource account ="),
-                ("list virtualized=true", "list id=\"port\" virtualized=true"),
-            ],
-            "scroll geometry",
-        ),
         (&[(input, "input value=draft input=typeTitle submit=signIn")], "`submit`"),
         (&SVG, "`svg`"),
         (&[("    column:", "    column:\n      dialog id=\"confirm\" aria-label=\"Confirm\":\n        text \"Confirm\"")], "dialogs"),
@@ -1124,6 +1136,11 @@ fn account_composition_selects_only_available_entries() {
             "input=typeTitle",
             "compositionend=typeTitle",
             "compositionend",
+        ),
+        (
+            "input=typeTitle",
+            "input=typeTitle compositionstart=typeTitle",
+            "compositionstart",
         ),
     ] {
         let app = account_app_with(&[(from, to)]);

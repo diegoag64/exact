@@ -21,13 +21,13 @@ pub(crate) fn allow<B>(
     config.timeout_global(Some(limit.max(TOTAL))).build()
 }
 
-pub(crate) fn agent() -> ureq::Agent {
+type Builder = ureq::config::ConfigBuilder<ureq::typestate::AgentScope>;
+
+fn config() -> Builder {
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
         .max_redirects_will_error(false)
-        .timeout_connect(Some(CONNECT))
-        .timeout_global(Some(TOTAL))
         .proxy(None);
     #[cfg(feature = "http-tls")]
     let config = config.tls_config(
@@ -35,5 +35,23 @@ pub(crate) fn agent() -> ureq::Agent {
             .root_certs(RootCerts::PlatformVerifier)
             .build(),
     );
+    config
+}
+
+pub(crate) fn agent() -> ureq::Agent {
+    let config = config()
+        .timeout_connect(Some(CONNECT))
+        .timeout_global(Some(TOTAL));
+    config.build().into()
+}
+
+/// An agent for one response without an end, which fails after `idle` without a byte.
+#[cfg(feature = "event-streams")]
+pub(crate) fn streaming(idle: Duration) -> ureq::Agent {
+    let config = config()
+        .timeout_resolve(Some(idle))
+        .timeout_connect(Some(idle))
+        .timeout_per_write(Some(idle))
+        .timeout_per_read(Some(idle));
     config.build().into()
 }

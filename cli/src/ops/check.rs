@@ -275,17 +275,26 @@ pub(super) fn for_hosts(
 ) -> Outcome {
     let mut out = run(None);
     let common = out.findings.len();
+    let mut found: Vec<(Diagnostic, Vec<&str>)> = Vec::new();
     for &host in hosts {
-        for mut d in run(Some(host)).findings {
-            if !out.findings[..common].contains(&d) {
-                d.message = format!("[{host}] {}", d.message);
-                out.findings.push(d);
+        for d in run(Some(host)).findings {
+            if out.findings.contains(&d) {
+                continue;
+            }
+            match found.iter_mut().find(|(other, _)| *other == d) {
+                Some((_, named)) if named.contains(&host) => {}
+                Some((_, named)) => named.push(host),
+                None => found.push((d, vec![host])),
             }
         }
     }
-    if out.findings.len() > common {
+    if !found.is_empty() {
+        let own = found.into_iter().map(|(mut d, named)| {
+            d.message = format!("[{}] {}", named.join(", "), d.message);
+            d
+        });
+        let own: Vec<_> = own.collect();
         // The refusal of one host stands for the warning that the others give about the same element.
-        let own = out.findings.split_off(common);
         let refused = |d: &Diagnostic| {
             let error = exact_diag::Severity::Error;
             own.iter()

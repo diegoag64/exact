@@ -65,6 +65,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.session.is_some()
     }
 
+    /// The height of the window's viewport, as the host last reported it.
+    pub fn viewport_height(&self) -> f32 {
+        self.window.layout_env().viewport[1]
+    }
+
     /// The decoded plan this engine runs.
     pub fn plan(&self) -> &Plan {
         &self.plan

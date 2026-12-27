@@ -113,6 +113,8 @@ impl<
             http,
             #[cfg(feature = "loopback")]
             loopback: None,
+            #[cfg(feature = "event-streams")]
+            streams: None,
             #[cfg(feature = "copy-output")]
             copy: None,
             #[cfg(feature = "web-links")]

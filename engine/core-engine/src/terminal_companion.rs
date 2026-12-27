@@ -323,6 +323,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     SeekMedia(..) => continue,
                     #[cfg(exact_motion_transaction)]
                     StillTransitions => continue,
+                    #[cfg(exact_motion_results)]
+                    AwaitMotion(..) => continue,
                     #[cfg(any(not(exact_core_product), exact_video_picture))]
                     FloatVideo(_) => continue,
                     #[cfg(any(not(exact_core_product), exact_reveal_results))]

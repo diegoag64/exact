@@ -356,3 +356,39 @@ fn the_update_client_compiles_and_passes_on_the_jvm() {
         assert!(!passed && stderr.contains(reason), "{protection}: {stderr}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn plan_answers_must_fit_the_build_questions() {
+    let probe = r#"set -eu
+app_dir='a path: with spaces = [x]'
+stage=$1
+plan_answers() {
+    for question do
+        case "$question" in
+            --has-audio) printf '1 ' ;;
+            "--has-sounds=$app_dir/app.json") printf 'ambient ' ;;
+            --material-sp) printf '12,16 ' ;;
+            --tier2-text) printf '%s\n' "$last" ;;
+            --*) printf '0 ' ;;
+        esac
+    done
+}
+. "$2"
+test "$has_audio $sound_session $material_sp" = '1 ambient 12,16'
+"#;
+    let stage =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("answers-{}", std::process::id()));
+    std::fs::create_dir(&stage).unwrap();
+    for last in ["0", "", "0 1", "0\n1"] {
+        let out = Command::new("/bin/sh")
+            .args(["-c", probe, "sh"])
+            .arg(&stage)
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/plan-features.sh"))
+            .env("last", last)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), last == "0", "{last:?}: {out:?}");
+    }
+    std::fs::remove_dir_all(stage).unwrap();
+}

@@ -312,10 +312,14 @@ pub fn font_table(table: &[u8]) -> String {
 pub(super) fn record_ios_needs(
     bootstrap: Option<Vec<u8>>,
     plan: &exact_plan::Plan,
+    app_dir: &Path,
+    manifest: &contract::Manifest,
 ) -> Result<Option<Vec<u8>>> {
     let_or_return!(Some(bytes) = bootstrap => Ok(None));
     let mut cfg: exact_delivery::DeliveryBootstrap = serde_json::from_slice(&bytes)?;
     cfg.linked_capabilities.extend(ios_needs(plan));
+    let widgets = super::widgets::declared::digests(app_dir, manifest, plan)?;
+    cfg.linked_capabilities.extend(widgets);
     let bytes = serde_json::to_vec(&cfg)?;
     exact_delivery::DeliveryBootstrap::parse_and_validate(&bytes)
         .map_err(|e| format!("generated delivery.json: {e}"))?;

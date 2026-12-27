@@ -420,6 +420,7 @@ func configureMacFormControlView(
 ) -> Bool { false }
 func macFocusTargetView(_ v: NSView) -> NSView { v }
 func macTabKeyView(_ v: NSView?) -> NSView? { nil }
+func macNativeKeyView(_ v: NSView) -> NSView? { nil }
 func revealMacKeyView(_ host: SessionView, expecting field: NSView) {}
 func appSearchField(_ host: SessionView, _ id: UInt32) -> NSTextField? { nil }
 func focusAppSearchField(_ host: SessionView, _ id: UInt32, _ notify: Bool) -> Bool? { nil }

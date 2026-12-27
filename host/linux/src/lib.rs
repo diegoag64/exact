@@ -34,6 +34,8 @@ pub mod app_http;
 pub mod bars;
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 pub mod desktop;
+#[cfg(feature = "event-streams")]
+pub mod event_streams;
 pub mod font;
 pub mod frame;
 pub mod host;
@@ -41,6 +43,7 @@ pub mod host;
     feature = "loopback",
     feature = "web-reads",
     feature = "app-http",
+    feature = "event-streams",
     all(target_os = "linux", feature = "http-tls")
 ))]
 mod http_agent;

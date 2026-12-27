@@ -87,6 +87,41 @@ The web and Android run it. For the other hosts `exact check` refuses it (`comma
 - On Android, updates that come before the screen has shown the last one are shown together. If one of them skips its transitions, all of them do.
 - `keyframes`, `-exact-exit-animation`, the change from one page to another and the switch of a `checkbox` still play.
 
+### Run an action when a motion ends
+
+`motion("card", then=advance)` in an action runs `advance` once the element with `id="card"` has finished the motion that the action starts. Here the next card takes the focus after the graded one has slid away:
+
+```contract
+component Deck:
+  state graded = false
+  action advance:
+    focus("next")
+  action grade:
+    graded = true
+    motion("card", then=advance)
+  action undo:
+    graded = false
+  view:
+    column gap=12:
+      box id="card" width=200 height=80 background-color="AccentColor"
+        opacity=(graded ? 0 : 1)
+        translate=(graded ? "240px 0px" : "0px 0px")
+        transition="opacity 200ms ease, translate -exact-spring(200, 20, 1)"
+      button "Good" press=grade
+      button "Undo" press=undo
+      button "Next card" id="next" press=grade
+```
+
+The web runs it. For the other hosts `exact check` refuses it (`command.motion.then`). There, run the action from a [timer](contract.md#timers) of the length that the motion declares.
+
+- It waits for every `transition`, finite `animation`, layout change and exit animation that the action starts or redirects on that element, and for a spring until it rests.
+- It does not wait for an animation without an end, for a motion that was already under way, or for another element.
+- If nothing plays, `advance` runs right after the action. That is so when no value changes, when no element or more than one has the `id`, after `motion(transition="none")`, and for a motion that Reduce Motion leaves out.
+- If a later action turns the motion around or replaces it, `advance` never runs. Above, that is a press of Undo before the card is gone.
+- If the action opens a page that has an element with the `id`, it waits for that one and not for the one on the page it came from.
+- `then=` can give the action values, as in `then=advance(card.id)`. They are the values at the time of the call.
+- An action cannot name itself. To repeat a motion, use `keyframes` with `infinite`.
+
 ### Animate a drawing
 
 A `transition` on an SVG element animates the values that the same element binds. This ring for iOS follows `done`, and a change during the 400 ms goes on from what the ring shows.
@@ -842,6 +877,7 @@ A pattern is `Version` 1.0 with at least one event. Event types are `HapticTrans
 | `value.style.animation_timeline` | iOS, Android | `animation-timeline` with `scroll()` or `view()`. |
 | `value.style.transition` | iOS, macOS | A transition property or easing the host does not animate. |
 | `command.motion` | All but the web and Android | `motion(transition="none")`. |
+| `command.motion.then` | All but the web | `motion("card", then=advance)`. |
 | `value.style.layout_transition` | Android | A layout transition on a `scroll`, a box whose `overflow` scrolls, a field, a video, a native view, a `dialog`, a popover or a `button` with children. |
 | `host.android.animation` | Android | An animation needs a literal or a choice between complete literal strings. |
 | `host.android.transition.<property>` | Android | A transition names `opacity`, `rotate` or `translate` but cannot play. |
