@@ -686,6 +686,8 @@ fn build_at(
         sources.swift(owner.samples_bands(), "swift/SessionChain");
         let reserved = owner.insets.reserved || owner.reloadable;
         sources.sdk_swift(reserved, "panes/ReservedRegions", &sdk)?;
+        let bar_guide = owner.bar_guide || owner.reloadable;
+        sources.sdk_swift(bar_guide, "fold/BarGuide", &sdk)?;
         if owner.reports_owners() && navigation {
             sources.push(root().join("apple/swift/ContentOwners.swift"));
             sources.swift(owner.bar_width, "panes/AdjacentBar");

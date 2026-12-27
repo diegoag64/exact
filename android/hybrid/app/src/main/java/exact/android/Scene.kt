@@ -805,6 +805,7 @@ class SceneState : MotionOwner() {
                 if (IMAGE_BLUR) readImageBlur(node, buf)
                 if (HIT_SLOP) readHitSlop(node, buf)
                 if (CONTEXT_MENUS) node.readContext(buf)
+                if (POINTER_EVENTS) node.readPointer(buf)
                 if (PRESS_FEEDBACK) readPress(node, buf)
                 if (HOVER_LOOK) readHover(node, buf)
                 if (ELEMENT_ACTIONS) readElementActions(node, buf)

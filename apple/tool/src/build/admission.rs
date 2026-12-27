@@ -179,6 +179,9 @@ pub(super) fn admit(
             refusals,
             &check,
         )?;
+        own.packages
+            .select_share_claim(&compiled.0, &manifest.json)
+            .map_err(Failure::check)?;
         if origin.as_ref().is_some_and(|o| o.account_files) {
             own.account_files = true;
             // The host keeps the files itself. The record still names what an update may call.

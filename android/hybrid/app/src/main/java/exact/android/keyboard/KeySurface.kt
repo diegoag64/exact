@@ -31,7 +31,7 @@ internal val SceneNode.takesKeys: Boolean
     get() = flags and (TAKES_KEYS or FLAG_DISABLED) == TAKES_KEYS &&
         (kind == KIND_BOX || kind == KIND_PRESSABLE || kind == KIND_SCROLL)
 
-internal open class KeyHit : CanvasHitState() {
+internal open class KeyHit : PointerHit() {
     /** The innermost element under the touch that takes keys, unless a control inside it has the touch. */
     var keysId = 0
 }
@@ -43,7 +43,7 @@ internal fun CanvasHitResult.meetKeys(node: SceneNode) {
 }
 
 /** The view that has Android's focus for whichever element of the scene takes the keys. */
-abstract class KeyCanvas(context: Context) : ControlCanvas(context) {
+abstract class KeyCanvas(context: Context) : PointerCanvas(context) {
     internal val keys = KeyFocus(this)
 
     override fun dispatchKeyEvent(event: KeyEvent) = keys.hears(event) || super.dispatchKeyEvent(event)

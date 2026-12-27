@@ -67,7 +67,10 @@ impl<T> Queue<T> {
     }
 
     pub fn stop(&mut self, reason: &'static str) {
-        self.end.get_or_insert(reason);
+        // The consumer can still fail while draining after a window closes.
+        if self.end.is_none() || reason == "failed" {
+            self.end = Some(reason);
+        }
         self.pending = None;
     }
 
@@ -101,4 +104,24 @@ pub fn available<T>(slots: &mut [Option<Arc<T>>; 2]) -> Option<&mut Option<Arc<T
     slots
         .iter_mut()
         .find(|s| s.as_ref().is_none_or(|t| Arc::strong_count(t) == 1))
+}
+
+pub enum Failure {
+    Capture,
+    Consumer,
+}
+
+pub fn finish<E>(
+    result: Result<(), Failure>,
+    interruption: impl FnOnce() -> Option<&'static str>,
+    stop: impl FnOnce(&'static str),
+    close_and_drain: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    if let Err(failure) = result {
+        stop(match failure {
+            Failure::Capture => interruption().unwrap_or("failed"),
+            Failure::Consumer => "failed",
+        });
+    }
+    close_and_drain()
 }

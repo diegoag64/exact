@@ -24,6 +24,7 @@ fn compile_list_swift_object(dir: &Path, row_raster: bool) -> Result<String> {
         root().join("apple/swift/Applier.swift"),
         root().join("apple/swift/ApplierTake.swift"),
         root().join("apple/swift/ApplierApply.swift"),
+        root().join("apple/swift/ApplierMount.swift"),
         root().join("apple/swift/Snapshot.swift"),
         root().join("apple/scene/SceneReads.swift"),
         root().join("apple/swift/Reports.swift"),

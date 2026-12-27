@@ -680,7 +680,8 @@ pub(crate) mod package;
 #[cfg(windows)]
 pub use package::{check_resource_plan, package_hybrid, package_hybrid_to};
 
-// Video, audio and font payloads have independent per-entry and total budgets in MiB.
+// Video and font payloads have independent per-entry and total budgets in MiB. A sound has none:
+// `sound` clips are at most 10 s, and an `audio` streams its file from the APK.
 pub(crate) fn check_media(item: &verify::Entry, [video, audio, font]: &mut [u64; 3]) -> Result<()> {
     let name = item.name;
     if is_bundled_asset(name, &BUNDLED_IMAGE_EXTS) {
@@ -689,11 +690,12 @@ pub(crate) fn check_media(item: &verify::Entry, [video, audio, font]: &mut [u64;
         return Ok(());
     }
     let len = item.data.len() as u64;
+    let any = u64::MAX / MIB;
     let (kind, unit, extensions, per_file, combined, total): (_, _, &[&str], _, _, _) =
         if is_bundled_asset(name, &BUNDLED_VIDEO_EXTS) {
             ("video", "clip", &BUNDLED_VIDEO_EXTS, 10, 32, video)
         } else if is_bundled_asset(name, &BUNDLED_AUDIO_EXTS) {
-            ("audio", "clip", &BUNDLED_AUDIO_EXTS, 10, 32, audio)
+            ("audio", "clip", &BUNDLED_AUDIO_EXTS, any, any, audio)
         } else if is_bundled_asset(name, &BUNDLED_FONT_EXTS) {
             // One face for Chinese, Japanese or Korean takes 9 to 24 MiB.
             ("font", "file", &BUNDLED_FONT_EXTS, 32, 128, font)

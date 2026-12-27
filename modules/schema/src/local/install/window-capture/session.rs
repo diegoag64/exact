@@ -29,6 +29,8 @@ use windows::{
     },
 };
 
+#[cfg(feature = "hevc")]
+mod encoder;
 mod frame;
 mod picker;
 mod queue;
@@ -115,7 +117,7 @@ fn run(owner: HWND, sender: &State, inbox: &Arc<Inbox>) -> Result<(), &'static s
     if size.Width <= 0 || size.Height <= 0 {
         return Err("invalid-selection");
     }
-    capture(hwnd, item, size, inbox, sender, &mut FrameProbe::default()).map_err(|_| "failed")
+    capture(hwnd, item, size, inbox, sender).map_err(|_| "failed")
 }
 
 struct Picture(Direct3D11CaptureFrame);
@@ -179,9 +181,9 @@ fn capture(
     size: SizeInt32,
     inbox: &Arc<Inbox>,
     sender: &State,
-    consumer: &mut impl WindowFrameConsumer,
 ) -> WinResult<()> {
     let (native, device) = device()?;
+    let mut consumer = FrameProbe::default();
     // A lost device can stop notifications without closing the window.
     let handle = hwnd.0 as isize;
     let interruption = move || unsafe {
@@ -230,7 +232,7 @@ fn capture(
             Ok(())
         }),
     )?;
-    let result = (|| {
+    let result: Result<(), queue::Failure> = (|| {
         if inbox.stopped() {
             return Ok(());
         }
@@ -275,19 +277,23 @@ fn capture(
                 if inbox.stopped() {
                     break;
                 }
-                slots.lend(&frame.0, consumer)?;
+                slots.lend(&frame.0, &mut consumer)?;
             }
         }
         Ok(())
     })();
-    if result.is_err() {
-        inbox.stop(interruption().unwrap_or("failed"));
-    }
-    let _ = pool.RemoveFrameArrived(frame_token);
-    let _ = item.RemoveClosed(close_token);
-    let _ = session.Close();
-    let _ = pool.Close();
-    result
+    queue::finish(
+        result,
+        interruption,
+        |reason| inbox.stop(reason),
+        || {
+            let _ = pool.RemoveFrameArrived(frame_token);
+            let _ = item.RemoveClosed(close_token);
+            let _ = session.Close();
+            let _ = pool.Close();
+            consumer.finish()
+        },
+    )
 }
 
 fn device() -> WinResult<(ID3D11Device, IDirect3DDevice)> {

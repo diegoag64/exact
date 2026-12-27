@@ -1020,6 +1020,46 @@ fn accepts_route_value(kind: &RouteParamKindAst, ty: &Ty) -> bool {
     }
 }
 
+/// Text that reads the same written back in a string or a template: no
+/// escape, quote, backtick or `$` (the generic hint covers the rest).
+fn plain(s: &str) -> bool {
+    !s.chars()
+        .any(|c| matches!(c, '\\' | '`' | '"' | '$') || c.is_control())
+}
+
+/// The source of a short expression.
+fn written(e: &Expr) -> Option<String> {
+    Some(match e {
+        Expr::Ident(n, _) => n.clone(),
+        Expr::Member(base, field, _) => format!("{}.{field}", written(base)?),
+        Expr::Str(s, _) if plain(s) => format!("\"{s}\""),
+        Expr::Number(n, _) => n.to_string(),
+        Expr::Call(f, args, _) => {
+            let args = args.iter().map(written).collect::<Option<Vec<_>>>()?;
+            // A method, and `length`, as the author writes them.
+            match (f.as_str(), args.split_first()) {
+                ("length", Some((recv, []))) => format!("{recv}.length"),
+                (m, Some((recv, rest))) if contract_syntax::idioms::is_method(m) => {
+                    format!("{recv}.{m}({})", rest.join(", "))
+                }
+                _ => format!("{f}({})", args.join(", ")),
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// How to read `name` as a query parameter, for a `params.name` that no path captures.
+pub(super) fn query_param_hint(params: &Expr, name: &str) -> Option<String> {
+    let Expr::Member(entry, _, _) = params else {
+        return None;
+    };
+    Some(format!(
+        " (for a query parameter, write `searchParam({}, \"{name}\")`)",
+        written(entry)?
+    ))
+}
+
 /// The `path()` a template location spells, when each interpolation is a
 /// whole segment of one route's pattern and simple enough to write back:
 /// `` `/day/${d.key}` `` is `path("day", d.key)`. A query after it is
@@ -1030,32 +1070,6 @@ fn path_call(
     scope: &Scope,
     shapes: &Shapes,
 ) -> Option<String> {
-    // Text that reads the same written back in a string or a template: no
-    // escape, quote, backtick or `$` (the generic hint covers the rest).
-    fn plain(s: &str) -> bool {
-        !s.chars()
-            .any(|c| matches!(c, '\\' | '`' | '"' | '$') || c.is_control())
-    }
-    fn written(e: &Expr) -> Option<String> {
-        Some(match e {
-            Expr::Ident(n, _) => n.clone(),
-            Expr::Member(base, field, _) => format!("{}.{field}", written(base)?),
-            Expr::Str(s, _) if plain(s) => format!("\"{s}\""),
-            Expr::Number(n, _) => n.to_string(),
-            Expr::Call(f, args, _) => {
-                let args = args.iter().map(written).collect::<Option<Vec<_>>>()?;
-                // A method, and `length`, as the author writes them.
-                match (f.as_str(), args.split_first()) {
-                    ("length", Some((recv, []))) => format!("{recv}.length"),
-                    (m, Some((recv, rest))) if contract_syntax::idioms::is_method(m) => {
-                        format!("{recv}.{m}({})", rest.join(", "))
-                    }
-                    _ => format!("{f}({})", args.join(", ")),
-                }
-            }
-            _ => return None,
-        })
-    }
     if parts
         .iter()
         .any(|p| matches!(p, TemplatePart::Text(t) if !plain(t)))

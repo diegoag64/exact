@@ -11,10 +11,22 @@ pub(super) struct PaneQuery {
     pub readable: [i32; 2],
 }
 
+/// What a box's nearest controller leaves it of the controller's side margins.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Margins {
+    #[default]
+    Unread,
+    /// The host reports no margins.
+    Absent,
+    /// Right and left, in layout units.
+    Sides([i32; 2]),
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Depths {
     pub insets: [i32; 5],
     pub regions: Option<Rc<[[i32; 4]; 5]>>,
+    pub margins: Margins,
 }
 
 #[derive(Clone, Default)]
@@ -363,23 +375,80 @@ impl CoreLayoutDriver {
         }
     }
 
-    pub(super) fn observe_reader(&mut self, slot: SlotId, regional: bool, view_edges: u16) {
+    pub(super) fn observe_reader(
+        &mut self,
+        slot: SlotId,
+        regional: bool,
+        view_edges: u16,
+        margins: bool,
+    ) {
         let state = self.observations.get_or_insert_with(Default::default);
         let observed = state.views.get(&slot).map_or(0, |v| v.edges);
         if view_edges & !observed != 0 {
             Rc::make_mut(state).views.entry(slot).or_default().edges |= view_edges;
         }
-        if state
-            .readers
-            .get(&slot)
-            .is_some_and(|r| !regional || r.regions.is_some())
-        {
+        if state.readers.get(&slot).is_some_and(|r| {
+            (!regional || r.regions.is_some()) && (!margins || r.margins != Margins::Unread)
+        }) {
             return;
         }
         let reader = Rc::make_mut(state).readers.entry(slot).or_default();
-        if regional {
+        if regional && reader.regions.is_none() {
             reader.regions = Some(Default::default());
         }
+        if margins && reader.margins == Margins::Unread {
+            reader.margins = Margins::Absent;
+        }
+    }
+
+    /// What reaches this box of the side margins of its controller. A
+    /// vertical scroll moves neither side. In a horizontal one a page as wide
+    /// as the scroll view shows between the view's own sides. Any other box
+    /// there has no fixed place and gets nothing.
+    fn container_margins(&self, state: &Observations, slot: SlotId) -> Margins {
+        let mut id = slot;
+        let mut gaps = Some([0, 0]);
+        // Each box since the last horizontal scroll view: its width, and the
+        // gaps from its left and right sides to the reading box.
+        let mut path = Vec::new();
+        let regions = loop {
+            let Some(meta) = self.nodes.find(&slot_key(id)) else {
+                return Margins::Absent;
+            };
+            let width = i64::from(meta.size.width.raw());
+            if let Some((left, port)) = meta.sideways().filter(|_| id != slot) {
+                // A row around several pages can be as wide as one, and does not hold the others.
+                let holds = |gaps: Option<[i64; 2]>| gaps.filter(|g| g.iter().all(|&gap| gap >= 0));
+                let mut pages = path.iter().rev().filter(|(width, _)| *width == port);
+                let page = pages.find_map(|&(_, gaps)| holds(gaps));
+                gaps = page.map(|[l, r]| [l + left, r + width - left - port]);
+                path.clear();
+            }
+            path.push((width, gaps));
+            let owner = state.owners.get(&id);
+            let parent = meta
+                .parent
+                .filter(|_| owner.is_none() && !meta.kind.is_top_layer());
+            let outer = parent.and_then(|parent| self.nodes.find(&slot_key(parent)));
+            let whole = match (owner, outer) {
+                (Some(owner), _) => owner.size.width,
+                (None, Some(outer)) => outer.size.width.raw(),
+                (None, None) => self.viewport_space.width,
+            };
+            let x = i64::from(self.placed_box_offset(id, meta).x.raw());
+            let rest = i64::from(whole) - x - width;
+            gaps = gaps.map(|[left, right]| [left + x, right + rest]);
+            match (parent, owner) {
+                (Some(parent), _) => id = parent,
+                (None, Some(owner)) => break owner.regions,
+                (None, None) => break self.env.as_ref().and_then(|env| env.regions.units()),
+            }
+        };
+        let Some([_, right, _, left]) = regions.map(|regions| regions[1]) else {
+            return Margins::Absent;
+        };
+        let reach = |margin: i32, gap: i64| (i64::from(margin) - gap.max(0)).max(0) as i32;
+        Margins::Sides(gaps.map_or([0; 2], |[l, r]| [reach(right, r), reach(left, l)]))
     }
 
     pub(super) fn forget_observations(&mut self, slot: SlotId) {
@@ -411,6 +480,7 @@ impl CoreLayoutDriver {
         slot: SlotId,
         alloc: Option<(OwnerBlock, i64, i64)>,
         local_box: Option<(OwnerBlock, i64, i64)>,
+        last_pass: bool,
     ) -> Option<Depths> {
         let old = state.readers.get(&slot)?;
         let node = self.nodes.find(&slot_key(slot))?;
@@ -458,7 +528,14 @@ impl CoreLayoutDriver {
             .regions
             .as_deref()
             .is_some_and(|previous| *previous != regions);
-        (changed || old.insets != local).then(|| Depths {
+        // A centered box moves its own sides as its padding grows. Where that
+        // takes too many passes, the box keeps the margins it has.
+        let margins = match old.margins {
+            kept if last_pass || kept == Margins::Unread => kept,
+            _ => self.container_margins(state, slot),
+        };
+        (changed || old.insets != local || old.margins != margins).then(|| Depths {
+            margins,
             insets: local,
             regions: if changed {
                 Some(Rc::new(regions))
@@ -567,7 +644,7 @@ impl CoreLayoutDriver {
         slices: &LayoutCheckpoints,
         dirty_emit: &mut Vec<SlotId>,
         released: &mut BTreeMap<SlotId, u8>,
-        _last_pass: bool,
+        last_pass: bool,
     ) -> Result<bool, CoreFault> {
         let Some(state) = self.observations.as_ref().filter(|s| {
             !s.expansions.is_empty()
@@ -600,7 +677,7 @@ impl CoreLayoutDriver {
                     }
                 }
             }
-            let depth = self.changed_depth(state, id, alloc, local);
+            let depth = self.changed_depth(state, id, alloc, local, last_pass);
             if old != new || depth.is_some() {
                 changed.push((id, Some(new), depth));
             }
@@ -609,7 +686,9 @@ impl CoreLayoutDriver {
             slices.charge().await;
             if !state.expansions.contains_key(&id) {
                 let (alloc, path) = self.allocation(state, id, &mut cache, slices).await;
-                if let Some(depth) = self.changed_depth(state, id, alloc, path.resolve(alloc)) {
+                if let Some(depth) =
+                    self.changed_depth(state, id, alloc, path.resolve(alloc), last_pass)
+                {
                     changed.push((id, None, Some(depth)));
                 }
             }
@@ -676,7 +755,7 @@ impl CoreLayoutDriver {
             let _depths = depth.and_then(|new| {
                 let after = new.insets;
                 let old = state.readers.insert(id, new)?;
-                _last_pass.then_some((old.insets, after))
+                last_pass.then_some((old.insets, after))
             });
             exact_core::layout_diagnostics! { self.inset_changes.reads = 0; }
             if self.restyle_slot(id)? {

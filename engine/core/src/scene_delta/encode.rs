@@ -146,12 +146,12 @@ impl SceneDelta {
                             bytes.extend_from_slice(&v.to_le_bytes());
                         }
                         bytes.extend_from_slice(&layout.color.to_le_bytes());
-                        bytes.extend_from_slice(&[layout.direction as u8, layout.display as u8]);
+                        bytes.extend_from_slice(&[layout.direction() as u8, layout.display as u8]);
                         if layout.has_presentation() {
                             bytes.extend_from_slice(&[
                                 layout.text.flags(),
                                 layout.text.alignment,
-                                layout.appearance | u8::from(layout.relative) << 2,
+                                layout.appearance | u8::from(layout.relative()) << 2,
                             ]);
                             bytes.extend_from_slice(&layout.text.weight.to_le_bytes());
                             let start = layout.text.start;

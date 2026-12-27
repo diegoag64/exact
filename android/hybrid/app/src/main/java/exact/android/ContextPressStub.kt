@@ -6,7 +6,7 @@ import android.view.MotionEvent
 import java.nio.ByteBuffer
 
 internal const val CONTEXT_MENUS = false
-typealias ContextNode = ControlNode
+typealias ContextNode = PointerNode
 internal typealias ContextOwner = SelectionOwner
 
 internal val SceneNode.asksContext get() = false

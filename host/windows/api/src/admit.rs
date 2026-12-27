@@ -1069,11 +1069,6 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     if let Some(refusal) = exact_core_plan::modes::refusal(plan) {
         report.refuse(refusal, None);
     }
-    for dial in &plan.dials {
-        let name = plan.str(dial.name);
-        let message = format!("`{name}` changes while the app runs, which Windows does not show yet. Target the web, or remove `runtime` and `setDial`");
-        report.refuse(message, None);
-    }
     for resource in &plan.resources {
         let name = plan.str(resource.source);
         if exact_plan::host_owned_source(name)

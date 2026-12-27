@@ -402,6 +402,7 @@ internal class TextSelection(
         // A press between two words takes the nearer one.
         val word = SelectedText.word(text, under, atom)
             ?: SelectedText.word(text, if (under < gap) gap else gap - 1, atom) ?: return
+        if (POINTER_EVENTS) canvas.pointers.takeAway()
         select(word)
         dragging = true
         pressed = true

@@ -103,6 +103,18 @@ pub(crate) fn check(
         refuse("a different query parameter for each name in share_target.params"));
     reject_if!(exact_core_route::route_table(plan).matches_pattern(action).is_none() =>
         refuse("a share_target.action that matches a declared route and its published pages"));
+    if target["claim"] == "acknowledged" {
+        reject_if!(target.get("handle").is_some() =>
+            "Remove share_target.handle to use share_target.claim with the app inbox.".into());
+        reject_if!(named.iter().any(|(_, name)| *name == "shareId") =>
+            "The name shareId is reserved by share_target.claim. Use another name in share_target.params.".into());
+        let probe = format!("{action}?shareId=64015458-737E-4D09-8F5D-25B7626F75C9");
+        exact_core_route::canonical_url(plan, Some(&probe)).map_err(|e| {
+            format!(
+                "For share_target.claim, read searchParam(top(nav), \"shareId\") on {action}. {e}"
+            )
+        })?;
+    }
     for (part, name) in named {
         let probe = format!("{action}?{}=a%2Bb", parameter(target, part).unwrap());
         exact_core_route::canonical_url(plan, Some(&probe)).map_err(|e| {
@@ -117,6 +129,9 @@ pub(crate) fn check(
 pub(super) fn link(manifest: &Value, id: &str, registry: &mut String, sources: &mut Vec<PathBuf>) {
     let_or_return!(Some(target) = manifest.get("share_target") => ());
     sources.group("share", &["Inbox", "Receive"]);
+    if target["claim"] == "acknowledged" {
+        sources.group("share", &["Claim"]);
+    }
     let mut prefix = target["action"].as_str().unwrap().to_owned();
     if parts(target).is_empty() {
         prefix += &format!("?{}=", parameter(target, "text").unwrap());

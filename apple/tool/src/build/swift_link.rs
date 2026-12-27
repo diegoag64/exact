@@ -1073,7 +1073,10 @@ pub(super) fn compile_and_link(
             "tool/tests/dialog_access/Witness",
         );
         if hooks.window_host && ctx.resident.is_none() {
-            sources.group("tool/tests/navigation", &["Walk", "WalkFieldReturn"]);
+            sources.group(
+                "tool/tests/navigation",
+                &["Walk", "WalkDrive", "WalkFieldReturn"],
+            );
             sources.sdk_swift(true, "tool/tests/navigation/WalkBars", ctx.sdk)?;
         }
         if hooks.native_callback_acceptance {

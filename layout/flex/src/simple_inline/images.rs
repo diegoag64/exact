@@ -1,6 +1,7 @@
 //! Images as items: their natural size and ratio give the sizes that their style leaves open.
 use super::support::*;
 use super::*;
+use crate::item::keeps_width_at_a_height;
 
 /// Whether the child is an image whose sizes are given or follow from its natural size and ratio.
 /// Limits to its height do not reach an automatic width here.
@@ -77,12 +78,10 @@ pub(super) fn settle_images(
         if !s.leaf_sizing.is_replaced() {
             continue;
         }
-        // The least width of an image that is as wide as its style gives counts only where the
-        // line shrinks it, which the general solver does.
-        let as_given = it.size[0].is_some() && s.flex_basis.is_auto();
+        // The general solver lays out a line that shrinks an image as wide as its style gives.
         proved &= m.a != 0
             || !it.stretch()
-            || it.basis_definite() && (as_given || !s.automatic_content_minimum(0));
+            || keeps_width_at_a_height(s, it.size[0].is_some(), it.basis_definite());
         let size = [it.size[0].get(), it.size[1].get()];
         if !size.contains(&None) {
             continue;

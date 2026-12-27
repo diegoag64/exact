@@ -372,6 +372,31 @@ fn seeded_motion_bridge_matches_the_viewport_fields() {
 }
 
 #[test]
+fn corner_bridge_must_match_a_style_that_reads_the_display() {
+    let dex = ["exact.android.CornerNative".to_owned()].into();
+    let symbol = "00000100 T Java_exact_android_CornerNative_set";
+    for (style, required) in [
+        ("border-radius=8", false),
+        // The name as the text of an app reads nothing.
+        (r#"aria-label="env(-exact-display-corner-radius)""#, false),
+        (
+            r#"border-radius="max(8px, env(-exact-display-corner-radius, 0px))""#,
+            true,
+        ),
+        (r#"padding="env(-exact-display-corner-radius, 0px)""#, true),
+    ] {
+        let source =
+            format!("component App:\n  view:\n    column {style}:\n      text \"Hello\"\n");
+        let plan = contract::compile(&source).unwrap();
+        let empty = Default::default();
+        assert_eq!(verify(&plan, false, &empty, "").is_ok(), !required);
+        assert_eq!(verify(&plan, false, &dex, symbol).is_ok(), required);
+        assert!(verify(&plan, false, &dex, "").is_err());
+        assert!(verify(&plan, false, &empty, symbol).is_err());
+    }
+}
+
+#[test]
 fn app_scheme_bridge_must_match_the_set_scheme_command() {
     // Other host commands link their own bridge and none of this one.
     for (body, required, own) in [

@@ -16,11 +16,13 @@ mod arity;
 pub mod footprint;
 mod gates;
 pub use gates::statements;
+mod panes;
 mod properties;
 pub use footprint::{
     check_locality, check_only_writes, compute_footprints, expr_read_slots, ActionFootprint,
     EffectFootprint, FrameVerdict, Locality, ProgramFootprints,
 };
+pub use panes::check_arranged_panes;
 pub use properties::check_properties;
 mod suggestions;
 pub use suggestions::{check_suggestions, SuggestionCheck};

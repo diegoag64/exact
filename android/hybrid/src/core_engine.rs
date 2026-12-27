@@ -189,6 +189,11 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
     {
         "contextmenu and contextPopover require --cfg exact_context_events"
     } else if cfg!(target_os = "android")
+        && !(native && cfg!(exact_pointer_events))
+        && exact_core_plan::pointer_events(plan)
+    {
+        "pointer events require --cfg exact_native --cfg exact_pointer_events"
+    } else if cfg!(target_os = "android")
         && !(native && cfg!(exact_access_actions))
         && exact_core_plan::access_actions(plan)
     {
@@ -274,7 +279,10 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
             cfg!(exact_dynamic_colours),
             native && cfg!(exact_scene_admission),
         )?;
+        #[cfg(exact_field_decorations)]
         link::check_decorations(plan, exact_core_plan::AdmissionHost::AndroidCanvas)?;
+        #[cfg(exact_inline_atoms)]
+        link::check_atoms(plan)?;
         if !(native && cfg!(exact_native_views)) && link::plan_uses_native_views(plan) {
             return Err(
                 "node.NativeView requires --cfg exact_native --cfg exact_native_views".into(),

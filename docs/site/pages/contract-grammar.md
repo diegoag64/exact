@@ -433,7 +433,7 @@ component App:
 | `source` | The whole token as the Markdown writes it. Equal tokens share a face. |
 | `label` | The text in the pill. `""` keeps the link's own text. |
 | `icon` | An image source, or `""` for none. A symbol takes the label's colour. A picture keeps its own colours, and the pill holds its place while it loads. |
-| `color`, `backgroundColor` | An sRGB colour, a `light-dark()` pair or a fixed theme colour. `""` keeps the declaration's colour. |
+| `color`, `backgroundColor` | An sRGB colour, a `light-dark()` pair or a theme colour that no mode or run-time dial changes. `""` keeps the declaration's colour. |
 | `direction` | `"ltr"`, `"rtl"` or `""` for the direction of the line. |
 | `ariaLabel` | What a screen reader reads in place of `label`. |
 | `title` | Not used. |
@@ -1363,10 +1363,12 @@ On the vertical `text` itself, use physical sides such as `padding-top` and `mar
 | `image` | A picture or a `symbol:` icon. | All five |
 | `video` | A video. `poster` names a picture that shows until the video plays, as in `video "assets/clip.mp4" poster="assets/cover.jpg"`. | Web, iOS, macOS, Android. `poster` on the web and Android. |
 | `source` | One file of a `video` or `audio` that has several, as in `source "assets/clip.webm" type="video/webm"`. The browser plays the first file that it can. [A video with a clear background](#let-the-page-show-through-a-video) needs one for each system. | Web, iOS, Android, and in a `video` on macOS. On Linux and Windows, write one `src`. |
-| `audio` | A sound with playback events. | Web and standalone iOS and Android apps. Omit `controls` on iOS and Android. Android refuses `currentTime` and takes `fastSeek`. For background audio, set `audio_session` to `"playback"` and, on iOS, include `"audio"` in `host.ios.backgroundModes`. On iOS and the web `"playback-mix"` also works. |
+| `audio` | A sound with playback events. An empty `src` is no file: nothing plays and no `error` runs until `src` names one. [Line up text with a sound](#line-up-text-with-a-sound). | Web and standalone iOS and Android apps. Omit `controls` on iOS and Android. Android refuses `currentTime` and takes `fastSeek`. For background audio, set `audio_session` to `"playback"` and, on iOS, include `"audio"` in `host.ios.backgroundModes`. On iOS and the web `"playback-mix"` also works. |
 | `canvas` | A surface that a module, a game or [your own Rust and shaders](../../@main/contract/reference/docs/recipes/gpu-module.md) draw. | macOS, Android. Web, iOS and Linux need a drawing module or a game. On iOS and Linux, the app's Rust data crate can draw it instead. Only the web draws [a WGSL fragment shader](../../@main/contract/reference/docs/recipes/gpu-shader.md) from `@exact/shader`. The web, macOS, Linux and [standalone iOS builds](platforms/ios.md#build-a-standalone-simulator-app) also draw a canvas declared in `surfaces` in `app.json`. Android and Windows refuse `surfaces`, and Windows refuses `canvas`. |
 | `iframe` | Another page. Set `sandbox`. | Web. Android takes an HTTPS address or a `data:text/html` URL. macOS and [standalone iOS builds](platforms/ios.md#build-a-standalone-simulator-app) take a local HTML file or a `data:text/html` URL, on iOS with `sandbox=""` only. Windows and [Linux](platforms/linux.md#show-a-page-in-an-iframe) take all three. |
 | `remote-surface`, `widget-surface` | A place for content from a server or a widget. | Web, iOS, macOS, Android |
+
+On the web, jumping in a long `video` or `audio` needs a server that [sends parts of a file](../../@main/web/REFERENCE.md#deployment). From one that always sends the whole file, Chrome starts again at 0:00.
 
 #### Let the page show through a video
 
@@ -1399,6 +1401,64 @@ ffmpeg -i mascot-master.mov -filter_complex "[0:v]format=rgba,split[a][b];[b]alp
 - An Android app keeps the first stacked file, and without one the first that is no WebM, Ogg or QuickTime file. No other host takes a stacked file.
 - Android draws a stacked video as part of the page, so other elements can lie below and above it. The page is drawn again for each of its frames, so keep such a video small. It has no `controls`: draw buttons that set `paused` and `muted`.
 - Linux and Windows take no `source`, and a check that names one of them, such as `exact check linux`, refuses it (`lower-media-source`). Put the `video` in a component and [use another file on one platform](contract.md#use-another-file-on-one-platform), where it takes one `src`.
+
+#### Line up text with a sound
+
+`timeupdate` runs about four times a second. To mark the word that is being spoken, count on from the last one with a timer:
+
+```contract
+type Word = {
+  id: number,
+  text: string,
+  at: number,
+}
+
+fn words() -> Word[] = [Word(id=1, text="Good", at=1), Word(id=2, text="morning", at=2), Word(id=3, text="everyone", at=3)]
+
+component Reader:
+  state paused = true
+  state moving = false
+  state heard = 0
+  state heardAt = 0
+  state now = 0
+  derive current = words().filter(w => w.at <= now).length
+  action toggle:
+    paused = !paused
+  action started:
+    moving = true
+    heardAt = performanceNow()
+  action stopped:
+    moving = false
+  action finished:
+    moving = false
+    paused = true
+  action hear(seconds: number):
+    heard = seconds
+    heardAt = performanceNow()
+    now = seconds
+  action step:
+    now = heard + min(performanceNow() - heardAt, 500) / 1000
+  task follow when moving:
+    every(30, step)
+  view:
+    column padding=24 gap=12:
+      audio "assets/talk.m4a" paused=paused play=started pause=stopped ended=finished timeupdate=hear
+      button (paused ? "Play" : "Pause") press=toggle
+      row gap=4:
+        for w in words() key=w.id:
+          text w.text background-color=(w.id == current ? "Highlight" : "transparent")
+```
+
+`min` stops the count when the sound has to wait for data. If you set `playbackRate`, multiply the counted time by it.
+
+An AAC encoder puts a short silence before the sound, often 2,112 samples, which is 176 ms at 12 kHz. A player skips it if the file has an edit list. Some encoders, such as `afconvert` on a Mac, only note the silence in a comment. iOS reads that comment. In Firefox, and in Chrome after a seek, such a sound comes late by the length of the silence. `ffmpeg` writes the edit list. The first command encodes a recording, and the second adds the list to an `.m4a` file without encoding it again:
+
+```sh
+ffmpeg -i talk.wav -c:a aac talk.m4a
+ffmpeg -i old.m4a -c copy talk.m4a
+```
+
+An MP3 file has no edit list, so its times can also differ between players.
 
 ### SVG
 
@@ -1707,8 +1767,8 @@ Android sends `keydown` and `keycapture` only from a focused `canvas` or `view` 
 
 | Event | On | Values | Record | Hosts |
 | --- | --- | --- | --- | --- |
-| `pointerdown`, `pointerup`, `pointermove` | Any element | | `PointerEvent` | Web, macOS. Windows: any element but a text field and text inside other text. Linux: `pointerdown` and `pointerup` on an `input` with `type="range"` |
-| `pointercancel` | Any element | | `PointerEvent` | Web. Windows: as `pointerdown`. Linux: on an `input` with `type="range"` |
+| `pointerdown`, `pointerup`, `pointermove` | Any element | | `PointerEvent` | Web, macOS. Android: any element but a text field, an `iframe`, a native view and text inside other text. Windows: any element but a text field and text inside other text. Linux: `pointerdown` and `pointerup` on an `input` with `type="range"` |
+| `pointercancel` | Any element | | `PointerEvent` | Web. Android and Windows: as `pointerdown`. Linux: on an `input` with `type="range"` |
 | `hover` | Any element | `hovered: bool` | [`HoverEvent`](interactions.md#place-a-card-beside-the-hovered-element) | All five. Only the web, iOS and macOS send the record. The other hosts refuse it. Windows refuses it on text inside other text. |
 | `contextmenu` | Any element | | `PointerEvent` | All five. Only the web, iOS, macOS and Android send the record. |
 | `dblclick` | Any element | | `TapEvent` | All five. Every host except macOS needs a matching `gesture`. macOS refuses the record. |
@@ -1837,7 +1897,7 @@ To put text on the clipboard at another time, call `copyText` from any action.
 | `error` | `image`, `video`, `audio`, `canvas` | `message: string` | All five on an `image`. Web, standalone iOS and Android on a `video` or `audio`. Standalone macOS on a `video`. Web, iOS, macOS and Linux on a `canvas` that the app's own Rust draws, listed under `surfaces` in `app.json`. |
 | `play`, `pause`, `ended` | `video`, `audio` | | Web, standalone iOS, Android. Standalone macOS on a `video`. |
 | `loadedmetadata`, `canplay`, `playing`, `waiting`, `seeking`, `seeked`, `ratechange`, `volumechange` | `video`, `audio` | | Web |
-| `timeupdate` | `video`, `audio` | `currentTime: number` | Web, standalone iOS, Android. Standalone macOS on a `video`. |
+| `timeupdate` | `video`, `audio` | `currentTime: number`, about [four times a second](#line-up-text-with-a-sound) | Web, standalone iOS, Android. Standalone macOS on a `video`. |
 | `durationchange` | `video`, `audio` | `duration: number` | Web, standalone iOS, Android. Standalone macOS on a `video`. |
 | `fullscreenchange` | The element entering or leaving full screen | `fullscreen: bool` | Web |
 | `enterpictureinpicture`, `leavepictureinpicture` | `video`, `image` | | Web, Android and standalone iOS and macOS on a `video` with a `src` |
@@ -2269,7 +2329,7 @@ and returns immediately.
 | `setScheme(scheme)` | Uses `"light"`, `"dark"` or `"system"` colours. | All five, Windows |
 | `setRootFontSize(size)` | Sets the size that `rem` follows: a number of pixels, a percentage such as `"125%"`, or `"medium"` for the host's own. | All five |
 | `setMode(axis, value)` | Sets a mode that `app.forma` declares. | All five, Windows. A native app changes [colours only](forma.md#app-modes). |
-| `setDial(name, value)` | Sets a [dial that `app.forma` declares with `runtime`](forma.md#let-a-person-change-a-dial). `dial(name)` reads it in any expression. The name is a string literal. | Web, Linux |
+| `setDial(name, value)` | Sets a [dial that `app.forma` declares with `runtime`](forma.md#let-a-person-change-a-dial). `dial(name)` reads it in any expression. The name is a string literal. | Web, Linux, Android, Windows |
 | `setPageZoom(factor)` | Zooms the window's content. | macOS |
 | `setLocale(tag)` | Chooses a language for `t`. A native app that can save [`persist` state](data.md#save-a-small-value) opens in that language from then on, and a web page does when browser storage is available. Browser tabs that are already open keep their own language. Pass `""` to follow the system or browser language again. Requires string tables. | All six. On the web, live standalone pages. |
 

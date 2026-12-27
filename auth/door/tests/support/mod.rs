@@ -850,7 +850,8 @@ impl Host<'_> {
                     let _ = self.dispatch(&work);
                 }
             }
-            if idle && self.door.settled() {
+            // A wake since the first pump can stand for work that this turn took too early.
+            if idle && self.door.settled() && self.signal.count() == seen {
                 return;
             }
             if !self.door.settled() {

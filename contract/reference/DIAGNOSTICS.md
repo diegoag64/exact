@@ -5000,6 +5000,10 @@ component Row:
 `app ... uses [...]` belongs to the app's root file
 ```
 
+### `analyze-arranged-panes`
+
+Read the full message for this ID in the compiler output for your program.
+
 ### `analyze-change-cycle`
 
 ```contract

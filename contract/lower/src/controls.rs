@@ -998,7 +998,8 @@ impl Lowerer<'_> {
                 }
                 "border-radius"
                     if literals(&a.value).is_some_and(|vs| {
-                        vs.iter().any(|v| v.trim().split_whitespace().nth(1).is_some() || v.contains('/'))
+                        use exact_kernel_style::style::sides::{elliptical, values};
+                        vs.iter().any(|v| values(v).len() > 1 || elliptical(v))
                     }) =>
                 {
                     return refuse(

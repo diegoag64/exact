@@ -103,6 +103,9 @@ fn check_standalone(
     }
     if manifest.json.get("share_target").is_some() && !matches!(host, "web" | "preview") {
         if host != "ios" {
+            if manifest.json["share_target"]["claim"] == "acknowledged" {
+                return Err("Remove share_target, including share_target.claim, for this host. Only a standalone iOS app can acknowledge a share.".into());
+            }
             if manifest.json["share_target"].get("handle").is_some() {
                 return Err("Remove share_target, including share_target.handle, for this host. Only a standalone iOS extension runs share.ts.".into());
             }
@@ -265,6 +268,7 @@ pub(super) fn configured(request: &Request, target: &str, stdin: bool) -> Option
         && (!manifest.data_actor().is_empty()
             || manifest.frame_health_core()
             || manifest.json.get("controls").is_some()
+            || manifest.json["share_target"]["claim"] == "acknowledged"
             || manifest.json["share_target"].get("handle").is_some())
     {
         hosts.push("ios");
@@ -390,9 +394,9 @@ pub(super) fn build_grant_warning(request: &Request) -> Option<Diagnostic> {
     Some(compiler_diagnostic(ids::CHECK_WARNING, &warning.error).range(range))
 }
 
-/// The images and dialogs that a build for a host other than the web only warns about, unless
-/// that build runs the full target check.
-pub(super) fn build_name_warnings(request: &Request) -> Vec<Diagnostic> {
+/// Warnings for packagers that skip the target check. A development build for
+/// iOS needs the iOS source selection to see its arrangements.
+pub(super) fn build_source_warnings(request: &Request) -> Vec<Diagnostic> {
     let checks = request.host == Some("android")
         || (request.host == Some("ios") && request.flag("release"))
         || request.string("store-input").is_some()
@@ -401,10 +405,13 @@ pub(super) fn build_name_warnings(request: &Request) -> Vec<Diagnostic> {
         return Vec::new();
     }
     let mut check = request.clone();
-    check.host = None;
+    check.host = request.host.filter(|&host| host == "ios");
     check.flags.insert("strict", false);
     let (mut out, _) = check_source(&check, "app.contract", false, None);
-    out.findings.retain(undescribed);
+    out.findings.retain(|d| {
+        undescribed(d)
+            || check.host.is_some() && d.actual.as_deref() == Some("[analyze-arranged-panes]")
+    });
     out.findings
 }
 

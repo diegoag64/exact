@@ -844,6 +844,7 @@ pub fn check_ios_plan(
     } else if !requests.hatches.is_empty()
         || !requests.uses.is_empty()
         || manifest.json.get("protocol_handlers").is_some()
+        || manifest.json["share_target"]["claim"] == "acknowledged"
         || (!is_origin
             && (link::plan_uses_native_views(plan)
                 || local::has_calls(plan)
@@ -851,7 +852,10 @@ pub fn check_ios_plan(
     {
         match local::check_with_requests(plan, app_dir, exact_module_schema::Target::Ios, requests)
         {
-            Ok(packages) => {
+            Ok(mut packages) => {
+                if let Err(message) = packages.select_share_claim(plan, &manifest.json) {
+                    refusals.push(app_error(Some("share_target.claim".into()), message, None));
+                }
                 omitted.retain(|key| !packages.purposes.contains_key(key));
                 if packages.has_hatches() && !standalone {
                     refusals.push(app_error(

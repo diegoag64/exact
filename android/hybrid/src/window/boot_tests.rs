@@ -416,6 +416,46 @@ fn open(store: &Store) -> Session {
     open_with_kept(store, &contract::compile(COUNTER).unwrap(), None)
 }
 
+#[test]
+fn the_displays_corner_reaches_the_first_frame_and_survives_a_window_change() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    view width=200 height=200 viewport-fit="cover" background-color="red" border-radius="env(-exact-display-corner-radius, 7px)"
+"#,
+    )
+    .unwrap();
+    let radius = |session: &mut Session| {
+        session.take_and_acknowledge_delta();
+        let paints = &session.snapshot().tables().sides.paints;
+        let radii: Vec<_> = paints.values().map(|(p, _)| p.top_left_x).collect();
+        assert_eq!(radii.len(), 1, "{radii:?}");
+        radii[0]
+    };
+    let mut android_11 = open_with_kept(&Store::default(), &plan, None);
+    android_11.set_display_corner(None, 0);
+    assert_eq!(radius(&mut android_11), 7.);
+
+    let mut session = open_with_kept(&Store::default(), &plan, None);
+    session.set_display_corner(Some(48.), 0);
+    assert_eq!(radius(&mut session), 48.);
+    // Every window sample sends the radius again.
+    session.set_display_corner(Some(48.), 0);
+    assert!(session.take_delta().is_none());
+    let turned = Viewport {
+        width: 844.,
+        height: 390.,
+        font: 16.,
+    };
+    session.resize_window(turned, Default::default(), 0., false, 0);
+    assert_eq!(radius(&mut session), 48.);
+    session.set_display_corner(Some(30.), 0);
+    assert_eq!(radius(&mut session), 30.);
+    session.set_display_corner(None, 0);
+    assert_eq!(radius(&mut session), 7.);
+    assert_eq!(session.last_error(), "");
+}
+
 fn open_with_kept(store: &Store, plan: &exact_plan::Plan, kept: Option<&[u8]>) -> Session {
     let mut app = super::AndroidApp::from_bytes(&plan.encode()).unwrap();
     app.settings = Some(preferences(store));
@@ -442,6 +482,35 @@ fn open_with_kept(store: &Store, plan: &exact_plan::Plan, kept: Option<&[u8]>) -
         session.engine().plan()
     ));
     session
+}
+
+#[test]
+fn a_saved_dial_is_in_the_first_frame() {
+    let app = tempfile::tempdir().unwrap();
+    let design = "forma saved\n\ndials\n  hue: number = 295  in 0..360  step=1  runtime persist\n\ntheme\n  surface.page = oklch(0.985 0.005 hue)\n";
+    std::fs::write(app.path().join("app.forma"), design).unwrap();
+    let entry = app.path().join("app.contract");
+    let source = r#"component App:
+  action pick:
+    setDial("hue", 120)
+  view:
+    button "120" press=pick background-color="surface.page"
+"#;
+    std::fs::write(&entry, source).unwrap();
+    let plan = contract::compile_path(&entry).unwrap();
+    let store = Store::default();
+    let background = |session: &mut Session| {
+        session.take_and_acknowledge_delta().unwrap();
+        let paints = session.snapshot().tables().sides.paints;
+        let mut paints = paints.values().map(|(paint, _)| paint.background_light);
+        paints.find(|light| *light != 0).unwrap()
+    };
+    let mut first = open_with_kept(&store, &plan, None);
+    assert_eq!(background(&mut first), 0xfaf9fdff);
+    press(&mut first, 1);
+    drop(first);
+    let mut next = open_with_kept(&store, &plan, None);
+    assert_eq!(background(&mut next), 0xf9fbf7ff);
 }
 
 fn press(session: &mut Session, time: u64) -> (u32, u32) {

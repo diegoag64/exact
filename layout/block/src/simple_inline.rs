@@ -593,7 +593,6 @@ fn try_answer_cold_block_inner(
         bfc_block_offset: Some(sp.bfc_offset.map_or(resolved_leading, |p| p.y)),
         self_collapsing: collapsing,
         end_margin_strut: end_strut,
-        // An unproved child counts here too: a block's own height stretches none of its children.
         proof: metrics.block_proof(height),
         provisional: ctx.provisional,
         ..Default::default()

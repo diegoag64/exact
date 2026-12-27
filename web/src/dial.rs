@@ -132,10 +132,8 @@ pub(crate) fn head(plan: &Plan, census: &Census) -> Result<String, String> {
     }
     Ok(crate::control_emission::optional(!rows.is_empty(), || {
         let script = crate::events::compact_script(include_str!("dial-head.js"));
-        format!(
-            "<script>{}</script>",
-            script.replacen("KEPT_DIALS", &rows.join(","), 1)
-        )
+        let script = script.replacen("KEPT_DIALS", &rows.join(","), 1);
+        format!("<script>{script}</script>")
     }))
 }
 

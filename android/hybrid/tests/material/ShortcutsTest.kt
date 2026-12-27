@@ -5,6 +5,7 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.KeyEvent.*
 import android.view.KeyboardShortcutGroup
+import android.view.MotionEvent
 import android.view.View
 import android.view.Window
 import android.widget.EditText
@@ -74,7 +75,7 @@ class ShortcutsTest {
     private val dialogs = ExactDialogHost(
         activity, scene, measurer, images, vectors, theme, owner,
         handleProvider = { closes.incrementAndGet(); 0L }, nowMsProvider = { 0L }, onDrainOwner = {}, onPress = press,
-        onScrollReport = { _, _, _ -> }, onGestureCommit = { _, _, _, _, _, _ -> },
+        onScrollReport = { _, _, _ -> }, onGestureCommit = { _, _, id, _, kind, _ -> heard += "$id $kind" },
         onCreateSheetFieldHost = { root, canvas, active ->
             ExactFieldHost(
                 activity, activity.packageName, root, scene, canvas, isSurfaceActive = active,
@@ -325,6 +326,18 @@ class ShortcutsTest {
         scene.shortcuts[done] = listOf(Chord(0, "escape"))
         assertEquals("a button in the dialog has the key", 0, escape(ACTION_DOWN, ACTION_UP))
         expect("once", 11)
+    }
+
+    /** The page can leave with the element, so the element hears its cancel before the app hears of the close. */
+    @Test fun aDialogThatClosesEndsTheHoldInIt() {
+        done.hearsPointer = true
+        show(open = 1)
+        assertTrue(dialogs.topCanvas()!!.onTouchEvent(MotionEvent.obtain(1, 1, MotionEvent.ACTION_DOWN, 5f, 115f, 0)))
+        assertEquals(listOf("11 25"), heard)
+        for (action in listOf(ACTION_DOWN, ACTION_UP)) dialogs.topWindow()!!.callback.dispatchKeyEvent(
+            KeyEvent(1, 1, action, KEYCODE_BACK, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0),
+        )
+        assertEquals("pointerdown and pointercancel in scene/tables/scene.json", listOf("11 25", "11 69"), heard)
     }
 
     @Test fun androidListsTheShortcutsWithTheirButtons() {

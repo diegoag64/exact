@@ -12,15 +12,20 @@ fn main() {
         "cargo:rustc-env=EXACT_BUTTON_SPINNER={}",
         exact_schema::BUTTON_SPINNER
     );
-    let [inline_sides, ..] = product::style_readers();
+    let [inline_sides, _, item_order, ..] = product::style_readers();
     product::marked("exact_text_language", product::code_links::TEXT_LANGUAGE);
     product::marked("exact_run_room", product::code_links::RUN_ROOM);
     product::marked("exact_list_refresh", product::code_links::LIST_REFRESH);
     product::marked("exact_moved_rows", product::code_links::MOVED_ROWS);
-    product::marked("exact_theme_modes", product::code_links::THEME_MODES);
+    let modes = product::marked("exact_theme_modes", product::code_links::THEME_MODES);
     product::marked("exact_dials", product::code_links::DIALS);
     println!("cargo:rustc-check-cfg=cfg(exact_inline_atoms)");
     let enabled = |name: &str| env::var_os(format!("CARGO_CFG_EXACT_{name}")).is_some();
+    // Without typography or item order, a mode needs the last byte of the layout record.
+    println!("cargo:rustc-check-cfg=cfg(exact_packed_flow)");
+    if modes && !item_order && !enabled("TYPOGRAPHY") {
+        println!("cargo:rustc-cfg=exact_packed_flow");
+    }
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     // The rows of a bound iOS list make room for their selection marks at the inline start.
     let selection = os == "ios" && enabled("LIST_SELECTION");

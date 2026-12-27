@@ -252,6 +252,22 @@ impl super::NodeMeta {
         let scrolls = self.kind == LayoutKind::Scroll && self.style.scrolls_left();
         (travel > 0 && scrolls).then_some(travel)
     }
+    /// Where a scroll view that moves its content sideways shows it: the distance from the
+    /// view's left side and the width, in 1/64 px.
+    pub(crate) fn sideways(&self) -> Option<(i64, i64)> {
+        let Some(LayoutInterior::Scroll(port)) = self.interior.as_deref() else {
+            return None;
+        };
+        let across = port.overflow_width > port.width;
+        let down = port.overflow_height > port.height;
+        let sideways = if across == down {
+            self.style.horizontal_scroll()
+        } else {
+            across
+        };
+        (self.kind == LayoutKind::Scroll && sideways)
+            .then_some((port.left.into(), port.width.into()))
+    }
     pub(crate) fn root(
         space: Option<Constraints>,
         viewport: Option<NodeKey>,

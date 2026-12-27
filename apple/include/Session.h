@@ -201,7 +201,9 @@ typedef struct {
     float edges[5][4];
 } ExactLayoutRegions;
 uint8_t exact_session_next_view_geometry(void *, size_t *cursor, ExactContentOwnerId *);
-int32_t exact_session_update_view_geometry(void *, uint64_t, ExactContentOwnerId, const ExactLayoutRegions *, const ExactSafeAreaInsets *);
+// The guides are the readable content's and a bar's. The arrangement is 0 outside of one. Else bit 0
+// is set, bit 1 if the pane lies in front, and the bits above are 1 for a horizontal split, 2 for a vertical.
+int32_t exact_session_update_view_geometry(void *, uint64_t, ExactContentOwnerId, const ExactLayoutRegions *, const ExactSafeAreaInsets *, const ExactSafeAreaInsets *, uint8_t);
 typedef struct {
     uint32_t relation;
     uint16_t kinds;

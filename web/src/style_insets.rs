@@ -91,7 +91,8 @@ fn inline_bit(source: InlineInset) -> u32 {
     match source {
         InlineInset::SafeArea => INLINE,
         InlineInset::Region(r) => INLINE << (1 + r as u8),
-        InlineInset::Window { .. } => 0,
+        // The browser reports neither, so the fallback of `var()` counts.
+        InlineInset::Window { .. } | InlineInset::Container => 0,
     }
 }
 

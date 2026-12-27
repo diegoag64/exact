@@ -469,11 +469,16 @@ impl<'a> FlexPatch<'a, '_> {
             width: self.width,
             height,
         };
+        let proof = if self.m.c_inner[1].is_some() && self.m.c_definite[1] {
+            HeightProof::Definite
+        } else {
+            HeightProof::Measured
+        };
         let frag = Fragment {
             node: self.m.node,
             size,
             overflow: overflow.unwrap_or(border_box(size)),
-            proof: HeightProof::Measured,
+            proof,
             padding: physical_sides(self.m.c_pad),
             border: self.m.c_border,
             baselines,

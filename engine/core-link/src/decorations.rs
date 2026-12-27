@@ -69,17 +69,26 @@ pub(super) fn opened(plan: &Plan, table: &str, name: &str) -> Option<[u32; 5]> {
     paint(plan, name, StyleTable::decode(table).ok()?.get(name)?).ok()
 }
 
-/// The styles of a table whose readers keep one colour. They cannot follow a mode.
+/// The styles of a table whose readers keep one colour. They cannot follow a mode or a dial.
 pub(super) fn decode(plan: &Plan, kind: &str, table: &str) -> Result<StyleTable, String> {
     let (styles, read) = theme::recorded(|| StyleTable::decode(table));
-    let varies = |name: &&Box<str>| {
-        let mut rows = plan.theme.iter().filter(|row| row.slices.len != 0);
-        rows.any(|row| plan.str(row.name) == &***name)
-    };
-    if let Some(name) = read.iter().find(varies) {
-        return Err(format!(
-            "A mode changes `{name}`, and a native `{kind}` keeps one colour. Use a token without `when` lines."
-        ));
+    for name in read {
+        let Some(row) = (plan.theme.iter()).find(|row| plan.str(row.name) == &*name) else {
+            continue;
+        };
+        let slices = row.slices.start as usize..(row.slices.start + row.slices.len) as usize;
+        let texts = slices.map(|at| plan.theme_slices[at].value);
+        let mut texts = texts.chain([row.value]);
+        if texts.any(|text| exact_color::dial::follows(plan.str(text))) {
+            return Err(format!(
+                "`{name}` follows a dial that changes while the app runs, and a native `{kind}` keeps one colour. Use a token that reads no such dial."
+            ));
+        }
+        if row.slices.len != 0 {
+            return Err(format!(
+                "A mode changes `{name}`, and a native `{kind}` keeps one colour. Use a token without `when` lines."
+            ));
+        }
     }
     styles.map_err(|e| format!("{kind}s: {e}"))
 }

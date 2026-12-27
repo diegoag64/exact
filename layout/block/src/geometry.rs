@@ -191,8 +191,8 @@ pub struct Metrics {
     contained_block: Option<U>,
 }
 impl Metrics {
-    /// Whether a box of this height whose content is measured has the height its style or
-    /// its parent gave it.
+    /// Whether a box of this height has the height its style or its parent gave it. A child whose
+    /// own height is unproved counts as measured: a block's height stretches none of its children.
     #[inline]
     pub(super) fn block_proof(&self, height: U) -> HeightProof {
         if self.definite[1] && self.size[1] == Some(height) {

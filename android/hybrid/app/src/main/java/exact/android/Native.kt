@@ -333,6 +333,8 @@ open class TextMeasurer(
             created.isStrikeThruText = node.textFlags and 8 != 0
         }
         created.color = argb
+        // A colour that a person slides through its range leaves a paint at every step. A layout keeps its own.
+        if (MAX_DIAL_PAINTS > 0 && drawPaints.size == MAX_DIAL_PAINTS) drawPaints.clear()
         drawPaints[fullKey] = created
         return created
     }

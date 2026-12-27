@@ -110,7 +110,7 @@ pub(super) struct Sites<const SELECT: u32> {
     pub key_release: bool,
     #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
     pub bubbling_keys: alloc::collections::BTreeSet<exact_plan::ActionsId>,
-    #[cfg(all(exact_native, exact_host_appkit))]
+    #[cfg(all(exact_native, any(exact_host_appkit, exact_pointer_events)))]
     pointer: bool,
     /// The boxes with a corner that follows the box around, and the code for them.
     pub(super) concentric: core::cell::Cell<Option<Box<Concentric>>>,
@@ -689,7 +689,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             && row.layout.is_some_and(|l| {
                 // `with style` gives a button a direction that does not count as written.
                 (kind == Kind::Button || l.text.directed())
-                    && l.direction == exact_core_plan::Direction::Rtl
+                    && l.direction() == exact_core_plan::Direction::Rtl
             });
         #[cfg(all(exact_native, exact_list_selection))]
         let bound_list = kind == Kind::Scroll && self.bound_list(site.declaration);
@@ -706,7 +706,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             || (leading_edge
                 && row
                     .layout
-                    .is_some_and(|l| l.direction == exact_core_plan::Direction::Rtl));
+                    .is_some_and(|l| l.direction() == exact_core_plan::Direction::Rtl));
         // A scroller whose content continues to the left starts at its right end.
         let rtl = rtl
             || kind == Kind::Scroll
@@ -1131,9 +1131,11 @@ impl<const SELECT: u32> Sites<SELECT> {
                 exact_scene::Authored::new(node, role, state.0, state.1),
             );
         }
-        #[cfg(all(exact_native, exact_host_appkit))]
+        #[cfg(all(exact_native, any(exact_host_appkit, exact_pointer_events)))]
         if self.pointer {
-            let cursor = paint.as_ref().map(|p| p.cursor).unwrap_or_default();
+            // Only macOS shows an authored cursor.
+            let cursor = paint.as_ref().filter(|_| cfg!(exact_host_appkit));
+            let cursor = cursor.map(|p| p.cursor).unwrap_or_default();
             let pressable = flags & exact_scene::flag::PRESSABLE != 0;
             crate::carried::pointer_target(&self.plan, site, node, cursor, pressable, sides);
         }

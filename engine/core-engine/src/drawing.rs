@@ -730,7 +730,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         && plan.str(StrId(u32::from_le_bytes([b0, b1, b2, b3]))) == "display-p3"
                 })
             });
-        let rtl = layout.direction == exact_core_plan::Direction::Rtl;
+        let rtl = layout.direction() == exact_core_plan::Direction::Rtl;
         Some((
             DrawBox {
                 x: 0.,

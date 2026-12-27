@@ -146,7 +146,8 @@ fn command(args: Vec<OsString>) -> Result<()> {
                 "tap_positions",
                 plan.uses_tap_positions()
                     || plan.reads_mouse_record()
-                    || exact_core_link::plan_uses_context_menus(&plan),
+                    || exact_core_link::plan_uses_context_menus(&plan)
+                    || exact_core_plan::pointer_events(&plan),
             );
             flag("text_root", host::is_fixed_text(&plan));
             flag("viewport_scheme", host::reads_viewport_scheme(&plan));

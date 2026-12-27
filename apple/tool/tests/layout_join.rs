@@ -202,12 +202,19 @@ fn layout_join_verifies_real_paint_containers_and_ack_reentry() {
     // 4. Real ApplierApply probe (joining(joins) around layoutEntries() with and without ROUTED_PAINT).
     let apply_path = root.join("apple/swift/ApplierApply.swift");
     let no_test_ids = root.join("apple/swift/NoTestIdentifiers.swift");
+    let mount_path = root.join("apple/swift/ApplierMount.swift");
     let apply_nav_probe = root.join("apple/tool/tests/navigation/ApplyLayoutEntriesProbe.swift");
     let apply_nav_bin = tmp.path().join("apply_nav_join");
     compile_swift(
         &sdk,
         &triple,
-        &[&apply_path, &no_test_ids, &join_path, &apply_nav_probe],
+        &[
+            &apply_path,
+            &mount_path,
+            &no_test_ids,
+            &join_path,
+            &apply_nav_probe,
+        ],
         &["NAVIGATION"],
         &apply_nav_bin,
     );
@@ -215,7 +222,13 @@ fn layout_join_verifies_real_paint_containers_and_ack_reentry() {
     compile_swift(
         &sdk,
         &triple,
-        &[&apply_path, &no_test_ids, &join_path, &apply_nav_probe],
+        &[
+            &apply_path,
+            &mount_path,
+            &no_test_ids,
+            &join_path,
+            &apply_nav_probe,
+        ],
         &["NAVIGATION", "ROUTED_PAINT"],
         &apply_routed_bin,
     );
@@ -459,7 +472,13 @@ fn layout_join_verifies_real_paint_containers_and_ack_reentry() {
         compile_swift(
             &sdk,
             &triple,
-            &[&mutant_src, &no_test_ids, &join_path, &apply_nav_probe],
+            &[
+                &mutant_src,
+                &mount_path,
+                &no_test_ids,
+                &join_path,
+                &apply_nav_probe,
+            ],
             defines,
             &out,
         );

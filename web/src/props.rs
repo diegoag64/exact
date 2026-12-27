@@ -543,6 +543,9 @@ pub(crate) fn attribute(
         },
         _ => value.as_str().ok_or_else(bad)?.to_string(),
     };
+    if printer == Printer::Media && tag != "source" && text.is_empty() {
+        return Ok(String::new());
+    }
     let text = printer.static_text(plan, text, namespace)?;
     if id == PropId::AccessibilityKeyShortcuts && text.contains("Mod") {
         if let Some(plan) = plan {
@@ -676,6 +679,12 @@ fn expression(
     } else {
         printer.live_text(plan, value, namespace)?
     };
+    // A browser reports an error for an empty `src`, and none for a player without one. `mediaSync`
+    // takes the attribute away from a player that had a file.
+    if printer == Printer::Media && tag != "source" && (value == r#""""# || !value.starts_with('"'))
+    {
+        return Ok(format!("...(v=>v&&{{{name}:v}})({value})"));
+    }
     Ok(script_attribute(name, &value))
 }
 

@@ -195,6 +195,34 @@ fn a_colour_that_a_mode_changes_is_a_row() {
 }
 
 #[test]
+fn a_colour_that_a_dial_changes_is_a_row() {
+    let lower = |shapes: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let design = "forma dials\n\ndials\n  hue: number = 295  in 0..360  step=1  runtime\n\ntheme\n  ink = light-dark(#ffffff, oklch(0.6 0.1 hue))\n  still = #445566\n";
+        std::fs::write(dir.path().join("app.forma"), design).unwrap();
+        let source = format!(
+            "component App:\n  action turn:\n    setDial(\"hue\", 120)\n  view:\n    column:\n      button \"Turn\" press=turn\n      svg width=9 height=9 viewBox=\"0 0 9 9\":\n{shapes}"
+        );
+        let app = dir.path().join("app.contract");
+        std::fs::write(&app, source).unwrap();
+        lower_plan(&contract::compile_path(&app).unwrap(), None)
+    };
+    let (records, refusals) = lower("        rect width=9 height=9 fill=\"ink\" stroke=\"still\"\n");
+    assert_eq!(refusals, vec![]);
+    let r = &records[0].record;
+    assert_eq!(r.rows.iter().map(|r| r.what).collect::<Vec<_>>(), [Dynamic::Fill]);
+    let shape = r.nodes[0].shape.as_ref().unwrap();
+    assert_eq!(shape.fill, Paint::Row(0));
+    assert!(matches!(shape.stroke, Paint::Color { .. }), "{:?}", shape.stroke);
+
+    // A gradient bakes its stops, so one names no token that changes.
+    let (_, refusals) = lower(
+        "        rect width=9 height=9 fill=\"url(#g)\"\n        linearGradient id=\"g\":\n          stop stop-color=\"ink\"\n          stop offset=1 stop-color=\"blue\"\n",
+    );
+    assert!(refusals.iter().any(|r| r.fix.contains("stop-color=\"currentColor\"")), "{refusals:?}");
+}
+
+#[test]
 fn compiled_svg_tint_component_bakes_geometry_with_dynamic_color_row() {
     let source = r##"component App:
   view:

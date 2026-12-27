@@ -71,6 +71,7 @@ internal class CanvasHitResult(
         if (TOGGLES) meet(node)
         if (KEY_SURFACES) meetKeys(node)
         if (CONTEXT_MENUS && contextId == 0 && node.asksContext) contextId = node.id
+        if (POINTER_EVENTS) meetPointer(node)
         val touch = if (CANVAS_SCROLL && wheel) 0 else node.motion?.touch ?: 0
         axes = axes and when (touch) {
             1 -> 0
@@ -376,7 +377,7 @@ private fun hitTestNode(
     if (!hovers && !node.hasGesture && !node.isReorderHandle && !node.isScrollable &&
         node.bgColor == 0 && (!EXACT_GRADIENTS_ENABLED || !scene.gradients.isPainted(node.id)) &&
         !pressable && node.hitPolicy == 0 && !(TOGGLES && node.isToggleLabel) && !(CONTEXT_MENUS && node.asksContext) &&
-        !(KEY_SURFACES && node.takesKeys)) return false
+        !(KEY_SURFACES && node.takesKeys) && !(POINTER_EVENTS && node.takesPointer)) return false
     if ((WEB_FRAMES || (EXACT_NATIVE_VIEWS_ENABLED && nativeViewsEnabled)) &&
         !node.hasGesture && !node.isReorderHandle && !node.isScrollable &&
         !pressable && node.hitPolicy == 0 &&

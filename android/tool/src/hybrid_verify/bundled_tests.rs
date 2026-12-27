@@ -345,47 +345,60 @@ fn seeded_hybrid_verify_admits_uncompressed_videos_and_refuses_compressed_or_ove
     .unwrap_err();
     assert!(err.contains("unexpected hybrid APK entry"), "{err}");
 
-    // Seed: per-clip (> 10 MiB) and total (> 32 MiB) media bounds fail closed.
+    // Seed: per-clip (> 10 MiB) and total (> 32 MiB) video bounds fail closed.
     let too_big_clip = vec![0xAAu8; (10 * 1024 * 1024) + 1];
     let chunk = vec![0x55u8; 9 * 1024 * 1024];
-    let sounds = ["wav", "mp3", "m4a", "aac", "flac", "ogg"];
-    for (kind, extension) in [("video", "mp4")]
-        .into_iter()
-        .chain(sounds.map(|sound| ("audio", sound)))
-    {
-        let refusal = |clips: &[&Vec<u8>]| {
-            let names: Vec<_> = (0..clips.len())
-                .map(|n| format!("assets/app_assets/media/{n}.{extension}"))
-                .collect();
-            let mut entries: Vec<(&str, &[u8], u16)> = vec![
-                ("AndroidManifest.xml", b"manifest", 0),
-                ("resources.arsc", b"res", 0),
-                ("classes.dex", &dex, 0),
-                ("assets/app.plan", minimal_plan_bytes(), 0),
-            ];
-            for (name, clip) in names.iter().zip(clips) {
-                entries.push((name, clip, 0));
-            }
-            entries.push(("lib/arm64-v8a/libexact_android.so", &so, 0));
-            verify_hybrid_with(
-                &build_zip(&entries, true),
-                &HybridVerifyOptions::default(),
-                &exp,
-                &MockTools::plain("com.exact.video", false),
-            )
-            .unwrap_err()
-        };
-        let err = refusal(&[&too_big_clip]);
-        assert!(err.contains(&format!("bundled {kind} asset")), "{err}");
-        assert!(err.contains("exceeds per-clip limit"), "{err}");
-        if sounds[1..].contains(&extension) {
-            continue;
+    let refusal = |clips: &[&Vec<u8>]| {
+        let names: Vec<_> = (0..clips.len())
+            .map(|n| format!("assets/app_assets/media/{n}.mp4"))
+            .collect();
+        let mut entries: Vec<(&str, &[u8], u16)> = vec![
+            ("AndroidManifest.xml", b"manifest", 0),
+            ("resources.arsc", b"res", 0),
+            ("classes.dex", &dex, 0),
+            ("assets/app.plan", minimal_plan_bytes(), 0),
+        ];
+        for (name, clip) in names.iter().zip(clips) {
+            entries.push((name, clip, 0));
         }
-        let err = refusal(&[&chunk; 4]);
-        assert!(
-            err.contains(&format!("bundled {kind} assets total")),
-            "{err}"
-        );
+        entries.push(("lib/arm64-v8a/libexact_android.so", &so, 0));
+        verify_hybrid_with(
+            &build_zip(&entries, true),
+            &HybridVerifyOptions::default(),
+            &exp,
+            &MockTools::plain("com.exact.video", false),
+        )
+        .unwrap_err()
+    };
+    let err = refusal(&[&too_big_clip]);
+    assert!(err.contains("bundled video asset"), "{err}");
+    assert!(err.contains("exceeds per-clip limit"), "{err}");
+    let err = refusal(&[&chunk; 4]);
+    assert!(err.contains("bundled video assets total"), "{err}");
+}
+
+#[test]
+fn hour_long_recordings_fit_in_an_apk_and_an_empty_or_deflated_one_does_not() {
+    let recording = vec![0xAA; (22 << 20) + 1];
+    let mut totals = [0; 3];
+    let mut check = |name: &str, data: &[u8], method| {
+        let item = crate::verify::Entry {
+            name,
+            data,
+            uncompressed_len: data.len(),
+            method,
+            crc: 0,
+        };
+        crate::hybrid_verify::check_media(&item, &mut totals)
+    };
+    for extension in ["wav", "mp3", "m4a", "aac", "flac", "ogg"] {
+        let name = format!("assets/app_assets/media/talk.{extension}");
+        check(&name, &recording, 0).unwrap();
+        let err = check(&name, &recording, 8).unwrap_err();
+        assert!(err.contains("bundled audio asset"), "{err}");
+        assert!(err.contains("must be stored uncompressed"), "{err}");
+        let err = check(&name, &[], 0).unwrap_err();
+        assert!(err.contains("is empty"), "{err}");
     }
 }
 

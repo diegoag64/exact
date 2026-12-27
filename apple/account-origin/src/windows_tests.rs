@@ -331,7 +331,15 @@ fn a_view_passes_on_what_its_host_measured() {
     regions.edges[1] = [0., 0., 0., 20.];
     // SAFETY: as above, with a readable report.
     let owed = unsafe {
-        host::exact_session_update_view_geometry(view, revision, list, &regions, std::ptr::null())
+        host::exact_session_update_view_geometry(
+            view,
+            revision,
+            list,
+            &regions,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
     };
     assert_eq!(owed, 1, "the list's margins");
     app.settle();

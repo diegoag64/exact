@@ -219,6 +219,7 @@ class SceneNode(var id: Int) : ZoomNode() {
         inputToken = null
         if (NATIVE_CONTROLS) nativeControl = false
         if (CONTEXT_MENUS) clearContext()
+        if (POINTER_EVENTS) clearPointer()
         if (ACCESS_SETS) forgetAccessSet()
         layoutSample = null
         id = newId

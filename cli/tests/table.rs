@@ -4,6 +4,8 @@
 
 #[path = "table/android.rs"]
 mod android;
+#[path = "table/android_pointer.rs"]
+mod android_pointer;
 #[path = "table/authored.rs"]
 mod authored;
 #[path = "table/clipboard.rs"]
@@ -194,12 +196,11 @@ fn macos_check_uses_appkit_for_pointer_handlers_and_text_fields() {
     assert_eq!(mac.verdict, Verdict::Pass, "{:?}", mac.findings);
     let (ios, _) = run("exact check ios", files);
     let (android, _) = run("exact check android", files);
-    for other in [&ios, &android] {
-        assert_eq!(
-            finding_sites(other, "handlers.event.pointerdown"),
-            [("app.contract", 6)]
-        );
-    }
+    assert_eq!(
+        finding_sites(&ios, "handlers.event.pointerdown"),
+        [("app.contract", 6)]
+    );
+    assert!(finding(&android, "handlers.event.pointerdown").is_none());
     assert_eq!(
         finding_sites(&ios, "style.caret_color"),
         [("app.contract", 7)]

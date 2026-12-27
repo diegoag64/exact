@@ -74,7 +74,7 @@ uint8_t exact_session_next_view_geometry(void *s, size_t *cursor, ExactContentOw
     *out = (ExactContentOwnerId){.node = 93, .generation = 2};
     return view_fields;
 }
-int32_t exact_session_update_view_geometry(void *s, uint64_t revision, ExactContentOwnerId id, const ExactLayoutRegions *regions, const ExactSafeAreaInsets *guide) {
+int32_t exact_session_update_view_geometry(void *s, uint64_t revision, ExactContentOwnerId id, const ExactLayoutRegions *regions, const ExactSafeAreaInsets *guide, const ExactSafeAreaInsets *bar, uint8_t arrangement) {
     if (id.node != 93 || id.generation != 2) return -1;
     bool changed = regions || guide || view_regions.present || view_guide.left != 0;
     view_regions = regions ? *regions : (ExactLayoutRegions){0};

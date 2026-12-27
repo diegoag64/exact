@@ -63,4 +63,5 @@ ibex-ts.workspace = true
 
 [dev-dependencies]
 contract = { path = "../../contract/cli" }
+tempfile = "3"
 exact-terminal = { path = ".", features = ["dynamic-links", "vt", "markdown", "png-images", "ibex"] }

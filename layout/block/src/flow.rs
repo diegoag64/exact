@@ -787,7 +787,6 @@ impl Child {
             bfc_block_offset,
             exclusions_out,
             self_collapsing,
-            proof,
             baselines,
             end_margin_strut,
             ..
@@ -985,7 +984,6 @@ impl Child {
                     super::resume::child_placed_ok(frag, style, self.m, x, inner_w, left_edge)
                 });
             }
-            f.measured &= proof != HeightProof::Unproved;
             if style.part != Some(BoxPart::RenderedLegend)
                 && parent_writing.mode == style.writing.mode
             {

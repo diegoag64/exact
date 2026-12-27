@@ -5,8 +5,8 @@ package exact.android
 internal const val KEY_SURFACES = false
 internal const val KEY = 6
 
-typealias KeyCanvas = ControlCanvas
-internal typealias KeyHit = CanvasHitState
+typealias KeyCanvas = PointerCanvas
+internal typealias KeyHit = PointerHit
 
 internal val SceneNode.takesKeys get() = false
 internal val CanvasHitResult.keysId get() = 0

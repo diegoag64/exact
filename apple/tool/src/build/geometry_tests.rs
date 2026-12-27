@@ -420,6 +420,7 @@ fn view_observations_select_only_requested_native_measurements() {
         ("readableContent", true),
         ("readableContentCorners", true),
         ("readableContentGuide", true),
+        ("barGuide", true),
     ] {
         let plan = contract::compile(
             &r#"
@@ -435,11 +436,13 @@ component App
             .replace("FIELD", field),
         )
         .unwrap();
-        let regions = field == "safeAreaCorners" || selected && field != "readableContentGuide";
+        let guide = field == "readableContentGuide" || field == "barGuide";
+        let regions = field == "safeAreaCorners" || selected && !guide;
         let loaded = exact_apple_session::inset_readers::inset_readers(&plan);
         assert!(loaded.controller, "{field}");
         assert_eq!(loaded.regions, regions, "{field}");
         assert_eq!(owner_policy(&plan).insets.regions, regions, "{field}");
+        assert_eq!(owner_policy(&plan).bar_guide, field == "barGuide");
         let hooks = crate::build::swift_hooks::SwiftHooks {
             owner: owner_policy(&plan),
             viewport: true,
@@ -512,6 +515,7 @@ fn view_region_styles_request_measurements_without_geometry_resources() {
         ),
         ("env(-exact-layout-margins-inset-left)", false),
         ("var(--exact-safe-area-corners-inset-left, 1px)", false),
+        ("var(--exact-container-margins-inset-start, 1px)", false),
         ("8px", false),
     ] {
         let plan = contract::compile(&format!(

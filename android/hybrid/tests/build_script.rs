@@ -1022,6 +1022,11 @@ echo "$f"
         ),
         ("SwipeRowsStub.kt", "has_swipe_rows", "scroll/SwipeRows.kt"),
         (
+            "PointerInputStub.kt",
+            "has_pointer_events",
+            "press/PointerInput.kt",
+        ),
+        (
             "TileReorderStub.kt",
             "has_tile_reorder",
             "gestures/TileReorder.kt",

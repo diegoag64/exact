@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 pub struct Packages {
     providers: Vec<Provider>,
     temporary_files: bool,
+    share_claim: bool,
     pub picked_files: bool,
     pub playback_level: bool,
     documents: bool,
@@ -943,6 +944,28 @@ impl Packages {
         })
     }
 
+    pub(crate) fn select_share_claim(
+        &mut self,
+        plan: &Plan,
+        manifest: &serde_json::Value,
+    ) -> Result<(), String> {
+        self.share_claim = manifest["share_target"]["claim"] == "acknowledged";
+        if self.share_claim
+            && !calls(plan).any(|row| {
+                let id = plan.str(row.package);
+                row.send
+                    && local::app_owned(id)
+                    && self
+                        .providers
+                        .iter()
+                        .any(|p| p.package == id && p.library.is_none())
+            })
+        {
+            return Err("For share_target.claim, send the save to an app-owned Swift provider or remove claim.".into());
+        }
+        Ok(())
+    }
+
     pub fn selected(&self) -> bool {
         !self.providers.is_empty() || !self.legacy.is_empty()
     }
@@ -1304,6 +1327,9 @@ impl Packages {
             // example app. Each service checks the current call and manifest.
             if self.needs_capture_permission() {
                 runtime.push(sdk.join("ExactCapturePermission.swift"));
+            }
+            if self.share_claim {
+                runtime.push(sdk.join("ExactShare.swift"));
             }
             if self.temporary_files {
                 runtime.push(sdk.join("ExactTemporaryFiles.swift"));

@@ -211,6 +211,8 @@ pub enum Target {
 #[cfg_attr(debug_assertions, derive(Debug))]
 pub struct Call {
     pub forced: bool,
+    /// A `refresh` asked for it. `forced` also holds for a resource that opens again.
+    pub refresh: bool,
     pub target: String,
     pub source: String,
     pub args: Vec<u8>,
@@ -368,13 +370,21 @@ impl Resource {
                 return Ok(Some(Question::Baked { args, value }));
             }
         }
-        Ok(Some(self.request(
+        let mut question = self.request(
             plan,
             args,
             held.in_flight_http.as_ref(),
             force || held.closed,
             seal,
-        )))
+        );
+        if let Question::Ask {
+            work: Work::Call(call),
+            ..
+        } = &mut question
+        {
+            call.refresh = force;
+        }
+        Ok(Some(question))
     }
     fn eval_args<'a>(
         &self,
@@ -442,6 +452,7 @@ impl Resource {
         } else {
             Work::Call(Call {
                 forced,
+                refresh: false,
                 target: self.name.clone(),
                 source: self.source.clone(),
                 args: encode_list(&args),

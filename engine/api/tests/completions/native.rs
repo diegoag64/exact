@@ -132,6 +132,7 @@ fn legacy_native_identity_matrix() {
             | NativeEvent::PointerDown
             | NativeEvent::PointerMove
             | NativeEvent::PointerUp
+            | NativeEvent::PointerCancel
             | NativeEvent::Wheel
             | NativeEvent::HistorySwipe
             | NativeEvent::DragStart

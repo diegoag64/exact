@@ -309,6 +309,14 @@ path = "painted"
 owner = "painted"
 
 [[owner]]
+path = "canonical"
+owner = "painted"
+
+[[owner]]
+path = "canonical/checks"
+owner = "painted"
+
+[[owner]]
 path = "trials/tvos"
 owner = "apple"
 

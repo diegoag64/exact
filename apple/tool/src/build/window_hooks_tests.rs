@@ -885,6 +885,7 @@ fn document_regions_follow_readers_even_without_a_mounted_controller() {
         ("env(safe-area-inset-top)", false),
         ("var(--exact-layout-margins-inset-top)", true),
         ("max(12px, env(-exact-readable-content-inset-top))", true),
+        ("var(--exact-container-margins-inset-start, 16px)", true),
     ] {
         let plan = contract::compile(&format!(
             "component App\n  view\n    main padding-top=\"{padding}\"\n      text \"Body\"\n"
@@ -921,6 +922,12 @@ fn loaded_insets_follow_style_bindings_without_a_native_chain() {
         ("env(safe-area-inset-top)", false, false, true),
         ("var(--exact-safe-area-inset-top, 100px)", true, false, true),
         ("var(--exact-layout-margins-inset-top)", true, true, true),
+        (
+            "var(--exact-container-margins-inset-end, 16px)",
+            true,
+            true,
+            true,
+        ),
     ] {
         let plan =
             contract::compile(&source.replace("max(140px, env(safe-area-inset-top))", value))

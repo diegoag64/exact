@@ -271,6 +271,11 @@ pub(super) fn style_entries<const EMIT: bool>(
                         (F::Corner(i), V::Points(n)) => format!("points({i}, {n})"),
                         (F::Corner(i), V::Percent(n)) => format!("percent({i}, {n})"),
                         (F::Corner(i), V::Concentric(n)) => format!("concentric({i}, {n})"),
+                        (F::Corner(i), V::Display(radius)) => {
+                            // The session keeps the display's corner in the layout environment.
+                            insets = true;
+                            format!("display({i}, exact_core_plan::paint::{radius:?})")
+                        }
                         (F::Translate, V::Pair(p)) => format!("translate({p:?})"),
                         (F::TranslatePercent, V::Pair(p)) => format!("translate_percent({p:?})"),
                         (F::TranslateZ, V::Points(n)) => format!("translate_z({n})"),

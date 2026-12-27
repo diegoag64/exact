@@ -1,6 +1,7 @@
 package exact.android
 
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 
 // The canvas view's part of a predictive back gesture. Its state stays in the view.
@@ -107,6 +108,7 @@ internal fun ExactCanvasView.onPredictiveBackStarted(swipeEdge: Int, touchYPx: F
         if (SHARED_ELEMENTS) scene.shared.land(scene)
         if (outgoingHasRenderConflict(pb)) {
             if (LAYOUT_PANS) gestures.cancelLayoutPan(downHit)
+            if (POINTER_EVENTS) pointers.takeAway()
             pb.suppressVisualPreviewKeepSwipe()
         } else {
             ensurePbRender()
@@ -148,7 +150,35 @@ internal fun ExactCanvasView.onPredictiveBackCancelled() {
     }
 }
 
+/** Whether this touch belongs to a Back gesture, so that the page hears none of it. */
+internal fun ExactCanvasView.predictiveBackTakes(event: MotionEvent): Boolean {
+    val action = event.actionMasked
+    if (swallowingTouchForPredictiveBack) {
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            swallowingTouchForPredictiveBack = false
+        }
+        return true
+    }
+    val pb = predictiveBack
+    if (pb != null && pb.isActive && action != MotionEvent.ACTION_CANCEL) {
+        if ((pb.phase == ExactPredictiveBack.Phase.SETTLING_CANCEL ||
+                pb.phase == ExactPredictiveBack.Phase.SETTLING_COMMIT) &&
+            action == MotionEvent.ACTION_DOWN
+        ) {
+            cancelPredictiveBackImmediate()
+        } else {
+            if (action == MotionEvent.ACTION_DOWN) {
+                swallowingTouchForPredictiveBack = true
+            }
+            return true
+        }
+    }
+    return false
+}
+
 internal fun ExactCanvasView.onPredictiveBackInvoked(): Long {
+    // A Back button has no swipe, and the page may leave with the element that is held.
+    if (POINTER_EVENTS) pointers.takeAway()
     if (!ExactPredictiveBack.ENABLED) return -1L
     pbRender?.stepRunnable?.let { removeCallbacks(it) }
     val pb = ensurePredictiveBack()

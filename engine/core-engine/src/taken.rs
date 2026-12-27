@@ -123,9 +123,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         Ok(moved)
     }
 
+    /// `project` gets each call with its `forced` and its `refresh`.
     pub(crate) fn map_calls<T>(
         &mut self,
-        project: impl Fn(&Self, Call<Capability>, bool) -> T,
+        project: impl Fn(&Self, Call<Capability>, bool, bool) -> T,
     ) -> Vec<T> {
         if !DATA {
             return Vec::new();
@@ -153,7 +154,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     source: issued.call.source,
                     args: issued.call.args,
                 };
-                project(self, call, issued.call.forced)
+                project(self, call, issued.call.forced, issued.call.refresh)
             })
             .collect();
         #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
@@ -166,7 +167,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> Calls
     for CoreEngine<true, EDITS, ROUTES, SELECT>
 {
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
-        self.map_calls(|_, call, _| call)
+        self.map_calls(|_, call, _, _| call)
     }
 }
 

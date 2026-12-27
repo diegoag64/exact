@@ -1188,6 +1188,17 @@ session_jni!(Java_exact_android_Native_resizeWindow(
     bottom.unwrap_or(f32::NAN)
 });
 
+// NaN is a display that reports no round corner.
+#[cfg(exact_display_corner)]
+session_jni!(Java_exact_android_CornerNative_set(
+    _env, session: &mut Session,
+    radius: JFloat,
+    now_ms: JLong,
+) -> (), fallback(()) {
+    let radius = Some(radius).filter(|radius| !radius.is_nan());
+    session.set_display_corner(radius, now_ms.max(0) as u64);
+});
+
 #[cfg(exact_reduced_motion)]
 session_jni!(Java_exact_android_MotionNative_set(
     _env, session: &mut Session,

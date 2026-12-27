@@ -136,3 +136,40 @@ export function pick(_: number) {
         }
     }
 }
+
+#[test]
+fn the_ios_build_and_check_warn_once_about_an_unrecognized_arrangement() {
+    let app = br#"routes nav:
+  home "/"
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}`:
+          column hatch="arranged-panes" data-pane-layout="overaly" flex=1:
+            scroll flex=1:
+              text "Transcript"
+            scroll flex=1:
+              text "Player"
+"#;
+    let manifest = br#"{"app":{"id":"org.example.panes","name":"Panes"},"host":{"ios":{}},"hatches":{"arranged-panes":["ios"]},"data":["pane-layout"]}"#;
+    let files: &[(&str, &[u8])] = &[("app.json", manifest), ("app.contract", app)];
+    for command in [
+        "exact check ios",
+        "exact build ios --plan",
+        "exact build ios --release --plan",
+    ] {
+        let (out, _scratch) = run(command, files);
+        let panes: Vec<_> = out
+            .findings
+            .iter()
+            .filter(|d| d.actual.as_deref() == Some("[analyze-arranged-panes]"))
+            .collect();
+        let [warning] = panes.as_slice() else {
+            panic!("{command}: {:?}", out.findings)
+        };
+        assert_eq!(warning.severity, exact_diag::Severity::Warning);
+        assert!(warning.message.contains("Did you mean `overlay`?"));
+        assert_eq!(warning.range.as_ref().unwrap().line, 8);
+    }
+}

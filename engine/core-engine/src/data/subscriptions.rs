@@ -24,10 +24,12 @@ pub(crate) struct Shared {
     args: Vec<u8>,
     /// The call that the provider answers. It outlives the resource that opened it.
     pub(crate) call: Capability,
+    /// The host has the call. A refresh before that needs no other call.
+    taken: bool,
     sequence: u64,
     pub(crate) latest: Option<Value>,
-    /// Each resource and its ticket. One that has left stays until the next take, which tells a
-    /// refresh from a new reader.
+    /// Each resource and its ticket. One that has left stays until the next take, so that a refresh
+    /// that it asked for before it left still counts.
     pub(crate) readers: Vec<(usize, Capability)>,
     /// Readers that wait for `StreamTurn::Join` to give them the latest value.
     #[cfg(exact_engine_development)]
@@ -75,7 +77,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return Vec::new();
         }
         if !SHARED {
-            return self.issued_calls(activated);
+            return (self.issued_calls(activated).into_iter())
+                .map(|(call, _)| call)
+                .collect();
         }
         let mut out = Vec::new();
         // The value that a new reader takes can ask for more work. Readers that send each other
@@ -83,8 +87,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         for round in 0..16 {
             // One entry for each stream, in the order in which their first readers asked.
             let mut landing = Vec::<(usize, Vec<_>, Value)>::new();
-            for call in self.issued_calls(activated && round == 0) {
-                match self.join_stream(&call.0) {
+            for (call, refresh) in self.issued_calls(activated && round == 0) {
+                match self.join_stream(&call.0, refresh) {
                     None => out.push(call),
                     Some(None) => {}
                     Some(Some((stream, latest))) => {
@@ -96,6 +100,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     }
                 }
             }
+            // A later refresh in this take replaced the value. Its readers wait for the new call.
+            landing.retain(|(at, ..)| self.calls.streams.shared[*at].latest.is_some());
             if landing.is_empty() {
                 break;
             }
@@ -117,17 +123,19 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     #[cfg(exact_engine_development)]
     pub fn take_test_calls(&mut self) -> Vec<Call<Capability>> {
         let mut calls = self.issued_calls(false);
-        calls.retain(|(call, ..)| match self.join_stream(call) {
-            None => true,
-            Some(None) => false,
-            Some(Some((stream, _))) => {
-                let stream = &mut self.calls.streams.shared[stream];
-                stream.joined.push(call.capability.clone());
-                false
-            }
-        });
+        calls.retain(
+            |((call, ..), refresh)| match self.join_stream(call, *refresh) {
+                None => true,
+                Some(None) => false,
+                Some(Some((stream, _))) => {
+                    let stream = &mut self.calls.streams.shared[stream];
+                    stream.joined.push(call.capability.clone());
+                    false
+                }
+            },
+        );
         self.forget_left_readers();
-        calls.into_iter().map(|(call, ..)| call).collect()
+        calls.into_iter().map(|((call, ..), _)| call).collect()
     }
 
     fn forget_left_readers(&mut self) {
@@ -135,6 +143,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         streams.end_unread(self.session.as_ref());
         if let Some(session) = &self.session {
             for stream in &mut streams.shared {
+                stream.taken = true;
                 stream.readers.retain(|(_, r)| reads(session, r));
                 #[cfg(exact_engine_development)]
                 stream.joined.retain(|r| reads(session, r));
@@ -142,8 +151,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
     }
 
-    fn issued_calls(&mut self, activated: bool) -> Vec<IssuedCall> {
-        self.map_calls(|engine, call, _| {
+    /// Each call, and whether it is a `refresh`.
+    fn issued_calls(&mut self, activated: bool) -> Vec<(IssuedCall, bool)> {
+        self.map_calls(|engine, call, _, refresh| {
             let ticket = call.capability.ticket();
             let origin = engine.calls.activated.get(&ticket).copied();
             let gesture = if engine.receiver.captured && !cfg!(exact_host_appkit) {
@@ -151,7 +161,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             } else {
                 activated
             };
-            (call, gesture, origin)
+            ((call, gesture, origin), refresh)
         })
     }
 
@@ -165,22 +175,30 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     /// `None` leaves the call to the provider. A resource that joins a running call can take the
     /// latest value of that stream.
-    fn join_stream(&mut self, call: &Call<Capability>) -> Option<Option<(usize, Value)>> {
+    fn join_stream(
+        &mut self,
+        call: &Call<Capability>,
+        refresh: bool,
+    ) -> Option<Option<(usize, Value)>> {
         let plan = SHARED.then_some(&self.plan)?;
         (plan.module_named(&call.source)).filter(|m| exact_core_plan::shares_stream(plan, m))?;
         let session = self.session.as_ref()?;
-        let Some(WorkTarget::Resource(resource)) = session.work_target(call.capability.record)
-        else {
-            return None;
-        };
+        // Several turns can pass between two takes, so the resource may have left again.
+        let left = !reads(session, &call.capability);
+        let mut resources = plan.resources.iter();
+        let resource = resources.position(|r| plan.str(r.name) == call.target)?;
         let reader = (resource, call.capability.clone());
         let streams = &mut self.calls.streams;
         let same = |s: &Shared| s.source == call.source && s.args == call.args;
         let Some(at) = streams.shared.iter().position(same) else {
+            if left {
+                return Some(None);
+            }
             streams.shared.push(Shared {
                 source: call.source.clone(),
                 args: call.args.clone(),
                 call: call.capability.clone(),
+                taken: false,
                 sequence: 0,
                 latest: None,
                 readers: vec![reader],
@@ -190,15 +208,21 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             return None;
         };
         let stream = &mut streams.shared[at];
-        // A resource that asks its own stream again refreshes it for every reader.
-        let joins = stream.open(session) && stream.readers.iter().all(|(r, _)| *r != resource);
+        let open = stream.open(session);
+        // A resource that refreshes its own stream refreshes it for every reader.
+        let refreshes =
+            refresh && stream.taken && stream.readers.iter().any(|(r, _)| *r == resource);
+        // Also one that has left: its next call can be a refresh.
         stream.readers.push(reader);
-        if joins {
+        if left && !(open && refreshes) {
+            return Some(None);
+        }
+        if open && !refreshes {
             return Some(stream.latest.clone().map(|latest| (at, latest)));
         }
         let old = core::mem::replace(&mut stream.call, call.capability.clone());
         streams.ended.push(old.ticket());
-        (stream.sequence, stream.latest) = (0, None);
+        (stream.taken, stream.sequence, stream.latest) = (false, 0, None);
         #[cfg(exact_engine_development)]
         stream.joined.clear();
         None

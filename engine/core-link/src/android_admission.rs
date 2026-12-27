@@ -175,7 +175,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
     use exact_motion::{Property, Transitions};
     use std::collections::BTreeMap;
 
-    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
     enum Gap {
         Transition(Property),
         OpenTransition,
@@ -187,6 +187,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
         Frame(String),
         FrameCommand(String),
         Decorations(String),
+        Atoms(String),
         Seek,
         Picture,
         PictureOptions,
@@ -239,12 +240,16 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
             }
         }
     }
-    if let Err(error) = crate::check_decorations(p, exact_core_plan::AdmissionHost::AndroidCanvas) {
+    use exact_core_plan::vocab::PropId;
+    let decorations = crate::check_decorations(p, exact_core_plan::AdmissionHost::AndroidCanvas);
+    for (prop, result) in [
+        (PropId::Decorations, decorations.map_err(Gap::Decorations)),
+        (PropId::AtomFaces, crate::check_atoms(p).map_err(Gap::Atoms)),
+    ] {
+        let Err(gap) = result else { continue };
         for (i, node) in p.nodes.iter().enumerate() {
-            let decorations = exact_core_plan::vocab::PropId::Decorations;
-            if exact_core_plan::node_bindings(p, &node).any(|b| b.is_prop(decorations)) {
-                let site = AdmissionSite::Node(NodesId(i as u32));
-                record(Gap::Decorations(error.clone()), site);
+            if exact_core_plan::node_bindings(p, &node).any(|b| b.is_prop(prop)) {
+                record(gap.clone(), AdmissionSite::Node(NodesId(i as u32)));
             }
         }
     }
@@ -405,6 +410,11 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
                 "host.android.iframe".into(),
                 message,
                 r#"Use an HTTPS source with a `partition`, or an HTTPS or data:text/html source with sandbox="" or sandbox="allow-scripts". It takes the load, navigate, currententrychange, navigatesuccess and navigateerror handlers, and message with `messageOrigins`."#.into(),
+            ),
+            Gap::Atoms(message) => (
+                "prop.atomFaces".into(),
+                message,
+                "Omit `atoms` and `atomFaces` to keep the plain text.".into(),
             ),
             Gap::Decorations(message) => (
                 "prop.decorations".into(),

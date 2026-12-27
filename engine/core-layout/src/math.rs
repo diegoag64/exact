@@ -28,6 +28,7 @@ pub struct MathEnv<'a> {
     font: Option<(f32, &'a Cell<FontCalculation>)>,
     local: [i32; 5],
     regional: Option<&'a [[i32; 4]; 5]>,
+    margins: observations::Margins,
     extension: [i32; 4],
     pane: Option<&'a observations::PaneQuery>,
     rtl: bool,
@@ -44,6 +45,7 @@ impl<'a> From<&'a LayoutEnv> for MathEnv<'a> {
             font: None,
             local: [0; 5],
             regional: None,
+            margins: Default::default(),
             extension: [0; 4],
             pane: None,
             rtl: false,
@@ -69,6 +71,7 @@ struct InsetReads {
     region_edges: u8,
     view_edges: u16,
     container: bool,
+    margins: bool,
 }
 
 impl MathEnv<'_> {
@@ -153,15 +156,11 @@ impl MathEnv<'_> {
     }
 
     fn title_bar(&self, var: u8, fallback: Option<(f32, f32)>) -> Option<CalcExpression> {
-        let (percent, px) = match self.titlebar_area {
-            Some(area) => (0., *area.get(usize::from(var))?),
-            None => fallback?,
+        let reported = match self.titlebar_area {
+            Some(area) => Some(*area.get(usize::from(var))?),
+            None => None,
         };
-        Some(if percent == 0. {
-            CalcExpression::pixels(f64::from(px))
-        } else {
-            linear(f64::from(percent), f64::from(px))
-        })
+        reported_or(reported, fallback)
     }
 
     fn region_depth(&self, region: u8, edge: u8) -> Option<f64> {
@@ -182,6 +181,20 @@ impl MathEnv<'_> {
         Some(f64::from(value) / 64.)
     }
 
+    fn container_margin(&self, end: bool, fallback: Option<f32>) -> Option<f64> {
+        self.mark_read(|r| r.margins = true);
+        let observations::Margins::Sides(sides) = self.margins else {
+            return fallback.map(f64::from);
+        };
+        let edge = usize::from(self.physical(4 + u8::from(end))?);
+        let value = (sides[edge / 2] - self.extension[edge]).max(0);
+        self.mark_read(|r| {
+            r.region_credit[edge] = r.region_credit[edge].max(value);
+            r.region_edges |= 1 << edge;
+        });
+        Some(f64::from(value) / 64.)
+    }
+
     fn depth(&self, edge: u8) -> Option<f64> {
         self.mark_read(|r| r.local_edges |= 1 << edge);
         Some(f64::from(*self.local.get(usize::from(edge))?) / 64.)
@@ -195,6 +208,16 @@ pub enum ViewportAxis {
     Height,
     Min,
     Max,
+}
+
+/// What the host reports, else the `(percent, px)` fallback.
+fn reported_or(value: Option<f32>, fallback: Option<(f32, f32)>) -> Option<CalcExpression> {
+    let (percent, px) = value.map(|px| (0., px)).or(fallback)?;
+    Some(if percent == 0. {
+        CalcExpression::pixels(f64::from(px))
+    } else {
+        linear(f64::from(percent), f64::from(px))
+    })
 }
 
 /// Compact `#![no_std]`-compatible immutable expression IR emitted into generated
@@ -233,6 +256,9 @@ pub enum MathOp {
     KeyboardBottom,
     /// Navigation width at inline start (false) or end (true).
     Bar(bool),
+    /// What the controller's margin at inline start (false) or end (true)
+    /// still reaches of this box, and an optional fallback.
+    ContainerMargin(bool, Option<f32>),
     /// `env(-exact-<region>-inset-<edge>)`: `(region 0..5, edge 0..4)`.
     Region(u8, u8),
     /// `env(-exact-<region>-inset-<edge>) + plus`: compact form `(region, edge, plus)`.
@@ -244,6 +270,8 @@ pub enum MathOp {
     SegmentPlus(u8, u8, u8, f32),
     /// Index into `[x, y, width, height]` and optional `(percent, px)` fallback.
     TitleBar(u8, Option<(f32, f32)>),
+    /// The display's corner radius, with a fallback as in [`Self::TitleBar`].
+    DisplayCorner(Option<(f32, f32)>),
     Sum(u16, u16),
     Product(u16, u16),
     Negate(u16),
@@ -348,6 +376,7 @@ fn px_leaf(op: MathOp, env: &MathEnv<'_>) -> Option<Option<f64>> {
             let side = usize::from(end != env.rtl);
             Some(f64::from(env.pane.map_or(0, |q| q.bar[side])) / 64.)
         }
+        MathOp::ContainerMargin(end, fallback) => env.container_margin(end, fallback),
         MathOp::EnvInset(edge) => env.window_edge(edge),
         MathOp::Region(region, edge) => env.window_region(region, edge),
         MathOp::RegionPlus(region, edge, plus) => {
@@ -387,6 +416,7 @@ fn eval_scalar(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<f64> {
     match op {
         MathOp::Number(v) => Some(v),
         MathOp::TitleBar(var, fallback) => Some(env.title_bar(var, fallback)?.px),
+        MathOp::DisplayCorner(fallback) => Some(reported_or(env.display_corner, fallback)?.px),
         MathOp::Sum(start, len) | MathOp::Product(start, len) => {
             let mul = matches!(op, MathOp::Product(..));
             let mut total = if mul { 1.0 } else { 0.0 };
@@ -492,6 +522,9 @@ fn eval_calc(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<CalcValue> {
         MathOp::PercentF64(p) => Some(CalcValue::Linear(linear(p, 0.))),
         MathOp::Number(v) => Some(CalcValue::Number(v)),
         MathOp::TitleBar(var, fallback) => Some(CalcValue::Linear(env.title_bar(var, fallback)?)),
+        MathOp::DisplayCorner(fallback) => {
+            reported_or(env.display_corner, fallback).map(CalcValue::Linear)
+        }
         MathOp::Calc(p, v) => Some(CalcValue::Linear(linear(f64::from(p), f64::from(v)))),
         MathOp::Sum(start, len) | MathOp::Product(start, len) => {
             let end = start.checked_add(len)?;
@@ -610,6 +643,7 @@ fn scalar_check(ops: &[MathOp], idx: u16, percent: &mut bool) -> Option<(i8, usi
         | MathOp::PercentF64(_)
         | MathOp::Calc(..)
         | MathOp::TitleBar(..)
+        | MathOp::DisplayCorner(_)
         | MathOp::Auto => None,
         MathOp::Number(_) => Some((0, 1)),
         MathOp::Input(i) => scalar_check(ops, i, percent),
@@ -863,6 +897,7 @@ impl CoreLayoutDriver {
             font: None,
             local,
             regional: reader.and_then(|r| r.regions.as_deref()),
+            margins: reader.map(|r| r.margins).unwrap_or_default(),
             extension: by,
             read: Some(&read),
         };
@@ -874,12 +909,17 @@ impl CoreLayoutDriver {
             let slot = slot.ok_or(CoreFault::InvalidPlan)?;
             self.observe_query(slot);
         }
-        if sources.local_edges != 0 || sources.region_edges != 0 {
+        if sources.local_edges != 0 || sources.region_edges != 0 || sources.margins {
             let slot = slot.ok_or(CoreFault::InvalidPlan)?;
             exact_core::layout_diagnostics! {
                 self.inset_changes.reads |= sources.local_edges;
             }
-            self.observe_reader(slot, sources.region_edges != 0, sources.view_edges);
+            self.observe_reader(
+                slot,
+                sources.region_edges != 0,
+                sources.view_edges,
+                sources.margins,
+            );
         }
         let mut limit = 0;
         let mut matched = false;

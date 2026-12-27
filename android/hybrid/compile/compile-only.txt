@@ -15,7 +15,10 @@ ChildOrderStubKt.class
 CompositionStubKt.class
 ContextPressStubKt.class
 DeliveryStubKt.class
+DialPaintsKt.class
+DialPaintsStubKt.class
 DisclosureStubKt.class
+DisplayCornerStubKt.class
 ElementActionsStubKt.class
 EventStreamsStubKt.class
 ExactAudioHostStubKt.class
@@ -63,6 +66,7 @@ OptionGroupsStubKt.class
 OptionLinesStubKt.class
 PlaybackLevelStubKt.class
 PlayerReportsStubKt.class
+PointerInputStubKt.class
 PopoverAnchorStubKt.class
 PopoverStubKt.class
 PreferredLanguagesStubKt.class

@@ -801,6 +801,15 @@ fn compile_loaded_once(
                 Some(manifest),
                 host,
             ));
+            let ships_ios = || manifest.json.pointer("/host/ios").is_some();
+            if host.map_or_else(ships_ios, |host| host == "ios") {
+                let layouts = &exact_core_plan::presentation::PANE_LAYOUTS;
+                let panes = contract_analyze::check_arranged_panes(&file, layouts);
+                own.extend(panes.into_iter().map(|e| CompileError {
+                    pass: "warning",
+                    ..e.into()
+                }));
+            }
             let fallbacks = contract_lower::var_tokens::fallback_warning(&sources.var_fallbacks);
             own.extend(fallbacks.map(CompileError::warning));
             // A workspace's policy bounds what its compiler reads.

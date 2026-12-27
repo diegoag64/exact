@@ -296,9 +296,10 @@ mod splits;
 ))]
 mod streams;
 pub use geometry::{
-    geometry_auxiliary, geometry_bar, geometry_chrome, geometry_hierarchy, geometry_insets,
-    geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking, geometry_view,
-    reads_resource, GeometryInsets, NativeBand, NativeReport, NativeSnapshot, ReservedRegion,
+    geometry_auxiliary, geometry_bar, geometry_bar_guide, geometry_chrome, geometry_hierarchy,
+    geometry_insets, geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking,
+    geometry_view, reads_resource, GeometryInsets, NativeBand, NativeReport, NativeSnapshot,
+    ReservedRegion, ViewSample,
 };
 pub use splits::OwnerBlock;
 mod timers;

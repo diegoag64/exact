@@ -817,9 +817,9 @@ impl super::TextNode {
                 .then(|| layout.text.ink(layout.color, layout.dark)),
             weight: layout.text.scene_weight(heading).into(),
             own_weight: layout.text.own_weight().into(),
-            alignment: layout.text.alignment(layout.direction),
+            alignment: layout.text.alignment(layout.direction()),
             direction: if layout.text.directed() {
-                layout.direction as u32 + 1
+                layout.direction() as u32 + 1
             } else {
                 0
             },
@@ -855,7 +855,7 @@ impl super::TextNode {
                     .properties
                     .string(StringProperty::ImageSource)
                     .is_some_and(|s| s.starts_with("symbol:")));
-        (l.relative || policy).then_some((l.relative, policy))
+        (l.relative() || policy).then_some((l.relative(), policy))
     }
 }
 

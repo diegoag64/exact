@@ -86,6 +86,7 @@ fn reaches_server(target: Option<Target>) -> bool {
 fn host_call(target: &str, source: &str, args: Vec<Value>) -> Work {
     Work::Call(Call {
         forced: false,
+        refresh: false,
         target: target.into(),
         source: source.into(),
         args: encode_list(&args),

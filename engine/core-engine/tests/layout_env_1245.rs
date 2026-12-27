@@ -1290,6 +1290,8 @@ fn duo_fold_tab_keeps_the_selected_detail_through_close_and_reopen() {
     }
 }
 
+#[path = "layout_env_1245/display_corner.rs"]
+mod display_corner;
 #[path = "layout_env_1245/pairs.rs"]
 mod pairs;
 #[path = "layout_env_1245/text_size.rs"]

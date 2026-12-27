@@ -377,6 +377,9 @@ pub(super) fn emit(
     site.head_sources = sources;
     site.head = html;
     let target = m.get("share_target");
+    if m["share_target"]["claim"] == "acknowledged" {
+        return Err("Remove share_target.claim for the web. The browser opens the action route without an inbox.".into());
+    }
     if m.pointer("/share_target/handle").is_some() {
         return Err(
             "Remove share_target.handle for the web. The browser opens the action route directly."

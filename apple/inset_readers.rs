@@ -55,7 +55,8 @@ pub fn inset_readers(plan: &exact_plan::Plan) -> InsetReaders {
     result.scroll_credit |= result.routed && transparent_scroll;
     result.controller |= result.scroll_credit;
     style_reads(plan, |id, code, text| {
-        let region = exact_kernel_style::style::env::reads_local_region(text);
+        let region = exact_kernel_style::style::env::reads_local_region(text)
+            || text.contains(exact_kernel_style::style::env::CONTAINER_PREFIX);
         let local =
             region || reads_local_safe_area(text) || text.contains("--exact-keyboard-inset-bottom");
         result.regions |= region;

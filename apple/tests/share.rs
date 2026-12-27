@@ -35,13 +35,17 @@ fn a_share_waits_for_mount_and_stays_until_the_route_opens() {
     );
 }
 
-#[test]
-fn a_shared_link_reaches_the_route_with_its_title() {
-    let [inbox, receive] = inbox_and_delivery();
+fn page_stubs() -> String {
     let (stubs, _) = include_str!("swift/Share.swift")
         .split_once("@main")
         .unwrap();
-    let stubs = stubs.replace(r#""/share?text=""#, r#""/inbox""#);
+    stubs.replace(r#""/share?text=""#, r#""/inbox""#)
+}
+
+#[test]
+fn a_shared_link_reaches_the_route_with_its_title() {
+    let [inbox, receive] = inbox_and_delivery();
+    let stubs = page_stubs();
     let script = include_str!("../share/Page.js");
     let stubs = format!("{stubs}\nlet script = {script:?}\n");
     let result = screen::compile_and_run(
@@ -72,6 +76,31 @@ fn a_shared_link_reaches_the_route_with_its_title() {
             [address, "", "Read this"],
             ["", "", "Only text"],
         ]
+    );
+}
+
+#[test]
+fn a_share_survives_relaunch_until_its_own_save_is_acknowledged() {
+    let [inbox, receive] = inbox_and_delivery();
+    let sdk = include_str!("../../modules/apple-runtime/ExactShare.swift")
+        .replace("import ExactModules", "");
+    let result = screen::compile_and_run(
+        "share-claim",
+        &[
+            ("Inbox.swift", &inbox),
+            ("Receive.swift", &receive),
+            ("Query.swift", include_str!("../share/Query.swift")),
+            ("Claim.swift", include_str!("../share/Claim.swift")),
+            ("Stubs.swift", &page_stubs()),
+            ("ExactShare.swift", &sdk),
+            ("ShareClaim.swift", include_str!("swift/ShareClaim.swift")),
+        ],
+        &["-parse-as-library"],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
     );
 }
 

@@ -97,7 +97,7 @@ pub(crate) fn refusals(
     host: &str,
     map: Option<&crate::SourceMap>,
 ) -> Vec<CompileError> {
-    if matches!(host, "web" | "linux") || plan.dials.is_empty() {
+    if matches!(host, "web" | "linux" | "android" | "windows") || plan.dials.is_empty() {
         return Vec::new();
     }
     let design = map.and_then(|map| {
@@ -114,8 +114,6 @@ pub(crate) fn refusals(
     let shown = match host {
         "ios" => "iOS",
         "macos" => "macOS",
-        "android" => "Android",
-        "windows" => "Windows",
         "preview" => "the preview",
         other => other,
     };

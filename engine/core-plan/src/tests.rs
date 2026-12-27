@@ -829,7 +829,7 @@ component App:
             }
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
         }
-        if matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk) {
+        if !matches!(host, AdmissionHost::AppKit | AdmissionHost::UIKit) {
             assert!(expected.insert("table.dials".into()));
         }
         if host == AdmissionHost::Portable {

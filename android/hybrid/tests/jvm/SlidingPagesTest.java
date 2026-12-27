@@ -6,6 +6,7 @@ import android.content.res.AssetManager;
 import android.graphics.Canvas;
 import android.graphics.RenderNode;
 import android.os.SystemClock;
+import android.view.MotionEvent;
 import exact.android.images.ImageStore;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -25,6 +26,7 @@ final class SlidingPagesTest {
     private final SceneState scene = new SceneState();
     private final ExactCanvasView canvas;
     private int now = 1000;
+    private final List<Integer> heard = new ArrayList<>();
 
     private final int width;
     private final int direction;
@@ -46,7 +48,10 @@ final class SlidingPagesTest {
         canvas = new ExactCanvasView(context, scene, new TextMeasurer(1, null, null),
                 new ImageStore(), new ExactVectorRenderer(new AssetManager()), new ExactThemeState(),
                 (revision, id, generation) -> Unit.INSTANCE, (id, y) -> Unit.INSTANCE,
-                (revision, id, generation, kind, value) -> Unit.INSTANCE, () -> Unit.INSTANCE);
+                (revision, id, generation, kind, value) -> {
+                    heard.add(kind);
+                    return Unit.INSTANCE;
+                }, () -> Unit.INSTANCE);
         canvas.setSizeForTest(400, 700);
         SystemClock.setUptimeMillisForTest(now);
         change(new int[0], 2);
@@ -249,6 +254,28 @@ final class SlidingPagesTest {
         }
     }
 
+    /** A video in the page keeps the page still, and Back takes the finger all the same. A Back button has no swipe. */
+    private static void takesTheFinger() {
+        for (String way : List.of("a swipe", "a swipe in a page with a video", "a button")) {
+            boolean video = way.endsWith("video");
+            var trial = new SlidingPagesTest();
+            trial.open();
+            trial.rests(GREEN, "open");
+            trial.scene.getNodes().get(30).setHearsPointer$main(true);
+            trial.canvas.setVideoAncestorCheck(id -> video && id == 3);
+            var down = MotionEvent.obtain(1, 1, MotionEvent.ACTION_DOWN, 50, 50, 0);
+            same(true, trial.canvas.onTouchEvent(down), "a finger on the page");
+            if (way.equals("a button")) onPredictiveBackInvoked(trial.canvas);
+            else {
+                onPredictiveBackStarted(trial.canvas, 0, 0, false);
+                same(!video, trial.canvas.getPredictiveBack$main().isActive(), "the page follows the finger");
+            }
+            // pointerdown and pointercancel in scene/tables/scene.json.
+            same(List.of(25, 69), trial.heard, way + " goes back during a hold");
+            cancelPredictiveBackImmediate(trial.canvas, true);
+        }
+    }
+
     private static void goesAtOnce() {
         var trial = new SlidingPagesTest();
         ValueAnimator.enabled = false;
@@ -413,6 +440,7 @@ final class SlidingPagesTest {
         closes();
         turnsRoundOnTheWay();
         waitsForTheChange();
+        takesTheFinger();
         goesAtOnce();
         goesAtOnceWhenAsked();
         staysInItsOutlet();

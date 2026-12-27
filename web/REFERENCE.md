@@ -178,6 +178,20 @@ To check, run `curl -sI -H 'Accept-Encoding: br, gzip' https://example.com/`
 and look for `content-encoding`. A page answers no input until its script has
 arrived, so on a slow connection the difference can be ten seconds.
 
+If the site has an `audio` or `video`, its server has to answer byte ranges
+([RFC 9110, section 14](https://www.rfc-editor.org/rfc/rfc9110#section-14)).
+Some static hosts ignore the `Range` header, and so does
+`python3 -m http.server`. Chrome then cannot jump in the file and plays from
+0:00, and Firefox jumps only within the part it has loaded. To check, run this
+with the address of the file. It prints 206 if the server answers ranges, and
+200 if it sends the whole file:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Range: bytes=0-0' https://example.com/assets/talk.m4a
+```
+
+`exact dev web` and `web/serve/serve.mjs` answer them.
+
 A web build prints its largest HTML file:
 
 ```

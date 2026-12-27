@@ -274,3 +274,49 @@ fn a_style_with_parameters_in_class_is_sent_to_style() {
     assert!(error.message.contains(advice), "{}", error.message);
     contract::compile(&app(advice)).unwrap();
 }
+
+#[test]
+fn a_query_parameter_is_read_as_the_message_writes_it() {
+    let app = |read: &str| {
+        format!(
+            r#"routes nav:
+  home "/"
+  line "/line/:id"
+
+component App:
+  derive entry = top(nav)
+  derive line = top(nav).params.id
+  view:
+    column:
+      text line
+      text ({read})
+      for e in stack(nav) key=e.id:
+        text e.url
+"#
+        )
+    };
+    for (entry, name) in [("top(nav)", "at"), ("entry", "ids")] {
+        let refused = contract::compile(&app(&format!("{entry}.params.{name}"))).unwrap_err();
+        assert_eq!(refused.id, "type-unknown-field");
+        let advice = format!("searchParam({entry}, \"{name}\")");
+        let message = &refused.message;
+        assert!(
+            message.starts_with(&format!(
+                "`Params` has no field `{name}`; available fields: `id`"
+            )),
+            "{message}"
+        );
+        assert!(
+            message.ends_with(&format!("(for a query parameter, write `{advice}`)")),
+            "{message}"
+        );
+        contract::compile(&app(&advice)).unwrap();
+    }
+    // An app without routes can have a type of that name.
+    let own = "type Params = { id: string }\ntype Entry = { params: Params }\ncomponent App:\n  state entry = Entry(params=Params(id=\"a\"))\n  view:\n    text entry.params.at\n";
+    let refused = contract::compile(own).unwrap_err();
+    assert_eq!(
+        refused.message,
+        "`Params` has no field `at`; available fields: `id`"
+    );
+}

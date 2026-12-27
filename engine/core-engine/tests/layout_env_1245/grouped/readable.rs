@@ -68,7 +68,7 @@ fn guide(engine: &mut CoreEngine, scene: &mut Snapshot, left: f32, right: f32) -
         ..Default::default()
     };
     let none = LayoutRegions::default();
-    let said = engine.update_view_geometry(scene.header.revision, list, none, Some(guide));
+    let said = engine.update_view_geometry(scene.header.revision, list, none, Some(guide), None, 0);
     sync_snapshot(engine, scene);
     said
 }

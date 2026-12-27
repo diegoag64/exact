@@ -19,6 +19,13 @@ func coveredArrangementRoots(_ host: SessionView) -> Set<UInt32>? {
   return nil
 }
 
+/// What the arrangement makes of the pane that holds `node` (`exact_session_update_view_geometry`).
+@MainActor
+func arrangementState(_ host: SessionView, _ node: UInt32) -> UInt8 {
+  guard #available(iOS 27.1, *), let state = Arrangements.installed(host) else { return 0 }
+  return state.placement(host, node)
+}
+
 @MainActor
 func closeArrangements(_ host: SessionView) {
   if #available(iOS 27.1, *) { Arrangements.installed(host)?.close(host) }
@@ -44,6 +51,17 @@ func reportArrangedOwners(_ host: SessionView, in tabs: UITabBarController? = ni
   guard #available(iOS 27.1, *), let state = Arrangements.installed(host) else { return }
   for pane in state.roots.values where tabs == nil || pane.tabBarController === tabs {
     pane.report()
+  }
+}
+
+/// For an app that links no paint: its panes have none.
+@MainActor private func needsFullscreenBackdrop(_: some UIView, _: UInt32) -> Bool { true }
+
+/// Where it is clear, leaves to the pane behind it the touches that nothing in it takes.
+private final class PrimaryPaneView: UIView {
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    let hit = super.hitTest(point, with: event)
+    return hit === self && !isOpaque ? nil : hit
   }
 }
 
@@ -110,6 +128,28 @@ private final class Arrangements {
       pair.controller.removeFromParent()
     }
     objc_setAssociatedObject(host, Self.key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+  }
+
+  func placement(_ host: SessionView, _ node: UInt32) -> UInt8 {
+    var at = Int64(node)
+    while at >= 0, roots[UInt32(at)] == nil { at = host.snapshot?.parent(at) ?? -1 }
+    guard at >= 0, let pane = roots[UInt32(at)], pane.viewIfLoaded?.window != nil,
+      let pair = pairs.values.first(where: { $0.panes.contains { $0 === pane } })
+    else { return 0 }
+    let first = pane === pair.panes[0]
+    guard let own = pair.controller.state(for: first ? .primary : .secondary),
+      let other = pair.controller.state(for: first ? .secondary : .primary)
+    else { return 1 }
+    // A pane that the system shows alone lies in front of nothing and beside nothing. During an
+    // animated change UIKit can mark both hidden.
+    guard own.isHidden == other.isHidden else { return 1 }
+    let axis: UInt8 =
+      switch own.splitAxis {
+      case .horizontal: 1
+      case .vertical: 2
+      default: 0
+      }
+    return 1 | (own.zIndex > other.zIndex ? 2 : 0) | axis << 2
   }
 
   // UIKit can mark both placements hidden across an animated change.
@@ -183,7 +223,9 @@ private final class Arrangements {
           continue
         }
         let pair = Pair([
-          ContentPane(host, children[0], first.generation, mounted: arrangedParent),
+          ContentPane(
+            host, children[0], first.generation,
+            makePaneView: { PrimaryPaneView() }, mounted: arrangedParent),
           ContentPane(
             host, children[1], second.generation,
             makePaneView: { SecondaryPaneView() }, mounted: arrangedParent),
@@ -204,7 +246,15 @@ private final class Arrangements {
       } else if controller.view.frame != frame {
         joinLayout(host) { controller.view.frame = frame }
       }
-      let fitted = settings.layout == "vertical-fit"
+      // An overlay shows the second pane wherever the author of the first one painted nothing.
+      let front = pair.panes[0].view!
+      let clear =
+        settings.resolvedLayout.hasPrefix("overlay")
+        && (primary.alpha < 1 || needsFullscreenBackdrop(host, children[0]))
+      if front.isOpaque == clear {
+        (front.isOpaque, front.backgroundColor) = (!clear, clear ? .clear : .systemBackground)
+      }
+      let fitted = settings.layout == "vertical-fit" || settings.layout == "split fit"
       (pair.panes[1].view as? SecondaryPaneView)?.contentHeight =
         fitted ? secondary.contentSize.height : nil
       if settings.resolvedLayout != pair.bar.settings?.resolvedLayout {
@@ -213,8 +263,9 @@ private final class Arrangements {
         switch settings.resolvedLayout {
         case "horizontal":
           controller.updateArrangement(.split.axes(.horizontal), animated: animated)
-        case "vertical", "vertical-fit":
-          var split = UISplitArrangement().axes(.vertical)
+        case "vertical", "vertical-fit", "split fit":
+          var split = UISplitArrangement()
+          if settings.layout != "split fit" { split = split.axes(.vertical) }
           if fitted {
             var properties = split.defaultViewProperties
             properties.height.minimum = .absolute(44)
@@ -224,6 +275,10 @@ private final class Arrangements {
           }
           controller.updateArrangement(split, animated: animated)
         case "overlay": controller.updateArrangement(.overlay, animated: animated)
+        case "overlay horizontal":
+          controller.updateArrangement(.overlay.axes(.horizontal), animated: animated)
+        case "overlay vertical":
+          controller.updateArrangement(.overlay.axes(.vertical), animated: animated)
         default: controller.updateArrangement(.split, animated: animated)
         }
       }

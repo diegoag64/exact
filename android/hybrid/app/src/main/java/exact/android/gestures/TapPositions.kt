@@ -20,6 +20,22 @@ internal fun ExactCanvasView.pagePoint(x: Float, y: Float): Pair<Float, Float> {
     return x + (origin[0] - base[0]) / density to y + (origin[1] - base[1]) / density
 }
 
+/** A point of this canvas, in pixels, as a pointer record has it: in the box of a node, and in the page. */
+internal fun ExactCanvasView.pointerPlace(id: Int, x: Float, y: Float): String {
+    val (left, top) = x / density to y / density
+    val local = scene.tapPositions(longArrayOf(id.toLong()), renderRootOverride, left, top, gestures::transformFor)
+    val (pageX, pageY) = pagePoint(left, top)
+    val box = if (local.isEmpty()) "$pageX,$pageY" else "${Double.fromBits(local[1])},${Double.fromBits(local[2])}"
+    return "$box,$pageX,$pageY"
+}
+
+/** 0 for a mouse, 16 for a finger and 32 for a pen, beside [heldKeys]. */
+internal fun MotionEvent.pointerType(index: Int) = when (getToolType(index)) {
+    MotionEvent.TOOL_TYPE_MOUSE -> 0
+    MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_ERASER -> 32
+    else -> 16
+}
+
 /** Shift, Control, Alt and Meta as bits 1, 2, 4 and 8. */
 internal val MotionEvent.heldKeys: Int
     get() {

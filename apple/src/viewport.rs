@@ -259,9 +259,11 @@ macro_rules! view_geometry_entries {
         $crate::viewport_entries!(@update $session, $update,
             exact_session_update_view_geometry(
                 revision: u64, id: $crate::ContentOwnerId,
-                regions: *const $crate::LayoutRegions, guide: *const SafeAreaInsets
+                regions: *const $crate::LayoutRegions, guide: *const SafeAreaInsets,
+                bar: *const SafeAreaInsets, arrangement: u8
             ) => update_view_geometry(
-                revision, id, regions.as_ref().copied().unwrap_or_default(), guide.as_ref().copied()
+                revision, id, regions.as_ref().copied().unwrap_or_default(),
+                guide.as_ref().copied(), bar.as_ref().copied(), arrangement
             )
         );
     };

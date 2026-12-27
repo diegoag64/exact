@@ -26,7 +26,9 @@ read_plan_features() {
         has_context:--has-context-menus \
         has_date_picker:--has-date-picker \
         has_dialogs:--has-dialogs \
+        has_dials:--has-dials \
         has_disclosures:--has-disclosures \
+        has_display_corner:--has-display-corner \
         has_drag_timelines:--has-drag-timelines \
         has_exit_motion:--has-exit-motion \
         has_field_commands:--has-field-commands \
@@ -70,6 +72,7 @@ read_plan_features() {
         has_pan:--has-pan \
         has_paragraphs:--has-paragraphs \
         has_player_events:--has-player-events \
+        has_pointer_events:--has-pointer-events \
         has_popover_anchor:--has-popover-anchor \
         has_popovers:--has-popovers \
         has_press_detail:--has-press-detail \

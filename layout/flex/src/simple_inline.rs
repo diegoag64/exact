@@ -15,6 +15,7 @@ mod support;
 use crate::alignment::{share_prefix, Packing};
 use crate::distribution::factor;
 use crate::geometry::*;
+use crate::item::keeps_width_at_a_height;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
@@ -278,7 +279,7 @@ fn solve_simple_flex_items(
                     ratio_minimum(r, cs, edges, a, cross_known, min[b], max, size[a]);
             }
             // A height given to the row later gives the box its width, or its least width.
-            proved &= a != 0 || !stretch || opt_base.is_some() && !automatic_min;
+            proved &= a != 0 || !stretch || keeps_width_at_a_height(cs, false, opt_base.is_some());
         }
         it.set_needs_auto_min(
             automatic_min && (has_kids || (leaf_src.is_some() && opt_base.is_some())),

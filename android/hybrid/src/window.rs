@@ -136,6 +136,16 @@ impl Session {
         true
     }
 
+    /// Report the display's corner radius in dp, or that the display has none.
+    #[cfg(any(test, exact_display_corner))]
+    pub(crate) fn set_display_corner(&mut self, radius: Option<f32>, now_ms: u64) {
+        match self.engine.set_display_corner(radius) {
+            exact_engine_api::Verdict::Idle => {}
+            exact_engine_api::Verdict::Accepted => self.pump_loader(now_ms),
+            verdict => self.error = format!("display corner refused: {verdict:?} {radius:?}"),
+        }
+    }
+
     // A reused task can receive its URL while the activity is still stopped.
     #[cfg(any(test, exact_reduced_motion))]
     pub(crate) fn open_with_motion(&mut self, url: &str, reduced: bool, now_ms: u64) -> bool {

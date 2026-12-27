@@ -126,6 +126,12 @@ pub(super) fn bridges(
         ("AppSchemeStubKt", false, &[]),
         ("MotionNative", motion, &["set"]),
         ("MotionPreferenceStubKt", false, &[]),
+        (
+            "CornerNative",
+            exact_core_plan::uses_display_corner(plan),
+            &["set"],
+        ),
+        ("DisplayCornerStubKt", false, &[]),
         ("WallClockNative", wall_clock, &["create", "refresh"]),
         (
             "HapticNative",

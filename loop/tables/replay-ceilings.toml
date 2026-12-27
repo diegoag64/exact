@@ -123,6 +123,7 @@ grow = [
   [120, "The push row also runs the barcode scanner over pictures, apportioned its declared 180 s until an hourly run measures it, in the shared build directory."],
   [120, "The push row also runs the map over doubles of MapLibre, apportioned its declared 300 s until an hourly run measures it, in the shared build directory."],
   [110, "The core cost bounds are measured under the shipping recipe at 110.17 s; their former command had no reading."],
+  [4, "The canonical renderer's Metal pages extend the cold replay by their build and one run."],
 ]
 
 [shared_writers]
@@ -273,6 +274,7 @@ grow = [
   [1, "The staged push calls of an Android app run against doubles of Firebase, and their staging links Firebase with Gradle."],
   [1, "The multi-touch game row builds the game crates with its own configuration in the shared build directory."],
   [1, "The core cost bounds now have a measured time, so their row counts as a shared writer."],
+  [1, "The canonical renderer's Metal pages build in their own workspace."],
 ]
 
 [measured_seconds]

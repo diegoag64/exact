@@ -1260,8 +1260,12 @@ mod scroll_end;
 #[path = "session/scroll_drag.rs"]
 mod scroll_drag;
 
+#[cfg(exact_native)]
+#[path = "session/pointer.rs"]
+mod pointer;
 #[path = "session/scroll_zoom.rs"]
 mod scroll_zoom;
+
 #[cfg(exact_native)]
 #[path = "session/snap_change.rs"]
 mod snap_change;

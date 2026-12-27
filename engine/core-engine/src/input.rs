@@ -364,7 +364,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         reached: bool,
     ) -> Option<SlotId> {
         use exact_scene::NativeEvent as E;
-        // A drag, hover, scroll or composition ends on its original mount even under a modal.
+        // A drag, press, hover, scroll or composition ends on its original mount even under a modal.
         let finish = match kind {
             E::DragEnd | E::LocalLeave | E::HoverLeave | E::ScrollDragEnd | E::ScrollSnapChange => {
                 native_kind(kind)
@@ -380,12 +380,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             E::CompositionEnd if self.ends_composition(target, kind) => native_kind(kind),
             _ => None,
         };
+        // Which of its two handlers hears the end of a press is known at delivery.
+        #[cfg(exact_pointer_events)]
+        let ends_press = matches!(kind, E::PointerUp | E::PointerCancel);
+        #[cfg(not(exact_pointer_events))]
+        let ends_press = false;
         let id = self.displayed(target, |scene, t| {
             let Some(item) = Self::mounted_item(scene, t) else {
                 return false;
             };
             let node = &item.node;
-            if finish.is_some() {
+            if finish.is_some() || ends_press {
                 return true;
             }
             // A page loads on behind other content.
@@ -1106,6 +1111,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             NativeEvent::ScrollSnapChange => {
                 self.dispatch_snap_change(target, request, value, writes)
             }
+            #[cfg(exact_pointer_events)]
+            NativeEvent::PointerUp | NativeEvent::PointerCancel => {
+                self.dispatch_press_end(target, kind, value, writes)
+            }
             #[cfg(any(not(exact_core_product), exact_composition))]
             NativeEvent::MarkedInput
             | NativeEvent::CompositionStart
@@ -1459,7 +1468,10 @@ mod contact;
     exact_engine_development,
     feature = "pointer-events",
     feature = "contact-input",
-    all(exact_native, any(exact_host_appkit, exact_context_events))
+    all(
+        exact_native,
+        any(exact_host_appkit, exact_context_events, exact_pointer_events)
+    )
 ))]
 pub(super) fn pointer_record(
     pointer: &str,

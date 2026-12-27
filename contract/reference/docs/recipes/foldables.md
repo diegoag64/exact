@@ -19,7 +19,129 @@ UIKit chooses the split direction and the navigation bar’s safe-area adjustmen
 You can also write both defaults explicitly. List `pane-layout` and
 `safe-area-adjustment` in the manifest’s `data` array and set
 `data-pane-layout="automatic"` and `data-safe-area-adjustment="automatic"`
-on the column. Set `data-pane-layout="css"` to use your own layout on iOS.
+on the column.
+
+| `data-pane-layout` | What iOS shows |
+| --- | --- |
+| `automatic`, `split` | The two panes share the box. UIKit chooses the axis. |
+| `horizontal`, `vertical` | The same, only side by side or only stacked. |
+| `split fit` | The same as `split`. Where the panes are stacked, the second has the height of its content. |
+| `vertical-fit` | Only stacked, and the second has the height of its content. |
+| `overlay` | The first pane over the second, which shows wherever the first paints nothing. In a partial fold each pane has its own side. |
+| `overlay horizontal` | The same, but only a fold like a book puts the panes side by side. In a fold like a laptop the first pane stays over the second. |
+| `overlay vertical` | The same, but only a fold like a laptop stacks the panes. |
+| `css` | Your own layout. |
+
+`exact check ios` and `exact build ios` warn if the layout name is unknown,
+a direct child is something other than a `scroll`, or the box cannot have
+exactly two panes. In those cases iOS uses your layout. On a flat display
+the difference can be hard to see.
+
+A first pane with an opaque `background-color` and full `opacity` hides the
+second in an overlay. VoiceOver then skips the second, and it takes no touches.
+The same holds for a pane that UIKit hides because the box is too small for two.
+A hidden pane keeps its state, and its scroll position too, unless its content
+fits the whole box.
+
+A pane reads its place from `exactGeometry(id)`. On iOS 27.1 and later,
+`arrangement.inFront` is true when the pane overlaps its sibling from above.
+In a split showing both panes, `axis` is `"horizontal"` or `"vertical"`.
+An overlay has no split axis. Without a mounted arrangement the reading
+is absent.
+
+Here the transcript shows one line over the player on a flat display.
+When the phone folds it expands in the same scroll view. `pointer-events`
+lets touches outside the strip reach the player. Other hosts use the
+authored layout and show the full transcript.
+
+**Targets** Web, iOS, Android, macOS
+
+```contract
+type Place = { inFront: bool, axis: string? }
+type Pane = { arrangement: Place? }
+
+routes nav:
+  home "/"
+  notfound render=build
+
+component App:
+  state plays = 0
+  resource pane = exactGeometry("transcript") as shape Pane
+  derive over = match pane.arrangement { case some(place) => place.inFront, case none => false }
+  action play:
+    plays = plays + 1
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` position="absolute" inset=0:
+          column hatch="arranged-panes" data-pane-layout="overlay" flex=1 min-height=0:
+            scroll id="transcript" flex=1 min-height=0 min-width=0 pointer-events=(over ? "none" : "auto"):
+              column padding=16 background-color="Canvas" pointer-events="auto":
+                for n in range(over ? 1 : 40) key=n:
+                  text `Sentence ${n + 1}`
+            scroll flex=1 min-height=0 min-width=0:
+              column padding-top=80 align-items="center":
+                button `Played ${plays}` press=play
+```
+
+Declare the hatch and the data key in `app.json` for this example.
+
+```json app.json
+{
+  "app": { "id": "org.example.transcript", "name": "Transcript" },
+  "hatches": { "arranged-panes": ["ios"] },
+  "data": ["pane-layout"]
+}
+```
+
+On iOS 27.2 and later, `observations.barGuide` gives the insets from the
+page’s four sides to the rectangle UIKit reserves for a bar. On an iPhone Duo it lies at a side of the
+display while the phone is closed or its open display is wider than high, and
+at the bottom otherwise. `chrome.verticalBarEdge` names the side, so the
+controls can change direction with it. The strip’s parent fills the whole
+page with `-exact-safe-area-ignore="container"` because UIKit measures
+from the edges of the page. Read the guide from the root of a route, as
+here. A plain box inside the page can have no native view to measure, and then
+its reading has no guide. Only the strip takes touches. Without a guide,
+this example places the buttons at the bottom of the safe area.
+
+**Targets** Web, iOS, Android, macOS
+
+```contract
+type Edges = { top: number, right: number, bottom: number, left: number }
+type Guides = { barGuide: Edges? }
+type Chrome = { verticalBarEdge: string? }
+type Page = { observations: Guides?, chrome: Chrome? }
+
+routes nav:
+  home "/" render=build
+  notfound render=build
+
+component App:
+  resource page = exactGeometry("page") as shape Page
+  derive guide = match page.observations { case some(o) => o.barGuide, case none => none }
+  derive edge = match page.chrome { case some(c) => c.verticalBarEdge ?? "", case none => "" }
+  derive beside = edge == "leading" || edge == "trailing"
+  derive intervals = ["1 minute", "10 minutes", "1 day", "4 days"]
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` id="page" position="absolute" inset=0:
+          text "What does this word mean?"
+          match guide:
+            some(bar):
+              column position="absolute" inset=0 -exact-safe-area-ignore="container" pointer-events="none":
+                view pointer-events="auto" position="absolute" top=bar.top right=bar.right bottom=bar.bottom left=bar.left display="flex" flex-direction=(beside ? "column" : "row"):
+                  for delay, i in intervals key=delay:
+                    button `${i + 1}` aria-label=`Grade ${i + 1}, review in ${delay}` flex=1
+            none:
+              row position="absolute" right=0 bottom=0 left=0:
+                for delay, i in intervals key=delay:
+                  button `${i + 1}` aria-label=`Grade ${i + 1}, review in ${delay}` flex=1
+```
+
+For rows that keep the page's own side margins while the bar moves, see
+[Safe areas and layout regions](../../../../docs/site/pages/styles.md#safe-areas-and-layout-regions).
 
 For a custom pane, read the current segment from the window origin. The
 window inset is `env(safe-area-inset-bottom)`. Inside a route or sheet,
@@ -27,6 +149,8 @@ window inset is `env(safe-area-inset-bottom)`. Inside a route or sheet,
 Avoid adding a window inset to content the container already protects.
 Use `env(-exact-layout-margins-inset-left)` for a system margin where
 the host reports it. Keep these expressions live as the window changes.
+
+**Targets** Web, iOS, Android, macOS, Linux
 
 ```contract
 type Display = { devicePosture: string, horizontalViewportSegments: number, verticalViewportSegments: number }

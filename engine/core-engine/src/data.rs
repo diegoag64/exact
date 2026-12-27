@@ -195,7 +195,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let calls = self.take_module_calls(false).into_iter();
             return calls.map(|(call, ..)| call).collect();
         }
-        self.map_calls(|_, call, _| call)
+        self.map_calls(|_, call, _, _| call)
     }
     pub fn cancelled_work(&mut self) -> Vec<Ticket> {
         if !DATA {

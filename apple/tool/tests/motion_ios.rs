@@ -89,13 +89,13 @@ fn compile_contract(name: &str, source: &str) -> exact_apple_tool::Result<PathBu
 #[test]
 fn applier_remove_captures_exit_motion_before_retiring_navigation_or_image() {
     let applier_apply =
-        fs::read_to_string(repo_root().join("apple/swift/ApplierApply.swift")).unwrap();
+        fs::read_to_string(repo_root().join("apple/swift/ApplierMount.swift")).unwrap();
     let (_, remove_body) = applier_apply
         .split_once("func remove(_ id: UInt32)")
-        .expect("func remove in ApplierApply.swift");
-    let remove_body = remove_body
-        .split_once("func platformFont(")
-        .map_or(remove_body, |(head, _)| head);
+        .expect("func remove in ApplierMount.swift");
+    let (remove_body, _) = remove_body
+        .split_once("private func namesItself(")
+        .expect("the method after removePresentation in ApplierMount.swift");
     let prep = remove_body
         .find("prepareExitMotionHook(")
         .expect("prepareExitMotionHook call in remove()");

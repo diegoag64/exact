@@ -1,0 +1,10 @@
+check = "cargo test -p exact-canonical --lib"
+
+gate = false
+platform = "linux"
+
+package = "exact-canonical"
+
+paths = ["canonical/src", "painted/src", "scene/src", "gpu/device/src"]
+
+reason = "The canonical renderer's quads are in device pixels with CSS's reduced and inner radii, a page with a part it does not draw is refused by name, and a later frame makes nothing and draws once."

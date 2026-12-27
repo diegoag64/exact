@@ -343,6 +343,7 @@ let exactModule: ExactModule.Type = DualLegacyModule.self
             r.join("apple/swift/Applier.swift"),
             r.join("apple/swift/ApplierTake.swift"),
             r.join("apple/swift/ApplierApply.swift"),
+            r.join("apple/swift/ApplierMount.swift"),
             r.join("apple/swift/Snapshot.swift"),
             r.join("apple/scene/SceneReads.swift"),
             r.join("apple/swift/Reports.swift"),

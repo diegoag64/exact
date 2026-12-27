@@ -40,6 +40,19 @@ adb shell am start -n com.example.myapp/exact.android.ExactActivity
 
 The first build from a source checkout compiles the Android host, which can take 20 minutes. It prints each step as it starts. After an edit, build and install again: a rebuild reuses the host and takes seconds. This development build carries most host features, used or not, so an edit that starts to use one rarely compiles the host again. For an APK to give to someone, or to measure its size, run `exact build android --profile app-drop`. Its host has only what the app uses, and compiles once more when that changes. So does the host of an app with text that needs the full text engine, such as `overflow-wrap="anywhere"`.
 
+## Test the app on a device
+
+Test what the app does with [`exact test --target android`](../testing.md#run-the-tests-as-another-platform), which needs no device. The commands that drive a running app, such as `exact press`, work on the web and iOS only. On Android, use `adb`:
+
+```sh
+adb shell uiautomator dump /sdcard/page.xml
+adb shell cat /sdcard/page.xml
+adb exec-out screencap -p > page.png
+adb shell input tap 540 1200
+```
+
+The dump lists the texts and controls with their bounds in pixels. A `testId` is the end of the `resource-id`. `uiautomator` waits for a second without a change on the page. While something keeps changing, such as a clock or a marked word, it gives up after ten seconds with `could not get idle state`. Dump the page before you start the motion or after you pause it, and in between take a screenshot and tap at the bounds that you know.
+
 ## Diagnose a style refusal
 
 For `animation` and `-exact-exit-animation`, check and build require a complete literal or a [choice between complete strings](../motion.md#play-a-sequence-with-keyframes). For a fixed delay, write `animation="wiggle 5000ms ease-in-out 1200ms infinite"`.
@@ -74,6 +87,8 @@ Exact draws most of an Android app itself, on one canvas: boxes, text, buttons, 
 - The share sheet
 - Haptic feedback for gestures and the `haptic` command, predictive back, dynamic color and scroll physics
 
+A [run-time dial](../forma.md#let-a-person-change-a-dial) recolours the canvas, text fields and an open sheet. To change the colour behind the system bars too, set `viewport-fit="cover"` and give the root a background that follows the dial. With the default `auto`, that area keeps the system colour. Android's own colours stay in alerts, in the menus and pickers of the list above, and in the handles and highlight of a text selection.
+
 The canvas draws switches, checkboxes, sliders, progress bars and spinners in the accent colour. The arrow, Page Up, Page Down, Home and End keys move the slider that was touched last. `exact check android` refuses the inputs that Android cannot draw. For `input type="radio"`, use a `select` or a `radiogroup` of buttons. For a month, a week or a colour, use a `select` or a text field. Which controls Android draws next is decided by measurement on phones.
 
 ### Popovers and menus
@@ -89,6 +104,8 @@ Give a `role="menu"` popover an `aria-label`. Android exposes the menu as a list
 ## Known limits
 
 A native view, such as a module's widget or a map, erases text, images and borders that come before it and lie inside its box, even where the view is transparent. `exact check android` accepts this. Put the native view first and give what goes above it `position="relative"`. For a transparent view that belongs above the whole page, such as confetti, [draw it above the canvas](../../../@main/modules/AUTHORING.md#cover-the-page-with-a-transparent-android-view).
+
+An APK holds bundled videos of up to 10 MiB each and 32 MiB together. `exact check android` accepts larger ones, and `exact build android` refuses them at its end. Play a longer video from a web address. A bundled sound for `audio` can be any size.
 
 `exact check android` refuses these, which other platforms accept:
 

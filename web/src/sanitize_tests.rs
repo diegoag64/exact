@@ -403,7 +403,9 @@ fn lint_publisher_source(path: &std::path::Path, text: &str) -> Result<(), Strin
                                 | "top"
                                 | "calls"
                         );
-                    style_const || route_launch_js || bound(name)
+                    // `quote` escaped its storage key; its other parts are generated numbers.
+                    let kept_dials = in_script && file_name == "dial.rs" && name == "script";
+                    style_const || route_launch_js || kept_dials || bound(name)
                 }
             };
             if !guarded {

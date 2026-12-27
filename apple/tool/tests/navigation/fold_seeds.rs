@@ -21,7 +21,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 95] {
+) -> [(PathBuf, &'static str, bool); 96] {
     [
         (
             "stale_indicator_band",
@@ -40,6 +40,12 @@ pub fn viewport_seeds(
             "if previous != size { sampleSheetPresenter(self) }",
             "sampleSheetPresenter(self)",
             "viewport sampled an inactive or unchanged sheet",
+        ),
+        (
+            "strip_start",
+            "position.left = saved.x <= halfPixel",
+            "position.left = false",
+            "leading padding misplaced the start",
         ),
         ("split_bar_origin", "self = y\n", "self = y; frameY = x.frameY\n", "moving below the bar lost the reader"),
         ("wrong_bar_move", "abs(released - moved) < scroll.halfPixel", "true", "a partial bar move changed the reader"),

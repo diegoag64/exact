@@ -114,6 +114,12 @@ extension OwnerReport {
   return measureContentPanes(host) || changed
 }
 
+// A route root can be backed by the controller alone, with no separate scene view.
+@MainActor func geometryPage(_ host: SessionView, _ id: UInt32) -> UIView? {
+  guard let entry = host.entryByNode[id] else { return nil }
+  return host.controllers[entry.visit]?.viewIfLoaded
+}
+
 @MainActor func flushOwnerLayout(_ host: SessionView, _ revision: Revision) -> Bool {
   for entry in revision.entries {
     guard let page = host.controllers[entry.visit], host.isPushing(page),

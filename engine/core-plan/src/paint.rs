@@ -59,6 +59,7 @@ pub enum PaintValue {
     Percent(u32),
     /// The least radius of a corner that follows the box around.
     Concentric(u32),
+    Display(DisplayRadius),
 }
 
 pub use motion::{Rotation, IDENTITY_ROTATION};
@@ -163,7 +164,9 @@ mod accents;
 pub use accents::{AccentPairs, AccentUse};
 #[path = "paint/concentric.rs"]
 mod concentric;
+mod display;
 pub use concentric::{Concentric, Corners, Declared, Following};
+pub use display::DisplayRadius;
 #[path = "gradients.rs"]
 mod gradients;
 #[cfg(any(
@@ -307,6 +310,11 @@ macro_rules! pair {
             )
         }
     };
+}
+
+/// A percentage of each side of a box, which stays finite.
+fn percent_of(size: [f32; 2], percent: f32) -> [f32; 2] {
+    size.map(|side| (f64::from(side) * f64::from(percent) / 100.).min(f64::from(f32::MAX)) as f32)
 }
 
 macro_rules! corner {
@@ -479,9 +487,7 @@ impl PaintOp {
         out.corners_written = true;
     });
     corner!(percent, Percent, |out, [n, _], [i, _], basis| {
-        out.corners[i as usize] = basis.size.map(|v| {
-            (f64::from(v) * f64::from(f32::from_bits(n)) / 100.).min(f64::from(f32::MAX)) as f32
-        });
+        out.corners[i as usize] = percent_of(basis.size, f32::from_bits(n));
         out.corners_written = true;
     });
     pub fn rem(i: u8, n: f32) -> Option<Self> {
@@ -682,6 +688,10 @@ impl Op {
                     V::Role(id) | V::AccentRole(id) => {
                         detail[0] += u32::from(matches!(op.field, F::Border(_)));
                         [id.into(), 0]
+                    }
+                    V::Display(radius) => {
+                        detail = [radius.least, radius.without];
+                        [radius.by, radius.plus]
                     }
                     V::Index(z) => [z.unwrap_or_default() as u32, z.is_some().into()],
                     V::Opacity(n)

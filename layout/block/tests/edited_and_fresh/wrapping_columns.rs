@@ -397,3 +397,77 @@ fn assert_widths(root: &Node, edits: &[Edit], at: usize, expected: &[f32]) {
         .collect();
     assert_eq!(widths, expected);
 }
+
+/// The edited item is on neither the first nor the last line, and the lines stand, so the column
+/// keeps its size and baselines. With the height proof of a fresh layout too, it holds the edit,
+/// and the box around it is not laid out again.
+#[test]
+fn an_edit_in_a_long_column_of_a_given_height_ends_there() {
+    let above = BoxStyle {
+        size: [px(320.), px(100.)],
+        ..column()
+    };
+    let list = BoxStyle {
+        flex_grow: 1.,
+        flex_basis: px(0.),
+        min_size: [LengthValue::Auto, px(0.)],
+        flex_wrap: FlexWrap::Wrap,
+        ..column()
+    };
+    // Two of 36 to a line, also where one has a line of text more.
+    let item = |words| {
+        let fixed = BoxStyle {
+            size: [px(80.), LengthValue::Auto],
+            flex_shrink: 0.,
+            padding: [px(10.), px(0.), px(10.), px(0.)],
+            ..column()
+        };
+        let inside = text(style(Display::Block), words);
+        node(fixed, vec![node(column(), vec![inside])])
+    };
+    let session = |words| {
+        let mut items: Vec<_> = (0..16).map(|_| item(2)).collect();
+        items[2] = item(words);
+        let boxes = node(above.clone(), vec![node(list.clone(), items)]);
+        let (mut tree, mut all) = (SimpleTree::default(), vec![]);
+        insert(&mut tree, None, &boxes, &mut all);
+        let mut registry =
+            SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
+        registry.flex = exact_layout_flex::flex_factory;
+        registry.register_measured_leaves();
+        let job = LayoutReleases::default().into_job(1, 1, tree, registry);
+        (job, all)
+    };
+    // The roots laid out, and the layout of the column without the epochs of its boxes.
+    let lay_out = |job: &mut LayoutSession, all: &[NodeKey], edit: Option<(NodeKey, i32)>| {
+        let space = ConstraintSpace {
+            available: [Available::Definite(units(320)), Available::MaxContent],
+            new_formatting_context: true,
+            ..Default::default()
+        };
+        job.begin_txn();
+        if let Some((key, words)) = edit {
+            job.txn_set_leaf(key, images::source(words));
+        }
+        let slices = LayoutCheckpoints::default();
+        let roots = [(all[0], space, Solver::Flex)];
+        let mut task = job.txn_revalidate_roots(&roots, &slices);
+        let result = slices.run_to_completion(task.as_mut(), &mut Budget::new(u32::MAX));
+        drop(task);
+        while !job.commit_txn(&mut Budget::new(u32::MAX)) {}
+        let accepted = job.accepted_fragment(all[1]).unwrap();
+        let mut layout = canonicalize_fragment_tree(job.arena(), accepted);
+        for fragment in &mut layout.fragments {
+            fragment.key.1 = Default::default();
+        }
+        (result.unwrap().full_roots, layout)
+    };
+    let (mut edited, all) = session(2);
+    lay_out(&mut edited, &all, None);
+    for words in [4, 1, 3] {
+        let (roots, layout) = lay_out(&mut edited, &all, Some((all[10], words)));
+        let (mut fresh, keys) = session(words);
+        assert!(layout == lay_out(&mut fresh, &keys, None).1, "{words}");
+        assert_eq!(roots, 0, "{words}");
+    }
+}

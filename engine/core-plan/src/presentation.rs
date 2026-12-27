@@ -988,11 +988,24 @@ fn dataset_key<const PRESENCE: bool>(
     dataset_expression::<PRESENCE>(plan, node.arm, dataset.expr, key, expected)
 }
 
+/// Native values of `data-pane-layout`. An axis limits which folds divide an overlay.
+/// In other poses the first pane overlaps the second. A fitted split asks for the
+/// second pane's content height when stacked and leaves the axis to UIKit.
+pub const PANE_LAYOUTS: [&str; 9] = [
+    "automatic",
+    "split",
+    "split fit",
+    "horizontal",
+    "vertical",
+    "vertical-fit",
+    "overlay",
+    "overlay horizontal",
+    "overlay vertical",
+];
+
 pub fn uses_native_panes(dataset: &str) -> bool {
-    matches!(
-        exact_core_eval::native_props::string_property(dataset, "pane-layout").as_deref(),
-        None | Some("automatic" | "split" | "horizontal" | "vertical" | "vertical-fit" | "overlay")
-    )
+    let layout = exact_core_eval::native_props::string_property(dataset, "pane-layout");
+    layout.is_none_or(|word| PANE_LAYOUTS.contains(&word.as_str()))
 }
 
 pub fn gesture_spec(dataset: &str) -> Option<String> {

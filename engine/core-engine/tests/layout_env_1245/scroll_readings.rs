@@ -50,7 +50,9 @@ component App
                     scene.header.revision,
                     id,
                     LayoutRegions::default(),
-                    Some(inset)
+                    Some(inset),
+                    None,
+                    0
                 ),
                 Verdict::Accepted
             );
@@ -152,7 +154,7 @@ component App
     let mut local = LayoutRegions::some([[0.; 4]; 5]);
     local.edges[1][0] = 8.5;
     assert_eq!(
-        engine.update_view_geometry(scene.header.revision, id, local, None),
+        engine.update_view_geometry(scene.header.revision, id, local, None, None, 0),
         Verdict::Accepted
     );
     sync_snapshot(&mut engine, &mut scene);
@@ -160,12 +162,12 @@ component App
     assert_eq!(engine.next_view_geometry(&mut 0), Some((id, 0b101)));
     local.edges[0][0] = 37.;
     assert_eq!(
-        engine.update_view_geometry(scene.header.revision, id, local, None),
+        engine.update_view_geometry(scene.header.revision, id, local, None, None, 0),
         Verdict::Idle
     );
     local.edges[3][0] = 15.;
     assert_eq!(
-        engine.update_view_geometry(scene.header.revision, id, local, None),
+        engine.update_view_geometry(scene.header.revision, id, local, None, None, 0),
         Verdict::Idle
     );
     assert!(engine.take_revision().unwrap().is_none());

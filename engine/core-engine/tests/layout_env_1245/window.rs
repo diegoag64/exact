@@ -878,25 +878,25 @@ component App
     };
     for (revision, target) in [(rev + 1, id), (rev, stale)] {
         assert_eq!(
-            engine.update_view_geometry(revision, target, actual, guide),
+            engine.update_view_geometry(revision, target, actual, guide, None, 0),
             Verdict::StaleGeneration
         );
     }
     let mut bad = actual;
     bad.edges[3][1] = f32::NAN;
     assert_eq!(
-        engine.update_view_geometry(rev, id, bad, guide),
+        engine.update_view_geometry(rev, id, bad, guide, None, 0),
         Verdict::AppRefused
     );
     for invalid in [-1., f32::INFINITY, f32::MAX] {
         assert_eq!(
-            engine.update_view_geometry(rev, id, actual, Some(insets(invalid))),
+            engine.update_view_geometry(rev, id, actual, Some(insets(invalid)), None, 0),
             Verdict::AppRefused
         );
     }
     assert!(engine.take_revision().unwrap().is_none());
     assert_eq!(
-        engine.update_view_geometry(rev, id, actual, guide),
+        engine.update_view_geometry(rev, id, actual, guide, None, 0),
         Verdict::Accepted
     );
     sync_snapshot(&mut engine, &mut scene);
@@ -904,20 +904,20 @@ component App
     assert_eq!(node_text(&mut engine, &scene, "guide"), "8 5 5 30");
     let pass = engine.viewport_layout_pass();
     assert_eq!(
-        engine.update_view_geometry(scene.header.revision, id, actual, guide),
+        engine.update_view_geometry(scene.header.revision, id, actual, guide, None, 0),
         Verdict::Idle
     );
     assert!(engine.take_revision().unwrap().is_none());
     assert_eq!(pass, engine.viewport_layout_pass());
     assert_eq!(
-        engine.update_view_geometry(scene.header.revision, id, Default::default(), None),
+        engine.update_view_geometry(scene.header.revision, id, Default::default(), None, None, 0),
         Verdict::Accepted
     );
     sync_snapshot(&mut engine, &mut scene);
     assert_eq!(node_text(&mut engine, &scene, "regions"), projected);
     assert_eq!(node_text(&mut engine, &scene, "guide"), "absent");
     assert_eq!(
-        engine.update_view_geometry(scene.header.revision, id, actual, Some(insets(0.))),
+        engine.update_view_geometry(scene.header.revision, id, actual, Some(insets(0.)), None, 0),
         Verdict::Accepted
     );
     sync_snapshot(&mut engine, &mut scene);
@@ -929,7 +929,7 @@ component App
         sync_snapshot(&mut engine, &mut scene);
         assert_eq!(node_text(&mut engine, &scene, "guide"), expected);
         assert_eq!(
-            engine.update_view_geometry(scene.header.revision, id, actual, guide),
+            engine.update_view_geometry(scene.header.revision, id, actual, guide, None, 0),
             Verdict::StaleGeneration
         );
     }

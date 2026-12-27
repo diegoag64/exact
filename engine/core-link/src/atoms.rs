@@ -13,10 +13,10 @@ use exact_plan::Plan;
 use serde_json::Value;
 use std::{collections::BTreeSet, fmt::Write};
 
-/// Report field errors even when shared admission prevents link generation.
+/// Check the same tables as the linker without emitting code in a running app.
 pub fn check_atoms(plan: &Plan) -> Result<(), String> {
     if exact_core_plan::atom_faces(plan) {
-        field(plan)?;
+        visit(plan, |_, _, _, _, _| {})?;
     }
     Ok(())
 }
@@ -128,8 +128,10 @@ pub(super) const OPENED: exact_core_plan::AtomLink = exact_core_plan::AtomLink {
     },
 };
 
-/// The link's `atoms` field, with a row for each kind of each table a text binds.
-pub(super) fn field(plan: &Plan) -> Result<String, String> {
+fn visit(
+    plan: &Plan,
+    mut accept: impl FnMut(&str, &str, &str, AtomRoom, AtomPaint),
+) -> Result<(), String> {
     let mut tables = BTreeSet::new();
     for node in plan.nodes.iter() {
         let prop = |id| node_bindings(plan, &node).find(|b| b.is_prop(id));
@@ -145,22 +147,28 @@ pub(super) fn field(plan: &Plan) -> Result<String, String> {
     }
     let _profiles = style::bind_profiles(plan);
     let _theme = style::theme_batch::bind(plan);
-    let (mut rooms, mut paints) = (BTreeSet::new(), BTreeSet::new());
     for (kinds, styles) in tables {
         let rows: Vec<Value> = serde_json::from_str(kinds).map_err(|e| format!("atoms: {e}"))?;
         let table = decode(plan, "atom", styles)?;
         for row in &rows {
             let name = row["name"].as_str().ok_or("atoms: a kind has no name")?;
-            let room = room(row);
-            rooms.insert(format!(
-                "({kinds:?}, {name:?}) => Some(exact_core_plan::{room:?}),\n"
-            ));
-            let paint = paint(plan, name, &table)?;
-            paints.insert(format!(
-                "({styles:?}, {name:?}) => Some(exact_core_plan::{paint:?}),\n"
-            ));
+            accept(kinds, styles, name, room(row), paint(plan, name, &table)?);
         }
     }
+    Ok(())
+}
+
+/// The link's `atoms` field, with a row for each kind of each table a text binds.
+pub(super) fn field(plan: &Plan) -> Result<String, String> {
+    let (mut rooms, mut paints) = (BTreeSet::new(), BTreeSet::new());
+    visit(plan, |kinds, styles, name, room, paint| {
+        rooms.insert(format!(
+            "({kinds:?}, {name:?}) => Some(exact_core_plan::{room:?}),\n"
+        ));
+        paints.insert(format!(
+            "({styles:?}, {name:?}) => Some(exact_core_plan::{paint:?}),\n"
+        ));
+    })?;
     let mut colours = String::new();
     for (name, colour) in style::theme_pairs(plan) {
         writeln!(colours, "{name:?} => Some({colour:?}),").unwrap();

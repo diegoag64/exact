@@ -210,7 +210,7 @@ pub(super) fn presentation<const SPARSE: bool>(
             clamp: typo.clamp,
             balance: typo.text_wrap_style != 0,
             break_words: typo.overflow_wrap != 0,
-            rtl: text.directed().then_some(layout.direction as u32 != 0),
+            rtl: text.directed().then_some(layout.direction() as u32 != 0),
         });
     }
 }

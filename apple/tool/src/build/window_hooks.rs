@@ -450,6 +450,7 @@ pub(crate) struct OwnerPolicy {
     pub vertical_bar: bool,
     pub sidebar: bool,
     pub bar_width: bool,
+    pub bar_guide: bool,
     pub view_geometry: bool,
     pub document_regions: bool,
     pub inspector: bool,
@@ -543,6 +544,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         insets,
         reloadable: false,
         bar_width,
+        bar_guide: exact_core_plan::geometry_bar_guide(plan),
         vertical_bar,
         sidebar,
         view_geometry: exact_core_plan::geometry_view(plan)

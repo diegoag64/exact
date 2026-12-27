@@ -2,7 +2,7 @@
 
 use super::{
     ascribe, calls, checks, collections, enums, err, held, ids, lists, match_arms, optional_chain,
-    records, tagged_enums, Ref, Scope, Shapes, StatusRef, Ty, TypeError,
+    records, routes, tagged_enums, Ref, Scope, Shapes, StatusRef, Ty, TypeError,
 };
 use contract_syntax::{BinOp, Expr, TemplatePart, UnOp};
 
@@ -138,7 +138,13 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
             match &t {
                 Ty::Record(shape) => match shapes.field(shape, field) {
                     Some((_, ft)) => ft.clone(),
-                    None => return Err(shapes.unknown_field(shape, field, *span, scope)),
+                    None => {
+                        let mut e = shapes.unknown_field(shape, field, *span, scope);
+                        if shape == "Params" && shapes.routes.is_some() {
+                            e.message.extend(routes::query_param_hint(obj, field));
+                        }
+                        return Err(e);
+                    }
                 },
                 Ty::Option(inner) => return Err(checks::option_field_error(&t, inner, field, shapes, *span)),
                 other => {

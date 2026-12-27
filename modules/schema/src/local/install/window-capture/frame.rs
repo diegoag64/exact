@@ -1,4 +1,5 @@
 //! An app replaces FrameProbe with its own preview or encoder.
+use super::queue::Failure;
 use std::sync::Arc;
 use windows::{
     core::{Error, Interface, Result},
@@ -12,7 +13,8 @@ use windows::{
 };
 
 pub trait WindowFrameConsumer {
-    fn consume(&mut self, frame: WindowFrame<'_>);
+    fn consume(&mut self, frame: WindowFrame<'_>) -> Result<()>;
+    fn finish(self) -> Result<()>;
 }
 
 #[derive(Default)]
@@ -21,16 +23,21 @@ pub struct FrameProbe {
 }
 
 impl WindowFrameConsumer for FrameProbe {
-    fn consume(&mut self, frame: WindowFrame<'_>) {
+    fn finish(self) -> Result<()> {
+        Ok(())
+    }
+
+    fn consume(&mut self, frame: WindowFrame<'_>) -> Result<()> {
         let rect = frame.valid_rect;
         if self.size == (rect.right, rect.bottom) {
-            return;
+            return Ok(());
         }
         self.size = (rect.right, rect.bottom);
         eprintln!(
             "Window frame at {} ticks, {} × {} pixels, {:?}",
             frame.capture_time.Duration, rect.right, rect.bottom, frame.pixel_format
         );
+        Ok(())
     }
 }
 
@@ -39,7 +46,7 @@ pub struct WindowFrame<'a> {
     pub pixel_format: DXGI_FORMAT,
     pub valid_rect: RECT,
     pub texture: &'a ID3D11Texture2D,
-    slots: &'a mut Slots,
+    pub(super) slots: &'a mut Slots,
 }
 
 pub struct KeptWindowFrame {
@@ -122,19 +129,25 @@ impl WindowFrame<'_> {
 #[derive(Default)]
 pub(super) struct Slots([Option<Arc<ID3D11Texture2D>>; 2]);
 
+impl From<Error> for Failure {
+    fn from(_: Error) -> Self {
+        Self::Capture
+    }
+}
+
 impl Slots {
     pub(super) fn lend(
         &mut self,
         frame: &Direct3D11CaptureFrame,
         consumer: &mut impl WindowFrameConsumer,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), Failure> {
         let surface: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
         let size = frame.ContentSize()?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: the frame stays checked out until the consumer returns.
         let texture: ID3D11Texture2D = unsafe { surface.GetInterface()? };
         unsafe { texture.GetDesc(&mut desc) };
-        consumer.consume(WindowFrame {
+        let frame = WindowFrame {
             capture_time: frame.SystemRelativeTime()?,
             pixel_format: desc.Format,
             valid_rect: RECT {
@@ -144,7 +157,7 @@ impl Slots {
             },
             texture: &texture,
             slots: self,
-        });
-        Ok(())
+        };
+        consumer.consume(frame).map_err(|_| Failure::Consumer)
     }
 }

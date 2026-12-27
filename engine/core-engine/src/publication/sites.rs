@@ -137,7 +137,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             key_release: _uses.contains_key("handlers.event.keyup"),
             #[cfg(all(exact_native, any(exact_host_appkit, exact_key_routes)))]
             bubbling_keys: exact_core_plan::bubbling_keys(plan),
-            #[cfg(all(exact_native, exact_host_appkit))]
+            #[cfg(all(exact_native, any(exact_host_appkit, exact_pointer_events)))]
             pointer: crate::carried::uses_pointer(_uses),
             concentric: Default::default(),
             #[cfg(exact_accent_roles)]

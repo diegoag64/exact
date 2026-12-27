@@ -1071,3 +1071,46 @@ component App
     let mono = hint(&mut host, 1, ColorDepth::Monochrome, true);
     assert_eq!(mono, (None, true));
 }
+
+/// No target names a terminal, so its compile accepts the dial and the frame follows it.
+#[test]
+fn a_dial_recolours_a_terminal_in_the_nearest_colour_it_has() {
+    use exact_terminal::{image::Protocol, ColorDepth, Rgb};
+    let app = tempfile::tempdir().unwrap();
+    let design = "forma dials\n\ndials\n  hue: number = 295  in 0..360  step=1  runtime\n\ntheme\n  ink = oklch(0.55 0.2 hue)\n";
+    std::fs::write(app.path().join("app.forma"), design).unwrap();
+    let entry = app.path().join("app.contract");
+    let source = r#"component App:
+  action pick:
+    setDial("hue", 25)
+  view:
+    column width="100%":
+      text "Hue" color="ink"
+      button "Pick" press=pick
+"#;
+    std::fs::write(&entry, source).unwrap();
+    let plan = contract::compile_path_terminal(&entry).unwrap();
+    let mut host = Host::boot(plan, "/", (), (), Mode::Fullscreen, 20, 4).unwrap();
+    let ink = |host: &mut Host, colors| {
+        host.set_capabilities(colors, Protocol::Blocks, (8, 16), false);
+        host.frame().grid.cell(0, 0).style.fg
+    };
+    let read = |host: &mut Host| {
+        [
+            ColorDepth::TrueColor,
+            ColorDepth::Ansi16,
+            ColorDepth::Monochrome,
+        ]
+        .map(|c| ink(host, c))
+    };
+    assert_eq!(
+        read(&mut host),
+        [Some(Rgb(126, 78, 215)), Some(Rgb(128, 128, 128)), None]
+    );
+    host.handle_key(Key::Named("Tab")).unwrap();
+    host.handle_key(Key::Named("Enter")).unwrap();
+    assert_eq!(
+        read(&mut host),
+        [Some(Rgb(204, 39, 46)), Some(Rgb(255, 0, 0)), None]
+    );
+}

@@ -842,3 +842,97 @@ fn a_column_around_an_image_of_two_percentages_follows_a_resize() {
         }
     }
 }
+
+/// A row keeps its height when its column gets one, and an image that it stretches then takes its
+/// width from that height, also in a line that is too short. The numbers are Chromium's and
+/// Firefox's.
+#[test]
+fn an_image_in_a_row_takes_its_width_from_the_height_that_its_column_sets() {
+    let image = BoxStyle {
+        leaf_sizing: LeafSizing::Replaced {
+            ratio_from_host: true,
+        },
+        ..style(Display::Block)
+    };
+    let root = |height| BoxStyle {
+        size: [px(300.), height],
+        ..column()
+    };
+    let auto = LengthValue::Auto;
+    for (grow, beside) in [(0., 0.), (0., 100.), (1., 0.), (1., 100.)] {
+        for room in [auto, px(40.)] {
+            let row = BoxStyle {
+                size: [room, auto],
+                flex_grow: grow,
+                ..flex(FlexDirection::Row)
+            };
+            for source in [UNLOADED, loaded(6, 3)] {
+                let kids = vec![
+                    Node(image.clone(), source, vec![]),
+                    node(sized(px(20.), px(beside)), vec![]),
+                ];
+                let tree = node(root(auto), vec![node(row.clone(), kids)]);
+                let edits = [
+                    Edit::Text(2, loaded(6, 3)),
+                    Edit::Style(0, root(px(200.))),
+                    Edit::Text(2, UNLOADED),
+                    Edit::Text(2, loaded(6, 3)),
+                    Edit::Style(0, root(auto)),
+                ];
+                assert_fresh(tree.clone(), &edits);
+                let after = turns(&ConstraintSpace::default(), &tree, &edits, Lay::Edited).0;
+                let high = if grow == 1. {
+                    200.
+                } else {
+                    f64::from(beside).max(30.)
+                };
+                for (turn, width) in [(1, 60.), (2, 2. * high), (4, 2. * high), (5, 60.)] {
+                    let used = after[turn][2].2.width.to_f64();
+                    assert_eq!(used, width, "{grow} {beside} {room:?} {source} {turn}");
+                }
+            }
+        }
+    }
+}
+
+/// A height that a row gets later can change the width of an image that it stretches: one that
+/// follows the image's height, or a least width that does where the line is too short. The block
+/// around the row gives it no height. Both solvers know the same of each.
+#[test]
+fn a_row_does_not_prove_its_height_where_an_image_takes_its_width_from_it() {
+    let (auto, full) = (LengthValue::Auto, LengthValue::Percent(1.));
+    let cases = [
+        (auto, auto, auto, false),
+        (auto, px(10.), auto, false),
+        (full, auto, auto, true),
+        (px(80.), auto, auto, true),
+        (px(80.), auto, px(40.), false),
+        (px(80.), px(10.), px(40.), true),
+        (full, px(10.), px(40.), true),
+    ];
+    for source in [UNLOADED, loaded(6, 3)] {
+        for (width, least, room, proved) in cases {
+            let mut image = sized(width, auto);
+            image.min_size[0] = least;
+            image.leaf_sizing = LeafSizing::Replaced {
+                ratio_from_host: true,
+            };
+            let mut row = flex(FlexDirection::Row);
+            row.size[0] = room;
+            let tree = block(vec![node(row, vec![Node(image, source, vec![])])]);
+            let space = ConstraintSpace {
+                available: [Available::Definite(units(320)), Available::MaxContent],
+                percent_basis: [Some(units(320)), None],
+                ..Default::default()
+            };
+            for lay in [Lay::Fresh, Lay::FreshInSteps] {
+                PROOFS.take();
+                turns(&space, &tree, &[], lay);
+                let row = [HeightProof::Unproved, HeightProof::Measured][usize::from(proved)];
+                let marks = PROOFS.take().remove(0);
+                let what = format!("{source} {width:?} {least:?} {room:?}");
+                assert_eq!(marks[..2], [HeightProof::Measured, row], "{what}");
+            }
+        }
+    }
+}

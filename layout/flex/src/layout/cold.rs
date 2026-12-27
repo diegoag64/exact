@@ -422,13 +422,14 @@ impl Layout {
                         self.phase = Phase::Resolve;
                     } else {
                         let item = &self.items[self.i];
+                        let style = ctx.tree.style(item.node);
                         // A height given to the row later is the image's, and by its ratio another
                         // least width (CSS Flexbox 1 §4.5).
                         self.proved &= a != 0
                             || !item.stretch
-                            || !ctx.tree.style(item.node).leaf_sizing.is_replaced();
+                            || !style.leaf_sizing.is_replaced()
+                            || !style.automatic_content_minimum(0);
                         if item.minimum.is_none() && self.targets[self.i].css.shrink > 0. {
-                            let style = ctx.tree.style(item.node);
                             let env = self.space.env;
                             if let Some((offer, question, _)) =
                                 item.refit_question(style, &self.c, ctx, env).or_else(|| {

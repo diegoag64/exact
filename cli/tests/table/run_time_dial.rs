@@ -31,7 +31,8 @@ fn a_run_time_dial_is_refused_by_name_where_no_host_shows_it() {
         ("app.forma", DESIGN),
         ("app.json", MANIFEST),
     ];
-    for command in ["exact check web", "exact check linux"] {
+    for host in ["web", "linux", "android", "windows"] {
+        let command = &format!("exact check {host}");
         let (out, _scratch) = run(command, files);
         assert_eq!(out.exit_code, 0, "{command}: {:?}", out.findings);
     }
@@ -42,12 +43,8 @@ fn a_run_time_dial_is_refused_by_name_where_no_host_shows_it() {
         ("check --strict", "the preview"),
         ("check ios", "iOS"),
         ("check macos", "macOS"),
-        ("check android", "Android"),
-        ("check windows", "Windows"),
         ("build ios --unsigned", "iOS"),
         ("build macos --unsigned", "macOS"),
-        ("build android", "Android"),
-        ("build windows", "Windows"),
     ] {
         // This one asks for its own system before it reads the app.
         if command.starts_with("build macos") && !cfg!(target_os = "macos") {
@@ -67,4 +64,27 @@ fn a_run_time_dial_is_refused_by_name_where_no_host_shows_it() {
             None => assert!(error.message.contains("app.forma:4:"), "{error:?}"),
         }
     }
+}
+
+#[test]
+fn android_refuses_a_dial_on_an_atom_by_token_name() {
+    let app = br#"atom chip link="chip:" color="text.page"
+component App:
+  view:
+    text "[A](chip:a)" markup="markdown" atoms="chip" atomFaces=[]
+"#;
+    let files: Files = &[
+        ("app.contract", app),
+        ("app.forma", DESIGN),
+        ("app.json", MANIFEST),
+    ];
+    let (out, _scratch) = run("exact check android", files);
+    assert_ne!(out.exit_code, 0);
+    assert!(
+        out.findings
+            .iter()
+            .any(|d| d.message.contains("`text.page` follows a dial")),
+        "{:?}",
+        out.findings
+    );
 }

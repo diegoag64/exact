@@ -11,6 +11,9 @@ use exact_kernel_style::svg::filter::{FilterFn, FilterList};
 use exact_kernel_style::{ColorValue, Dimension, RowValue, StyleId, StyleProps};
 use exact_plan::{BindingsId, BindingsRow, Opcode, Plan, Value};
 
+#[path = "display_corner.rs"]
+mod display_corner;
+
 const _: () = {
     assert!(exact_motion::MAX_ANIMATIONS == exact_scene::motion::MAX_ANIMS);
     assert!(exact_motion::MAX_KEYFRAMES == exact_scene::motion::MAX_STOPS);
@@ -441,7 +444,9 @@ pub(super) fn parse(
         .and_then(|s| exact_core_plan::theme_paint_value(p, k, s));
     let v = resolved.as_ref().unwrap_or(v);
     if v.as_str().is_some_and(|s| {
-        if matches!(f, PaintField::Corner(_)) && relative::concentric(s).is_some() {
+        if matches!(f, PaintField::Corner(_))
+            && (relative::concentric(s).is_some() || display_corner::named(s))
+        {
             return false;
         }
         let s = s.trim().to_ascii_lowercase();
@@ -592,6 +597,9 @@ fn parse_row(
             }
             Dimension::Percent(n) if n.is_finite() && n >= 0. => {
                 Some(PaintOp::percent(i, n.to_bits()))
+            }
+            Dimension::Compare(length) => {
+                display_corner::radius(&length).map(|radius| PaintOp::display(i, radius))
             }
             _ => None,
         },

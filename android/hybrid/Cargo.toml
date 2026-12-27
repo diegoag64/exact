@@ -147,6 +147,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_scroll_drags)',
   'cfg(exact_tile_reorder)',
   'cfg(exact_snap_changes)',
+  'cfg(exact_pointer_events)',
   'cfg(exact_pull_refresh)',
   'cfg(exact_scroll_zoom)',
   'cfg(exact_android_selection)',
@@ -202,6 +203,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_page)',
   'cfg(exact_app_scheme)',
   'cfg(exact_reduced_motion)',
+  'cfg(exact_display_corner)',
   'cfg(exact_geometry_observers)',
   'cfg(exact_viewport_scheme)',
 ] }

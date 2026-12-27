@@ -8,7 +8,10 @@ import android.os.SystemClock;
 import android.view.MotionEvent;
 import exact.android.images.ImageStore;
 import java.nio.ByteBuffer;
+import java.util.List;
 import kotlin.Unit;
+import kotlin.jvm.functions.Function1;
+import kotlin.jvm.functions.Function3;
 import static android.view.MotionEvent.*;
 import static exact.android.SceneKt.*;
 
@@ -453,22 +456,38 @@ final class PressFeedbackTest {
         }
     }
 
-    private static void longPresses() {
-        ContextPressTestKt.testContextPresses((scene, press, heard) -> {
-            var context = new CanvasHandoffTest.ScrollContext();
-            context.getResources().getDisplayMetrics().density = 2f;
-            var view = new ExactCanvasView(context, scene, new TextMeasurer(1, null, null),
-                    new ImageStore(), new ExactVectorRenderer(new AssetManager()), new ExactThemeState(),
-                    (r, i, g) -> press.invoke(i), (i, y) -> Unit.INSTANCE,
-                    (r, i, g, kind, value) -> kind == 0 ? press.invoke(i) : heard.invoke(i, kind, value), () -> Unit.INSTANCE);
-            view.setSizeForTest(800, 1400);
-            view.setAttachedToWindowForTest(true);
-            return view;
-        });
+    private static ExactCanvasView canvas(SceneState scene, Function1<? super Integer, Unit> press,
+            Function3<? super Integer, ? super Integer, ? super String, Unit> heard) {
+        var context = new CanvasHandoffTest.ScrollContext();
+        context.getResources().getDisplayMetrics().density = 2f;
+        var view = new ExactCanvasView(context, scene, new TextMeasurer(1, null, null),
+                new ImageStore(), new ExactVectorRenderer(new AssetManager()), new ExactThemeState(),
+                (r, i, g) -> press.invoke(i), (i, y) -> Unit.INSTANCE,
+                (r, i, g, kind, value) -> kind == 0 ? press.invoke(i) : heard.invoke(i, kind, value), () -> Unit.INSTANCE);
+        view.setSizeForTest(800, 1400);
+        view.setAttachedToWindowForTest(true);
+        return view;
+    }
+
+    /** The list in a sheet takes the finger from an element. A drag of the sheet shares it, as every declared gesture does. */
+    private static void holdInSheet() {
+        // pointerdown, pointerup and pointercancel in scene/tables/scene.json.
+        var ends = List.of(25, 27, 69);
+        for (int to : new int[] {260, 376}) {
+            var sheet = new CanvasHandoffTest();
+            sheet.list.setHearsPointer$main(true);
+            sheet.owner(ACTION_DOWN, 316);
+            sheet.owner(ACTION_MOVE, to);
+            sheet.owner(ACTION_UP, to);
+            sheet.commits.retainAll(ends);
+            sheet.expect(sheet.commits.equals(List.of(25, to == 260 ? 69 : 27)), "a hold dragged to " + to + " " + sheet.commits);
+        }
     }
 
     static void run() throws ReflectiveOperationException {
-        longPresses();
+        holdInSheet();
+        ContextPressTestKt.testContextPresses(PressFeedbackTest::canvas);
+        PointerInputTestKt.testPointerInput(PressFeedbackTest::canvas);
         heldThenLifted();
         lateFrame();
         quickTap();

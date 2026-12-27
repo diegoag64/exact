@@ -1,0 +1,13 @@
+# The canonical renderer (LLP 1172.023.007): the scene's display list drawn the same on
+# every device. Its own link unit: an app that keeps the platform's drawing links none of it.
+[package]
+name = "exact-canonical"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-gpu-device = { path = "../gpu/device" }
+exact-painted = { path = "../painted" }
+exact-scene = { path = "../scene" }

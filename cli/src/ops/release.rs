@@ -565,7 +565,7 @@ fn build_admitted(request: &Request) -> Outcome {
         }
     }
     let manifest = manifest.as_ref().ok().filter(|_| !standalone);
-    let mut warnings = super::check::build_name_warnings(request);
+    let mut warnings = super::check::build_source_warnings(request);
     warnings.extend(super::check::build_grant_warning(request));
     if request.flag("strict") && !warnings.is_empty() {
         return Outcome::refused(warnings);

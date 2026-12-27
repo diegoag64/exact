@@ -361,7 +361,6 @@ pub(crate) struct MeasuredBlockFrame {
     overflow: LayoutRect,
     #[cfg(debug_assertions)]
     unused_overflow_folds: u32,
-    pub(crate) measured: bool,
     pub(crate) independent: bool,
     /// Records translated by content alignment, counted where each moves.
     #[cfg(debug_assertions)]
@@ -466,7 +465,6 @@ impl MeasuredBlockFrame {
             QuestionKind::Layout(s) => (QuestionTag::Layout, *s),
             QuestionKind::Measure(s) => (QuestionTag::Measure, *s),
         };
-        frame.measured = true;
         frame
     }
     /// The part of the place rule this development frame's paragraphs leave

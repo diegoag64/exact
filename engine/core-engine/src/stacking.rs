@@ -57,7 +57,7 @@ pub(super) fn can_change(plan: &exact_plan::Plan, site: Site) -> bool {
 /// True if a direct child's stacking depends on whether its parent is a flex/grid container.
 pub(super) fn child_reads_item(core: &Reader<'_>, row: &TextNode, site: Site) -> bool {
     order(row) != 0
-        || !row.layout.is_some_and(|l| l.relative)
+        || !row.layout.is_some_and(|l| l.relative())
             && core
                 .paint(site.declaration, row, [0.; 2])
                 .is_some_and(|p| p.z_index.is_some())
@@ -69,7 +69,7 @@ fn order(row: &TextNode) -> i32 {
 
 pub(super) fn read(core: &Reader<'_>, row: &TextNode, site: Site, button: bool) -> Inputs {
     let layout = row.layout;
-    let positioned = layout.is_some_and(|l| l.relative);
+    let positioned = layout.is_some_and(|l| l.relative());
     let item = layout
         .and_then(|l| l.parent)
         .and_then(|p| core.reader().get(p))

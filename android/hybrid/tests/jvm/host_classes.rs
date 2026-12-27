@@ -18,9 +18,21 @@ pub(super) fn check(jdk: &tools::Jdk, full_classes: &Path, stub_classes: &Path) 
             "ScrollDrags.class",
             "SwipeRows.class",
             "SnapChanges.class",
+            "PointerHold.class",
+            "PointerCanvas.class",
+            "PointerHit.class",
             "FocusPairs.class",
         ] {
             assert_eq!(host.join(class).exists(), selected, "{class}");
+        }
+        for class in ["ExactCanvasView.class", "CanvasHitResult.class"] {
+            let members = run_checked(
+                jdk.command("javap").arg("-p").arg(host.join(class)),
+                "javap of the canvas and its hit test",
+            );
+            for name in [" pointers;", " pointerId;", "getPointerId"] {
+                assert!(!members.contains(name), "{name} in {class}");
+            }
         }
         let controller = fs::read(host.join("GestureController.class")).unwrap();
         let create = b"gestureCreate";
@@ -72,6 +84,8 @@ pub(super) fn check(jdk: &tools::Jdk, full_classes: &Path, stub_classes: &Path) 
             "PlayerNative.class",
             "SchemeNative.class",
             "MotionNative.class",
+            "CornerNative.class",
+            "CornerInsets.class",
             "MotionActivity.class",
             "WindowScheme.class",
             "ExactDocumentActivity.class",

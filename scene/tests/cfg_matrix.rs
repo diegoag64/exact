@@ -188,13 +188,28 @@ fn shipping_ios_no_std_session_and_apple_tool_compile_without_warnings() {
 /// `switch` or a range. The code that only a desktop window calls does not compile for Android.
 #[test]
 fn an_android_app_with_form_controls_compiles() {
-    let plan = contract::compile(
+    let target_dir = check_target_dir("android-forms");
+    fs::create_dir_all(&target_dir).expect("create the build folder");
+    fs::write(
+        target_dir.join("app.forma"),
+        "forma tints
+
+dials
+  hue: number = 295  in 0..360  step=1  runtime
+
+theme
+  ink = oklch(0.6 0.1 hue)
+",
+    )
+    .expect("write the design");
+    let plan = contract::compile_path_source(
+        &target_dir.join("app.contract"),
         "component App:
   state on = false
   state level = 2
   state size = \"s\"
   view:
-    column:
+    column color=\"ink\":
       input type=\"checkbox\" bind=on aria-label=\"Checkbox\"
       input type=\"checkbox\" role=\"switch\" bind=on aria-label=\"Switch\"
       input type=\"range\" bind=level aria-label=\"Level\"
@@ -204,8 +219,6 @@ fn an_android_app_with_form_controls_compiles() {
 ",
     )
     .expect("compile the form controls");
-    let target_dir = check_target_dir("android-forms");
-    fs::create_dir_all(&target_dir).expect("create the build folder");
     let links = target_dir.join("core-links.rs");
     let source = exact_core_link::emit_android(&plan).expect("emit the links");
     fs::write(&links, source).expect("write the links");

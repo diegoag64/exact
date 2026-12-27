@@ -764,7 +764,7 @@ fn standalone_action_live_number_counter() {
             label(&format!("{n} / (1000 - count)"), style, json!(""));
         }
     }
-    assert_eq!(ids.len(), 1 + 244 + 1 + 18);
+    assert_eq!(ids.len(), 1 + 263 + 1 + 18);
     let reads = ids.iter().map(String::as_str).collect::<Vec<_>>();
     let scratch = tempfile::tempdir().unwrap();
     let records = [("standalone", ""), ("routed", BUILD_ROUTE)].map(|(name, route)| {

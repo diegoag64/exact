@@ -176,7 +176,8 @@ import UIKit
         }
         var position = previous ?? .init(self)
         position.offset.x = saved.x - position.leading.x
-        position.left = false
+        // At the start, padding that grows stays in view.
+        position.left = saved.x <= halfPixel
         position.right = saved.end
         previous = position
       }

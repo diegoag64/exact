@@ -168,6 +168,8 @@ object AndroidHybridRegressionTest {
         testSlidingField()
         testScaleForEachAxis()
         testFieldBackgroundAndAutofocus()
+        testRunColourDropsTheParagraphLayout()
+        testDrawPaintsStayBounded()
         testWholeDeltaPreservesScrollAcrossSameGenAndDropsOnRenewal()
         testKeptSnapshotReplacement()
         testRootSettingsEntry()

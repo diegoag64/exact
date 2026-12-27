@@ -384,6 +384,30 @@ component App:
             .to_string()
             .contains("share_target")
     );
+    let mut claimed = manifest.clone();
+    claimed["share_target"]["claim"] = "acknowledged".into();
+    fs::write(dir.join("app.json"), claimed.to_string()).unwrap();
+    for host in ["android", "macos", "windows", "linux", "web"] {
+        refuses(&format!("check {host}"), "share_target.claim");
+    }
+    for command in ["check", "check ios", cmd] {
+        refuses(command, "shareId");
+    }
+    fs::write(
+        &source,
+        format!("{original}      text searchParam(top(nav), \"shareId\")\n"),
+    )
+    .unwrap();
+    refuses("check ios", "Swift");
+    claimed["share_target"]["params"]["text"] = "shareId".into();
+    fs::write(dir.join("app.json"), claimed.to_string()).unwrap();
+    refuses("check ios", "reserved");
+    claimed["share_target"]["params"]["text"] = "score".into();
+    claimed["share_target"]["handle"] = "submitShared".into();
+    fs::write(dir.join("app.json"), claimed.to_string()).unwrap();
+    refuses(cmd, "share_target.handle");
+    fs::write(&source, original).unwrap();
+
     let mut handled = manifest.clone();
     handled["share_target"]["handle"] = "submitShared".into();
     fs::write(dir.join("app.json"), handled.to_string()).unwrap();

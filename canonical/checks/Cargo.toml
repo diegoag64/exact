@@ -1,0 +1,35 @@
+# Draws the canonical renderer's pages on a GPU. Its own workspace, because the root one links
+# no GPU executor.
+[workspace]
+resolver = "2"
+
+[package]
+name = "exact-canonical-checks"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dev-dependencies]
+contract = { path = "../../contract/cli" }
+exact-canonical = { path = ".." }
+exact-core-engine = { path = "../../engine/core-engine", features = ["development"] }
+exact-core-plan = { path = "../../engine/core-plan" }
+exact-engine-api = { path = "../../engine/api" }
+exact-gpu-device = { path = "../../gpu/device" }
+exact-gpu-manifest = { path = "../../gpu/manifest" }
+exact-painted = { path = "../../painted" }
+exact-plan = { path = "../../plan" }
+exact-scene = { path = "../../scene" }
+png = "0.18"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+exact-gpu-bake = { path = "../../gpu/bake", features = ["vulkan"] }
+exact-gpu-vulkan = { path = "../../gpu/vulkan" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+exact-gpu-bake = { path = "../../gpu/bake" }
+exact-gpu-metal = { path = "../../gpu/metal" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(exact_native)", "cfg(exact_typography)"] }

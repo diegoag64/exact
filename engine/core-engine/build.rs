@@ -98,6 +98,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_canvas_pans)");
     println!("cargo:rustc-check-cfg=cfg(exact_scroll_drags)");
     println!("cargo:rustc-check-cfg=cfg(exact_snap_changes)");
+    println!("cargo:rustc-check-cfg=cfg(exact_pointer_events)");
     println!("cargo:rustc-check-cfg=cfg(exact_android_image_events)");
     println!("cargo:rustc-check-cfg=cfg(exact_dispatch_receipt)");
     let no_std = enabled("CORE_NO_STD");
@@ -166,6 +167,9 @@ fn main() {
     let dynamic_canvas = general && enabled("ANDROID_CANVAS");
     if dynamic_canvas {
         println!("cargo:rustc-cfg=exact_canvas_pans");
+    }
+    if dynamic_canvas && enabled("NATIVE") {
+        println!("cargo:rustc-cfg=exact_pointer_events");
     }
     if dynamic_canvas && enabled("CANVAS_IMAGES") && enabled("NATIVE") {
         println!("cargo:rustc-cfg=exact_android_image_events");

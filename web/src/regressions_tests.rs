@@ -124,6 +124,9 @@ component App:
         missing.as_object_mut().unwrap().remove(key);
         refused(&missing, key);
     }
+    other["share_target"] =
+        json!({"action": "/", "params": {"text": "t"}, "claim": "acknowledged"});
+    refused(&other, "share_target.claim");
     other["share_target"] = json!({"action": "/", "params": {"text": "t"}, "handle": "read"});
     refused(&other, "share_target.handle");
     manifest["share_target"]["action"] = "/share/".into();

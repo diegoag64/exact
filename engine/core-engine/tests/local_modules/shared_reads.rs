@@ -19,6 +19,14 @@ component App:
     counted = false
   action again:
     refresh page
+  action recount:
+    refresh total
+  action reopen:
+    listed = true
+    refresh page
+  action back:
+    query = "red"
+    refresh page
   view:
     column:
       text `${page.code} ${pending(page)} ${failed(page)} ${current(page)}` testId="page"
@@ -31,6 +39,9 @@ component App:
       button "Close count" press=count(false) testId="close-count"
       button "Close" press=close testId="close"
       button "Refresh" press=again testId="refresh"
+      button "Refresh count" press=recount testId="refresh-count"
+      button "Reopen" press=reopen testId="reopen"
+      button "Back" press=back testId="back"
 "#;
 
 /// What a provider sees: the calls that start and the tickets that end.
@@ -188,6 +199,141 @@ fn refreshing_one_reader_restarts_the_shared_call_for_both() {
         press(&mut engine, "close");
         provider.pump(&mut engine);
         assert_eq!(provider.seen(), "-red", "{refresher}");
+    }
+}
+
+#[test]
+fn a_reader_that_leaves_and_returns_between_two_takes_rejoins_the_running_call() {
+    // The host takes its calls at a bar and after the last press of a path. A closed resource has
+    // nothing to refresh.
+    for (path, seen, page) in [
+        (&["close-list", "open-list"][..], "", true),
+        (&["blue", "red"], "", true),
+        (&["close-list", "open-list", "close-list"], "", false),
+        (
+            &["close-list", "open-list", "close-list", "open-list"],
+            "",
+            true,
+        ),
+        (&["close-list", "refresh", "open-list"], "", true),
+        (&["refresh"], "+red -red", true),
+        (&["close-list", "open-list", "refresh"], "+red -red", true),
+        (&["refresh", "close-list", "open-list"], "+red -red", true),
+        (&["refresh", "close-list"], "+red -red", false),
+        // Nobody read the call for a while.
+        (&["close", "open-list", "open-count"], "+red -red", true),
+        // Two refreshes before the provider sees the first need one call.
+        (&["refresh", "refresh"], "+red -red", true),
+        // One action returns to the question and refreshes it.
+        (&["close-list", "reopen"], "+red -red", true),
+        (&["blue", "back"], "+red -red", true),
+        // The take before the bar saw the list closed or at another question.
+        (&["close-list", "|", "open-list"], "", true),
+        (
+            &["close-list", "|", "open-list", "refresh"],
+            "+red -red",
+            true,
+        ),
+        (
+            &["close-list", "|", "open-list", "refresh", "close-list"],
+            "+red -red",
+            false,
+        ),
+        (&["blue", "|", "red", "refresh"], "+red -red -blue", true),
+        // Both readers are new, so the call that opens is already fresh.
+        (
+            &["close", "|", "open-count", "open-list", "refresh"],
+            "+red",
+            true,
+        ),
+    ] {
+        let (_, mut engine, _) = boot_with_source(TWO_READERS);
+        let mut provider = Provider::default();
+        provider.pump(&mut engine);
+        let first = provider.call("red").clone();
+        publish(&mut engine, &first, 1, "robin");
+        provider.seen();
+        for button in path {
+            if *button == "|" {
+                provider.pump(&mut engine);
+                provider.seen();
+            } else {
+                press(&mut engine, button);
+            }
+        }
+        provider.pump(&mut engine);
+        assert_eq!(provider.seen(), seen, "{path:?}");
+        let red = provider.call("red").clone();
+        let sequence = if seen.is_empty() {
+            assert_eq!(red.ticket(), first.ticket(), "{path:?}");
+            expect_text(&mut engine, "total", "robin false false true");
+            if page {
+                expect_text(&mut engine, "page", "robin false false true");
+            }
+            2
+        } else {
+            if page {
+                let node = find(&mut engine, "page");
+                let shown = engine.sync(Question::Text { node }).unwrap();
+                let Answered::Texts(shown) = shown else {
+                    panic!("a text")
+                };
+                assert!(
+                    shown[0].ends_with(" true false false"),
+                    "{path:?} {shown:?}"
+                );
+            }
+            1
+        };
+        publish(&mut engine, &red, sequence, "kite");
+        expect_text(&mut engine, "total", "kite false false true");
+        if page {
+            expect_text(&mut engine, "page", "kite false false true");
+        }
+        press(&mut engine, "close");
+        provider.pump(&mut engine);
+        assert_eq!(provider.seen(), "-red", "{path:?}");
+    }
+}
+
+#[test]
+fn a_reader_that_returns_waits_for_the_call_that_another_reader_refreshes() {
+    // The third reader keeps the stream open while the count refreshes it.
+    let source = TWO_READERS
+        .replace(
+            "  action search",
+            "  resource third = observeDeck(deckID=\"birds\", search=\"red\") as shape Sample else empty()\n  action search",
+        )
+        .replace(
+            "      button \"Red\"",
+            "      text third.code testId=\"third\"\n      button \"Red\"",
+        );
+    for path in [
+        &["close-list", "open-list", "refresh-count"][..],
+        &["close-list", "|", "open-list", "refresh-count"],
+        &["refresh-count", "close-list", "open-list"],
+    ] {
+        let (_, mut engine, _) = boot_with_source(&source);
+        let mut provider = Provider::default();
+        provider.pump(&mut engine);
+        publish(&mut engine, provider.call("red"), 1, "robin");
+        provider.seen();
+        for button in path {
+            if *button == "|" {
+                provider.pump(&mut engine);
+            } else {
+                press(&mut engine, button);
+            }
+        }
+        provider.pump(&mut engine);
+        assert_eq!(provider.seen(), "+red -red", "{path:?}");
+        expect_text(&mut engine, "page", " true false false");
+        expect_text(&mut engine, "total", "robin true false false");
+        expect_text(&mut engine, "third", "robin");
+        publish(&mut engine, provider.call("red"), 1, "kite");
+        expect_text(&mut engine, "page", "kite false false true");
+        expect_text(&mut engine, "total", "kite false false true");
+        expect_text(&mut engine, "third", "kite");
     }
 }
 

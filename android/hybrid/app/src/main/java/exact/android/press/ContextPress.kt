@@ -10,7 +10,7 @@ internal const val CONTEXT_MENUS = true
 
 private const val CONTEXTMENU = 18
 
-open class ContextNode : ControlNode() {
+open class ContextNode : PointerNode() {
     /** Whether the node has a `contextmenu` action. */
     internal var actsOnContext = false
 
@@ -132,14 +132,6 @@ internal fun ExactCanvasView.askContext(node: SceneNode): Boolean {
 private fun ExactCanvasView.sendContext(target: SceneNode, event: MotionEvent, buttons: Int) {
     // The session runs the closest action, whose own box the first two numbers are for.
     val acts = generateSequence(target) { scene.nodes[it.parentId] }.firstOrNull { it.asksContext && it.actsOnContext } ?: target
-    val (x, y) = event.x / density to event.y / density
-    val local = scene.tapPositions(longArrayOf(acts.id.toLong()), renderRootOverride, x, y, gestures::transformFor)
-    val (pageX, pageY) = pagePoint(x, y)
-    val pointer = when (event.getToolType(0)) {
-        MotionEvent.TOOL_TYPE_MOUSE -> 0
-        MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_ERASER -> 32
-        else -> 16
-    }
-    val box = if (local.isEmpty()) "$pageX,$pageY" else "${Double.fromBits(local[1])},${Double.fromBits(local[2])}"
-    commitGesture(target.id, CONTEXTMENU, "$box,$pageX,$pageY,0,$buttons,${pointer or event.heldKeys}")
+    val place = pointerPlace(acts.id, event.x, event.y)
+    commitGesture(target.id, CONTEXTMENU, "$place,0,$buttons,${event.pointerType(0) or event.heldKeys}")
 }

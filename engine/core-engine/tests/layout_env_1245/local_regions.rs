@@ -94,6 +94,169 @@ fn pane_regions_follow_placement_scroll_consumption_and_withdrawal() {
     );
 }
 
+/// One style gives a row its controller's side margins at any depth, less
+/// what the boxes between give already.
+#[test]
+fn a_row_takes_what_is_left_of_its_controllers_margins() {
+    let plan = compile(
+        r#"
+style PageMargins
+  padding-inline="var(--exact-container-margins-inset-start, 16px) var(--exact-container-margins-inset-end, 16px)"
+routes nav
+  home "/"
+component App
+  view
+    main viewport-fit="cover" width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0 testId="page"
+          column class=PageMargins
+            column height=4 testId="wide"
+          column padding=10
+            column class=PageMargins
+              column height=4 testId="nested"
+          scroll height=40
+            column padding=10
+              column class=PageMargins
+                column height=4 testId="scrolled"
+          scroll display="flex" flex-direction="row" height=40 overflow-x="auto" overflow-y="hidden"
+            column width="100%" flex-shrink=0
+            column width="100%" flex-shrink=0 box-sizing="border-box" padding=10
+              column class=PageMargins
+                column height=4 testId="second"
+          scroll display="flex" flex-direction="row" height=40 overflow-x="auto" overflow-y="hidden"
+            column width=300 flex-shrink=0
+            column width=300 flex-shrink=0 class=PageMargins box-sizing="border-box"
+              column height=4 testId="card"
+          scroll display="flex" flex-direction="row" height=40 overflow-x="auto" overflow-y="hidden" border="12px solid black"
+            column width="100%" flex-shrink=0
+            column width="100%" flex-shrink=0 class=PageMargins box-sizing="border-box"
+              column height=4 testId="framed"
+          scroll height=40 overflow-x="auto" overflow-y="hidden"
+            row width="100%"
+              column width="100%" flex-shrink=0
+              column width="100%" flex-shrink=0 class=PageMargins box-sizing="border-box"
+                column height=4 testId="wrapped"
+          scroll height=40 overflow-x="auto" overflow-y="hidden"
+            row width="100%"
+              column width=400 flex-shrink=0
+              column width=400 flex-shrink=0 class=PageMargins box-sizing="border-box"
+                column height=4 testId="peeking"
+          column width=100 margin-left=100
+            column class=PageMargins
+              column height=4 testId="clear"
+          column padding=10 direction="rtl"
+            column class=PageMargins
+              column height=4 testId="backwards"
+          scroll height=40 class=PageMargins testId="port"
+            column height=400
+"#,
+    );
+    let names = [
+        "wide",
+        "nested",
+        "scrolled",
+        "second",
+        "card",
+        "clear",
+        "backwards",
+        "framed",
+        "wrapped",
+        "peeking",
+    ];
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let page = mounted(&mut engine, &scene, "page");
+    let mut sides = |engine: &mut CoreEngine| {
+        sync_snapshot(engine, &mut scene);
+        names.map(|name| {
+            let (x, _, width, _) = node_frame(engine, &scene, name);
+            (x, width)
+        })
+    };
+    // The written fallback stands until a host reports margins.
+    let absent = [
+        (16., 434.),
+        (16., 414.),
+        (16., 414.),
+        (16., 414.),
+        (16., 268.),
+        (16., 68.),
+        (16., 414.),
+        (16., 410.),
+        (16., 434.),
+        (16., 368.),
+    ];
+    assert_eq!(sides(&mut engine), absent);
+    let report = |engine: &mut CoreEngine, width, regions| {
+        let sample = OwnerSample {
+            width,
+            height: 600.,
+            cover: 1,
+            safe_area: SafeAreaInsets {
+                right: 64.,
+                ..Default::default()
+            },
+        };
+        let verdict = engine.update_controller_regions(page, sample, None, [16., 16.], regions);
+        assert_eq!(verdict, Verdict::Accepted);
+    };
+    let margins = |right, left| LayoutRegions::some([[0., right, 0., left]; 5]);
+    report(&mut engine, 466., margins(84., 20.));
+    assert_eq!(
+        sides(&mut engine),
+        [
+            (20., 362.),
+            (10., 362.),
+            (10., 362.),
+            (10., 362.),
+            (0., 300.),
+            (0., 100.),
+            (10., 362.),
+            (8., 362.),
+            (20., 362.),
+            (0., 400.)
+        ]
+    );
+    report(&mut engine, 678., margins(20., 84.));
+    let turned = sides(&mut engine);
+    assert_eq!(turned[..3], [(84., 574.), (74., 574.), (74., 574.)]);
+    assert_eq!(turned[3], (74., 574.));
+    assert_eq!(turned[6], (74., 574.));
+    report(&mut engine, 466., LayoutRegions::none());
+    assert_eq!(sides(&mut engine), absent);
+}
+
+/// The padding of a centered box moves the sides that it is measured from.
+#[test]
+fn a_centered_box_with_container_margins_never_refuses_the_layout() {
+    let plan = compile(
+        r#"
+component App
+  view
+    main viewport-fit="cover" width="100%" height="100%"
+      column align-items="center"
+        column testId="pill" padding-inline-end="var(--exact-container-margins-inset-end, 16px)"
+          column width=346 height=4
+"#,
+    );
+    let mut window = sample_at(466., 678.);
+    let mut engine = CoreEngine::new(&plan, 1, host(window.viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    for (regions, width) in [
+        (LayoutRegions::none(), 362.),
+        (LayoutRegions::some([[0., 84., 0., 20.]; 5]), 394.),
+    ] {
+        window.regions = regions;
+        assert_ne!(engine.resize_with_sample(window), Verdict::AppRefused);
+        sync_snapshot(&mut engine, &mut scene);
+        let pill = node_frame(&mut engine, &scene, "pill").2;
+        assert!((pill - width).abs() < 1., "{pill} for {width}");
+    }
+}
+
 #[test]
 fn controller_pinned_footer_stays_inside_the_sheet_as_its_height_changes() {
     let plan = compile(
@@ -800,7 +963,7 @@ fn duo_scroll_policy_compares_the_mounted_controller_with_the_live_port() {
         regions.edges[1] = [0., right, 0., left];
         regions.edges[3] = [0., 0., 0., readable];
         assert_eq!(
-            engine.update_view_geometry(scene.header.revision, card, regions, None),
+            engine.update_view_geometry(scene.header.revision, card, regions, None, None, 0),
             Verdict::Accepted
         );
         sync_snapshot(&mut engine, &mut scene);
@@ -862,7 +1025,7 @@ component App
     regions.edges[3] = [0., 17.5, 0., 21.];
     regions.edges[4][2] = 4.;
     let report = |engine: &mut CoreEngine, revision, id, values| {
-        engine.update_view_geometry(revision, id, values, None)
+        engine.update_view_geometry(revision, id, values, None, None, 0)
     };
     let rev = scene.header.revision;
     assert_eq!(
@@ -932,7 +1095,7 @@ component App
     assert_eq!(engine.next_view_geometry(&mut cursor), None);
     let actual = LayoutRegions::some([[0., 0., 0., 33.]; 5]);
     assert_eq!(
-        engine.update_view_geometry(scene.header.revision, id, actual, None),
+        engine.update_view_geometry(scene.header.revision, id, actual, None, None, 0),
         Verdict::Accepted
     );
     sync_snapshot(&mut engine, &mut scene);
@@ -1033,7 +1196,7 @@ component App
         assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 0b101)));
         assert_eq!(engine.next_view_geometry(&mut cursor), None);
         let report = |e: &mut CoreEngine, s: &Snapshot, r| {
-            e.update_view_geometry(s.header.revision, id, r, None)
+            e.update_view_geometry(s.header.revision, id, r, None, None, 0)
         };
         assert_eq!(report(&mut engine, &scene, regions), Verdict::Accepted);
         assert_eq!(report(&mut engine, &scene, regions), Verdict::Idle);

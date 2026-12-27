@@ -793,7 +793,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 continue;
             }
             if !margin && rtl.is_none() {
-                rtl = Some(layout.direction == exact_core_plan::Direction::Rtl);
+                rtl = Some(layout.direction() == exact_core_plan::Direction::Rtl);
             }
             let edges = exact_core_plan::native_tables::scroll_edges(core, slot, margin);
             if edges != [0; 4] {

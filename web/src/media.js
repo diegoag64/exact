@@ -436,7 +436,7 @@ function mediaSyncPlayback(el, st) {
     if (resume) mediaPlay(el, st);
     return;
   }
-  const paused = !!props.paused || st.visibilityBlocked/*picture{*/ && el !== currentPicture()/*}else{*//*}picture*/;
+  const paused = !!props.paused || props.src === '' || st.visibilityBlocked/*picture{*/ && el !== currentPicture()/*}else{*//*}picture*/;
   if (paused !== st.paused || props.src !== st.applied.src) {
     st.paused = paused;
     /*media.early{*/
@@ -492,6 +492,11 @@ function mediaSync(el, props = {}/*media.listed{*/, again/*}else{*//*}media.list
   const prev = st.applied;
   st.props = props;
   let srcChanged = /*media.listed{*/again || /*}else{*//*}media.listed*/'src' in prev && props.src !== prev.src;
+  if (props.src === '' && el.hasAttribute('src')) {
+    // Without this load the browser keeps the file.
+    el.removeAttribute('src');
+    el.load();
+  }
   /*media.loads{*/
   // The first command can be for a source that the page had stored, not for the published one.
   if (prev === mediaInitial) srcChanged = 'src' in props && props.src != (el._load?.src ?? el.getAttribute('src'));

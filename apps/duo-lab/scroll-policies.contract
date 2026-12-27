@@ -155,6 +155,10 @@ style OwnMargins:
   padding-left="var(--exact-layout-margins-inset-left, 16px)"
   padding-right="var(--exact-layout-margins-inset-right, 16px)"
 
+// What the page's side margins still reach of a box, at any depth.
+style PageMargins:
+  padding-inline="var(--exact-container-margins-inset-start, 16px) var(--exact-container-margins-inset-end, 16px)"
+
 component MarginReading:
   props:
     name: string
@@ -204,7 +208,7 @@ component Margins:
       column id="sa-margins-readable" testId="sa-margins-readable" -exact-directional-layout-margins=(swapped ? "0 5 0 30" : "0 30 0 5") padding-left="var(--exact-readable-content-inset-left, 16px)" padding-right="var(--exact-readable-content-inset-right, 16px)":
         text (swapped ? "Readable region with 5 points leading and 30 trailing." : "Readable region with 30 points leading and 5 trailing.") testId="sa-margins-readable-text"
       scroll id="sa-margins-scroll" testId="sa-margins-scroll" flex=1 min-height=0:
-        column padding=16 gap=12:
+        column class=PageMargins padding-block=16 gap=12 testId="sa-margins-page":
           button "Swap margins" press=swap buttonStyle="bordered" aria-pressed=swapped testId="sa-margins-swap"
           text "Top, right, bottom, left in points" color="-exact-secondary-label"
           MarginReading(name="safe", title="Safe area", value=raw, result="")

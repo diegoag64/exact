@@ -719,7 +719,7 @@ fn set(
                 && !lower.contains("var(--exact-safe-area-inset-")
                 && !exact_kernel_style::style::env::reads_bar_inset(&lower)
                 && !exact_kernel_style::style::env::reads_local_region(&lower)
-                && !exact_kernel_style::style::env::reads_window_insets(&lower)
+                && !exact_kernel_style::style::env::reads_optional_insets(&lower)
                 && !lower.contains(exact_kernel_style::style::env::KEYBOARD_BOTTOM))
             || (!fixed_family_token
                 && !ink

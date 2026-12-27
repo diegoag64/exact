@@ -767,7 +767,7 @@
       "replace": "        if seeded(\"keeps-scroll-extent\") { continue }\n        func extent(_ ids: [UInt32], _ at: CGPoint) -> CGSize {\n          ids.compactMap(snapshot.node).reduce(.zero) { size, n in\n            let f = n.frame.offsetBy(dx: at.x, dy: at.y)\n            let inner =\n              n.flags & SceneFlag.scrolls != 0 || views[n.node] != nil\n              ? .zero : extent(snapshot.children(n.node), f.origin)\n            return CGSize(\n              width: max(size.width, f.maxX, inner.width),\n              height: max(size.height, f.maxY, inner.height))\n          }\n        }\n        var size = seeded(\"stops-scroll-at-view\")\n          ? extent(snapshot.children(id), .zero) : snapshot.scrollExtent(id, inset: scrollBorder(scroll))\n"
     },
     {
-      "file": "ApplierApply.swift",
+      "file": "ApplierMount.swift",
       "seeds": [
         "image-retired-view"
       ],
@@ -776,7 +776,7 @@
       "replace": "    #if IMAGES\n      if views[id] is SceneImageView && seeded(\"image-retired-view\") { return }\n      #if !(NAVIGATION || ALERTS)\n"
     },
     {
-      "file": "ApplierApply.swift",
+      "file": "ApplierMount.swift",
       "seeds": [
         "field-keeps-destroyed"
       ],
@@ -785,7 +785,7 @@
       "replace": "    #if FIELD\n      if seeded(\"field-keeps-destroyed\"), let field = views[id] as? UITextField {\n        addSubview(field)\n        field.becomeFirstResponder()\n        return\n      }\n      #if ALERTS\n"
     },
     {
-      "file": "ApplierApply.swift",
+      "file": "ApplierMount.swift",
       "seeds": [
         "drops-disabled-trait"
       ],
@@ -794,7 +794,7 @@
       "replace": "  ) {\n    let (role, disabled) = (\n      s.role(id), n.flags & SceneFlag.disabled != 0 && !seeded(\"drops-disabled-trait\")\n    )\n    let hasLabel = exact_snapshot_row(s.raw, SceneTable.label.rawValue, UInt64(id)) != nil\n"
     },
     {
-      "file": "ApplierApply.swift",
+      "file": "ApplierMount.swift",
       "seeds": [
         "head-mounts-view",
         "keeps-tier"
@@ -804,7 +804,7 @@
       "replace": "    var shownTier = presentationTier(n, snapshot)\n    #if DOCUMENT_HEAD\n      if n.kind == SceneKind.head.rawValue && seeded(\"head-mounts-view\") { shownTier = .view }\n    #endif\n    switch shownTier {\n    case .nothing:\n      if seeded(\"keeps-tier\") { return }\n"
     },
     {
-      "file": "ApplierApply.swift",
+      "file": "ApplierMount.swift",
       "seeds": [
         "detach-wrapper"
       ],
@@ -813,7 +813,7 @@
       "replace": "let held = removable && (keepsLeavingField(self, view) || (!seeded(\"detach-wrapper\") && hold(view)))"
     },
     {
-      "file": "ApplierApply.swift",
+      "file": "ApplierMount.swift",
       "seeds": [
         "keeps-class"
       ],
@@ -822,7 +822,7 @@
       "replace": "      if let held = views[id],\n        (Swift.type(of: held) != type && !seeded(\"keeps-class\")) || hatchBindingLost(self, id, held)\n      {\n"
     },
     {
-      "file": "ApplierApply.swift",
+      "file": "ApplierMount.swift",
       "seeds": [
         "ios-inactive-route-paint-through"
       ],
@@ -831,7 +831,7 @@
       "replace": "      func entryPlacement(_ node: UInt32) {\n        guard !seeded(\"ios-inactive-route-paint-through\"),\n          let entry = entryByNode[node], let c = controllers[entry.visit]\n        else { return }\n"
     },
     {
-      "file": "ApplierApply.swift",
+      "file": "ApplierMount.swift",
       "seeds": [
         "under-bar"
       ],
@@ -840,7 +840,7 @@
       "replace": "        (parent, frame.origin.x) = (c.view, frame.origin.x + rect.minX)\n        if !seeded(\"under-bar\") { frame.origin.y += rect.minY }\n      }\n"
     },
     {
-      "file": "ApplierApply.swift",
+      "file": "ApplierMount.swift",
       "seeds": [
         "skips-entry-geometry",
         "skips-entry-view"
@@ -859,7 +859,7 @@
       "replace": "    _ = s.mount(\n      id, ordering: !s.seeded(\"skips-order\"), tail: false, framing: live.contains(id),\n"
     },
     {
-      "file": "ApplierApply.swift",
+      "file": "ApplierMount.swift",
       "seeds": [
         "button-intrinsic-frame"
       ],

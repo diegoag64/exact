@@ -208,7 +208,7 @@ component ArrangementView:
           suffix=`${routeKey}-primary`,
           name=`${prefix}-primary`,
           label="Primary",
-          ground="pane.primary",
+          ground=(settings.layout == "overlay" ? "Canvas" : "pane.primary"),
           stripe="pane.primary.stripe",
           band="pane.primary.band"
         )

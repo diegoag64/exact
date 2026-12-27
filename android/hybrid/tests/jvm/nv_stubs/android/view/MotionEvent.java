@@ -14,6 +14,9 @@ public final class MotionEvent {
 
     public static final int FLAG_CANCELED = 0x20;
 
+    public static final int BUTTON_PRIMARY = 1;
+    public static final int TOOL_TYPE_STYLUS = 2;
+
     private long downTime;
     private long eventTime;
     private int action;
@@ -131,7 +134,17 @@ public final class MotionEvent {
     public long getDownTime() { return downTime; }
     public long getEventTime() { return eventTime; }
     public int getDeviceId() { return 1; }
-    public int getToolType(int index) { return button == 0 ? 1 : 3 /* TOOL_TYPE_MOUSE */; }
+    private int tool;
+    private float pressure;
+    /** The tool and its pressure. Without this call the screen has no sensor, as in InputDevice. */
+    public void setToolForTest(int tool, float pressure) {
+        this.tool = tool;
+        this.pressure = pressure;
+    }
+    public InputDevice getDevice() { return new InputDevice(tool != 0); }
+    public float getPressure(int index) { return tool == 0 ? 1f : pressure; }
+    public int getButtonState() { return button; }
+    public int getToolType(int index) { return tool != 0 ? tool : button == 0 ? 1 : 3 /* TOOL_TYPE_MOUSE */; }
     public boolean isButtonPressed(int which) { return button == which; }
     public void setButtonForTest(int button) { this.button = button; }
     public int getSource() { return source; }

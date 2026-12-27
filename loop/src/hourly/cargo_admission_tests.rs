@@ -70,7 +70,7 @@ fn verifier_can_build_the_carrier_for_an_app_outside_the_checkout() {
 
     let repo = Repo::new();
     let app = Repo::new();
-    let carrier = ".exact/carrier/0123456789abcdef";
+    let carrier = &format!(".exact/carrier/{}", "0".repeat(64));
     let manifest = app.directory.path().join(carrier).join("Cargo.toml");
     app.write(&format!("{carrier}/Cargo.toml"), &format!("{CARRIER_PACKAGE}\n[workspace]\n"));
     app.write(&format!("{carrier}/src/main.rs"), "fn main() {}\n");
@@ -127,15 +127,22 @@ fn cargo_output_selectors_used_by_hourly_rows_are_admitted() {
     let repo = Repo::new();
     let external = Repo::new();
     let external_root = external.directory.path().canonicalize().unwrap();
+    // The build names a carrier's folder by the 64 digits of its key.
+    let [own, empty, other] = ["0", "1", "2"].map(|digit| digit.repeat(64));
+    let carriers = [
+        (&own, CARRIER_PACKAGE),
+        (&empty, ""),
+        (
+            &other,
+            "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\n[[bin]]\nname = \"exact-carrier\"\n",
+        ),
+    ];
     for fixture in [&repo, &external] {
         fixture.write("toolchain/device/release.toml", "[profile.release]\nopt-level = 1\n");
         for kind in ["carrier", "drawing"] {
-            fixture.write(&format!(".exact/{kind}/0123456789abcdef/Cargo.toml"), CARRIER_PACKAGE);
-            fixture.write(&format!(".exact/{kind}/1123456789abcdef/Cargo.toml"), "");
-            fixture.write(
-                &format!(".exact/{kind}/2123456789abcdef/Cargo.toml"),
-                "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\n[[bin]]\nname = \"exact-carrier\"\n",
-            );
+            for (key, manifest) in &carriers {
+                fixture.write(&format!(".exact/{kind}/{key}/Cargo.toml"), manifest);
+            }
         }
     }
     repo.write("override.toml", "[build]\ntarget-dir = 'other'\n");
@@ -296,27 +303,27 @@ RUSTC_WRAPPER="$snapshot" RUSTC_WORKSPACE_WRAPPER= cargo rustc --help \
         ),
         (
             &["session-verify-ignored", "engine-carrier-built-ignored", "session-calls-cli-ignored", "session-calls-cli-lib-ignored"],
-            r#"env -u CARGO_TARGET_DIR cargo build --help --manifest-path "$fixture/.exact/carrier/0123456789abcdef/Cargo.toml" --target-dir "$fixture/.exact/carrier/target""#,
+            r#"env -u CARGO_TARGET_DIR cargo build --help --manifest-path "$fixture/.exact/carrier/$own/Cargo.toml" --target-dir "$fixture/.exact/carrier/target""#,
             0,
         ),
         (
             &["apple-tool-publish-device"],
-            r#"env -u CARGO_TARGET_DIR cargo build --help --manifest-path "$fixture/.exact/carrier/0123456789abcdef/Cargo.toml" --target-dir "$fixture/.exact/carrier/target""#,
+            r#"env -u CARGO_TARGET_DIR cargo build --help --manifest-path "$fixture/.exact/carrier/$own/Cargo.toml" --target-dir "$fixture/.exact/carrier/target""#,
             125,
         ),
         (
             &["session-verify-ignored"],
-            r#"env -u CARGO_TARGET_DIR cargo build --help --manifest-path "$fixture/.exact/carrier/1123456789abcdef/Cargo.toml" --target-dir "$fixture/.exact/carrier/target""#,
+            r#"env -u CARGO_TARGET_DIR cargo build --help --manifest-path "$fixture/.exact/carrier/$empty/Cargo.toml" --target-dir "$fixture/.exact/carrier/target""#,
             125,
         ),
         (
             &["session-verify-ignored"],
-            r#"env -u CARGO_TARGET_DIR cargo build --help --manifest-path "$fixture/.exact/carrier/2123456789abcdef/Cargo.toml" --target-dir "$fixture/.exact/carrier/target""#,
+            r#"env -u CARGO_TARGET_DIR cargo build --help --manifest-path "$fixture/.exact/carrier/$other/Cargo.toml" --target-dir "$fixture/.exact/carrier/target""#,
             125,
         ),
         (
             &["session-ios-app-calls"],
-            r#"env -u CARGO_TARGET_DIR cargo build --help --target-dir .exact/carrier/target --manifest-path .exact/carrier/0123456789abcdef/Cargo.toml"#,
+            r#"env -u CARGO_TARGET_DIR cargo build --help --target-dir .exact/carrier/target --manifest-path .exact/carrier/$own/Cargo.toml"#,
             0,
         ),
         (
@@ -326,22 +333,22 @@ RUSTC_WRAPPER="$snapshot" RUSTC_WORKSPACE_WRAPPER= cargo rustc --help \
         ),
         (
             &["session-verify-ignored", "session-ios-resident-canvas", "session-ios-canvas-composition", "apple-tool-recorded-canvas"],
-            r#"env -u CARGO_TARGET_DIR cargo build --help --config "build.rustflags=['--cfg','exact_canvas_draw']" --manifest-path "$fixture/.exact/drawing/0123456789abcdef/Cargo.toml" --target-dir "$fixture/.exact/drawing/target""#,
+            r#"env -u CARGO_TARGET_DIR cargo build --help --config "build.rustflags=['--cfg','exact_canvas_draw']" --manifest-path "$fixture/.exact/drawing/$own/Cargo.toml" --target-dir "$fixture/.exact/drawing/target""#,
             0,
         ),
         (
             &["apple-tool-publish-device"],
-            r#"env -u CARGO_TARGET_DIR cargo build --help --manifest-path "$fixture/.exact/drawing/0123456789abcdef/Cargo.toml" --target-dir "$fixture/.exact/drawing/target""#,
+            r#"env -u CARGO_TARGET_DIR cargo build --help --manifest-path "$fixture/.exact/drawing/$own/Cargo.toml" --target-dir "$fixture/.exact/drawing/target""#,
             125,
         ),
         (
             &["session-verify-ignored"],
-            r#"env -u CARGO_TARGET_DIR cargo build --help --manifest-path "$fixture/.exact/drawing/1123456789abcdef/Cargo.toml" --target-dir "$fixture/.exact/drawing/target""#,
+            r#"env -u CARGO_TARGET_DIR cargo build --help --manifest-path "$fixture/.exact/drawing/$empty/Cargo.toml" --target-dir "$fixture/.exact/drawing/target""#,
             125,
         ),
         (
             &["session-verify-ignored"],
-            r#"env -u CARGO_TARGET_DIR cargo build --help --manifest-path "$fixture/.exact/drawing/2123456789abcdef/Cargo.toml" --target-dir "$fixture/.exact/drawing/target""#,
+            r#"env -u CARGO_TARGET_DIR cargo build --help --manifest-path "$fixture/.exact/drawing/$other/Cargo.toml" --target-dir "$fixture/.exact/drawing/target""#,
             125,
         ),
         (
@@ -444,7 +451,7 @@ RUSTC_WRAPPER="$snapshot" RUSTC_WORKSPACE_WRAPPER= cargo rustc --help \
                 guard.reserve_caches(Some(unit), &job.exclusive);
                 guard.shell(
                     &format!(
-                        "fixture='{}'; published='{}'; digest={digest}; fixture_published='{}'; fixture_digest={fixture_digest}; {invocation}",
+                        "own={own}; empty={empty}; other={other}; fixture='{}'; published='{}'; digest={digest}; fixture_published='{}'; fixture_digest={fixture_digest}; {invocation}",
                         external_root.display(),
                         published.display(),
                         fixture_published.display(),

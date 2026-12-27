@@ -1075,8 +1075,31 @@ component App
     }
 }
 
+#[test]
+fn container_margins_emit_the_inline_side_and_the_fallback() {
+    let source = r#"
+component App
+  state gap = 4
+  view
+    column padding-inline-start="var(--exact-container-margins-inset-start, 16px)" padding-inline-end=`max(${gap}px, var(--exact-container-margins-inset-end, 8px))`
+"#;
+    let emitted = exact_core_link::emit(&contract::compile(source).unwrap()).unwrap();
+    for op in [
+        "Op::ContainerMargin(false, Some(16.0))",
+        "Op::ContainerMargin(true, Some(8.0))",
+    ] {
+        assert!(emitted.contains(op), "{op}");
+    }
+    for bad in ["inset-left, 16px", "inset-top, 16px", "inset-start"] {
+        let source = source.replace("inset-start, 16px", bad);
+        assert!(contract::compile(&source).is_err(), "{bad}");
+    }
+}
+
 #[path = "../../../layout/api/tests/support/allocations.rs"]
 mod allocations;
+#[path = "tier2_selected/display_corner.rs"]
+mod display_corner;
 #[path = "tier2_selected/title_bar.rs"]
 mod title_bar;
 

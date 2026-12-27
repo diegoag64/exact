@@ -1,10 +1,11 @@
 /// The Swift files that the build links into every UIKit app, by their paths under `apple`.
 /// The reference app links only the first.
-pub(crate) const LINKED: [&str; 6] = [
+pub(crate) const LINKED: [&str; 7] = [
     "swift/App.swift",
     "swift/Applier.swift",
     "swift/ApplierTake.swift",
     "swift/ApplierApply.swift",
+    "swift/ApplierMount.swift",
     "swift/Snapshot.swift",
     "scene/SceneReads.swift",
 ];
