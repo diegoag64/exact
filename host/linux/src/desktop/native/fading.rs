@@ -9,6 +9,11 @@ glib::wrapper! {
         @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
 }
 
+/// Whether `w` keeps the size of its box around a child that sticks out.
+pub(super) fn fades(w: &Widget) -> bool {
+    w.is::<Fading>() || w.is::<lined::FadingRow>()
+}
+
 #[derive(Default)]
 pub(super) struct FadingData;
 
@@ -29,11 +34,11 @@ impl FixedImpl for FadingData {}
 
 // `Fixed` keeps the place of each child in a `FixedLayoutChild` of its layout manager.
 glib::wrapper! {
-    struct Contents(ObjectSubclass<ContentsLayout>) @extends gtk4::LayoutManager;
+    pub(super) struct Contents(ObjectSubclass<ContentsLayout>) @extends gtk4::LayoutManager;
 }
 
 #[derive(Default)]
-struct ContentsLayout;
+pub(super) struct ContentsLayout;
 
 #[glib::object_subclass]
 impl ObjectSubclass for ContentsLayout {

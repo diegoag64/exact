@@ -102,6 +102,19 @@ fn replace(node: &mut Node) -> Result<(), LowerError> {
 }
 
 fn replace_within(node: &mut Node) -> Result<(), LowerError> {
+    // An arm that a constant excludes is never drawn, so it may hold any `progress`.
+    if let Node::When {
+        cond,
+        then,
+        otherwise,
+        ..
+    } = node
+    {
+        if let Some(taken) = contract_syntax::inline::settled(cond) {
+            let arm = if taken { then } else { otherwise };
+            return arm.iter_mut().try_for_each(replace);
+        }
+    }
     let mut lists = node.child_lists_mut().into_iter();
     lists.try_for_each(|list| list.iter_mut().try_for_each(replace))
 }

@@ -11,6 +11,8 @@ publish = false
 doctest = false
 
 [dependencies]
+exact-grants = { path = "../../grants" }
+exact-js-admit = { path = "../../js/admit" }
 exact-op = { path = "../../cli/op" }
 contract = { path = "../../contract/cli" }
 exact-core-link = { path = "../../engine/core-link" }

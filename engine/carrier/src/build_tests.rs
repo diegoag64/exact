@@ -426,13 +426,32 @@ fn a_file_that_can_change_while_the_sources_stay_the_same_is_uncovered() {
     assert!(uncovered(out.join("../app/depth.txt")));
 }
 
+/// Check the crate `leaf` of `f` with the flags `ours` and `more` added to those of the shell in
+/// `env`. It builds only if the compiler also gets the flag `app`.
+fn check_flags(f: &Fixture, env: &[(&str, &str)]) -> Result<String, String> {
+    let source = "#![allow(unexpected_cfgs)]\n#[cfg(not(all(app, ours, more)))]\ncompile_error!(\"a flag is missing\");\n";
+    fs::write(f.leaf.join("src/lib.rs"), source).unwrap();
+    let mut cargo = Command::new("cargo");
+    cargo
+        .args(["check", "--offline", "--manifest-path"])
+        .arg(f.leaf.join("Cargo.toml"))
+        .current_dir(&f.data)
+        .env("CARGO_TARGET_DIR", f.root.join("target"))
+        .env("CARGO_HOME", &f.cargo_home)
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .envs(env.iter().copied());
+    let env = env.iter().map(|(name, value)| (name.into(), value.into()));
+    let inputs = f.inputs(env.collect()).unwrap();
+    inputs.configure(&mut cargo, &["ours", "more"]).unwrap();
+    run(&mut cargo)
+}
+
 #[test]
 fn a_cfg_joins_the_flags_of_the_apps_configuration() {
     let f = Fixture::new("flags");
     let settings = f.data.join(".cargo/config.toml");
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    let source = "#![allow(unexpected_cfgs)]\n#[cfg(not(all(app, ours, more)))]\ncompile_error!(\"a flag is missing\");\n";
-    fs::write(f.leaf.join("src/lib.rs"), source).unwrap();
     let other = "[target.'cfg(not(any()))']\nrustflags = '--cfg other'\n";
     fs::write(settings.with_file_name("included.toml"), other).unwrap();
     for text in [
@@ -444,19 +463,65 @@ fn a_cfg_joins_the_flags_of_the_apps_configuration() {
         "[target.'cfg(any())']\nrustflags = ['--cfg', 'other']\n[build]\nrustflags = ['--cfg', 'app']\n",
     ] {
         fs::write(&settings, text).unwrap();
-        let mut cargo = Command::new("cargo");
-        cargo
-            .args(["check", "--offline", "--manifest-path"])
-            .arg(f.leaf.join("Cargo.toml"))
-            .current_dir(&f.data)
-            .env("CARGO_TARGET_DIR", f.root.join("target"))
-            .env("CARGO_HOME", &f.cargo_home)
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS");
-        let inputs = f.inputs(BTreeMap::new()).unwrap();
-        inputs.configure(&mut cargo, &["ours", "more"]).unwrap();
-        let checked = run(&mut cargo);
+        let checked = check_flags(&f, &[]);
         assert!(checked.is_ok(), "{text}{}", checked.unwrap_err());
+    }
+}
+
+#[test]
+fn a_cfg_joins_the_flags_of_the_shell() {
+    let f = Fixture::new("shell-flags");
+    let version = Command::new("rustc").arg("-vV").output().unwrap().stdout;
+    let version = String::from_utf8(version).unwrap();
+    let host = version.lines().find_map(|line| line.strip_prefix("host: "));
+    let host = host.unwrap();
+    let variable = host.replace(['-', '.'], "_").to_ascii_uppercase();
+    let variable = &format!("CARGO_TARGET_{variable}_RUSTFLAGS");
+    let settings = f.data.join(".cargo/config.toml");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let string = &format!("[target.{host}]\nrustflags = '--cfg other'\n");
+    let list = &format!("[target.{host}]\nrustflags = ['--cfg', 'other']\n");
+    let app = "[build]\nrustflags = ['--cfg', 'app']\n";
+    let encoded = "CARGO_ENCODED_RUSTFLAGS";
+    let mut failed = Vec::new();
+    // The last value is whether Cargo takes the shell's flags instead of `build.rustflags`.
+    for (text, env, replaces) in [
+        ("", &[("RUSTFLAGS", "--cfg app")][..], true),
+        ("", &[(encoded, "--cfg\u{1f}app")], true),
+        ("", &[(encoded, "--cfg=app"), ("RUSTFLAGS", "-Zno")], true),
+        ("", &[("CARGO_BUILD_RUSTFLAGS", "--cfg app")], false),
+        ("", &[(variable, "--cfg app")], true),
+        (string, &[(variable, "--cfg app")], true),
+        (list, &[(variable, "--cfg app")], true),
+        (string, &[("RUSTFLAGS", "--cfg app")], true),
+        // Cargo skips an empty list of a target and goes on to the next source.
+        (app, &[(variable, " ")], false),
+        (app, &[("CARGO_TARGET_OTHER_RUSTFLAGS", "-Zno")], true),
+    ] {
+        fs::write(&settings, text).unwrap();
+        if let Err(why) = check_flags(&f, env) {
+            failed.push(format!("{text}{env:?}: {why}"));
+        }
+        let vars = env.iter().map(|(name, value)| (name.into(), value.into()));
+        let sets = f.inputs(vars.collect()).unwrap().sets_rustflags().unwrap();
+        if sets != (replaces || !text.is_empty()) {
+            failed.push(format!("{text}{env:?}: sets_rustflags is {sets}"));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+
+    // For Cargo an empty value of these is a list, and an empty flag in it stops the compiler.
+    fs::write(&settings, app).unwrap();
+    for name in ["RUSTFLAGS", encoded] {
+        let inputs = f
+            .inputs(BTreeMap::from([(name.into(), "".into())]))
+            .unwrap();
+        let mut cargo = Command::new("cargo");
+        inputs.configure(&mut cargo, &["ours"]).unwrap();
+        let found = cargo.get_envs().find(|(key, _)| *key == name);
+        let separator = if name == encoded { "\u{1f}" } else { " " };
+        let expected = ["--cfg", "ours"].join(separator);
+        assert_eq!(found.unwrap().1, Some(OsStr::new(&expected)));
     }
 }
 

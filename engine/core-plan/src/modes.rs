@@ -100,6 +100,16 @@ fn set(p: &Plan, mode: u8, name: &str, value: &str) -> Option<u8> {
     Some(mode & !axis.mask | (at << axis.shift) as u8)
 }
 
+/// `mode` of the plan `old` as `p` packs it. An axis or a value that `p` lacks takes the default.
+pub(crate) fn carried(old: &Plan, mode: u8, p: &Plan) -> u8 {
+    axes(old).fold(0, |window, axis| {
+        let at = usize::from(mode & axis.mask) >> axis.shift;
+        let value = axis.values.split('|').nth(at);
+        let next = value.and_then(|value| set(p, window, axis.name, value));
+        next.unwrap_or(window)
+    })
+}
+
 /// The modes that `-exact-mode` pins, `axis=value` for each axis it names. A pin the design
 /// does not declare pins nothing, as on the web.
 pub fn pin(p: &Plan, text: &str) -> StyleValue {

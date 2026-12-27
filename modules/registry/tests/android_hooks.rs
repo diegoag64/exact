@@ -191,7 +191,7 @@ const SLICES: &[(&str, &str, Android)] = &[
     (
         "@exact/clipboard",
         "kinds",
-        Refused("clipboardKinds on Linux"),
+        Refused("clipboardKinds on iOS, macOS and Linux"),
     ),
     (
         "@exact/clipboard",

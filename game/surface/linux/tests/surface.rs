@@ -1,6 +1,6 @@
 //! Surfaces on a Vulkan device, as a window drives them. `meter` bakes the shader of
 //! `apps/surface-meter`; the others draw by clearing alone.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 use exact_gpu_surface::*;
 use exact_linux_surface::ffi::Row;
 use exact_linux_surface::{make, Again, Canvas};

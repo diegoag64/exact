@@ -55,6 +55,12 @@ pub fn turned(jpeg: &[u8], orientation: u8) -> Vec<u8> {
     bytes
 }
 
+/// Put an application segment with a thumbnail before the picture.
+pub fn previewed(jpeg: &[u8], thumbnail: &[u8]) -> Vec<u8> {
+    let length = (thumbnail.len() as u16 + 2).to_be_bytes();
+    [&jpeg[..2], &[0xff, 0xe2], &length, thumbnail, &jpeg[2..]].concat()
+}
+
 /// Put comments before the picture until the file has more than `length` bytes.
 pub fn padded(jpeg: &[u8], length: usize) -> Vec<u8> {
     let comment = [&[0xff, 0xfe, 0xff, 0xff][..], &[0; 0xfffd]].concat();

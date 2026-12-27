@@ -182,8 +182,41 @@ pub struct Read {
     pub owned: Vec<(u32, u32)>,
 }
 
+/// A part of the scene that a view of its own shows, such as a page that a push moves, a sheet or
+/// the document that they are over.
+#[derive(Clone, Copy, Default)]
+pub struct Part<'a> {
+    /// The node that the part is, with what is in it. None is every root.
+    pub top: Option<u32>,
+    /// The tops of other parts, which this one leaves out with what is in them. The list has
+    /// [`APART`] in the place of each.
+    pub apart: &'a [u32],
+}
+
+impl Part<'_> {
+    /// The nodes around one, the nearest first, as far as the part goes.
+    fn around(self, s: &Snapshot, node: u32) -> impl Iterator<Item = u32> + '_ {
+        std::iter::successors(Some(node), move |&node| {
+            s.parent(node).filter(|_| self.top != Some(node))
+        })
+        .skip(1)
+    }
+
+    fn holds(self, s: &Snapshot, node: u32) -> bool {
+        let last = self.around(s, node).last().unwrap_or(node);
+        self.top.is_none_or(|top| top == last)
+    }
+
+    /// Whether another entry of the navigation covers the node. The view that shows a part of a
+    /// page moves away with it.
+    fn covers(self, s: &Snapshot, node: u32) -> bool {
+        self.top.is_none() && s.navigation_covered(node)
+    }
+}
+
 #[derive(Default)]
-struct Accum {
+struct Accum<'a> {
+    part: Part<'a>,
     display: Vec<Drawing>,
     covered: Vec<u32>,
     layers: Vec<u32>,
@@ -195,7 +228,7 @@ struct Accum {
     bad_glyphs: Option<(u32, &'static str)>,
 }
 
-impl Accum {
+impl Accum<'_> {
     #[cfg(exact_tier2_text)]
     fn glyphs(&mut self, s: &Snapshot, node: u32) -> Option<Box<ExglDocument>> {
         let (_, wire) = s.row::<exact_scene::GlyphLines>(node)?;
@@ -211,15 +244,19 @@ impl Accum {
     }
 
     fn faded(&mut self, s: &Snapshot, node: u32) -> Option<Arc<Faded>> {
-        let (node, opacity) = translucent(s, node)?;
+        let (node, opacity) = translucent(s, self.part, node)?;
         if let Some(known) = self.faded.get(&node) {
             return Some(known.clone());
         }
         let faded = Arc::new(Faded {
             node,
             opacity,
-            within: clipper(s, node),
-            around: s.parent(node).and_then(|around| self.faded(s, around)),
+            within: clipper(s, self.part, node),
+            around: self
+                .part
+                .around(s, node)
+                .next()
+                .and_then(|around| self.faded(s, around)),
         });
         self.faded.insert(node, faded.clone());
         Some(faded)
@@ -227,7 +264,12 @@ impl Accum {
 
     /// Whether the page draws nothing for the node and what is in it.
     fn omits(&mut self, s: &Snapshot, node: u32) -> bool {
-        let list = if layer(s, node) {
+        if self.part.apart.contains(&node) {
+            let faded = self.faded(s, node);
+            self.display.push(Drawing::apart(node, faded));
+            return true;
+        }
+        let list = if layer(s, node) && self.part.top != Some(node) {
             &mut self.layers
         } else if hidden(s, node) {
             &mut self.hidden
@@ -280,12 +322,39 @@ impl Accum {
             }),
             unread,
             clip: s.scroll_clip(node).map_or(Clip::Unclipped, Clip::Rectangle),
-            within: clipper(s, node),
+            within: clipper(s, self.part, node),
             faded,
         });
     }
 }
 
+impl Drawing {
+    /// Stands in the list where the view of another part is, over what is before it and under what
+    /// is after it.
+    fn apart(node: u32, faded: Option<Arc<Faded>>) -> Self {
+        Self {
+            node,
+            rectangle: (0., 0., 0., 0.),
+            paint: None,
+            patterns: 0,
+            decor: None,
+            text: None,
+            glyphs: None,
+            font: None,
+            heading: None,
+            colour: None,
+            figure: None,
+            drawn_by_role: None,
+            unread: Some(APART),
+            clip: Clip::Unclipped,
+            within: None,
+            faded,
+        }
+    }
+}
+
+/// [`Drawing::unread`] of the top of another part.
+pub const APART: &str = "a part of the page in a view of its own";
 /// [`Drawing::unread`] of what a view of its own shows.
 pub const VIEWS: [&str; 4] = ["a canvas", "a native view", "a web view", "a video"];
 /// [`Drawing::unread`] of a box with a shadow that [`Shadow`] does not hold: that of its text or its
@@ -397,19 +466,20 @@ fn layered(_: &Snapshot, _: u32) -> bool {
 
 /// The nearest node whose opacity is less than 1, this one or around it, and that opacity.
 #[cfg(exact_native)]
-fn translucent(s: &Snapshot, node: u32) -> Option<(u32, f32)> {
+fn translucent(s: &Snapshot, part: Part, node: u32) -> Option<(u32, f32)> {
     use exact_scene::Effect;
     if s.rows::<Effect>().is_empty() {
         return None;
     }
-    std::iter::successors(Some(node), |&node| s.parent(node)).find_map(|node| {
+    let mut around = std::iter::once(node).chain(part.around(s, node));
+    around.find_map(|node| {
         let (row, _) = s.row::<Effect>(node)?;
         (row.opacity < 1.).then_some((node, row.opacity))
     })
 }
 
 #[cfg(not(exact_native))]
-fn translucent(_: &Snapshot, _: u32) -> Option<(u32, f32)> {
+fn translucent(_: &Snapshot, _: Part, _: u32) -> Option<(u32, f32)> {
     None
 }
 
@@ -489,16 +559,16 @@ fn whole_vector(_: &Snapshot, _: u32) -> Option<u32> {
     None
 }
 
-fn clipper(s: &Snapshot, node: u32) -> Option<u32> {
+fn clipper(s: &Snapshot, part: Part, node: u32) -> Option<u32> {
     if s.rows::<ClipRect>().is_empty() {
         return None;
     }
-    std::iter::successors(s.parent(node), |&node| s.parent(node))
+    part.around(s, node)
         .find(|&node| s.row::<ClipRect>(node).is_some())
 }
 
 /// The clippers that `display` names, and those around them.
-fn clippers(s: &Snapshot, display: &[Drawing]) -> Vec<Clipper> {
+fn clippers(s: &Snapshot, part: Part, display: &[Drawing]) -> Vec<Clipper> {
     let mut out: Vec<Clipper> = Vec::new();
     let mut known = std::collections::HashSet::new();
     let mut last = None;
@@ -507,7 +577,7 @@ fn clippers(s: &Snapshot, display: &[Drawing]) -> Vec<Clipper> {
             continue;
         }
         last = drawing.within;
-        let new = std::iter::successors(last, |&node| clipper(s, node))
+        let new = std::iter::successors(last, |&node| clipper(s, part, node))
             .take_while(|node| known.insert(*node));
         let start = out.len();
         out.extend(new.filter_map(|node| {
@@ -515,7 +585,7 @@ fn clippers(s: &Snapshot, display: &[Drawing]) -> Vec<Clipper> {
             let (r, _) = s.row::<ClipRect>(node)?;
             Some(Clipper {
                 node,
-                within: clipper(s, node),
+                within: clipper(s, part, node),
                 clip: (x + r.x, y + r.y, r.width, r.height),
                 content: s
                     .row::<ScrollExtent>(node)
@@ -582,7 +652,7 @@ fn walk_node(
         if let Some(index) = owner {
             append_text(s, node, &mut acc.display[index].text);
         }
-        if s.navigation_covered(node) {
+        if acc.part.covers(s, node) {
             acc.covered.push(node);
         } else if let Some(index) = owner {
             acc.owned.push((node, acc.display[index].node));
@@ -624,8 +694,10 @@ fn walk_roots(s: &Snapshot, mut acc: Option<&mut Accum>) -> Result<Vec<Accessibl
     if s.header.revision == 0 {
         return Err("no scene revision applied; apply a whole snapshot before reading it".into());
     }
-    let mut out = Vec::with_capacity(s.roots().len());
-    for &node in s.roots() {
+    let top = acc.as_deref().and_then(|acc| acc.part.top);
+    let tops = top.as_ref().map_or(s.roots(), std::slice::from_ref);
+    let mut out = Vec::with_capacity(tops.len());
+    for &node in tops {
         out.push(walk_node(s, node, acc.as_deref_mut(), None)?);
     }
     Ok(out)
@@ -650,13 +722,16 @@ fn read_paint_ordered(s: &Snapshot, out: &mut Accum) -> Result<(), String> {
     let mut owners = std::collections::HashMap::new();
     let mut omitted = std::collections::HashSet::new();
     for node in s.paint_order() {
+        if !out.part.holds(s, node) {
+            continue;
+        }
         if s.parent(node).is_some_and(|p| omitted.contains(&p)) || out.omits(s, node) {
             omitted.insert(node);
             continue;
         }
         let item = s.item(node).ok_or("missing node; publish the node")?;
         let kind = Kind::of(item.node.kind).ok_or("missing kind; publish its scene kind")?;
-        if s.navigation_covered(node) {
+        if out.part.covers(s, node) {
             out.covered.push(node);
             continue;
         }
@@ -709,12 +784,26 @@ fn count_display(s: &Snapshot, node: u32) -> usize {
 
 /// Read the applied records at scroll offset zero; live offsets await observations.
 pub fn read(s: &Snapshot) -> Result<Read, String> {
+    read_part(s, Part::default())
+}
+
+/// Reads as [`read`] does what one part of the scene draws. Places are those in the whole scene.
+/// A top that another entry of the navigation covers is read too, because its view can show it.
+pub fn read_part(s: &Snapshot, part: Part) -> Result<Read, String> {
     // Without colour roles in the scene, every colour is literal. A phone's has none.
     #[cfg(not(any(target_os = "android", target_os = "ios", exact_no_scene_colours)))]
     s.require_literal_colours("painted")?;
-    let mut acc = Accum::default();
-    acc.display
-        .reserve_exact(s.roots().iter().map(|&n| count_display(s, n)).sum());
+    if part.top.is_some_and(|top| s.item(top).is_none()) {
+        return Err("the scene has no such part".into());
+    }
+    let mut acc = Accum {
+        part,
+        ..Accum::default()
+    };
+    if part.top.is_none() {
+        acc.display
+            .reserve_exact(s.roots().iter().map(|&n| count_display(s, n)).sum());
+    }
     // Without stacking ranks, drawing and accessibility share one structural walk.
     let accessibility = if s.rows::<PaintOrder>().is_empty() {
         walk_roots(s, Some(&mut acc))?
@@ -737,7 +826,7 @@ pub fn read(s: &Snapshot) -> Result<Read, String> {
     Ok(Read {
         revision: s.header.revision,
         accessibility,
-        clippers: clippers(s, &acc.display),
+        clippers: clippers(s, part, &acc.display),
         display: acc.display,
         covered: acc.covered,
         layers: acc.layers,

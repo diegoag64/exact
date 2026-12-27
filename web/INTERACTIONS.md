@@ -179,7 +179,7 @@ Bind `beforeunload=leave` on the editor and call `preventDefault()` in `leave` o
 
 ## Show a tooltip
 
-On the web, macOS, Linux and Windows, put `interestfor` on a button or link. Give its popover a matching literal `id` in the same component, branch and row. You can reuse the same id in every copy of a component and every keyed row.
+On the web, macOS, Linux, Windows and Android, put `interestfor` on a button or link. Give its popover a matching literal `id` in the same component, branch and row. You can reuse the same id in every copy of a component and every keyed row.
 
 ```text
 component App:
@@ -191,7 +191,9 @@ component App:
           text ("Save " + label) id="tip" role="tooltip" popover="hint"
 ```
 
-Hovering or focusing the button from the keyboard opens the row’s hint above the scrolling content. Leaving the button, moving focus away or pressing Escape dismisses it. Pressing the button with Enter or Space cancels the delay or closes the hint and runs the usual action. Touch does not start a hover timer.
+Android shows the text in a system tooltip beside the button on mouse hover or a long press. The tooltip stays for a moment after the finger lifts. If a long press already opens a menu or runs a gesture, hover still shows the hint. A tap runs the action. Android uses the system delay and ignores `web_tooltips`. Use text alone for a hint shared with Android or Windows. Android skips text hidden by `display="none"` or `opacity=0`. Put a context menu on the button or link, outside the hint. On iOS, use `aria-describedby` without `interestfor`.
+
+On the web and desktop, hovering or focusing the button from the keyboard opens the row’s hint above the scrolling content. Leaving the button, moving focus away or pressing Escape dismisses it. Pressing the button with Enter or Space cancels the delay or closes the hint and runs the usual action. Touch does not start a hover timer.
 
 Set `web_tooltips.hover_delay_ms` and `web_tooltips.focus_delay_ms` in `app.json` to choose each delay. Both accept whole milliseconds from 0 through 65535. For each setting you omit, macOS uses its system tooltip delay. Linux and Windows wait 500 ms. On Linux the delays come with the installed app, and a live update does not change them. The other `web_tooltips` options below apply only on the web.
 

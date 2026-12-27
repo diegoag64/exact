@@ -169,7 +169,7 @@ import QuartzCore
       ground = parts.reduce(0) { $0 << 8 | UInt32(min(max($1, 0), 1) * 255 + 0.5) } << 8 | 255
     }
     let more = exact_canonical_refresh(
-      view, UInt32(pixels.width.rounded()), UInt32(pixels.height.rounded()),
+      view, 0, UInt32(pixels.width.rounded()), UInt32(pixels.height.rounded()),
       Float(pixels.width / host.bounds.width), dark, ground)
     if link?.isPaused != !more { link?.isPaused = !more }
   }

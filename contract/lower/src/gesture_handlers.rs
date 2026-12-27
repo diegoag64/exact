@@ -75,6 +75,22 @@ impl Lowerer<'_> {
                 )
             })
         });
+        let at = |name: &str| expanded.iter().find(|a| a.name == name).map(|a| a.span);
+        if at("gesture").is_none() {
+            // No host recognizes a pinch of its own accord.
+            for name in ["pinch", "pinchrelease"] {
+                self.errors.extend(at(name).and_then(|span| {
+                    err::<()>(
+                        "lower-gesture-handler",
+                        format!(
+                            "`{name}` needs `gesture=\"pinch(min-delta=0.05)\"` on this element"
+                        ),
+                        span,
+                    )
+                    .err()
+                }));
+            }
+        }
         let has = |k: EventKind| handlers.iter().any(|(kind, ..)| *kind == k);
         let (geometry, release) = (
             has(EventKind::Transformgeometry),
@@ -107,7 +123,7 @@ impl Lowerer<'_> {
             use exact_motion::Property;
             let (mut sw_r, mut sw_l, mut det_t, mut det_h, mut xform) =
                 (false, false, false, false, false);
-            let (mut dbl, mut lp, mut pan_rec) = (false, false, false);
+            let (mut dbl, mut lp, mut pan_rec, mut pinches) = (false, false, false, false);
             for c in &dsl.clauses {
                 match c {
                     GestureClause::Program(GestureProgram::Single(p)) => {
@@ -149,6 +165,7 @@ impl Lowerer<'_> {
                         GestureSpec::Tap { required_taps, .. } if *required_taps >= 2 => dbl = true,
                         GestureSpec::LongPress { .. } => lp = true,
                         GestureSpec::Pan { .. } => pan_rec = true,
+                        GestureSpec::Pinch { .. } => pinches = true,
                         _ => {}
                     },
                 }
@@ -229,6 +246,12 @@ impl Lowerer<'_> {
                 "pan(...)",
                 &mut self.errors,
             );
+            for (event, attr) in [
+                (EventKind::Pinch, "pinch"),
+                (EventKind::Pinchrelease, "pinchrelease"),
+            ] {
+                check_pair(has(event), pinches, attr, "pinch(...)", &mut self.errors);
+            }
             if has(EventKind::Pan) && det_t {
                 let s = expanded
                     .iter()

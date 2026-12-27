@@ -1,12 +1,21 @@
 package android.widget
 
-import android.view.SurfaceView
+import android.graphics.Canvas
+import android.view.View
 
-class FrameLayout {
-    val children = ArrayList<SurfaceView>()
+open class FrameLayout(context: android.content.Context = android.content.Context()) {
+    open fun dispatchDraw(canvas: Canvas) {}
+    open fun onDescendantInvalidated(child: View, target: View) {}
+    open fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {}
+    fun addView(view: Any) = children.add(view)
+
+    class LayoutParams(var width: Int, var height: Int)
+    val children = ArrayList<Any>()
     val later = ArrayList<Runnable>()
 
-    fun removeView(view: SurfaceView) {
+    fun addView(view: Any, index: Int, params: LayoutParams) = children.add(index, view)
+
+    fun removeView(view: Any) {
         check(children.remove(view))
     }
 

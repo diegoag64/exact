@@ -8,7 +8,7 @@ mod error;
 mod session;
 mod transport;
 
-pub use config::{callback_scheme, parse_endpoint, AuthConfig, Grant};
+pub use config::{callback_scheme, parse_endpoint, AuthConfig, BodyFormat, Grant, TokenRequest};
 pub use error::{AuthError, AuthOutcome};
 pub use session::committed_revision;
 pub use session::{
@@ -16,7 +16,9 @@ pub use session::{
     PendingAuthRequest,
 };
 pub use session::{Commit, Prepared, Refresh, RefreshCompletion, RefreshRequest, Refreshed};
-pub use transport::{HttpsTokenTransport, LoopbackHttpTransport, TokenResponse, TokenTransport};
+pub use transport::{
+    HttpsTokenTransport, LoopbackHttpTransport, ServiceTransport, TokenResponse, TokenTransport,
+};
 
 use sha2::{Digest, Sha256};
 

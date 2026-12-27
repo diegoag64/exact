@@ -70,3 +70,32 @@ fn a_build_writes_the_moments_of_what_it_links() {
     let hello = BuildAction::LinkOwn(Own::Core);
     assert_eq!(link(hello, "apps/hello/app.contract"), "import UIKit\n");
 }
+
+#[test]
+#[ignore = "reuses a UIKit label on an owned simulator"]
+fn a_recycled_row_releases_its_pointer() -> crate::Result<()> {
+    use crate::simulator::{simctl, Simulator};
+    let dir = tempfile::tempdir().unwrap();
+    let mut sources = vec![
+        crate::root().join("apple/swift/PointerInput.swift"),
+        crate::root().join("apple/tool/tests/gestures/PointerReuse.swift"),
+    ];
+    link(dir.path(), &mut sources).unwrap();
+    let binary = dir.path().join("Reuse");
+    let mut args = crate::strings(&[
+        "--sdk",
+        "iphonesimulator",
+        "swiftc",
+        "-target",
+        "arm64-apple-ios16.0-simulator",
+        "-o",
+        binary.to_str().unwrap(),
+    ]);
+    args.extend(sources.iter().map(|p| p.display().to_string()));
+    crate::run_swift(&args, dir.path())?;
+    let mut device = Simulator::named("pointer-reuse")?;
+    let result = simctl(&["spawn", &device.id, binary.to_str().unwrap()]);
+    let deleted = device.delete();
+    result?;
+    deleted
+}

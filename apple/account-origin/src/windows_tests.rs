@@ -639,3 +639,41 @@ export { checkKey };"#;
         }
     }
 }
+
+#[cfg(feature = "account-streams")]
+#[test]
+fn a_socket_takes_only_the_grant_of_the_matching_https_origin() {
+    let world = World::local();
+    let mut launch = world.launching();
+    launch
+        .config
+        .auth
+        .authorization_endpoint
+        .push_str("?resource=https%3A%2F%2Ffeed.example%2F");
+    launch.config.second_client = Some(("events".into(), "https://feed.example:8443/".into()));
+    let mut host = world.launch_with(Startup::Active, launch);
+    host.sign_in("acct-a");
+    let mount = host.origin.mount();
+    let sealed = host.engine().sealed_handle(support::SECRET).unwrap();
+    let mut header = |address: &str| {
+        let request = crate::view::streams::Request {
+            url: address.into(),
+            headers: vec![("Authorization".into(), format!("Bearer {sealed}"))],
+        };
+        let mut value = None;
+        let result = host.origin.connect_stream(
+            mount,
+            &request,
+            std::rc::Weak::<fn()>::new(),
+            &mut |headers| value = Some(headers[0].1.clone()),
+        );
+        assert_eq!(value.is_some(), result.is_ok());
+        value
+    };
+    let first = header("https://feed.example/me").unwrap();
+    let second = header("https://feed.example:8443/me").unwrap();
+    assert_ne!(first, second);
+    assert_eq!(header("wss://feed.example/changes"), Some(first));
+    assert_eq!(header("wss://feed.example:8443/changes"), Some(second));
+    assert_eq!(header("wss://feed.example:8444/changes"), None);
+}

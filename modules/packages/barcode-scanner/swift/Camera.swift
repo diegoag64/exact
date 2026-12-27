@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
-import QuartzCore
+import AVKit
+import UIKit
 
 /// The cameras of the device, by their unique IDs. Only `queue` starts, stops or configures the
 /// session.
@@ -37,6 +38,34 @@ final class ScannerCamera: NSObject, AVCaptureMetadataOutputObjectsDelegate, @un
       if changed { search() }
       light()
     }
+  }
+
+  @MainActor func observeDirections(
+    in view: UIView, change: @escaping @MainActor ([String], [String]) -> Void
+  ) -> NSObject? {
+    // The iOS 27.0 and 27.1 SDKs share a compiler. AVKit 1360.76 adds direction maps.
+    #if canImport(AVKit, _version: 1360.76)
+      if #available(iOS 27.1, *) {
+        // The direction map excludes the virtual front camera.
+        return AVCaptureDeviceDirectionCoordinator(
+          view: view,
+          deviceTypes: [
+            .builtInWideAngleCamera, .builtInInnerUltraWideCamera, .builtInOuterUltraWideCamera,
+          ]
+        ) { map in
+          change(
+            map.backwardFacingDeviceDescriptors.map(\.uniqueID),
+            map.forwardFacingDeviceDescriptors.map(\.uniqueID))
+        }
+      }
+    #endif
+    return nil
+  }
+
+  @MainActor func mirror(_ enabled: Bool) {
+    guard let connection = preview.connection, connection.isVideoMirroringSupported else { return }
+    connection.automaticallyAdjustsVideoMirroring = false
+    connection.isVideoMirrored = enabled
   }
 
   static func id(_ facing: FacingMode) -> String? {

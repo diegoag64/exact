@@ -37,7 +37,6 @@ test "A note that is still loading does not offer the last note's title":
 
 test "Retrying a failed read preserves the draft and the other error":
   at "/notes/1"
-  before data
   fail fetch "https://notes.example/notes" times 1
   fail fetch "https://notes.example/notes/1" times 1
   expect tree has "retry-list"

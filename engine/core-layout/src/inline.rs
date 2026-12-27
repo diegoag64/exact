@@ -503,6 +503,11 @@ pub(crate) fn encode_glyph_lines(
     exact_scene::exgl::encode_base64(&exact_scene::exgl::encode_v3(&doc))
 }
 
+/// A full last line need not be the end of the paragraph.
+pub(super) fn clamped(lines: &[LineRecord], limit: usize, end: impl FnOnce() -> usize) -> bool {
+    limit > 0 && lines.len() == limit && lines.last().is_some_and(|line| line.source.end < end())
+}
+
 impl CoreLayoutDriver {
     fn language(&self, language: exact_core::style_ir::Language) -> Lang {
         match &self.inline {
@@ -869,11 +874,7 @@ impl CoreLayoutDriver {
         let env_rev = inline.env_revision;
         let shaper_rc = &inline.shaper;
         Some(self.job.with_lines(lines_id, |records| {
-            let clamped_truncated = clamp_limit > 0
-                && records.len() == clamp_limit
-                && records
-                    .last()
-                    .is_some_and(|line| line.source.end < source_text.len());
+            let clamped_truncated = clamped(records, clamp_limit, || source_text.len());
             let single_line_overflow = single_line_ellipsis
                 && width > 0.
                 && records.len() == 1

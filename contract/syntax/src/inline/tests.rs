@@ -1141,6 +1141,49 @@ component Spinner
     );
 }
 
+/// A call that the type pass keeps leaves the arms of the other calls to their arguments.
+#[test]
+fn a_kept_call_does_not_keep_an_excluded_arm() {
+    let file = crate::parse(
+        r#"component App
+  view
+    column
+      Kept(label="a")
+      Card(big=false)
+component Card(big: bool)
+  view
+    column
+      if big
+        text "big"
+        Kept(label="b")
+      else
+        text "small"
+component Kept(label: string)
+  view
+    text label
+"#,
+    )
+    .unwrap();
+    let kept = std::collections::BTreeSet::from(["Kept".to_owned()]);
+    let (checked, errors) = super::expand_checked_selective(&file, true, &kept);
+    assert!(errors.is_empty() && checked.decided_arms, "{errors:?}");
+    let (pruned, errors) = super::expand_pruned(&file, true, &checked);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(pruned.unexpanded, kept);
+    let nodes: Vec<_> = crate::Node::walk(&pruned.root.view).collect();
+    let calls = nodes
+        .iter()
+        .filter(|n| matches!(n, crate::Node::Use { .. }));
+    assert_eq!(calls.count(), 1, "the shown call stays a call");
+    let arms = nodes.iter().find_map(|n| match n {
+        crate::Node::When {
+            then, otherwise, ..
+        } => Some((then.len(), otherwise.len())),
+        _ => None,
+    });
+    assert_eq!(arms, Some((0, 1)));
+}
+
 #[test]
 fn selecting_the_only_arm_needs_no_second_expansion() {
     let file = crate::parse(

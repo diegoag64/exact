@@ -128,20 +128,7 @@ extension SessionView: UIDragInteractionDelegate {
 
 extension LinkOffer {
   @MainActor func dragItems() -> [UIDragItem] {
-    if files {
-      return photos.map { photo in
-        let provider = NSItemProvider()
-        provider.suggestedName = photo.name
-        provider.registerFileRepresentation(
-          forTypeIdentifier: photo.type.identifier, fileOptions: [], visibility: .all
-        ) { done in
-          // The system copies the immutable resource for the receiver.
-          done(photo.url, false, nil)
-          return nil
-        }
-        return UIDragItem(itemProvider: provider)
-      }
-    }
+    if files { return linkFileItems(photos) }
     let provider = NSItemProvider()
     let fallback = document == nil ? html : Data()
     for type in document?.types ?? (fallback.isEmpty ? [] : [.html]) {

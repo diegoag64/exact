@@ -545,13 +545,13 @@ async fn fit_thumbs() {
             let room = room(slider);
             let mut parts = Vec::<Widget>::new();
             all(slider.upcast_ref(), &mut parts);
-            for part in parts
-                .iter()
-                .filter(|w| matches!(w.css_name().as_str(), "slider" | "indicator"))
-            {
-                let at = part.compute_bounds(slider).unwrap();
-                assert!(room.contains_rect(&at), "{at:?} in {room:?}");
-            }
+            parts.retain(|w| matches!(w.css_name().as_str(), "slider" | "indicator"));
+            // The theme shrinks the thumb of a slider that gets marks over a few frames.
+            until("each thumb and mark fits its slider", || {
+                let mut places = parts.iter().map(|part| part.compute_bounds(slider));
+                places.all(|at| room.contains_rect(&at.unwrap()))
+            })
+            .await;
         }
     }
     hand.0.close();

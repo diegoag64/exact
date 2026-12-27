@@ -68,6 +68,8 @@ mod playlist;
 pub use playlist::PlaylistNames;
 #[cfg(feature = "modules")]
 pub mod shape;
+#[cfg(feature = "surfaces")]
+mod surfaces;
 mod turns;
 pub use turns::{dispatch, dispatch_composed, dispatch_layers, dispatch_reusing};
 use turns::{dispatch_frame, position};
@@ -423,12 +425,15 @@ impl Program {
                 _ => reads::admit(&plan)?,
             }
         }
-        let needs_wake = C::DATA || !C::NAMES.is_empty() || !offline;
+        let needs_wake = (cfg!(feature = "surfaces") && !plan.surfaces.is_empty())
+            || C::DATA
+            || !C::NAMES.is_empty()
+            || !offline;
         let mut links = LINKS;
         if needs_wake {
-            #[cfg(feature = "artwork")]
+            #[cfg(any(feature = "artwork", feature = "surfaces"))]
             let window = exact_core_link::dynamic_desktop(StyleColumn::Neutral);
-            #[cfg(not(feature = "artwork"))]
+            #[cfg(not(any(feature = "artwork", feature = "surfaces")))]
             let window = match pictures {
                 true => exact_core_link::dynamic_images(StyleColumn::Neutral),
                 false => exact_core_link::dynamic(StyleColumn::Neutral),
@@ -455,6 +460,8 @@ impl Program {
         #[cfg(not(feature = "copy-text"))]
         let writer = false;
         let links = links.with_clipboard_writer(writer);
+        #[cfg(feature = "surfaces")]
+        let links = links.with_surface_errors(!plan.surfaces.is_empty());
         #[cfg(feature = "before-unload")]
         let guarded = {
             let event = exact_plan::EventKind::Beforeunload;
@@ -556,6 +563,8 @@ impl Program {
                     return Err("Enable the slider feature for input type=range on Windows".into());
                 }
                 Some(View | Text | List | Pressable | Control) => (),
+                #[cfg(feature = "surfaces")]
+                Some(Canvas) if node.surface.is_some() => (),
                 Some(Image) if pictures => (),
                 #[cfg(feature = "artwork")]
                 Some(kind) if pictures && (kind == Svg || kind.is_svg_element()) => (),
@@ -629,6 +638,8 @@ impl Program {
             ("saveFile", 4) if C::TEXT_EXPORT => false,
             #[cfg(feature = "web")]
             ("postMessage", 3) | ("navigate" | "traverseHistory", 2) | ("stopLoading", 1) => false,
+            #[cfg(feature = "surfaces")]
+            ("postMessage", 2) if !plan.surfaces.is_empty() => false,
             // It does nothing in an app without an `iframe`.
             ("reload", 2) => false,
             _ => {
@@ -712,6 +723,10 @@ pub enum Input {
     Cancel,
     Wheel(i32, i32, f32),
     Stroke(&'static str, Held, bool),
+    #[cfg(feature = "surfaces")]
+    Physical(&'static str, bool),
+    #[cfg(feature = "surfaces")]
+    BlurCanvas,
     /// A key that types a character, outside a field.
     #[cfg(feature = "tray")]
     Typed(char, Held, bool),
@@ -805,6 +820,8 @@ pub struct Message {
 mod picker;
 
 struct Viewport {
+    #[cfg(feature = "surfaces")]
+    surfaces: Box<surfaces::Canvases>,
     #[cfg(feature = "fields")]
     entries: [Option<field::Entry>; field::LIMIT],
     #[cfg(feature = "forms")]
@@ -937,6 +954,15 @@ impl<C: Sources> Display<C> {
         };
         #[cfg(not(all(windows, feature = "directwrite")))]
         let platform = display::font::platform(program.app.plan())?;
+        #[cfg(feature = "surfaces")]
+        let wake = Arc::new(wake);
+        #[cfg(feature = "surfaces")]
+        let surfaces = Box::new(surfaces::Canvases::new(
+            wake.clone(),
+            calls.surface_library(),
+        ));
+        #[cfg(feature = "surfaces")]
+        let wake = move || wake();
         let host = if !program.needs_wake {
             Host::boot_window_measured(
                 (&program.app, &program.admitted),
@@ -993,6 +1019,8 @@ impl<C: Sources> Display<C> {
         host.scroll_scale(dpi as f32 / 96.);
         Ok(Self {
             view: Viewport {
+                #[cfg(feature = "surfaces")]
+                surfaces,
                 #[cfg(feature = "fields")]
                 entries: field::mount(&mut host)?,
                 #[cfg(feature = "forms")]

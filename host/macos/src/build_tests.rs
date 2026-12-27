@@ -36,12 +36,14 @@ fn seeded_non_utf8_work_path_reports_the_fix() {
 }
 
 #[test]
-fn only_an_app_with_an_image_or_a_video_gets_the_reader_of_app_files() {
+fn images_video_and_file_drags_select_the_app_file_reader() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let config = super::MacosAppConfig::defaults_for("Saved");
     for (element, expected) in [
         ("text \"Hi\"", 0),
+        ("link href=\"/\" draggable=true dataTransfer=DataTransfer(text=\"Hi\"):\n      text \"Hi\"", 0),
+        ("link href=\"/\" draggable=true dataTransfer=DataTransfer(files=[\"app:/tmp/a\"], names=[\"A\"]):\n      text \"A\"", 1),
         ("image \"app:/data/photo.jpg\" width=32 height=32", 1),
         ("video src=\"app:/data/clip.mp4\" width=32 height=32", 1),
     ] {

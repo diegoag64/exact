@@ -173,7 +173,10 @@ fn size(value: f64) -> Vec<u8> {
 #[test]
 fn a_surface_at_rest_wakes_for_its_page_and_for_its_own_thread() {
     let (told, tells) = mpsc::channel();
-    let drawn = Drawn::new(Arc::new(move || told.send(()).unwrap()));
+    let drawn = Drawn::new(
+        Arc::new(move || told.send(()).unwrap()),
+        Arc::new(|_, _| None),
+    );
     drawn.set_args(&size(12.0));
 
     let (main, mut frame) = ShellCrossing::<()>::new().split();

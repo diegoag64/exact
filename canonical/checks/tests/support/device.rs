@@ -153,7 +153,7 @@ impl Window {
             let (next, mut made) = (&mut self.next, vec![]);
             let plan = self
                 .tiles
-                .plan(size, background, &scrolled, |[width, height]| {
+                .plan(size, Some(background), &scrolled, |[width, height]| {
                     *next += 1;
                     let desc = TextureDesc {
                         size: Size { width, height },

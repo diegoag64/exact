@@ -83,7 +83,8 @@ impl Adapter {
         let mut includes = Vec::new();
         match self {
             Self::Clipboard => {
-                includes.extend(["-I".into(), dir.join("include").display().to_string()])
+                includes.extend(["-I".into(), dir.join("include").display().to_string()]);
+                sources.push(dir.join("Sanitizer.swift"));
             }
             Self::Background { .. } => sources.push(dir.join("ExactBackgroundStore.swift")),
         }

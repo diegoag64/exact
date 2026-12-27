@@ -1384,3 +1384,94 @@ if(refused?.reason!=='UnknownRoute'||refused.detail!=='category')throw Error('sh
         }
     }
 }
+
+/// An address that one router builds opens the same route in the other: a literal with a dot, a
+/// listed page over an open pattern, and patterns that only a type separates.
+#[test]
+fn an_address_opens_one_route_in_the_native_and_the_browser_router() {
+    // The rows, the addresses with their owners, and a value that belongs to an earlier row.
+    let tables = [
+        (
+            r#"text "/a.txt"
+  slug "/:slug"
+  fresh "/new/:tab"
+  number "/:id: uint/x""#,
+            &[
+                ("/a.txt", "text"),
+                ("/b.txt", "slug"),
+                ("/new/x", "fresh"),
+                ("/7/x", "number"),
+            ][..],
+            ("slug", json!({"slug": "a.txt"})),
+        ),
+        (
+            r#"guide "/items/:slug" render=build pages=["intro"]
+  item "/items/:id""#,
+            &[("/items/intro", "guide"), ("/items/other", "item")],
+            ("item", json!({"id": "intro"})),
+        ),
+    ];
+    for (rows, cases, (route, taken)) in tables {
+        let compiled = contract::compile(&format!(
+            r#"routes nav:
+  home "/"
+  {rows}
+component App:
+  view:
+    text top(nav).name
+"#
+        ))
+        .unwrap();
+        let mut plan = Plan::new(&compiled);
+        read_options(&mut plan, &json!({})).unwrap();
+        let native = exact_core_route::route_table(&plan);
+        let mut js = emit_for_plan(&plan);
+        js.push_str(&format!(
+            r#"
+const row=name=>routeRows.find(row=>row.name===name);
+for(const [url,name] of {}){{
+  const {{params}}=routeURL(url),built=routePathname(row(name),params);
+  if(built!==url)throw Error(`${{name}} built ${{built}}, not ${{url}}`);
+}}
+let refused;
+try{{routePathname(row('{route}'),{taken});}}catch(error){{refused=error.reason;}}
+if(refused!=='UnknownRoute')throw Error('{route} took an address of another route');
+"#,
+            json!(cases)
+        ));
+        let results = eval_js_codec(&js, &cases.iter().map(|c| (c.0, false)).collect::<Vec<_>>());
+        for ((url, route), result) in cases.iter().zip(results) {
+            assert_eq!(result["route"], *route, "{url}");
+            assert_eq!(native.matches(url).unwrap().name, *route, "{url}");
+        }
+    }
+}
+
+/// A route of numbers beside a list of words builds no page of the list, so its codec keeps the
+/// plain formatter.
+#[test]
+fn only_a_listed_page_that_a_type_admits_reserves_an_address() {
+    for (pages, reserves) in [
+        (r#""intro", "help""#, false),
+        (r#""intro", "01""#, false),
+        (r#""intro", "7""#, true),
+    ] {
+        let compiled = contract::compile(&format!(
+            r#"routes nav:
+  home "/"
+  guide "/items/:slug" render=build pages=[{pages}]
+  item "/items/:id: uint"
+component App:
+  view:
+    text top(nav).name
+"#
+        ))
+        .unwrap();
+        let mut plan = Plan::new(&compiled);
+        read_options(&mut plan, &json!({})).unwrap();
+        assert_eq!(
+            plan.facts.route_options.reserve_literals, reserves,
+            "{pages}"
+        );
+    }
+}

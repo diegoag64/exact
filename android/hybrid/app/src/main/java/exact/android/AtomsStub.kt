@@ -35,7 +35,7 @@ internal inline fun CanvasPrimitives.appendAtoms(
 ) = false
 internal inline fun ExactCanvasView.layAtoms(node: SceneNode, width: Float) {}
 internal inline fun ExactCanvasView.pressAtom(id: Int, atom: Atom, metaState: Int) {}
-internal inline fun CanvasHitResult.pressAtom(node: SceneNode, sx: Float, sy: Float, x: Float, y: Float) = false
+internal inline fun CanvasHitResult.pressAtom(node: SceneNode, sx: Float, sy: Float, x: Float, y: Float, height: Float) = false
 internal inline fun SceneState.describeAtoms(info: AccessibilityNodeInfo, node: SceneNode) {}
 internal inline fun SceneState.spokenPills(node: SceneNode): CharSequence? = null
 internal inline fun SceneNode.atomPaint(measurer: TextMeasurer, ink: Int): LabelPaint? = null

@@ -109,7 +109,8 @@ private func box(_ fonts: [NSFont]) -> (above: CGFloat, below: CGFloat) {
 
 final class SelectionDouble { func refresh() {} }
 class MacGrowingBase: NSTextView {
-  var formatting: Any?
+  var growsWithText: Bool { false }
+  var formatting: SelectionDouble?
   var authoredStyle: (font: NSFont, color: NSColor)?
   var placeholderField: NSTextField?
   let selectionWatch = SelectionDouble()

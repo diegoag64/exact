@@ -85,7 +85,13 @@ pub fn canonical_archive(
         .args(settings)
         .env("CARGO_TARGET_DIR", root().join("target/canonical"))
         .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
-        .env("MACOSX_DEPLOYMENT_TARGET", minimum_os)
+        .env(
+            match target.contains("-ios") {
+                true => "IPHONEOS_DEPLOYMENT_TARGET",
+                false => "MACOSX_DEPLOYMENT_TARGET",
+            },
+            minimum_os,
+        )
         .stderr(std::process::Stdio::inherit())
         .output()
         .map_err(|e| format!("cannot run cargo for the canonical renderer: {e}"))?;

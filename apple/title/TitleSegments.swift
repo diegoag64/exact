@@ -1,7 +1,7 @@
 import UIKit
 
 /// The tab list of a page's header. The navigation item keeps the title for Back and its menu.
-private final class TitleSegments: UISegmentedControl, ProjectedTitle {
+private final class TitleSegments: RepeatTapSegments, ProjectedTitle {
   struct Tab: Equatable {
     let id, generation, flags: UInt32
     let spec: String

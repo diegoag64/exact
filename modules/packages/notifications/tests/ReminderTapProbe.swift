@@ -7,10 +7,33 @@ import UserNotifications
 @MainActor class UIResponder: NSObject {}
 final class AppDelegate: UIResponder {}
 @MainActor final class SessionView {
+  struct Entry {
+    var route: UInt32
+    var presented_stack: UInt32 = 0
+    var modal_group: UInt32 = 0
+  }
+  struct Snapshot {
+    var entries = [Entry(route: 2)]
+  }
+  var snapshot: Snapshot? = Snapshot()
+  weak var window: UIWindow?
+  var isHidden = false
+  var alpha = 1.0
+  var session: String? = "/imports/42?tab=cards"
+  struct Modals {
+    var sheet: UIViewController?
+    func group(of controller: UIViewController?) -> UInt32? { controller === sheet ? 7 : nil }
+  }
+  var modals = Modals()
   var fences = 0
   func syncWindowAuthFence() { fences += 1 }
 }
+@MainActor final class UIViewController {
+  var presentedViewController: UIViewController?
+  var isBeingDismissed = false
+}
 @MainActor final class ScreenController {
+  var presentedViewController: UIViewController?
   var sessions: [SessionView] = []
   var restorationActivity: NSUserActivity?
   var location = "exact3:///"
@@ -26,15 +49,26 @@ final class AppDelegate: UIResponder {}
 @MainActor final class UISceneSession { var userInfo: [String: Any]? }
 @MainActor class UIScene {
   struct ConnectionOptions { var notificationResponse: UNNotificationResponse? }
+  enum State { case foregroundActive, background }
+  var activationState = State.foregroundActive
   let session = UISceneSession()
   var delegate: AnyObject?
 }
 final class UIWindowScene: UIScene { var keyWindow: UIWindow? }
 @MainActor final class UIApplication {
+  enum State { case active, inactive }
+  var applicationState = State.active
   static let shared = UIApplication()
   var delegate: AnyObject?
   var connectedScenes: [UIScene] = []
 }
+
+let subscribes = true
+let exactQuietPushWhenShown = true
+let exactPushRoutes = true
+let exactPushNotFound: UInt32? = 3
+func stringBytes(_ read: (Int) -> String) -> String { read(0) }
+func exact_session_url(_ session: String, _: Int) -> String { session }
 
 final class UNNotificationRequest: NSObject {
   let identifier: String
@@ -91,10 +125,11 @@ final class Taps: @unchecked Sendable {
   static func response(
     _ day: Double, id: String = "exact.app.ready", path: String = page,
     action: String = UNNotificationDefaultActionIdentifier, push: Bool = false,
-    in scene: UIScene? = nil
+    navigate: String? = nil, in scene: UIScene? = nil
   ) -> UNNotificationResponse {
     let content = UNMutableNotificationContent()
     content.userInfo["exact.tapUrl"] = path
+    if let navigate { content.userInfo["body"] = ["navigate": navigate] }
     let request = UNNotificationRequest(
       identifier: id, content: content, trigger: push ? UNPushNotificationTrigger() : nil)
     let date = Date(timeIntervalSinceReferenceDate: day * 86_400)
@@ -113,6 +148,7 @@ final class Taps: @unchecked Sendable {
   static func show(_ screen: ScreenController, in scene: UIWindowScene) {
     let (window, delegate) = (UIWindow(), SceneDelegate())
     window.rootViewController = screen
+    scene.keyWindow = window
     delegate.window = window
     scene.delegate = delegate
     if !UIApplication.shared.connectedScenes.contains(where: { $0 === scene }) {
@@ -145,6 +181,7 @@ final class Taps: @unchecked Sendable {
       "a tap before the first page was lost")
 
     let session = SessionView()
+    session.window = scene.keyWindow
     screen.sessions = [session]
     let center = UNUserNotificationCenter.current()
     let refused: [(UNNotificationResponse, String)] = [
@@ -179,6 +216,77 @@ final class Taps: @unchecked Sendable {
     await deliver(response(7))
     precondition(screen.opened == [page, page], "a later delivery did not open")
     precondition(taps.actions.count == 2 && session.fences == 2)
+
+    let shown: UNNotificationPresentationOptions = [.badge, .banner, .list, .sound]
+    func check(_ path: String?, _ expected: UNNotificationPresentationOptions, _ message: String)
+      async
+    {
+      let note = response(8, id: "remote", push: true, navigate: path).notification
+      let options = await withCheckedContinuation { done in
+        center.delegate!.userNotificationCenter!(center, willPresent: note) {
+          done.resume(returning: $0)
+        }
+      }
+      precondition(options == expected, message)
+    }
+    let route = session.session
+    if !subscribes || !exactQuietPushWhenShown {
+      await check(page, subscribes ? shown : [], "wrong default presentation")
+      let tap = ReminderTap(response(9, id: "remote", push: true, navigate: page))
+      precondition((tap != nil) == (subscribes && exactPushRoutes), "wrong tap policy")
+      print("ok")
+      return
+    }
+    for bad in ["/a/../x", "/%2E%2e/x", "/" + String(repeating: "x", count: 2048)] {
+      for remote in [false, true] {
+        let tap = response(8, path: bad, push: remote, navigate: bad)
+        precondition(
+          ReminderTap(tap) == nil, "accepted invalid path, push=\(remote), bytes=\(bad.utf8.count)")
+      }
+    }
+    session.session = "/missing"
+    session.snapshot?.entries = [.init(route: 3)]
+    await check("/missing", shown, "unknown route hidden")
+    session.session = route
+    session.snapshot?.entries = [.init(route: 2)]
+    session.session = "/imports%2F42"
+    await check("/imports/42", shown, "encoded separator")
+    session.session = "/imports/42?page=2&tab=cards"
+    await check("/imports/%34%32?tab=c%61rds&page=2", [], "encoding")
+    await check("/imports/42?tab=cards&page=2", [], "query order")
+    await check("/imports/42/?page=2&tab=cards", shown, "trailing slash")
+    session.session = route
+    session.snapshot?.entries = [.init(route: 2, presented_stack: 1, modal_group: 7)]
+    session.modals.sheet = UIViewController()
+    screen.presentedViewController = session.modals.sheet
+    await check(page, [], "sheet")
+    screen.presentedViewController = UIViewController()
+    await check(page, shown, "foreign controller")
+    screen.presentedViewController = nil
+    session.snapshot?.entries = [.init(route: 2)]
+    let other = UIWindowScene()
+    let inbox = ScreenController()
+    show(inbox, in: other)
+    let secondSession = SessionView()
+    secondSession.window = other.keyWindow
+    secondSession.session = "/"
+    inbox.sessions = [secondSession]
+    scene.activationState = .background
+    await check(page, shown, "background window hid a push")
+    await check("/", [], "active window missed a push")
+    other.activationState = .background
+    scene.activationState = .foregroundActive
+    await check(nil, shown, "push without a path hidden")
+    await check("/imports/42?tab=other", shown, "different query hidden")
+    UIApplication.shared.applicationState = .inactive
+    await check(page, shown, "inactive app hid a push")
+    UIApplication.shared.applicationState = .active
+    await check(page, [], "same page shown")
+    let remote = response(9, id: "remote", push: true, navigate: page)
+    await deliver(remote)
+    await deliver(remote)
+    precondition(
+      screen.opened.count == 3 && screen.opened.last == page, "push tap lost or repeated")
 
     await notifications.destroy().value
     precondition(center.delegate === app, "the last window took the delegate with it")

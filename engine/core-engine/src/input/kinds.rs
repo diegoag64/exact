@@ -50,6 +50,12 @@ pub(crate) fn native_kind(kind: exact_scene::NativeEvent) -> Option<EventKind> {
         NativeEvent::Pan => EventKind::Pan,
         NativeEvent::PanCancel => EventKind::Pancancel,
         NativeEvent::PanRelease => EventKind::Panrelease,
+        #[cfg(any(not(exact_core_product), exact_pinch))]
+        NativeEvent::Pinch => EventKind::Pinch,
+        #[cfg(any(not(exact_core_product), exact_pinch))]
+        NativeEvent::PinchRelease => EventKind::Pinchrelease,
+        #[cfg(not(any(not(exact_core_product), exact_pinch)))]
+        NativeEvent::Pinch | NativeEvent::PinchRelease => return None,
         NativeEvent::ReorderDrop => EventKind::Reorderdrop,
         NativeEvent::Focus => EventKind::Focus,
         NativeEvent::Blur => EventKind::Blur,
@@ -100,5 +106,7 @@ pub(crate) fn native_kind(kind: exact_scene::NativeEvent) -> Option<EventKind> {
         NativeEvent::Resize => EventKind::Resize,
         #[cfg(exact_geometry_observers)]
         NativeEvent::Intersect => EventKind::Intersect,
+        #[cfg(exact_geometry_observers)]
+        NativeEvent::Truncation => EventKind::Truncationchange,
     })
 }

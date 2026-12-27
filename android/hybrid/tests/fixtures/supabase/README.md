@@ -1,4 +1,4 @@
-# Use Supabase from Android
+# Use Supabase from Android, iOS and macOS
 
 Copy this directory into a new app. The example creates an anonymous user on
 first launch and keeps that user's notes and photos. [The module](modules/supabase/)
@@ -7,6 +7,8 @@ and the names of two Edge Functions. The app holds only a login identifier.
 
 | Call | What it does |
 | --- | --- |
+| `openSession`, `renewSession`, `signOut` | Opens, checks or ends the current login. |
+| `linkApple` | Links an Apple identity to this user. Returns `false` if the identity is already linked. |
 | `listNotes` | Reads the newest 100 notes. |
 | `pushNotes` | Inserts up to 100 notes in one request. The server assigns their IDs. |
 | `updateNote`, `removeNote` | Changes or deletes one note. Returns `false` if this user has no such note. |
@@ -33,10 +35,11 @@ directly, except for **Send two notes**, which runs
    below. The server assigns the author. Each user's photos are in a folder
    named after the user.
 3. [Deploy the two functions](#deploy-the-functions), or remove their calls.
-4. In [Provider.kt](modules/supabase/android/Provider.kt), replace `PROJECT`
+4. In [Provider.kt](modules/supabase/android/Provider.kt) or
+   [Provider.swift](modules/supabase/apple/Provider.swift), replace `replace-with-project-ref`
    with the project reference from `https://<ref>.supabase.co` and
-   `PUBLISHABLE_KEY` with the [publishable key](https://supabase.com/docs/guides/getting-started/api-keys).
-   Only use a key starting with `sb_publishable_`. Anyone can read it in the APK.
+   `replace-with-publishable-key` with the [publishable key](https://supabase.com/docs/guides/getting-started/api-keys).
+   Only use a key starting with `sb_publishable_`. Anyone can read it in the app.
 
 ```sql
 create table public.notes (
@@ -59,18 +62,45 @@ create policy "own photos" on storage.objects for all to authenticated
   with check (bucket_id = 'photos' and (storage.foldername(name))[1] = (select auth.uid()::text));
 ```
 
-With the [Android build tools](https://exact.expo.dev/docs/platforms/android)
-installed, run `exact check android` and `exact build android`
-from this directory. Install the APK and send a batch. Close and reopen
+Run `exact check android`, `exact check ios` or `exact check macos` here.
+Build for the chosen host.
+
+- On [Android](https://exact.expo.dev/docs/platforms/android), run `exact build android` and install the APK.
+- On [iOS](https://exact.expo.dev/docs/platforms/ios), run `exact dev ios` for the Simulator.
+- On macOS, the [data protection Keychain](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
+  requires a signed app with an authorized app identifier. Use your own bundle
+  ID and [sign the Mac build](https://exact.expo.dev/docs/sign-in#try-sign-in-on-macos)
+  with its matching profile. An ad hoc build can fail before signup.
+
+Send a batch. Close and reopen
 the app, send another batch and check that all four rows have the same
 author. Sign out and reopen. The app should stay signed out. A new guest
 session creates a different user. **Signing out loses access to the
 anonymous account.**
 
-`exact check` refuses `local/supabase` for every other platform until you add
-a provider for it.
+Other hosts refuse `local/supabase` by name. To reuse the module in your app,
+copy `modules/supabase` and add `"local/supabase"` to `packages` in `app.json`.
 
-### Deploy the functions
+## Link an Apple identity
+
+Enable the Apple provider and [manual linking](https://supabase.com/docs/guides/auth/auth-identity-linking)
+in your project. The example screen works without an Apple account. In an app
+that already signs in with Apple, pass the identity token from that sign-in
+and the original nonce to the module. For example, import `linkApple` from `"local/supabase"`
+and use it in the TypeScript function that receives the credential.
+
+```ts
+const linked = await linkApple({ login, idToken: credential.identityToken, nonce });
+```
+
+Use the login that started the sign-in and a fresh nonce for each attempt.
+The module sends the token with the current guest's authorization and
+`link_identity: true`. It saves the new credentials only for the same user.
+If the identity is already linked, `linked` is `false`. Keep the guest's
+notes and photos and let the person choose what to do. Other failures reject
+the call. Linking never switches accounts.
+
+## Deploy the functions
 
 Each [function](https://supabase.com/docs/guides/functions) receives a JSON
 object and answers `{"text": "…"}` within 60 seconds. `describe-photo` gets
@@ -111,7 +141,7 @@ still have done the work.
   an insert safe to repeat, give each note a lowercase UUID and use `saveNotes`.
 - A photo is named after its content. `choosePhoto` keeps a copy in the app's
   cache until its upload succeeds or the user signs out, so a failed upload
-  can be repeated without another visit to the picker. If Android has cleared
+  can be repeated without another visit to the picker. If the system has cleared
   the cache, choose the photo again.
 
 The module runs one request at a time, so signing out waits for an upload
@@ -120,20 +150,25 @@ in progress.
 ## How the session survives a restart
 
 - `openSession(createAfterSignOut=false)` restores a random login identifier.
-  A missing file starts the first login. A signed-out record returns an empty
-  string until the user chooses to start again. An unreadable record fails.
+  A missing record starts the first login. A signed-out record returns
+  an empty string until the user chooses to start again. An unreadable record fails.
   **Reopen** retries the read. If a new signup fails after sign-out,
   **Start a new guest session** retries that signup.
-- Every other call checks the login under a lock shared across launches. A token
-  with at most 60 seconds left triggers one [refresh](https://supabase.com/docs/guides/auth/sessions).
+- The screen calls `renewSession(login=user)` when the page becomes visible
+  again and every 30 seconds while visible. A failed check is retried on the
+  next tick. Hiding the page or signing out stops the timer.
+- Every authenticated call checks the login under a lock shared across
+  windows and launches. A token with at most 60 seconds left triggers one [refresh](https://supabase.com/docs/guides/auth/sessions).
   The module checks the user and saves both tokens before it sends the request.
 - `signOut` saves the signed-out record first. It refreshes once if the token
   has at most 60 seconds left, then asks Supabase to [revoke this session](https://supabase.com/docs/guides/auth/signout).
   If either request fails, the app shows **Signed out locally**. The server
   session may still be active. Old calls cannot write or sign out a later login.
 
+iOS and macOS keep a device-only item in the data protection Keychain.
 Android keeps the encryption key in the [Keystore](https://developer.android.com/privacy-and-security/keystore)
 and the encrypted record in [noBackupFilesDir](https://developer.android.com/identity/data/autobackup).
 `exact test` supplies replies to the app. The [JVM test](../../jvm/SupabaseTest.kt)
-runs the module against test keys and a stand-in for the project. The Keystore,
-the photo picker and live requests need a separate test on Android.
+uses test keys and a stand-in for the project. The [Swift test](../../../../../apple/tool/tests/native_views/Supabase.swift)
+runs the generated calls with a test store. Neither test uses a real Apple
+identity or a live Supabase project.

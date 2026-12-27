@@ -9,14 +9,20 @@ type Ask = Box<dyn Fn() + Send + Sync>;
 pub struct Drawn {
     pub link: Link,
     draw: Arc<OnceLock<Ask>>,
+    glyphs: AndroidGlyphs,
 }
 impl Drawn {
     /// `tell` runs on the frame thread, and says that a message waits.
-    pub fn new(tell: Arc<dyn Fn() + Send + Sync>) -> Self {
+    pub fn new(tell: Arc<dyn Fn() + Send + Sync>, paint: Arc<Paint>) -> Self {
         Self {
             link: Link::new(tell),
             draw: Arc::default(),
+            glyphs: AndroidGlyphs(paint),
         }
+    }
+    /// Each handle belongs to the mounted surface’s frame thread.
+    pub fn glyphs(&self) -> Box<dyn Glyphs> {
+        Box::new(self.glyphs.clone())
     }
     /// Sets, once and before the mount opens, what asks for a frame.
     pub fn draws_with(&self, ask: impl Fn() + Send + Sync + 'static) {
@@ -33,6 +39,63 @@ impl Drawn {
     }
 }
 
+use exact_gpu_surface::{Bitmap, Font, Glyphs, Metrics, Pixels};
+
+/// A null cluster asks for the font's measures. The view returns little-endian words,
+/// followed for a cluster by the premultiplied RGBA bytes of its Android bitmap.
+type Paint = dyn Fn(&Font<'_>, Option<&str>) -> Option<Vec<u8>> + Send + Sync;
+
+#[derive(Clone)]
+struct AndroidGlyphs(Arc<Paint>);
+
+impl Glyphs for AndroidGlyphs {
+    fn metrics(&mut self, font: &Font<'_>) -> Metrics {
+        let Some(bytes) = (self.0)(font, None) else {
+            return exact_gpu_surface::Boxes.metrics(font);
+        };
+        let ([advance, ascent, descent], []) = bytes.as_chunks::<4>() else {
+            return exact_gpu_surface::Boxes.metrics(font);
+        };
+        let [advance, ascent, descent] = [*advance, *ascent, *descent].map(f32::from_le_bytes);
+        Metrics {
+            advance,
+            ascent,
+            descent,
+        }
+    }
+
+    fn rasterize(&mut self, cluster: &str, font: &Font<'_>) -> Option<Bitmap> {
+        let mut bytes = (self.0)(font, Some(cluster))?;
+        let (header, pixels) = bytes.split_at_checked(16)?;
+        let mut words = header
+            .chunks_exact(4)
+            .map(|word| i32::from_le_bytes(word.try_into().unwrap()));
+        let width = u32::try_from(words.next()?).ok()?;
+        let height = u32::try_from(words.next()?).ok()?;
+        let left = words.next()?;
+        let top = words.next()?;
+        if u64::from(width) * u64::from(height) != pixels.len() as u64 / 4 || pixels.len() % 4 != 0
+        {
+            return None;
+        }
+        let pixels = if pixels
+            .chunks_exact(4)
+            .all(|p| p[0] == p[3] && p[1] == p[3] && p[2] == p[3])
+        {
+            Pixels::Alpha(pixels.chunks_exact(4).map(|p| p[3]).collect())
+        } else {
+            bytes.drain(..16);
+            Pixels::Color(bytes)
+        };
+        Some(Bitmap {
+            size: [width, height],
+            left,
+            top,
+            pixels,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -40,7 +103,7 @@ mod tests {
 
     #[test]
     fn a_changed_argument_asks_for_one_frame_and_an_equal_one_for_none() {
-        let drawn = Drawn::new(Arc::new(|| {}));
+        let drawn = Drawn::new(Arc::new(|| {}), Arc::new(|_, _| None));
         // Before the mount opens there is no frame to ask for, and the first one takes these.
         drawn.set_args(b"before");
         let asked = Arc::new(AtomicU32::new(0));
@@ -55,5 +118,62 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2);
         assert_eq!(drawn.link.take_args().as_deref(), Some(&b"0.75"[..]));
         assert_eq!(drawn.link.take_args(), None);
+    }
+    #[test]
+    fn android_glyphs_preserve_the_pen_and_premultiplied_colour() {
+        let mut glyphs = AndroidGlyphs(Arc::new(|font, cluster| {
+            assert_eq!(
+                (font.family, font.weight, font.italic, font.size),
+                ("Term", 700, true, 26.0)
+            );
+            let Some(text) = cluster else {
+                return Some(
+                    [15.5f32, 24.0, 6.0]
+                        .into_iter()
+                        .flat_map(f32::to_le_bytes)
+                        .collect(),
+                );
+            };
+            let mut bytes: Vec<_> = [2i32, 1, -1, 17]
+                .into_iter()
+                .flat_map(i32::to_le_bytes)
+                .collect();
+            match text {
+                "a\u{301}" => bytes.extend([0, 0, 0, 0, 91, 91, 91, 91]),
+                "🙂" => bytes.extend([0, 0, 0, 0, 91, 77, 0, 99]),
+                " " => return Some(vec![0; 16]),
+                "bad" => bytes.push(1),
+                _ => return None,
+            }
+            Some(bytes)
+        }));
+        let font = Font {
+            family: "Term",
+            weight: 700,
+            italic: true,
+            size: 26.0,
+        };
+        for reply in [None, Some(vec![0; 8]), Some(vec![0; 13])] {
+            let mut lost = AndroidGlyphs(Arc::new(move |_, _| reply.clone()));
+            assert_eq!(lost.metrics(&font), exact_gpu_surface::Boxes.metrics(&font));
+        }
+        assert_eq!(
+            glyphs.metrics(&font),
+            Metrics {
+                advance: 15.5,
+                ascent: 24.0,
+                descent: 6.0
+            }
+        );
+        let mark = glyphs.rasterize("a\u{301}", &font).unwrap();
+        assert_eq!((mark.size, mark.left, mark.top), ([2, 1], -1, 17));
+        assert_eq!(mark.pixels, Pixels::Alpha(vec![0, 91]));
+        assert_eq!(
+            glyphs.rasterize("🙂", &font).unwrap().pixels,
+            Pixels::Color(vec![0, 0, 0, 0, 91, 77, 0, 99])
+        );
+        assert_eq!(glyphs.rasterize(" ", &font).unwrap().size, [0, 0]);
+        assert_eq!(glyphs.rasterize("bad", &font), None);
+        assert_eq!(glyphs.rasterize("\u{10ffff}", &font), None);
     }
 }

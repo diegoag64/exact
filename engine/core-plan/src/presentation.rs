@@ -54,12 +54,14 @@ pub fn hears_pan(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| h.event == EventKind::Pan)
 }
 
-/// Only a pan whose dataset can switch it off needs the condition reader.
+/// A native pan reads its dataset when a condition or a start band governs recognition.
 pub fn conditional_pan(plan: &Plan) -> bool {
-    plan.strings.iter().any(|key| key == "exact-pan")
-        && crate::native_tables::listeners(plan, EventKind::Pan).any(|(_, node)| {
-            dataset_key::<false>(plan, &node, "exact-pan", None) != Some(DatasetKey::Absent)
-        })
+    ["exact-pan", "exact-pan-start"].into_iter().any(|key| {
+        plan.strings.iter().any(|s| s == key)
+            && crate::native_tables::listeners(plan, EventKind::Pan).any(|(_, node)| {
+                dataset_key::<false>(plan, &node, key, None) != Some(DatasetKey::Absent)
+            })
+    })
 }
 
 pub(crate) fn owns_drag(plan: &Plan, node: &NodesRow) -> bool {
@@ -278,6 +280,13 @@ impl CssList {
     }
 }
 
+pub(crate) fn transitions(text: &str) -> Option<Transitions> {
+    if !cfg!(exact_transitions) {
+        return None;
+    }
+    Transitions::parse(text).ok()
+}
+
 /// The flag of a property that a box can transition.
 fn box_transition(property: TransitionProperty) -> Option<u32> {
     use TransitionProperty::Property as Named;
@@ -298,7 +307,7 @@ fn is_svg_transition(property: TransitionProperty) -> bool {
 
 pub fn css_declaration(_: &Plan, _: &BindingsRow, value: &Value) -> Option<Declaration> {
     let mut timings = BTreeMap::new();
-    for row in Transitions::parse(transition_text(value)?).ok()?.0 {
+    for row in transitions(transition_text(value)?)?.0 {
         // The box of an `svg` leaves these to its drawing. `names_svg` finds them on other boxes.
         if is_svg_transition(row.property) {
             continue;
@@ -316,7 +325,7 @@ pub fn css_declaration(_: &Plan, _: &BindingsRow, value: &Value) -> Option<Decla
 pub fn refused_transitions(plan: &Plan, binding: &BindingsRow) -> Vec<&'static str> {
     let (mut refused, mut drawing, mut timed) = (Vec::new(), Vec::new(), true);
     crate::binding_closed_values(plan, binding, |value| {
-        for row in Transitions::parse(transition_text(&value)?).ok()?.0 {
+        for row in transitions(transition_text(&value)?)?.0 {
             timed &= Presentation::timing(&row).is_some();
             let names = match row.property {
                 p if is_svg_transition(p) => &mut drawing,
@@ -350,7 +359,7 @@ pub fn uses_height_transition(plan: &Plan) -> bool {
 fn names(plan: &Plan, binding: &BindingsRow, wanted: impl Fn(Property) -> bool) -> bool {
     let mut named = false;
     crate::binding_closed_values(plan, binding, |value| {
-        let list = Transitions::parse(transition_text(&value)?).ok()?;
+        let list = transitions(transition_text(&value)?)?;
         named |= list
             .0
             .iter()
@@ -405,7 +414,7 @@ impl Presentation {
     }
 
     fn layout_transition(&mut self, text: &str) -> Option<()> {
-        let rows = Transitions::parse(text).ok()?;
+        let rows = transitions(text)?;
         self.transitions &= !16;
         if let Some(row) = rows.matching(Property::Layout) {
             self.layout = Self::timing(row)?;
@@ -734,6 +743,15 @@ pub fn invalid_handles(plan: &Plan) -> impl Iterator<Item = (u32, &'static str)>
     })
 }
 
+/// Count writes a grouped edge on its text. Row separators and titles are implied.
+fn grouped_count(b: &BindingsRow) -> bool {
+    b.written && b.is_prop(PropId::GroupedRowSeparator)
+}
+
+pub fn has_grouped_counts(plan: &Plan) -> bool {
+    plan.bindings.iter().any(|b| grouped_count(&b))
+}
+
 pub fn has_grouped_rows(plan: &Plan) -> bool {
     plan.bindings.iter().any(|b| grouped_row(&b))
 }
@@ -819,6 +837,16 @@ fn grouped_edges(plan: &Plan, node: &NodesRow, uikit: bool) -> u32 {
     edges | asked | (asked & !edges) << GROUPED_ASKED
 }
 
+/// The edges of a row that a line can stand under, or [`GROUPED_TITLE`] for the title it starts
+/// at. A host that draws its own lines reads them from here.
+pub fn row_edges(plan: &Plan, node: &NodesRow) -> Option<u32> {
+    let mark = node_bindings(plan, node).find(grouped_row)?;
+    Some(match crate::literal_value(plan, &mark) {
+        Some(Value::Bool(false)) => GROUPED_TITLE,
+        _ => grouped_edges(plan, node, false),
+    })
+}
+
 pub fn resolve(plan: &Plan) -> Policies {
     resolve_with(plan, Some(css_declaration))
 }
@@ -862,6 +890,12 @@ pub fn resolve_for(plan: &Plan, parse: Option<StyleLink>, host: AdmissionHost) -
             }
             if let Some(edges) = swipe_group(plan, &b) {
                 row.grouped_edges |= edges;
+            } else if matches!(
+                host,
+                AdmissionHost::UIKit | AdmissionHost::AppKit | AdmissionHost::Portable
+            ) && grouped_count(&b)
+            {
+                row.grouped_edges |= 1 << 11;
             } else if grouped_row(&b) {
                 row.grouped_edges |= if crate::literal_value(plan, &b) == Some(Value::Bool(false)) {
                     GROUPED_TITLE
@@ -1125,6 +1159,38 @@ pub fn gesture_spec(dataset: &str) -> Option<String> {
     exact_core_eval::native_props::string_property(dataset, GESTURE)
 }
 
+/// Bits 6 and 7 of the transform's touch policy name the physical side. The high
+/// 24 bits carry a positive length rounded to 16 fraction bits. Zero means auto.
+pub fn pan_start(dataset: &str, rtl: bool) -> u32 {
+    let Some(value) = exact_core_eval::native_props::string_property(dataset, "exact-pan-start")
+    else {
+        return 0;
+    };
+    let Some((side, length)) = value.split_once(' ') else {
+        return 0;
+    };
+    let edge = match side {
+        "left" => 0,
+        "right" => 1,
+        "top" => 2,
+        "bottom" => 3,
+        "inline-start" => u32::from(rtl),
+        "inline-end" => u32::from(!rtl),
+        _ => return 0,
+    };
+    let Some(px) = length
+        .strip_suffix("px")
+        .and_then(|n| n.parse::<f32>().ok())
+    else {
+        return 0;
+    };
+    if !px.is_finite() || px <= 0.0 {
+        return 0;
+    }
+    let width = ((px.to_bits() + 64) >> 7).clamp(1, f32::MAX.to_bits() >> 7);
+    (width << 8) | (edge << 6)
+}
+
 /// Whether the condition of `pan=(off ? none : action)` has its pan off.
 pub fn pan_off(dataset: &str) -> bool {
     exact_core_eval::native_props::string_property(dataset, "exact-pan").as_deref() == Some("none")
@@ -1294,5 +1360,13 @@ pub fn append_caption(text: &mut String, raw: &str, space: u8) {
         } else if !text.is_empty() && !text.ends_with([' ', '\n']) {
             text.push(' ');
         }
+    }
+}
+
+#[test]
+fn pan_start_requires_a_positive_finite_distance() {
+    for length in ["0", "-5", "NaN", "inf"] {
+        let data = alloc::format!(r#"{{"exact-pan-start":"right {length}px"}}"#);
+        assert_eq!(pan_start(&data, false), 0, "{length}");
     }
 }

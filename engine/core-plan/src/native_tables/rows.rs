@@ -413,9 +413,14 @@ pub(super) fn viewport(
             Some(Value::Bool(true)) => 2,
             _ => 0,
         };
-        if style != 0 || visibility != 0 {
+        let deferred_edges = match set.get(PropId::DeferredGestureEdges as u16) {
+            Some(Value::Int(mask)) if (0..=15).contains(mask) => *mask as u32 + 1,
+            Some(_) => return Err("invalid system gesture edge mask".into()),
+            None => 0,
+        };
+        if style != 0 || visibility != 0 || deferred_edges != 0 {
             let fade = code(PropId::StatusBarAnimation, &["fade"]);
-            let row = SystemBars::new(node, style, visibility, fade);
+            let row = SystemBars::new(node, style, visibility, fade, deferred_edges);
             SystemBars::of_mut(sides).insert(row.key(), (row, String::new()));
         }
     }

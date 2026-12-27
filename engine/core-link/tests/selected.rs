@@ -348,6 +348,7 @@ fn scroll_actions_and_hidden_text_select_independent_links() {
         (true, " scroll=moved"),
         (true, " scrollend=settled"),
         (true, " scrolldragstart=settled"),
+        (true, " scrolldragend=settled"),
     ] {
         for (hidden, visibility) in [(false, ""), (true, r#" visibility="hidden""#)] {
             for wrapper in ["", "view height=200\n        "] {
@@ -364,7 +365,7 @@ fn scroll_actions_and_hidden_text_select_independent_links() {
 "#
                 );
                 let plan = contract::compile(&source).unwrap();
-                let mask = if callback.contains("scrolldragstart") {
+                let mask = if callback.contains("scrolldrag") {
                     assert!(
                         exact_core_link::emit_uikit(&plan, false, false, false, false).is_err()
                     );

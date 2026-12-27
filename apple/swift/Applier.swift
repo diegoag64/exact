@@ -674,6 +674,9 @@ final class SessionView: UIView {
     flushHatchAppearanceRefresh(self)
     moveIntersections(self, nil)
     _ = resize(frame)
+    #if CANONICAL
+      CanonicalPages.of(self)?.show()
+    #endif
   }
   func resize(_ frame: CGRect) -> Bool {
     let changed = frame != self.frame
@@ -813,6 +816,9 @@ final class SessionView: UIView {
   func dispose() {
     guard beginHatchDispose(self) else { return }
     disposeSuggestions(self)
+    #if CANONICAL
+      CanonicalPages.close(self)
+    #endif
     closeActivities(self)
     closeIntersections(self)
     radioGroups.dispose()
@@ -1091,11 +1097,7 @@ private func flushHatchAppearanceRefresh(_: some UIView) {}
     let inert = scene.inert(id)
     let enabled = !inert && node.flags & SceneFlag.disabled == 0
     field.isEnabled = enabled
-    #if HOVER
-      field.isUserInteractionEnabled = enabled && host.acceptsPointerInput(field, node)
-    #else
-      field.isUserInteractionEnabled = enabled && node.flags & SceneFlag.editable != 0
-    #endif
+    field.isUserInteractionEnabled = enabled && node.flags & SceneFlag.editable != 0
     #if ACCESSIBILITY
       field.accessibilityElementsHidden =
         inert || host.accessPathHidden(id, in: scene, covered: nil)

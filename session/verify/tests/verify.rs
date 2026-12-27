@@ -9,7 +9,9 @@ use exact_session::Issued;
 use exact_session_verify::api::{
     CoverageOutcome, Evidence, ExecutionOutcome, Fact, Merge, Outcome, Receipt, Walked,
 };
-use exact_session_verify::{verify, verify_with_native, Answers, NativeModel, Options, Seed};
+use exact_session_verify::{
+    verify, verify_with_native, Answers, NativeModel, Options, Refusal, Seed,
+};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -382,25 +384,33 @@ fn native(source: &str, call: &str, json: &str) -> (Receipt, String) {
     (r, text)
 }
 
-/// The walk compiles for no host, so the lowering check expects that compile's shortcut labels on
-/// every machine.
+/// The lowering check expects the shortcut labels of the walk's own compile on every machine: those
+/// of its target, or of a program for no host.
 #[test]
 fn a_shortcut_label_validates_without_a_host() {
     let dir = tempfile::tempdir().unwrap();
     let source = r#"component App:
   state said = ""
+  state chord = "Mod+J"
   derive label = formatShortcut("Mod+K")
+  derive chosen = formatShortcut(chord)
   action say:
     said = formatShortcut("Mod+S")
+    chord = "Mod+L"
   view:
     column:
       button "Say" press=say
       text label
+      text chosen
       text said
 "#;
     std::fs::write(dir.path().join("app.contract"), source).unwrap();
-    let r = receipt(dir.path(), &Options { strict_lowering: true, ..Options::default() });
-    assert!(r.world().iter().any(|line| line.contains("VM lowering validated")), "{r}");
+    for platform in [None, Some("macos"), Some("windows"), Some("linux"), Some("web")] {
+        let options = Options { platform, strict_lowering: true, ..Options::default() };
+        let r = receipt(dir.path(), &options);
+        let validated = r.world().iter().any(|line| line.contains("VM lowering validated"));
+        assert!(validated, "{platform:?}: {r}");
+    }
 }
 
 /// No app can answer for native code, so a call to it keeps no claim open, whether an app or
@@ -440,6 +450,177 @@ fn a_native_call_beside_a_state_write_is_walked_for_each_package() {
     let (r, text) = native(&LOCAL.replace("if failed(reply)", "if asked > 9"), "ask", "\"A\"");
     assert!(!r.exit_ok(), "{text}");
     assert!(r.claim(Fact::Requests).to_string().contains("declare a named failure view"), "{text}");
+}
+
+/// `on failed` presents a failure when something on screen reads what it wrote (LLP 1172.025 A8).
+#[test]
+fn a_failure_handler_counts_when_the_screen_shows_what_it_wrote() {
+    let handled = r#"use ask from "local/desk"
+component App:
+  state status = "Ready"
+  state busy = false
+  state log = ""
+  mutation reply as shape string
+    on failed(e):
+      busy = false
+      status = "Failed"
+  action press:
+    SENDING
+    send reply = ask()
+  view:
+    column:
+      button "Ask" press=press disabled=busy
+      text status
+"#;
+    let http = |source: &str| {
+        source.replace(
+            "use ask from \"local/desk\"",
+            "source ask() -> string:\n  method \"POST\"\n  url \"https://fixture.example/ask\"",
+        )
+    };
+    let shown = handled.replace("SENDING", "busy = true");
+    let cases = [
+        ("the text it wrote", shown.clone(), true),
+        ("a second failure over the first", handled.replace("SENDING", "log = \"asked\""), true),
+        (
+            "no handler",
+            {
+                let start = shown.find("    on failed").unwrap();
+                let end = shown.find("  action press").unwrap();
+                shown[..start].to_string() + &shown[end..]
+            },
+            false,
+        ),
+        ("the waiting flag alone", shown.replace("      status = \"Failed\"\n", ""), false),
+        ("a state no node reads", shown.replace("      status = ", "      log = "), false),
+        (
+            "a node that is not on screen",
+            shown.replace("      text status", "      if log == \"open\":\n        text status"),
+            false,
+        ),
+        (
+            "the state of the send that it left",
+            handled
+                .replace("SENDING", "status = \"Asking\"")
+                .replace("      status = \"Failed\"\n", ""),
+            false,
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (name, source, presented) in &cases {
+        std::fs::write(dir.path().join("app.contract"), http(source)).unwrap();
+        let fetched = receipt(dir.path(), &Options { depth: 2, ..Options::default() });
+        for (kind, r) in [("native", native(source, "ask", "\"done\"").0), ("HTTP", fetched)] {
+            let verdict = said(&r, Fact::Requests).0;
+            let expected = if *presented { "held" } else { "unknown" };
+            assert_eq!(verdict, expected, "{kind}, {name}: {r}");
+        }
+    }
+}
+
+/// The first failure stands while the second send fails, so what the handler shows does not
+/// change again. The screen still shows it. Another action that writes the same state in between
+/// takes that away.
+#[test]
+fn a_failure_handler_counts_again_over_the_failure_before_it() {
+    /// Refuses every call but the one with the second number.
+    struct Closed(u8, u8);
+    impl NativeModel for Closed {
+        fn call(
+            &mut self,
+            _: exact_session::test_driver::LocalRequest,
+        ) -> Result<Vec<u8>, exact_engine_api::CallFailure> {
+            self.0 += 1;
+            match self.0 == self.1 {
+                true => Ok(exact_plan::Value::str("done").to_bytes()),
+                false => {
+                    Err(exact_engine_api::CallFailure::new(CallFailureKind::Unavailable, "closed"))
+                }
+            }
+        }
+        fn state_key(&self) -> Vec<u8> {
+            vec![self.0]
+        }
+    }
+    let (dir, builder) = desk_app();
+    let source = r#"component App:
+  state status = "Ready"
+  state asked = 0
+  mutation reply as shape string
+    on failed(e):
+      status = "Failed"
+  action ask:
+    asked = asked + 1
+    send reply = quote()
+  view:
+    column:
+      button "Ask" press=ask
+      text status
+"#;
+    let first_only = source.replace("      status = ", "      if asked < 2:\n        status = ");
+    let other = r#"component App:
+  state status = "Ready"
+  state asked = 0
+  mutation reply as shape string
+    on failed(e):
+      if asked < 5:
+        status = "Failed"
+  mutation other as shape string
+    on failed(e):
+      status = "Other failed"
+  action ask:
+    asked = asked + 1
+    send reply = quote()
+  action mix:
+    asked = 5
+    send other = quote()
+  view:
+    column:
+      button "Ask" press=ask
+      if asked > 0:
+        button "Mix" press=mix
+      text status
+"#;
+    // The second press sends twice: the reply to the first writes the state, the second fails.
+    let answered = first_only
+        .replace("shape string\n", "shape string queue then done\n")
+        .replace(
+            "    send reply = quote()\n",
+            "    send reply = quote()\n    send reply = quote()\n",
+        )
+        .replace("  view:", "  action done:\n    status = \"Saved\"\n  view:");
+    let twice = source.replace("shape string\n", "shape string queue\n").replace(
+        "    send reply = quote()\n",
+        "    send reply = quote()\n    send reply = quote()\n",
+    );
+    let shared = first_only
+        .replace("status = \"Failed\"", "note(\"Failed\")")
+        .replace("    send", "    note(\"Asking\")\n    send")
+        .replace("  view:", "  action note(text: string):\n    status = text\n  view:");
+    let launch =
+        first_only.replace("  action ask:", "  task begin key=0:\n    change(ask)\n  action ask:");
+    let cases = [
+        ("the same handler", source.to_string(), "held"),
+        ("two failures after one press", twice, "held"),
+        ("a send at launch", launch, "held"),
+        ("a reply wrote the state last", answered, "unknown"),
+        ("the send ran the action that the handler runs too", shared, "unknown"),
+        (
+            "the send wrote the state last",
+            first_only.replace("    send", "    status = \"Asking\"\n    send"),
+            "unknown",
+        ),
+        ("another handler wrote the state last", other.to_string(), "unknown"),
+    ];
+    let opts = Options { depth: 3, build: Some(builder), ..Options::default() };
+    for (name, source, expected) in cases {
+        std::fs::write(dir.path().join("app.contract"), source).unwrap();
+        let answered = if name.starts_with("a reply") { 3 } else { 0 };
+        let model = move || Closed(0, answered);
+        let r = verify_with_native(dir.path(), &opts, exact_session::built_carrier(), model);
+        let r = r.unwrap();
+        assert_eq!(said(&r, Fact::Requests).0, expected, "{name}: {r}");
+    }
 }
 
 /// A package operation without an answer has no mutation that `failed` could name.
@@ -1055,6 +1236,117 @@ fn native_walk_replays_a_failure_after_two_identical_replies() {
     );
 }
 
+/// Each platform calls its own command, and the Android arm is one that no other host can run.
+#[test]
+fn a_walk_requires_only_the_calls_that_its_platform_reaches() {
+    let app = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| {
+        std::fs::write(app.path().join(name), text.replace("{scope}", "@exact")).unwrap()
+    };
+    write(
+        "app.json",
+        r#"{"app":{"id":"test.arms","name":"Arms"},
+            "packages":["{scope}/in-app-browser","{scope}/dictionary"]}"#,
+    );
+    write(
+        "app.contract",
+        r#"use { openBrowser, BrowserResult } from "{scope}/in-app-browser"
+use { hasDefinition } from "{scope}/dictionary"
+type Host = { platform: string }
+component App:
+  resource host = exactPage() as shape Host
+  mutation page as shape BrowserResult
+  mutation known as shape bool
+  state wide = false
+  action browse:
+    send page = openBrowser(url="https://example.com")
+  action find:
+    send known = hasDefinition(term="tide")
+  action widen:
+    wide = !wide
+  view:
+    column:
+      if host.platform == "macos":
+        button "Browse" press=browse testId="browse"
+      elif host.platform == "ios":
+        button "Find" press=find testId="find"
+      elif host.platform == "android":
+        text "Down" writing-mode="vertical-rl" testId="down"
+      if wide:
+        text "Wide" testId="wide"
+      else:
+        text "Narrow" testId="narrow"
+      button "Widen" press=widen testId="widen"
+"#,
+    );
+    let ordinary = r#"test "both sides":
+  expect tree has "narrow"
+  tap "widen"
+  expect tree has "wide"
+"#;
+    const BROWSE: &str = r#"test "browse":
+  answer call "openBrowser" with {"dismissed":true}
+  tap "browse"
+  expect tree has "browse"
+"#;
+    write("app.test.contract", ordinary);
+    let on = |platform| receipt(app.path(), &Options { platform, ..Options::default() });
+    for (platform, called) in
+        [(Some("macos"), "openBrowser"), (Some("ios"), "hasDefinition"), (None, "")]
+    {
+        let receipt = on(platform);
+        let text = receipt.to_string();
+        for call in ["openBrowser", "hasDefinition"] {
+            let named = text.contains(&format!("left the calls to {call} waiting"));
+            assert_eq!(named, call == called, "{platform:?}: {text}");
+        }
+        assert_eq!(walk(&receipt, Fact::NoRuntimeError).unwrap().states, 2, "{text}");
+        let both = receipt.properties().iter().find(|p| p.to_string().contains("both sides"));
+        assert!(matches!(both.unwrap().outcome(), Outcome::Held { .. }), "{text}");
+    }
+
+    // A test answers only the calls that its platform reaches.
+    write("app.test.contract", &format!("{ordinary}{BROWSE}"));
+    let receipt = on(Some("macos"));
+    let browsed = receipt.properties().iter().find(|p| p.to_string().starts_with("browse:"));
+    assert!(matches!(browsed.unwrap().outcome(), Outcome::Held { .. }), "{receipt}");
+    let ios = Options { platform: Some("ios"), ..Options::default() };
+    let refused = verify(app.path(), &ios, exact_session::built_carrier(), None);
+    assert!(matches!(refused, Err(Refusal::NoApp(why)) if why.contains("openBrowser")));
+}
+
+/// The route's scroller stands in the arm of another platform, so the program is compiled whole.
+#[test]
+fn a_program_compiled_whole_is_compared_whole() {
+    let app = tempfile::tempdir().unwrap();
+    let source = r#"routes nav:
+  home "/"
+type Host = { platform: string }
+component App:
+  resource host = exactPage() as shape Host
+  state count = 0
+  action more:
+    if host.platform == "macos":
+      count = min(count + 1, 2)
+    else:
+      count = min(count + 2, 4)
+  view:
+    main navigationKey="root" navigationBack="back" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=e.id navigationScroll="feed" width="100%" height="100%":
+          button "More" press=more testId="more"
+          if host.platform == "macos":
+            scroll id="feed" flex=1 min-height=0:
+              text "Feed"
+"#;
+    std::fs::write(app.path().join("app.contract"), source).unwrap();
+    for platform in [None, Some("ios"), Some("macos")] {
+        let receipt = receipt(app.path(), &Options { platform, depth: 2, ..Options::default() });
+        let text = receipt.to_string();
+        assert!(!text.contains("vm-lowering:"), "{platform:?}: {text}");
+    }
+}
+
 #[test]
 fn native_verification_refuses_data_actor() {
     let (dir, builder) = desk_app();
@@ -1066,7 +1358,7 @@ fn native_verification_refuses_data_actor() {
     }"#;
     std::fs::write(app.join("app.json"), manifest).unwrap();
     let opts = Options { depth: 1, build: Some(builder), ..Options::default() };
-    let Err(exact_session_verify::Refusal::NoApp(why)) =
+    let Err(Refusal::NoApp(why)) =
         verify_with_native(app, &opts, exact_session::built_carrier(), || Desk(0))
     else {
         panic!("expected a dataActor refusal");
@@ -1146,4 +1438,52 @@ fn native_failure_witness_requires_matching_model_state() {
         matches!(different.claim(Fact::Requests).outcome(), Outcome::Unknown { obligation } if obligation.contains("does not replay")),
         "{different}"
     );
+}
+
+/// A command that only a host runs leaves one claim open and the rest of the walk whole.
+#[test]
+fn a_host_command_is_listed_and_does_not_stop_the_walk() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let source = r#"type Page = {
+  platform: string,
+}
+component App:
+  resource page = exactPage() as shape Page
+  state count = 0
+  action save():
+    if count == 0:
+      saveFile("doc", text="A", suggestedName="a.txt")
+    else:
+      share(text="A")
+    count = count + 1
+  view:
+    column:
+      text `${count}`
+      button "Save" press=save
+"#;
+    let manifest = r#"{"app":{"id":"test.save","name":"Save"}}"#;
+    std::fs::write(app.join("app.json"), manifest).unwrap();
+    std::fs::write(app.join("app.contract"), source).unwrap();
+    let opts = Options { depth: 2, ..Options::default() };
+    let r = receipt(app, &opts);
+    assert!(r.exit_ok(), "{r}");
+    assert!(walk(&r, Fact::NoRuntimeError).unwrap().states > 1, "{r}");
+    let text = r.to_string();
+    let listed = text.lines().find(|line| line.starts_with("host-commands: not proven"));
+    let listed = listed.unwrap_or_else(|| panic!("{r}"));
+    assert!(listed.contains("`saveFile`") && listed.contains("`share`"), "{listed}");
+    // The branch of another platform leaves its command out.
+    let platform = source.replace("if count == 0:", "if page.platform == \"macos\":");
+    std::fs::write(app.join("app.contract"), platform).unwrap();
+    let r = receipt(app, &Options { platform: Some("macos"), depth: 2, ..Options::default() });
+    let text = r.to_string();
+    let listed = text.lines().find(|line| line.starts_with("host-commands: not proven"));
+    let listed = listed.unwrap_or_else(|| panic!("{r}"));
+    assert!(listed.contains("`saveFile`") && !listed.contains("`share`"), "{listed}");
+    // Another construct that the walk cannot run still refuses the app.
+    let drawn = source.replace("      text `${count}`", "      box -exact-material=\"thin\"");
+    std::fs::write(app.join("app.contract"), drawn).unwrap();
+    let refused = verify(app, &opts, exact_session::built_carrier(), None);
+    assert!(refused.is_err(), "{:?}", refused.map(|r| r.to_string()));
 }

@@ -165,6 +165,8 @@ class Style {
     val sources = mutableListOf<Source>()
     val layers = mutableListOf<Layer>()
     val images = mutableMapOf<String, Bitmap>()
+    /** How often a layer came or left. */
+    var changes = 0
     fun addImage(id: String, image: Bitmap) { images[id] = image }
     fun getSource(id: String) = sources.find { it.id == id }
     fun addSource(source: Source) { check(sources.none { it.id == source.id }); sources += source }
@@ -173,8 +175,9 @@ class Style {
         check(!layer.added) { "a layer went into two styles" }
         layer.added = true
         layers += layer
+        changes++
     }
-    fun removeLayer(layer: Layer) = layers.remove(layer).also { check(it); layer.added = false }
+    fun removeLayer(layer: Layer) = layers.remove(layer).also { check(it); layer.added = false; changes++ }
     fun removeSource(source: Source): Boolean {
         check(layers.none { it.sourceId == source.id }) { "a layer still uses the source" }
         return sources.remove(source).also { check(it) }

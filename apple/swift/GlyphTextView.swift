@@ -222,6 +222,10 @@ class GlyphTextView: UIView, UIEditMenuInteractionDelegate, UIGestureRecognizerD
     }
   }
 
+  #if CANONICAL
+    override class var layerClass: AnyClass { CanonicalTextLayer.self }
+  #endif
+
   override func draw(_ rect: CGRect) {
     var at = superview
     while let view = at {
@@ -234,14 +238,16 @@ class GlyphTextView: UIView, UIEditMenuInteractionDelegate, UIGestureRecognizerD
       ctx.setFillColor(color.resolvedColor(with: traitCollection).cgColor)
       ctx.fill(document.selectionRects(for: highlight.bytes))
     }
-    if let sel = selectedRange { drawSelection(document.selectionRects(for: sel), in: ctx) }
+    drawSelection(in: ctx)
     Self.drawLines(
       decodedLines, in: ctx, session: session, originX: 0, originY: 0, canvasHeight: bounds.height,
       ink: inkColor.resolvedColor(with: traitCollection).cgColor, inks: inlineInks,
       dark: traitCollection.userInterfaceStyle == .dark)
   }
 
-  private func drawSelection(_ rects: [CGRect], in ctx: CGContext) {
+  func drawSelection(in ctx: CGContext) {
+    guard let sel = selectedRange else { return }
+    let rects = document.selectionRects(for: sel)
     guard let first = rects.first, let last = rects.last else { return }
     let tint = tintColor ?? UIColor.systemBlue
     ctx.saveGState()

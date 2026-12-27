@@ -518,6 +518,19 @@ fn a_menu_offers_to_paste_only_an_address() {
     );
 }
 
+#[test]
+#[ignore = "copies to a named pasteboard from an AppKit window, and reads it in another process"]
+fn another_process_pastes_each_form_of_a_copy() {
+    let ws = workspace_root();
+    exercise_window(
+        &ws.join("modules/packages/clipboard/tests/copy"),
+        &ws.join("target/macos-copied"),
+        "Copied",
+        include_str!("CopyWindow.swift"),
+        false,
+    );
+}
+
 pub(super) fn check_app_modules(cache: &Path) {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();

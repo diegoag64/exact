@@ -281,6 +281,27 @@ fn poll_interval(mac: bool, scan: Duration) -> Duration {
     }
 }
 
+/// A change of host changes the bundle's name. Leave no earlier build for a script to open.
+fn remove_older_hosts(cache: &Path, built: &Path) {
+    for entry in fs::read_dir(cache).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let resources = path.join("Contents/Resources");
+        // Only a bundle that Exact built holds a plan.
+        let ours = path.extension().is_some_and(|e| e == "app")
+            && ["plan.bin", "origin.plan"]
+                .iter()
+                .any(|plan| resources.join(plan).is_file());
+        if ours && path.file_name() != built.file_name() {
+            if let Err(error) = fs::remove_dir_all(&path) {
+                eprintln!(
+                    "exact dev (macOS): could not remove {}: {error}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
 // The gate fingerprints even ignored files below declared app inputs.
 pub(crate) fn dev_cache(app: &Path, host: &str) -> PathBuf {
     for apps in app.ancestors().filter(|path| path.ends_with("apps")) {
@@ -319,6 +340,7 @@ fn run_once(request: &Request) -> Outcome {
             Ok(choice) => choice,
             Err(err) => return Outcome::refused(vec![refused(err, Some("--sim <udid|name>"))]),
         };
+        eprintln!("exact dev (iOS): building for {}...", simulator_label(&sim));
         return stamp_ios_once(request, &sim, remember, |out| {
             if matches!(host, InteractiveHost::Resident) {
                 return Resident::launch_live(DEV_SESSION, out, app).map(|_| None);
@@ -333,6 +355,7 @@ fn run_once(request: &Request) -> Outcome {
             Ok(product) => product.bundle,
             Err(err) => return Outcome::refused(macos_refusals(request, err)),
         };
+        remove_older_hosts(&cache, &product);
         let text = format!("exact dev --once: macOS dev host build passed. To open the app, leave out --once.\nApp: {}\n", product.display());
         return dev_result(host, None, 1, None, false, text);
     }
@@ -409,6 +432,9 @@ fn resolve_simulator(
         let query = sim_arg.or_else(|| env.as_deref().filter(|s| !s.trim().is_empty()));
         match interactive::select_simulator(&candidates, query, &installed, remembered) {
             Selection::Chosen { device, .. } => {
+                if let (None, Some(note)) = (query, also_booted(&device, &candidates)) {
+                    eprintln!("{note}");
+                }
                 return Ok(Some((device, query.is_some())));
             }
             Selection::Ambiguous(list) if term.is_some() => list,
@@ -480,10 +506,7 @@ impl IosRunner {
             _ => None,
         };
         if let Some(why) = whole.as_ref().filter(|_| whole != self.whole) {
-            writeln!(
-                warnings,
-                "exact dev (iOS): {why}\nexact dev (iOS): The Exact checkout links the whole app instead."
-            )?;
+            writeln!(warnings, "exact dev (iOS): Linking a standalone app. {why}")?;
         }
         self.whole = whole;
         Ok(preview.host)
@@ -765,10 +788,10 @@ impl Drop for MacosRunner {
 }
 
 fn report_ios_error(request: &Request, error: exact_apple_tool::Failure) {
-    use exact_apple_tool::Failure::{DevelopmentHost, Internal, ResidentSwift};
+    use exact_apple_tool::Failure::{Admission, DevelopmentHost, Internal, ResidentSwift};
     if matches!(
         error,
-        DevelopmentHost(_) | ResidentSwift { .. } | Internal(_)
+        Admission(_) | DevelopmentHost(_) | ResidentSwift { .. } | Internal(_)
     ) {
         for refusal in ios_refusals(request, error) {
             eprint!("{}", exact_diag::render(&refusal));
@@ -778,8 +801,8 @@ fn report_ios_error(request: &Request, error: exact_apple_tool::Failure) {
     }
 }
 
-/// For a construct that the host cannot run, print the findings of `exact check ios`. They name
-/// the line and the repair.
+/// For an app that the target cannot run, give the findings of `exact check ios`. They name the
+/// line and the repair. The host knows only that it cannot run the app.
 fn ios_refusals(request: &Request, error: exact_apple_tool::Failure) -> Vec<Diagnostic> {
     let app = &request.cwd;
     if let exact_apple_tool::Failure::Internal(log) = &error {
@@ -787,16 +810,20 @@ fn ios_refusals(request: &Request, error: exact_apple_tool::Failure) -> Vec<Diag
             return vec![d];
         }
     }
-    let exact_apple_tool::Failure::DevelopmentHost(named) = error else {
+    use exact_apple_tool::Failure::{DevelopmentHost, Environment, ResidentSwift, Usage};
+    if matches!(error, Environment(_) | ResidentSwift { .. } | Usage(..)) {
         return vec![launch_refusal(app, error)];
-    };
+    }
     let argv = ["check", "ios"].map(String::from);
     let mut found = crate::parse::parse(&crate::grammar(), &argv, app)
         .map(|(op, request)| (op.handler)(&request).findings)
         .unwrap_or_default();
     found.retain(|finding| finding.severity == exact_diag::Severity::Error);
     if found.is_empty() {
-        found = named;
+        found = match error {
+            DevelopmentHost(named) => named,
+            error => vec![launch_refusal(app, error)],
+        };
     }
     found
 }
@@ -1001,6 +1028,19 @@ fn pick_simulator_interactive(
 
 fn simulator_label(sim: &HumanSimulator) -> String {
     format!("{} ({}, {})", sim.name, sim.os_label(), sim.udid)
+}
+
+/// Names the other running Simulators, when `exact dev` chose one of them by itself.
+fn also_booted(chosen: &HumanSimulator, all: &[HumanSimulator]) -> Option<String> {
+    let mut others = all.to_vec();
+    others.retain(|sim| sim.is_booted() && sim.udid != chosen.udid);
+    (!others.is_empty()).then(|| {
+        format!(
+            "exact dev (iOS): chose {}. To use another booted Simulator, pass `--sim <udid|name>`.{}",
+            simulator_label(chosen),
+            simulator_list(&others)
+        )
+    })
 }
 
 fn format_ambiguous(list: &[HumanSimulator]) -> String {

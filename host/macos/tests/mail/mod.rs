@@ -241,6 +241,10 @@ fn exercise_scroll_actions(worker: bool) {
             column width=200 height=40
           column width=200 height=40 scroll-snap-align="start"
       column width=300 height=0 flex-shrink=0
+        scroll width=200 height=40 flex-shrink=0 display="flex" flex-direction="row" gap=12 overflow-x="scroll" overflow-y="hidden" scroll-snap-type="x mandatory" testId="days"
+          for name in ["Monday", "Tuesday", "Wednesday"] key=name
+            column width="80%" height=40 flex-shrink=0 scroll-snap-align="center" scroll-snap-stop="always"
+              text name
         scroll width=(stage == 0 ? 200 : 260) height=40 flex-shrink=0 overflow-x="auto" overflow-y="hidden" scroll-snap-type="x mandatory" scroll=pagerMoved scrollend=pagerEnded testId="pager"
           row height=40
             if stage == 2 || stage == 3

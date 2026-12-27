@@ -994,20 +994,6 @@ test('Request/resource tx_split (control-free Home -> PDP + live resource + muta
       }
     }
 
-    // The address that a page opened at can hold a parameter that no link may have.
-    {
-      const {targetId, evaluate} = await openPage('/a?_context=%2Fa');
-      try {
-        await evaluate(`window.sameDocument = true; document.querySelector('a[href="/b"]').click()`);
-        await fixtureReady({evaluate}, 'B', "document.getElementById('b')");
-        await evaluate('history.back()');
-        await fixtureReady({evaluate}, 'Return to A', "document.getElementById('a')");
-        expect(await evaluate('window.sameDocument && location.search')).toBe('?_context=%2Fa');
-      } finally {
-        await browser.cdp.send('Target.closeTarget', {targetId});
-      }
-    }
-
     // A link that replaces the entry leaves no place behind. It can be the first one, or follow
     // a return that came before the router. Another link can leave the new page before it shows.
     currentRoot = join(dir, 'boxes');

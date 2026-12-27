@@ -246,14 +246,8 @@ impl LayoutSeam {
             let atoms = row.atoms.as_deref().unwrap_or(&none);
             move |text: &str, style: &ComputedStyle| read(text, style, atoms)
         };
-        Ok(row.text.with_str(|text| {
-            // The atoms' reader transforms what it reads.
-            #[cfg(exact_inline_atoms)]
-            let source = text;
-            #[cfg(not(exact_inline_atoms))]
-            let source = crate::style_ir::apply_text_transform(text, style.text_transform());
-            read(&source, &style)
-        }))
+        // The reader transforms the words it shows, never the source.
+        Ok(row.text.with_str(|text| read(text, &style)))
     }
 
     fn collect_descendant_runs(

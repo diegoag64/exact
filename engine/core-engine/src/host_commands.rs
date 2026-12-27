@@ -184,11 +184,23 @@ pub(super) struct CommandTarget {
 #[derive(Debug, PartialEq, Eq)]
 pub enum EditorCommand {
     Select,
-    Range { offsets: [u32; 2], backward: bool },
+    Range {
+        offsets: [u32; 2],
+        backward: bool,
+        /// As [`TextRange::ticket`].
+        ticket: u32,
+    },
     Replace(Box<TextReplacement>),
 }
 
 impl EditorCommand {
+    /// Stands for a `setSelectionRange` whose arguments name no range.
+    pub const NO_RANGE: Self = Self::Range {
+        offsets: [0; 2],
+        backward: false,
+        ticket: 0,
+    };
+
     pub fn read(name: &str, args: &[Value]) -> Option<(String, Self)> {
         use exact_core_plan::TextMethod;
         let method = exact_core_plan::text_method(name)?;
@@ -202,6 +214,7 @@ impl EditorCommand {
                 Self::Range {
                     offsets: [a.min(*b) as u32, *b as u32],
                     backward: range_mode(tail)? == RangeMode::Backward,
+                    ticket: 0,
                 }
             }
             (TextMethod::RangeText, args) => Self::Replace(replacement(args)?),

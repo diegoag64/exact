@@ -379,6 +379,12 @@ fn selected_release(
                         crate::digest::sha256_hex(maps::LAYERS),
                     );
                 }
+                if level.has_user() {
+                    implementations.insert(
+                        format!("{MAPS}/user"),
+                        crate::digest::sha256_hex(maps::USER),
+                    );
+                }
                 crate::digest::sha256_hex(maps::SWIFT)
             };
             implementations.insert(MAPS.into(), digest);

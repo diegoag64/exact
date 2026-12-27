@@ -198,6 +198,7 @@ if [ -n "$export_kit" ]; then
         "$root"/target/host-dev/exact-android-tool "$export_kit/"
     cp "$link_dir/host-dev/exact-core-link" "$export_kit/android-link"
     cp "$stage/unstripped/libexact_android.so" "$export_kit/"
+    [ "$has_sounds" = 0 ] || cp "$stage/unstripped/libexact_sound.so" "$export_kit/"
     printf '%s\n' "$link_cfg" > "$export_kit/selection"
     android_recipe "$export_kit/libexact_android.so" > "$export_kit/recipe"
     git -C "$root" rev-parse HEAD > "$export_kit/commit"

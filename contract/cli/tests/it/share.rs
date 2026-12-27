@@ -42,6 +42,30 @@ fn a_share_that_a_mutation_sends_has_the_checks_of_the_statement() {
     }
 }
 
+/// Every entry point for a source text reads the built-in calls as a file's loader does.
+#[test]
+fn each_source_text_compiler_names_the_built_in_calls() {
+    type Compile = fn(&str) -> Result<exact_plan::Plan, contract::CompileError>;
+    let compilers: [(&str, Compile); 4] = [
+        ("tier", |src| {
+            contract::compile_at_tier(src, contract::ComponentTier::Defs)
+        }),
+        ("inline", contract::compile_inline),
+        ("warned", |src| contract::compile_warned(src).0),
+        ("terminal", contract::compile_terminal),
+    ];
+    let app = APP.replace(SHARE, r#"share(url="https://example.com/word")"#);
+    for (name, compile) in compilers {
+        let plan = compile(&app).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(sources(&plan), [(exact_plan::SHARE_SEND, 5)], "{name}");
+        let error = compile(&app.replace("url=", "link=")).unwrap_err();
+        assert_eq!(error.id, "type-share-argument", "{name}: {error:?}");
+        let placed = "component App:\n  resource placed = placedWidgets(\"word\") as shape string\n  view:\n    text \"Word\"\n";
+        let error = compile(placed).unwrap_err();
+        assert_eq!(error.id, "placed-widgets", "{name}: {error:?}");
+    }
+}
+
 /// An app can have a function named `share`, which takes its arguments in order.
 #[test]
 fn an_app_keeps_its_own_share() {

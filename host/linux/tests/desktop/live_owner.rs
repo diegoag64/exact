@@ -51,6 +51,104 @@ fn seeded_live_gtk_keeps_state_on_handoff_and_reconciles_edits_on_recovery() {
     assert_eq!(host.text("value").as_deref(), Some("Count 2"));
 }
 
+#[test]
+fn seeded_live_gtk_keeps_the_mode_and_scheme_of_the_window_on_handoff() {
+    // `edit` changes the names of the axis and of its values in the design and in the source.
+    let release = |label: &str, edit: fn(&str) -> String| {
+        let dir = tempfile::tempdir().unwrap();
+        let design = "forma modes
+
+axes
+  tone = plain | warm
+
+theme
+  ink = light-dark(#111111, #eeeeee)
+    when tone=warm: light-dark(#442200, #ffddaa)
+";
+        fs::write(dir.path().join("app.forma"), edit(design)).unwrap();
+        let source = SOURCE
+            .replace(
+                "  action check:",
+                r#"  action evening:
+    setMode("tone", "warm")
+    setScheme("dark")
+  action check:"#,
+            )
+            .replace("    column:", "    column color=\"ink\":")
+            .replace(
+                "      button \"Check\"",
+                r#"      column -exact-mode="tone=plain" color="ink":
+        text "Plain" testId="swatch"
+      button "Evening" press=evening testId="evening"
+      button "Check""#,
+            )
+            .replace("Morning", label);
+        package_in(dir.path(), &edit(&source), SLOTS).unwrap()
+    };
+    let first = release("Morning", str::to_owned);
+    let (f, install) = app(api::Provider::Live, first);
+    let session = install.launch().unwrap();
+    let content = install.load(&session).unwrap();
+    let (mut owner, mut host) = Owner::start(
+        install,
+        session,
+        content,
+        (540, 480),
+        Box::new(crate::font::Measurer),
+    )
+    .unwrap();
+    let ink = |host: &Host, id| {
+        let node = host.find(id).unwrap();
+        let (row, _) = host
+            .snapshot()
+            .row::<exact_scene::TextColour>(node)
+            .unwrap();
+        [row.light, row.dark]
+    };
+    let (plain, warm) = ([0x111111ff, 0xeeeeeeff], [0x442200ff, 0xffddaaff]);
+    let shows = |host: &Host, label: &str, title: [u32; 2]| {
+        assert_eq!(host.text("period").as_deref(), Some(label));
+        assert_eq!(ink(host, "period"), title, "{label}");
+        assert_eq!(ink(host, "swatch"), plain, "{label}");
+    };
+    host.frame().unwrap();
+    shows(&host, "Morning", plain);
+    press(&mut host, "evening", None);
+    shows(&host, "Morning", warm);
+    let start = Instant::now();
+    // The new release declares another axis first, so the same mode has other bits.
+    fn sized(text: &str) -> String {
+        text.replace("  tone =", "  size = small | large\n  tone =")
+    }
+    let next = release("Evening", sized);
+    publish(&f, &owner.install, 1, &next);
+    owner.painted(1, start).unwrap();
+    owner.healthy(1, start + Duration::from_secs(30)).unwrap();
+    owner.check(&mut host).unwrap();
+    press(&mut host, "apply", Some(Request::Activate));
+    assert!(owner.adopt(&mut host).unwrap());
+    host.frame().unwrap();
+    shows(&host, "Evening", warm);
+    assert_eq!(host.engine.app_scheme(), 2);
+
+    // A release without the axis or without its value shows the default, also where another name
+    // has the same bits.
+    let without_axis = release("Night", |text| sized(text).replace("tone", "hue"));
+    let without_value = release("Night", |text| sized(text).replace("warm", "cool"));
+    for bytes in [without_axis, without_value] {
+        let content = owner.install.mounted(&bytes, ActiveRelease::Embedded);
+        let mut next = prepare(&host, content.unwrap().plan, &owner.facts).unwrap();
+        next.frame().unwrap();
+        shows(&next, "Night", plain);
+        assert_eq!(next.engine.app_scheme(), 2);
+    }
+
+    owner.painted(2, start).unwrap();
+    assert!(owner.recover(&mut host, start).unwrap());
+    host.frame().unwrap();
+    shows(&host, "Morning", warm);
+}
+
 const TEXT: &str = "Morning";
 
 /// A release whose text at 20 px has a list of families. Only the first has a file.

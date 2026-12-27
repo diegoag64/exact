@@ -349,6 +349,9 @@ impl LayoutJob {
                 self.tree.set_epoch(key, epoch);
             }
             TxnUndo::Epoch { key, old_epoch } => self.restore_epoch_if_live(key, old_epoch),
+            TxnUndo::Page(root, old) => {
+                self.tree.set_page(root, old);
+            }
             TxnUndo::Reparent(r) => {
                 if !self
                     .tree

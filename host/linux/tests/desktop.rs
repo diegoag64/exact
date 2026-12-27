@@ -30,6 +30,15 @@ mod reader;
 
 #[path = "desktop/regions.rs"]
 mod regions;
+#[cfg(all(
+    feature = "documents",
+    feature = "local",
+    feature = "sends",
+    feature = "tray",
+    feature = "commands"
+))]
+#[path = "desktop/relaunch.rs"]
+mod relaunch;
 #[path = "desktop/script_requests.rs"]
 mod script_requests;
 #[path = "desktop/scroll.rs"]

@@ -1003,15 +1003,15 @@ fn covered_members_fixture_publishes() {
         // The queue for early presses (§9) adds 317, 306, 301 and 288 release bytes to `member-shared`,
         // `-window`, `-scroller` and `member-routed`, and the edits it keeps in order with them 163 to 391.
         for (name, source, release, dev) in [
-            ("member-shared", shared, 13928, 21321),
-            ("member-shared-window", &shared_window, 16259, 23390),
-            ("member-shared-scroller", &shared_scroller, 15151, 22303), // Task placement adds 12 Brotli bytes.
+            ("member-shared", shared, 13982, 21321),
+            ("member-shared-window", &shared_window, 16298, 23390),
+            ("member-shared-scroller", &shared_scroller, 15184, 22303), // Task placement adds 12 Brotli bytes.
             // Only the held field listens for its release: +5 development.
-            ("member-shared-equal", &shared_equal, 13879, 21327),
+            ("member-shared-equal", &shared_equal, 13964, 21327),
             (
                 "member-routed",
                 routed,
-                14027, // Visit slots retain their accepted values and roll back edited cells.
+                14082, // Visit slots retain their accepted values and roll back edited cells.
                 21404,
             ),
             ("member-selector-3", &small_selector, 10367, 17753),

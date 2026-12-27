@@ -27,6 +27,9 @@ impl ObjectSubclass for PressableData {
 }
 
 impl ObjectImpl for PressableData {}
+// SAFETY: A pressable has no class structure of its own, so its subclass inherits only that of
+// `Button`.
+unsafe impl IsSubclassable<lined::PressData> for Pressable {}
 impl ButtonImpl for PressableData {
     fn clicked(&self) {
         self.parent_clicked();

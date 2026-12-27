@@ -218,6 +218,8 @@ where
     name: String,
     /// The door's generation, which every fence of the shown engine reads.
     live: Arc<AtomicU64>,
+    #[cfg(feature = "stream-retirement")]
+    pub(crate) streams: Vec<std::rc::Weak<dyn Fn()>>,
     /// The committed login generation the shown engine opened under.
     login: u64,
     /// The committed record's persisted revision as of which the controller's snapshot was
@@ -382,7 +384,7 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
         if self.windows.vacant() && !self.leaving() {
             #[cfg(test)]
             if self.seed == Seed::FencesLast {
-                self.live.fetch_add(1, SeqCst);
+                self.raise_generation();
             }
             self.leave();
         }
@@ -492,6 +494,8 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Windows>
             directories,
             wake,
             live: Arc::new(AtomicU64::new(0)),
+            #[cfg(feature = "stream-retirement")]
+            streams: Vec::new(),
             login: 0,
             stage: Stage::Failed,
             leaving: None,
@@ -969,7 +973,7 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Windows>
     pub(crate) fn conclude(&mut self, source: &str, call: &Capability, outcome: &AuthOutcome) {
         let moving = self.moving();
         if moving {
-            self.live.fetch_add(1, SeqCst);
+            self.raise_generation();
         }
         let reply = self.reply(source, |p, t| account::outcome_value(p, t, outcome));
         #[cfg(test)]
@@ -1002,7 +1006,7 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Windows>
         {
             let _ = self.verify();
             if self.contended {
-                self.live.fetch_add(1, SeqCst);
+                self.raise_generation();
                 self.depart();
             }
         }
@@ -1049,10 +1053,18 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Windows>
         }
     }
 
+    fn raise_generation(&mut self) {
+        self.live.fetch_add(1, SeqCst);
+        #[cfg(feature = "stream-retirement")]
+        for stop in self.streams.drain(..).filter_map(|weak| weak.upgrade()) {
+            stop();
+        }
+    }
+
     /// Retire the shown engine. The generation rises before anything else: whatever the old
     /// engine posts, is answered or sends from now on is refused, on the writer's thread too.
     fn retire(&mut self) {
-        self.live.fetch_add(1, SeqCst);
+        self.raise_generation();
         if W::LEAVES_FIRST {
             return self.depart();
         }

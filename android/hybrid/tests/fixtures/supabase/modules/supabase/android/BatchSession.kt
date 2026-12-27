@@ -66,6 +66,13 @@ internal class BatchSession(
         return send(tokens)
     }
 
+    fun link(id: String, exchange: (Tokens, Long) -> Tokens?): Boolean = request(id) { previous ->
+        val linked = exchange(previous, now()) ?: return@request false
+        check(linked.user == previous.user)
+        save(Login(id, linked))
+        true
+    }
+
     fun signOut(id: String): Boolean {
         val tokens = current(id)
         // Keep a signed-out record even if revocation fails or the app is killed.

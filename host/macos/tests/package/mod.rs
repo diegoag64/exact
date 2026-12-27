@@ -709,3 +709,143 @@ fn localized_window(declarations: &str, list: &str) {
 }
 
 mod helpers;
+
+fn query_app(dir: &Path, origin: &str) {
+    let write = |file: &str, text: &str| {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "app.json",
+        r#"{"app":{"id":"org.example.queries","name":"Queries"},"rust":{"module":{"package":"reader-logic"}}}"#,
+    );
+    write(
+        "app.contract",
+        &r#"api desk:
+  url "ORIGIN"
+  source label() -> string:
+    get "/label"
+component App:
+  state page = 1
+  action next:
+    page = page + 1
+  resource title = article(page) as shape string
+  resource label = desk.label() as shape string
+  view:
+    column:
+      text title
+      if label != "":
+        text label testId="remote"
+      button "Next" press=next testId="next"
+"#
+        .replace("ORIGIN", origin),
+    );
+    let sdk = workspace_root();
+    write(
+        "logic/Cargo.toml",
+        &format!(
+            r#"[package]
+name = "reader-logic"
+version = "0.1.0"
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+reader-data = {{ path = "../data" }}
+exact-logic-abi = {{ path = {:?} }}
+"#,
+            sdk.join("logic/abi")
+        ),
+    );
+    write(
+        "logic/src/lib.rs",
+        "exact_logic_abi::export!(reader_data::Reader, Default::default());",
+    );
+    write(
+        "data/Cargo.toml",
+        &format!(
+            r#"[package]
+name = "reader-data"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+exact-data-seam = {{ path = {:?} }}
+"#,
+            sdk.join("data/seam")
+        ),
+    );
+    write(
+        "data/src/lib.rs",
+        r#"use exact_data_seam::{DataSource, DataError, Value};
+#[derive(Default)]
+pub struct Reader(u32);
+impl DataSource for Reader {
+    fn query(&mut self, name: &str, args: &[Value]) -> Result<Value, DataError> {
+        self.0 += 1;
+        let page = args[0].as_number().unwrap();
+        Ok(Value::str(&format!("{name} {page} call {}", self.0)))
+    }
+}
+"#,
+    );
+}
+
+#[test]
+#[ignore = "links the Rust query product with each Apple session archive"]
+fn live_rust_queries_link_each_archive() {
+    use exact_apple_tool::build::{build_target_core_archive, queries, CoreArchivePlan};
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path().canonicalize().unwrap();
+    query_app(&dir, "https://example.com");
+    let plan = exact_macos::build::compile_app_plan(&dir).unwrap().0;
+    let source = queries::select(&dir, "reader-logic", &plan, false).unwrap();
+    // App calls currently select the clock even without an authored timer. Exercise
+    // the HTTP and shown-input archives independently of that selection.
+    let mut archive = CoreArchivePlan {
+        target: "aarch64-apple-darwin".into(),
+        development: true,
+        quick: true,
+        appkit_host: true,
+        catalogue: "rust-native".into(),
+        queries: Some(Box::new(source)),
+        ..Default::default()
+    };
+    for piece in ["transport", "shown", "inputs", "session"] {
+        archive.piece = piece.into();
+        let product = build_target_core_archive(&dir.join("work"), &archive, None).unwrap();
+        assert!(product.is_file(), "{piece}");
+    }
+}
+
+#[test]
+#[ignore = "builds a linked data crate and presses a button in AppKit"]
+fn live_rust_queries_keep_one_source_per_window() {
+    let app = tempfile::tempdir().unwrap();
+    let dir = app.path();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    query_app(dir, &format!("http://{}", listener.local_addr().unwrap()));
+    let product = build_app(dir, &MacosBuildOptions::default()).unwrap();
+    let server = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        for stream in listener.incoming().take(2) {
+            let mut stream = stream.unwrap();
+            let mut lines = BufReader::new(&stream).lines().map(Result::unwrap);
+            assert!(lines.next().unwrap().starts_with("GET /label "));
+            assert!(lines.any(|line| line.is_empty()));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n\"Library\"").unwrap();
+        }
+    });
+    let report = dir.join("probe.json");
+    for (script, expected) in [
+        ("wait-for:remote:5000", "article 1 call 1"),
+        ("wait-for:remote:5000;press:next", "article 2 call 2"),
+    ] {
+        let probe = run_with_probe_and_script(&product.executable, &report, Some(script));
+        let texts = probe_texts(&probe);
+        assert!(
+            texts.contains(&"Library") && texts.contains(&expected),
+            "{probe}"
+        );
+    }
+    server.join().unwrap();
+}

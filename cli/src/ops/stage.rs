@@ -1,6 +1,7 @@
 //! What the desktop hosts share: a prebuilt program, copied beside an app's data
 //! and started as a child (LLP 1271.001 D5).
 use super::dev::watch::InputWatch;
+use exact_apple_tool::build as shared;
 use std::{
     collections::BTreeSet,
     io::{BufRead, BufReader},
@@ -10,6 +11,42 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+/// The Vulkan library that holds an app's Rust drawers and their shaders (LLP 1009).
+pub(super) struct Surfaces {
+    pub(super) rows: std::collections::BTreeMap<String, String>,
+    given: shared::GivenToSurfaces,
+}
+
+impl Surfaces {
+    pub(super) fn new(map: &contract::SourceMap, plan: &exact_plan::Plan) -> Result<Self, String> {
+        let root = map.compiled_app_root();
+        let manifest = contract::Manifest::read(root)?;
+        let (mut rows, _) = shared::check_worlds(root, &manifest.json).map_err(|e| e.message)?;
+        // A game of `worlds` is another host's.
+        rows.retain(|_, row| row.contains("::"));
+        if let Some(why) = shared::canvas_refusals(plan, &rows).into_iter().next() {
+            return Err(why);
+        }
+        Ok(Self {
+            rows,
+            given: shared::given_to_surfaces(plan, map),
+        })
+    }
+
+    pub(super) fn write(
+        &self,
+        sdk: &Path,
+        root: &Path,
+        out: &Path,
+        file: &Path,
+    ) -> Result<BTreeSet<PathBuf>, String> {
+        let (built, read) = shared::linux_library(sdk, root, &self.rows, &self.given, out)
+            .map_err(|e| e.to_string())?;
+        std::fs::copy(built, file).map_err(|e| e.to_string())?;
+        Ok(read)
+    }
+}
 
 /// The program installed beside `exact`, and what it answers to `--protocol`.
 pub(super) fn installed(program: &str) -> (PathBuf, Option<String>) {

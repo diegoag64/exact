@@ -494,6 +494,16 @@ impl Display {
                 ui.send(Event::End(held.id, taken));
             }
         });
+        // GTK 4.14 writes to the source 100 ms after a press, also when the source is gone. Keep
+        // it for longer, and let a late GTK timer run before this one.
+        controller.connect_begin(|source, _| {
+            let source = source.clone();
+            let end = std::time::Duration::from_millis(200);
+            glib::timeout_add_local_full(end, glib::Priority::LOW, move || {
+                let _held = &source;
+                glib::ControlFlow::Break
+            });
+        });
         root.add_controller(controller);
     }
 

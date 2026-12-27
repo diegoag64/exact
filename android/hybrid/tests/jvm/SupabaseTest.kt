@@ -204,6 +204,7 @@ private class Module(root: File, private val server: StandIn) {
         images(first)
         launches(first)
         renewal()
+        link()
     }
 
     private fun tables(login: String, stranger: StandIn.Row) {
@@ -311,6 +312,28 @@ private class Module(root: File, private val server: StandIn) {
         list(login)
         val sent = listOf("POST /auth/v1/token", "POST /rest/v1/notes", "GET /rest/v1/notes")
         check(server.requests == sent) { server.requests }
+    }
+
+    private fun link() {
+        fun link(login: String, token: String) =
+            call("linkApple", { boolean() }, value(token), value(login), value("test-nonce"))
+        val login = open(false)
+        check(!link(login, "taken"))
+        check(open(false) == login && list(login).single().body == "renewed")
+        for (token in listOf("wrong", "blocked", "unnamed", "changed")) refused(1) { link(login, token) }
+        check(open(false) == login && list(login).single().body == "renewed")
+        server.lifetime = 30
+        check(link(login, "available"))
+        session.close()
+        session = ExactModuleContext(androidContext = device)
+        server.lifetime = 3600
+        server.requests.clear()
+        check(open(false) == login)
+        repeat(2) { check(call("renewSession", { boolean() }, value(login))) }
+        check(server.requests == listOf("POST /auth/v1/token"))
+        check(list(login).single().body == "renewed")
+        check(signOut(login))
+        refused(0) { link(login, "available") }
     }
 
     private fun launches(login: String) {

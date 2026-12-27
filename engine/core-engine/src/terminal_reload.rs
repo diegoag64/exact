@@ -23,6 +23,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             open_modals: Vec::new(),
             settled_resources: Vec::new(),
             surface,
+            mode: 0,
         };
         let (boot_inits, _) = self.open_with_terminal_carry(url, &carry)?;
         Ok(boot_inits)
@@ -64,6 +65,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 open_modals: Vec::new(),
                 settled_resources: Vec::new(),
                 surface,
+                mode: 0,
             });
         let mut staged = self.construct_terminal_sibling(new_plan, next_id)?;
         let current_url = if self.url.is_empty() { "/" } else { &self.url };

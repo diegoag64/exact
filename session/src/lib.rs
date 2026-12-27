@@ -79,7 +79,9 @@ pub use hosts::Hosts;
 use serve::serve;
 pub use start_deferred as start_web;
 use startup::{app_calls, start_chosen};
-pub use startup::{compiles, start_app, start_app_verifying, start_app_with_data, start_deferred};
+pub use startup::{
+    compiles, start_app, start_app_for, start_app_verifying, start_app_with_data, start_deferred,
+};
 use test_driver::CompileMode;
 use waiting::{admission_answer, missed, next_live_reading, Waiting};
 /// The verifier reads the app from disk and cannot move the session's checkpoint.
@@ -188,6 +190,8 @@ pub trait Resolved {
 pub trait Carries: Engine {
     /// Change one host fact for an authored test.
     fn test_preference(&mut self, name: &str, value: &str) -> Verdict;
+    /// Read `persist` state from `store` at the first open, as a relaunched app does.
+    fn keep_settings(&mut self, _store: std::sync::Arc<dyn exact_core_plan::RootSettings>) {}
     /// Drain the calls released since the last drain.
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
     /// Dispatch a development carrier's typing and report the accepting field's policy.
@@ -327,6 +331,10 @@ impl Carries for CoreEngine {
 
     fn restore_scene_generation(&mut self, generation: u32) {
         CoreEngine::restore_scene_generation(self, generation)
+    }
+
+    fn keep_settings(&mut self, store: std::sync::Arc<dyn exact_core_plan::RootSettings>) {
+        self.set_root_settings(store)
     }
 
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
@@ -529,11 +537,12 @@ impl Begun {
         carried: Option<carried::Hostless>,
     ) -> Live {
         let name = self.dir.file_name().unwrap_or_default().to_string_lossy();
-        let new = match self.compile_mode {
-            CompileMode::Development => state::State::new,
-            _ => state::State::with_lazy_sources,
-        };
-        let mut state = new(engine, make, self.app.as_deref(), name.into_owned());
+        let mut state =
+            state::State::with_lazy_sources(engine, make, self.app.as_deref(), name.into_owned());
+        state.mode = self.compile_mode;
+        if let CompileMode::Development | CompileMode::DevelopmentFor(_) = self.compile_mode {
+            state.read_sources();
+        }
         if let Some(faults) = &self.test_faults {
             state.enable_test_work(&faults.lock());
         }
@@ -866,10 +875,15 @@ fn is_ios(name: &str) -> bool {
     name.split('#').next() == Some("ios")
 }
 
-/// The target whose files a page on `host` is built from. The portable preview has none.
-fn target_of(host: Option<&str>) -> Option<&str> {
-    let name = host?.split('#').next()?;
-    contract::MODULE_TARGETS.contains(&name).then_some(name)
+/// The platform by this name, if `use … by platform` can name it.
+pub fn platform(name: &str) -> Option<&'static str> {
+    let mut known = contract::MODULE_TARGETS.iter().copied();
+    known.find(|&known| known == name)
+}
+
+/// The target whose files a page on `host` is built from.
+fn target_of(host: &str) -> Option<&'static str> {
+    platform(host.split('#').next()?)
 }
 
 fn carry(starts: Result<Starts, String>, tell: mpsc::Sender<Msg>) -> carried::Hostless {

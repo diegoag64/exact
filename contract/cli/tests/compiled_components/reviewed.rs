@@ -1403,7 +1403,7 @@ component Widget:
         let manifest = contract::Manifest::read(&app.0).unwrap();
         let released = contract::snapshot::compile_entries(&app.0, &manifest).unwrap();
         assert_eq!(released["badges"].plan.component_uses.len(), count);
-        let report = contract::check_app_termination(&plan, &app.0);
+        let report = contract::check_app_termination(&plan, &app.0, None);
         assert!(report.refused.is_empty(), "{:?}", report.refused);
         assert!(report
             .entries

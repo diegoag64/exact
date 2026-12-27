@@ -308,6 +308,21 @@ fn seeded_hover_press_and_links_work_inside_a_paragraph() {
 }
 
 #[test]
+fn decimal_binding_names_the_missing_blur_and_a_working_draft() {
+    let source = r#"component App:
+  state speed = 1.25
+  view:
+    input bind=speed inputmode="decimal" aria-label="Speed"
+"#;
+    let why = refused(&plan(source));
+    for word in ["`blur`", "`bind`", "decimal", "string", "`parseNumber`"] {
+        assert!(why.contains(word), "{why}");
+    }
+    let draft = plan(&source.replace("1.25", r#""1.25""#));
+    admit(&draft, &App::default()).unwrap();
+}
+
+#[test]
 fn a_drag_of_a_list_is_refused_with_what_windows_has() {
     for event in ["scrolldragstart", "scrolldragend"] {
         let why = refused(&plan(&format!(
@@ -329,6 +344,19 @@ fn a_snap_change_is_refused_with_what_windows_has() {
         why.contains("`scrollsnapchange`") && why.contains("button"),
         "{why}"
     );
+}
+
+#[test]
+fn a_pinch_is_refused_with_what_windows_has() {
+    for event in ["pinch", "pinchrelease"] {
+        let why = refused(&plan(&format!(
+            "component App:\n  state size = 1\n  action zoom(scale: number, x: number, y: number):\n    size = scale\n  view:\n    column gesture=\"pinch\" {event}=zoom:\n      text `${{size}}`\n",
+        )));
+        assert!(
+            why.contains(&format!("`{event}`")) && why.contains("buttons"),
+            "{why}"
+        );
+    }
 }
 
 #[test]
@@ -896,12 +924,29 @@ fn seeded_an_app_id_cannot_leave_its_folder() {
 }
 
 #[test]
-fn an_app_surface_is_refused_by_the_build() {
+#[cfg(feature = "surfaces")]
+fn a_canvas_needs_its_own_drawer() {
     let dir = tempfile::tempdir().unwrap();
     let app = r#"{"app": {"id": "a.b"}, "surfaces": {"meter": "meter_view::Meter"}}"#;
     std::fs::write(dir.path().join("app.json"), app).unwrap();
-    let why = describe(dir.path(), false).unwrap_err();
-    assert_eq!(why, "Windows does not draw app surfaces yet. Build this app for iOS, macOS, Android, Linux or the web, or leave the canvas out.");
+    let app = describe(dir.path(), false).unwrap();
+    let canvas = view(r#"canvas surface=meter() width=320 height=200 aria-label="Surface""#);
+    assert_eq!(admit(&canvas, &app).unwrap(), Runner::Standard);
+    assert!(refused(&canvas).contains("meter"));
+    let canvas = plan(
+        r#"component App:
+  state failure = ""
+  action failed(why: string):
+    failure = why
+  view:
+    column:
+      canvas surface=meter(level=1) error=failed width=32 height=20 aria-label="Meter"
+      text failure
+"#,
+    );
+    let bytes = encode(&app, &canvas, &Art::default()).unwrap();
+    let (read, _, _) = decode(&bytes, Runner::Standard).unwrap();
+    assert_eq!(read.surfaces, ["meter"]);
 }
 
 #[test]

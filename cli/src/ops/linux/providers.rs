@@ -240,12 +240,12 @@ pub(super) fn describe(
 pub(super) fn check_settings(plan: &Plan, drawing: bool) -> Result<(), String> {
     if drawing {
         return Err(
-            "To use scheduleLocal or cancelLocal on Linux, omit host.linux.drawing from app.json."
+            "To use scheduleLocal, cancelLocal or setAppBadge on Linux, omit host.linux.drawing from app.json."
                 .into(),
         );
     }
     if api::services::sends(plan) {
-        return Err("To use scheduleLocal or cancelLocal on Linux, remove startActivity, updateActivity and endActivity.".into());
+        return Err("To use scheduleLocal, cancelLocal or setAppBadge on Linux, remove startActivity, updateActivity and endActivity.".into());
     }
     Ok(())
 }
@@ -263,10 +263,12 @@ pub(super) fn reminders(
             .map_err(|e| e.detail)?
             .is_some()
     {
-        return Err("To use scheduleLocal or cancelLocal on Linux, omit app.ibc and rust.module.package. Use app.ts for application calls.".into());
+        return Err("To use scheduleLocal, cancelLocal or setAppBadge on Linux, omit app.ibc and rust.module.package. Use app.ts for application calls.".into());
     }
     if !contract::kept_secret_names(root).is_empty() {
-        return Err("Use scheduleLocal or cancelLocal without kept secrets on Linux.".into());
+        return Err(
+            "Use scheduleLocal, cancelLocal or setAppBadge without kept secrets on Linux.".into(),
+        );
     }
     let script = root.join("app.ts").exists();
     api::providers::ReminderLinks::select(collection.is_some(), script).check(plan, false)?;
@@ -423,6 +425,30 @@ component App:
     };
     let app = describe(&map, &plan, false, false).unwrap();
     assert!(app.surfaces.unwrap().names.contains("meter"));
+}
+
+#[test]
+fn seeded_an_app_draws_beside_its_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let manifest =
+        r#"{"app":{"id":"org.example.meter","name":"Meter"},"surfaces":{"meter":"meter::Meter"}}"#;
+    fs::write(root.join("app.json"), manifest).unwrap();
+    let source = r#"type Note = { id: string }
+collection notes: Note key id origin:
+  order (id)
+component App:
+  view:
+    column:
+      canvas surface=meter width=100 height=40
+      list virtualized=true height=200 estimated-item-height=48:
+        for note in notes:
+          text note.id height=48
+"#;
+    fs::write(root.join("app.contract"), source).unwrap();
+    let (app, _, extras) = super::compile(root, false, None).unwrap();
+    assert!(app.surfaces.unwrap().names.contains("meter"));
+    assert!(extras.surfaces.is_some(), "the build writes no library");
 }
 
 #[test]

@@ -817,10 +817,12 @@ pub fn video_control_sites(p: &Plan) -> impl Iterator<Item = exact_core_plan::Ad
         .map(exact_core_plan::AdmissionSite::Binding)
 }
 
+/// Whether an element hears what the layout made of it: its size, or that its text is cut.
 pub fn plan_uses_resize(p: &Plan) -> bool {
+    use exact_plan::EventKind::{Resize, Truncationchange};
     p.handlers
         .iter()
-        .any(|h| h.event == exact_plan::EventKind::Resize)
+        .any(|h| matches!(h.event, Resize | Truncationchange))
 }
 
 pub fn plan_uses_composition_start(p: &Plan) -> bool {

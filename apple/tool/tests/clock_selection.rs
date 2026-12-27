@@ -358,6 +358,41 @@ fn frame_health_counts_updates_at_the_last_commit() -> Result<()> {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_timer_that_came_due_while_the_device_slept_fires_once_on_return() -> Result<()> {
+    use exact_apple_tool::{run, strings};
+    let sdk = run("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"]))?;
+    let support = format!("{}/System/iOSSupport", sdk.trim());
+    let arch = std::env::consts::ARCH.replace("aarch64", "arm64");
+    let out = tempfile::tempdir().unwrap();
+    let bin = out.path().join("sleep");
+    for captured in [false, true] {
+        let mut args = strings(&[
+            "swiftc",
+            "-parse-as-library",
+            "-sdk",
+            sdk.trim(),
+            "-target",
+            &format!("{arch}-apple-ios26.0-macabi"),
+            "-Fsystem",
+            &format!("{support}/System/Library/Frameworks"),
+            "-L",
+            &format!("{support}/usr/lib"),
+            "apple/swift/Wake.swift",
+            "apple/tool/tests/clock/SleepWake.swift",
+            "-o",
+            bin.to_str().unwrap(),
+        ]);
+        if captured {
+            args.extend(strings(&["-D", "CAPTURED_CLOCK"]));
+        }
+        run("xcrun", &args)?;
+        assert_eq!(Command::new(&bin).status()?.code(), Some(0));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn a_frame_settles_the_revision_before_it_runs_the_next_turn() -> Result<()> {
     use exact_apple_tool::{run, strings};
     let sdk = run("xcrun", &strings(&["--sdk", "macosx", "--show-sdk-path"]))?;

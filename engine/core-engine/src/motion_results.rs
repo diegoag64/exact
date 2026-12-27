@@ -83,7 +83,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 
     /// The host's `finished`, or `cancelled` for a motion that a later change took over. `seen` is
     /// the revision that the host showed. If a later one changed the element, the answer comes from
-    /// before that change and nothing runs.
+    /// before that change and nothing runs. A motion refuses any other outcome and still waits for
+    /// its own. `None` leaves the answer to the reveals.
     pub(super) fn finish_motion(
         &mut self,
         seen: u64,
@@ -91,13 +92,14 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         outcome: &str,
         writes: &mut Vec<Write>,
     ) -> Option<Verdict> {
-        if !matches!(outcome, "finished" | "cancelled") {
-            return None;
-        }
+        let ours = matches!(outcome, "finished" | "cancelled");
         let motions = &mut self.window.motions;
         let Some(at) = motions.iter().position(|m| u64::from(m.ticket) == ticket) else {
-            return Some(Verdict::Dropped);
+            return ours.then_some(Verdict::Dropped);
         };
+        if !ours {
+            return Some(Verdict::AppRefused);
+        }
         let motion = motions.remove(at);
         if outcome == "finished" && motion.changed <= seen {
             return Some(self.run_result(ticket, outcome, writes));

@@ -210,6 +210,7 @@ extension SessionView {
   }
 
   func leavePointer() {
+    pointerInput.leaveHover()
     clearAppPointedPopover(self)
     interest.update(self, nil, keyboard: false)
     updateHover(nil)
@@ -281,6 +282,12 @@ extension SessionView {
     return node
   }
 
+  var macKeyNode: UInt32? {
+    macListKeyNode(macInputWindow(self)?.firstResponder) ?? activeFocusedMacNodeId()
+  }
+
+  var macKeyFocus: MacKeyFocus { MacKeyFocus(id: macKeyTarget ? macKeyNode : nil) }
+
   /// The listener for a key, and whether the press goes to the scene. An element that hears only
   /// the release leaves the press to the elements around it.
   func keyListener(
@@ -291,8 +298,7 @@ extension SessionView {
       keyListener(id, in: snapshot, modalOpen: modalOpen, flags: macKeyFlags)
     }
     // Native superviews skip unpainted groups. Resolve focus once, then follow the scene.
-    var current = activeFocusedMacNodeId()
-    if let list = macListKeyNode(macInputWindow(self)?.firstResponder) { current = list }
+    var current = macKeyNode
     var first: ExactSceneNode?
     while let id = current {
       if let listener = eligible(id) {
@@ -399,7 +405,7 @@ extension SessionView {
       let (owner, box) = (view as? SceneLinkTextView)?.inlineBox ?? (view, view.bounds)
       let local = owner.convert(mouse.locationInWindow, from: nil)
       mouseValue =
-        "\(p.x),\(p.y),\(macMouseModifiers(mouse)),\(mouse.clickCount),\(local.x - box.minX),\(local.y - box.minY)"
+        "\(p.x),\(p.y),\(macPointerModifiers(mouse, device: macPressPointer)),\(mouse.clickCount),\(local.x - box.minX),\(local.y - box.minY)"
     }
     addMacPressRange(self, id, to: &mouseValue)
     if macosHasDialogs && handleAppDialogPress(self, id, snapshot, mouseValue) { return done() }
@@ -429,10 +435,19 @@ func macMouseModifiers(_ event: NSEvent) -> Int {
     | (f.contains(.option) ? 4 : 0) | (f.contains(.command) ? 8 : 0)
 }
 
+// numericPad identifies the key that sent the event. Apple keyboards have no Num Lock state.
+func macPointerModifiers(_ event: NSEvent, device: Bool = true) -> Int {
+  var flags = macMouseModifiers(event)
+  if macPointerCaps && event.modifierFlags.contains(.capsLock) { flags |= 64 }
+  if device && event.subtype == .tabletPoint { flags |= 32 }
+  return flags
+}
+
 // Keep the four keyboard fields in the same order as apple/keyboard/FieldKeys.swift.
 // `held` are the modifiers after a release that has no event of its own.
-func macKeyboardPayload(
-  _ event: NSEvent, composing: Bool, up: Bool = false, held: NSEvent.ModifierFlags? = nil
+@MainActor func macKeyboardPayload(
+  _ focus: MacKeyFocus, _ node: UInt32, _ event: NSEvent, composing: Bool, up: Bool = false,
+  held: NSEvent.ModifierFlags? = nil
 ) -> String {
   let mods = held ?? event.modifierFlags
   let (specialName, code) = macKeyCodeToW3C(event.keyCode)
@@ -445,6 +460,10 @@ func macKeyboardPayload(
   let name = specialName ?? typed()
   var out = String()
   out.reserveCapacity(48)
+  if macKeyTarget && focus.id != node {
+    out += "\n@\(focus.id.map(String.init) ?? "")\n"
+  }
+  if macKeyCaps && mods.contains(.capsLock) { out.append("CapsLock+") }
   if mods.contains(.shift) { out.append("Shift+") }
   if mods.contains(.control) { out.append("Control+") }
   if mods.contains(.option) { out.append("Alt+") }

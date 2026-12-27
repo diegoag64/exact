@@ -225,3 +225,29 @@ fn a_percentage_reaches_the_columns_once_its_grid_is_none() {
         }
     }
 }
+
+/// An item whose `flex-basis` is `stretch` is as high as a column of a definite height, and has no
+/// height in one that is only measured for its own. A resize keeps the first.
+#[test]
+fn an_item_stretched_along_a_column_keeps_its_height_after_a_resize() {
+    for around in [Display::Grid, Display::Flex] {
+        for direction in [FlexDirection::Column, FlexDirection::ColumnReverse] {
+            let mut inner = column();
+            inner.flex_direction = direction;
+            let mut item = style(Display::Block);
+            item.flex_basis = LengthValue::Keyword(SizeKeyword::Stretch);
+            item.flex_shrink = 0.;
+            let inner = node(
+                inner,
+                vec![node(item, vec![]), text(style(Display::Block), 5)],
+            );
+            let around = node(style(around), vec![node(column(), vec![inner])]);
+            let page = node(
+                style(Display::Block),
+                vec![node(style(Display::Block), vec![around])],
+            );
+            let resized = |width| Edit::Style(0, sized(px(width), LengthValue::Auto));
+            assert_fresh(page, &[resized(300.), resized(280.)]);
+        }
+    }
+}

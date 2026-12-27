@@ -122,6 +122,9 @@ pub struct App {
     #[cfg(feature = "modules")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<String>,
+    #[cfg(feature = "surfaces")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub surfaces: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -176,12 +179,12 @@ pub fn describe(root: &Path, dev: bool) -> Result<App, String> {
             "app.id {id:?} needs letters, digits, dots, hyphens or underscores"
         ));
     }
-    if json["surfaces"]
+    #[cfg(feature = "surfaces")]
+    let surfaces = json["surfaces"]
         .as_object()
-        .is_some_and(|rows| !rows.is_empty())
-    {
-        return Err("Windows does not draw app surfaces yet. Build this app for iOS, macOS, Android, Linux or the web, or leave the canvas out.".into());
-    }
+        .into_iter()
+        .flat_map(|rows| rows.keys().cloned())
+        .collect();
     let name = json["app"]["name"].as_str().unwrap_or("Exact").trim();
     if name.is_empty() || name.len() > 100 || name.chars().any(char::is_control) {
         return Err("app.name needs 1 to 100 printable characters".into());
@@ -212,6 +215,8 @@ pub fn describe(root: &Path, dev: bool) -> Result<App, String> {
         streams: String::new(),
         #[cfg(feature = "modules")]
         providers: None,
+        #[cfg(feature = "surfaces")]
+        surfaces,
     })
 }
 

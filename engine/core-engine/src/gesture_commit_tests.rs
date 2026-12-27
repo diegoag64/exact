@@ -39,6 +39,15 @@ fn pointer_records_refuse_invalid_edges_and_coordinates() {
         (PointerDown, "3,4,5,6,0,0,0"),
         (PointerUp, "3,4,5,6,0,1,0"),
         (PointerMove, "NaN,4,5,6,0,1,0"),
+        (PointerDown, "3,4,5,6,0,1,0;1,0"),
+        (PointerMove, "3,4,5,6,0,1,0;NaN,2"),
+        (PointerMove, "3,4,5,6,0,1,0;1,1e80"),
+        (PointerMove, "3,4,5,6,0,1,112;0,1"),
+        (Contextmenu, "3,4,5,6,0,2,0;0,0"),
+        (PointerDown, "3,4,5,6,0,1,0!7"),
+        (Contextmenu, "3,4,5,6,0,2,0!7"),
+        (PointerUp, "3,4,5,6,0,0,0!-7"),
+        (PointerUp, "3,4,5,6,0,0,0!7;1,1"),
         (PointerMove, "3,4,5,6,1.5,1,0"),
         (PointerMove, "3,4,5,6,0,2,0"),
         (Contextmenu, "3,4,5,6,0,0,0"),
@@ -57,7 +66,7 @@ fn pointer_records_refuse_invalid_edges_and_coordinates() {
     );
     let click = |pointer, button, buttons, flags, character| {
         super::super::pointer_record(
-            pointer,
+            (pointer, 1.),
             [3., 4.],
             [5., 6.],
             button,
@@ -70,6 +79,7 @@ fn pointer_records_refuse_invalid_edges_and_coordinates() {
     let character = Value::record(vec![Value::Number(2.), Value::Number(3.)]);
     for (payload, record) in [
         ("3,4,5,6,0,2,1", click("mouse", 2., 2., 1, None)),
+        ("3,4,5,6,0,2,96", click("pen", 2., 2., 96, None)),
         ("3,4,5,6,0,1,2", click("mouse", 0., 1., 2, None)),
         ("3,4,5,6,0,0,17", click("touch", -1., 0., 17, None)),
         ("3,4,5,6,0,0,32", click("pen", -1., 0., 32, None)),
@@ -99,7 +109,7 @@ fn pointer_records_refuse_invalid_edges_and_coordinates() {
     ] {
         let at = ([3., 4.], [5., 6.]);
         let record = super::super::pointer_record(
-            "mouse",
+            ("mouse", 1.),
             at.0,
             at.1,
             0.,
@@ -342,5 +352,36 @@ fn a_pan_release_hands_its_event_only_to_an_action_that_takes_it() {
             host.engine.slot_by_name("result"),
             Some(&Value::Number(result))
         );
+    }
+}
+
+#[test]
+#[cfg(exact_pointer_events)]
+fn contact_ids_are_nonzero_u32s_and_preserve_the_optional_character_slot() {
+    let parse = |id: &str, character| {
+        parse_core_gesture_commit(
+            NativeEvent::PointerDown,
+            &format!("3,4,5,6,0.5,1,16,{id}"),
+            [0.; 2],
+            [true, character],
+        )
+    };
+    for id in ["0", "-1", "1.5", "4294967296", "NaN"] {
+        assert!(parse(id, true).is_none(), "{id}");
+    }
+    for (id, character) in [(1, false), (42, true), (u32::MAX, true)] {
+        let expected = super::super::pointer_record(
+            ("touch", f64::from(id)),
+            [3., 4.],
+            [5., 6.],
+            0.,
+            1.,
+            0.5,
+            16,
+            [Value::Bool(true)]
+                .into_iter()
+                .chain(character.then_some(Value::NONE)),
+        );
+        assert_eq!(parse(&id.to_string(), character), Some(vec![expected]));
     }
 }

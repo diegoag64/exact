@@ -331,24 +331,18 @@ pub fn expand_typed(file: &File) -> (Expanded, Vec<SyntaxError>) {
 }
 
 /// Expand for publication without the arms that constant conditions exclude, and keep the calls
-/// that the `checked` expansion left unexpanded. In a file with such calls, only the arms that
-/// [`Expanded::folded_arms`] stands for are left out.
+/// that the `checked` expansion left unexpanded.
 pub fn expand_pruned(
     file: &File,
     capture_callers: bool,
     checked: &Expanded,
 ) -> (Expanded, Vec<SyntaxError>) {
     let kept = &checked.unexpanded;
-    let (mode, compiled) = match kept.is_empty() {
-        true => (Expansion::Pruned { owning: false }, None),
-        false => (Expansion::Folded, Some(kept)),
-    };
-    let (mut expanded, errors) = expand_with_sites(file, (capture_callers, mode), compiled);
+    let compiled = (!kept.is_empty()).then_some(kept);
+    let flags = (capture_callers, Expansion::Pruned { owning: false });
+    let (mut expanded, errors) = expand_with_sites(file, flags, compiled);
     hygiene(&mut expanded, file);
-    if !kept.is_empty() {
-        expanded.unexpanded = kept.clone();
-        expanded.decided_arms |= checked.decided_arms;
-    }
+    expanded.unexpanded = kept.clone();
     (expanded, errors)
 }
 
@@ -374,13 +368,12 @@ pub fn expand_selective_sites(
     }
     let mode = match (checked.decided_arms, checked.owning_arms) {
         (true, true) => Expansion::Full,
-        (true, false) => Expansion::Folded,
-        (false, owning) => Expansion::Pruned { owning },
+        (_, owning) => Expansion::Pruned { owning },
     };
     let flags = (capture_callers, mode);
     // Inlining a prepared body would substitute caller actions into nested defaults.
     let (mut expanded, root_errors) =
-        owned::expand_prepared(&called, flags, Some(compiled), sites, true);
+        owned::expand_prepared(&called, flags, Some(compiled), sites, Root::App);
     let (body_instances, body_errors) =
         vnext::inline_non_compiled_body_uses(&mut called, compiled, sites, flags);
     let records = record_constructors(&called);
@@ -392,8 +385,14 @@ pub fn expand_selective_sites(
         .map(|c| (c.name.as_str(), c))
         .collect();
     let discarded = use_node::discarded_slots(file);
+    let keyed = called.vnext().is_some_and(|v| v.keep_keyed_calls);
     for c in called.components.iter_mut().skip(1) {
         if compiled.contains(&c.name) {
+            // A style can cross the frame of a keyed call. Rename the view's names apart, as in
+            // the expanded root, so that it cannot read another value of the same name.
+            if keyed && !body_instances.contains_key(&c.name) {
+                c.view = rename_nodes(&c.view, &BTreeMap::new(), 0, &discarded);
+            }
             calls::hygiene(&mut c.actions, &records);
             drop_undrawn_fills(&mut c.view, &discarded);
             ascribe_use_args(&mut c.view, file, &declarations);
@@ -508,21 +507,35 @@ fn expand_with_sites(
     // Same-component calls first, each in its own component's scope (LLP
     // 1089 D7): lifting then substitutes caller and callee alike.
     let (called, mut called_errors) = calls::expand_file(file);
-    let (expanded, mut errors) = owned::expand_prepared(&called, flags, compiled, None, true);
+    let (expanded, mut errors) = owned::expand_prepared(&called, flags, compiled, None, Root::App);
     called_errors.append(&mut errors);
     (expanded, called_errors)
+}
+
+/// What an expansion starts from.
+#[derive(Clone, Copy)]
+enum Root<'a> {
+    App,
+    /// The body of a shared component, in a page with this router.
+    Body(Option<&'a str>),
+}
+
+/// The name of the page's router in a shared body that gives `router` another meaning. No
+/// component can declare it, and file data moved into another scope is named `{router}@`.
+pub fn page_router(router: &str) -> String {
+    format!("{router}@page")
 }
 
 /// One expansion, which also inlines the retained calls at `unshared`. Returns the calls
 /// it retained that should be inlined ([`Ctx::check_fill`]), or `None` when it stopped at
 /// [`owned::MAX_SITES`].
-fn expand_once(
-    file: &File,
+fn expand_once<'a>(
+    file: &'a File,
     (capture_callers, mode): (bool, Expansion),
-    compiled: Option<&BTreeSet<String>>,
-    compiled_sites: Option<&KeepSite<'_>>,
-    app_root: bool,
-    unshared: &BTreeSet<crate::Span>,
+    compiled: Option<&'a BTreeSet<String>>,
+    compiled_sites: Option<&'a KeepSite<'a>>,
+    root_kind: Root<'a>,
+    unshared: &'a BTreeSet<crate::Span>,
 ) -> (Expanded, Vec<SyntaxError>, Option<BTreeSet<crate::Span>>) {
     let Some(source) = file.components.first() else {
         return (
@@ -562,6 +575,7 @@ fn expand_once(
         members: Default::default(),
         span: source.span,
     };
+    let app_root = matches!(root_kind, Root::App);
     // Only the app owns the device facts shared by all instances.
     if app_root {
         for c in file.components.iter().skip(1) {
@@ -607,6 +621,10 @@ fn expand_once(
         string_inputs: BTreeMap::new(),
         clock_readers: std::cell::OnceCell::new(),
         hidden_data: std::cell::OnceCell::new(),
+        hidden_router: match root_kind {
+            Root::Body(router) => router.filter(|name| source.declares(name)),
+            Root::App => None,
+        },
         component_index,
         resolved_derives_cache: HashMap::new(),
         records: &records,
@@ -753,6 +771,8 @@ struct Ctx<'a> {
     string_inputs: BTreeMap<crate::Span, &'a TypeExpr>,
     clock_readers: std::cell::OnceCell<BTreeSet<use_node::Reader<'a>>>,
     hidden_data: std::cell::OnceCell<Vec<&'a str>>,
+    /// The router's name, when the shared body being expanded declares it.
+    hidden_router: Option<&'a str>,
     file: &'a File,
     /// First-declared component index by name for O(1) lookups during inlining.
     component_index: HashMap<&'a str, usize>,

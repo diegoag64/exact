@@ -146,10 +146,9 @@ pub struct Grid {
     top: usize,
     cells: Vec<Cell>,
     changed: Vec<bool>,
-    /// Rows with a glyph that found no place in its atlas.
-    short: Vec<bool>,
+    retry: Vec<Retry>,
     /// The atlas and place that each uploaded cell shows.
-    held: Vec<Option<(usize, u32)>>,
+    held: Vec<Place>,
     clusters: Vec<String>,
     numbers: HashMap<String, u32>,
     face: Option<Face>,
@@ -157,6 +156,22 @@ pub struct Grid {
     /// The cursor of the last upload, and since when it has been so.
     seen: (Option<Cursor>, Duration),
     told: text::Told,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Retry {
+    /// An atlas was full. Retry only after cells change and may release places.
+    full: bool,
+    /// The row has a miss left for the next frame.
+    pending: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Place {
+    #[default]
+    Blank,
+    Pending,
+    Atlas(usize, u32),
 }
 
 /// The measures of the font at the display's scale, with the glyphs drawn so far.
@@ -246,7 +261,7 @@ impl Grid {
             top: 0,
             cells: Vec::new(),
             changed: Vec::new(),
-            short: Vec::new(),
+            retry: Vec::new(),
             held: Vec::new(),
             clusters: Vec::new(),
             numbers: HashMap::new(),
@@ -264,10 +279,10 @@ impl Grid {
         self.top = 0;
         self.cells = vec![Cell::default(); self.columns * self.rows];
         self.changed = vec![true; self.rows];
-        self.short = vec![false; self.rows];
+        self.retry = vec![Retry::default(); self.rows];
         // The places stay held until the next upload lets them go.
         self.held
-            .resize(self.held.len().max(self.cells.len()), None);
+            .resize(self.held.len().max(self.cells.len()), Place::Blank);
     }
     pub fn columns(&self) -> usize {
         self.columns
@@ -347,11 +362,15 @@ impl Grid {
         }
         self.measure(view.scale, gpu, glyphs);
         let changed = view.read && self.changed.contains(&true);
-        self.write_rows(gpu, glyphs)?;
+        let pending = self.write_rows(gpu, glyphs)?;
         let (shown, blink) = self.blink(view);
         self.write_uniform(view, shown, gpu)?;
         self.bind(gpu);
-        Ok(match (blink, self.tell(view, changed, gpu)) {
+        let description = self.tell(view, changed, gpu);
+        if pending {
+            return Ok(Next::Frame);
+        }
+        Ok(match (blink, description) {
             (Next::At(one), Next::At(other)) => Next::At(one.min(other)),
             (Next::Rest, next) | (next, _) => next,
         })
@@ -406,11 +425,11 @@ impl Grid {
                 Atlas::new(Format::Rgba8Unorm, 1024, slot),
             ],
         });
-        self.held.fill(None);
+        self.held.fill(Place::Blank);
         self.changed.fill(true);
     }
 
-    fn write_rows(&mut self, gpu: &mut Gpu<'_>, glyphs: &mut dyn Glyphs) -> Result<(), Refusal> {
+    fn write_rows(&mut self, gpu: &mut Gpu<'_>, glyphs: &mut dyn Glyphs) -> Result<bool, Refusal> {
         let made = self.made.as_mut().expect("upload made it");
         let bytes = self.cells.len() * CELL_BYTES;
         if made.cells.is_none_or(|cells| cells.size != bytes as u64) {
@@ -424,18 +443,25 @@ impl Grid {
             self.changed.fill(true);
         }
         let buffer = made.cells.expect("made above");
-        if !self.changed.contains(&true) {
-            return Ok(());
-        }
-        // The rows that leave may make room for the glyphs that found none.
         let face = self.face.as_mut().expect("upload measured it");
-        for row in 0..self.rows {
-            self.changed[row] |= self.short[row];
+        if self.changed.contains(&true) {
+            for row in 0..self.rows {
+                self.changed[row] |= self.retry[row].full;
+            }
+        } else if !self.retry.iter().any(|r| r.pending) {
+            return Ok(false);
         }
+        // A cold Android screen crosses JNI once per new cluster.
+        let mut left = if cfg!(any(target_os = "android", test)) {
+            64
+        } else {
+            usize::MAX
+        };
+        let mut pending = false;
         let all = self.changed.iter().all(|changed| *changed);
         for (at, held) in self.held.iter_mut().enumerate() {
             if (all || self.changed[at / self.columns])
-                && let Some((atlas, place)) = held.take()
+                && let Place::Atlas(atlas, place) = std::mem::take(held)
             {
                 face.atlases[atlas].release(place);
             }
@@ -443,11 +469,16 @@ impl Grid {
         self.held.truncate(self.cells.len());
         let mut packed = Vec::with_capacity(self.columns * CELL_BYTES);
         for row in 0..self.rows {
-            if !std::mem::take(&mut self.changed[row]) {
+            let retry = &mut self.retry[row];
+            let changed = std::mem::take(&mut self.changed[row]);
+            if changed {
+                *retry = Retry::default();
+            } else if !retry.pending || left == 0 {
+                pending |= retry.pending;
                 continue;
             }
+            retry.pending = false;
             packed.clear();
-            self.short[row] = false;
             let start = row * self.columns;
             // The wide character whose second half comes next, with its bitmap if it is new.
             let mut wide: Option<(Cell, Option<Bitmap>)> = None;
@@ -468,12 +499,27 @@ impl Grid {
                 };
                 let mut place = 0;
                 if !matches!(cell.glyph, 0 | 0x20) {
-                    let held = hold(face, &self.clusters, gpu, glyphs, cell, &mut bitmap)?;
-                    self.short[row] |= held.is_none();
-                    self.held[at] = held;
-                    if let Some((atlas, id)) = held {
-                        let [x, y] = face.atlases[atlas].at(id);
-                        place = x | y << 12 | (atlas as u32 + 1) << 24;
+                    if changed || matches!(self.held[at], Place::Pending) {
+                        self.held[at] = hold(
+                            face,
+                            &self.clusters,
+                            gpu,
+                            glyphs,
+                            cell,
+                            &mut bitmap,
+                            &mut left,
+                        )?;
+                    }
+                    match self.held[at] {
+                        Place::Blank => retry.full = true,
+                        Place::Pending => {
+                            retry.pending = true;
+                            pending = true;
+                        }
+                        Place::Atlas(atlas, id) => {
+                            let [x, y] = face.atlases[atlas].at(id);
+                            place = x | y << 12 | (atlas as u32 + 1) << 24;
+                        }
                     }
                 }
                 packed.extend(place.to_le_bytes());
@@ -486,7 +532,7 @@ impl Grid {
             }
             gpu.write(buffer, (start * CELL_BYTES) as u64, &packed)?;
         }
-        Ok(())
+        Ok(pending)
     }
 
     /// The cursor, if it is on one of the cells.
@@ -587,7 +633,7 @@ impl Grid {
     }
 }
 
-/// Finds or draws the glyph of one cell. None when its atlas has no room.
+/// Finds or draws the glyph of one cell. A full atlas leaves it blank.
 fn hold(
     face: &mut Face,
     clusters: &[String],
@@ -595,19 +641,30 @@ fn hold(
     glyphs: &mut dyn Glyphs,
     cell: Cell,
     bitmap: &mut Option<Bitmap>,
-) -> Result<Option<(usize, u32)>, Refusal> {
+    left: &mut usize,
+) -> Result<Place, Refusal> {
     let key = (cell.glyph, cell.flags & (BOLD | ITALIC | WIDE | RIGHT));
     for (index, atlas) in face.atlases.iter_mut().enumerate() {
         if let Some(place) = atlas.find(key) {
-            return Ok(Some((index, place)));
+            return Ok(Place::Atlas(index, place));
         }
     }
     if bitmap.is_none() {
+        if *left == 0 {
+            // Only rasterization tells us which atlas a miss needs. When one
+            // fills, wait for a cell change before spending another frame.
+            return Ok(if face.atlases.iter().any(|atlas| atlas.full()) {
+                Place::Blank
+            } else {
+                Place::Pending
+            });
+        }
+        *left -= 1;
         *bitmap = Some(draw(face, clusters, glyphs, cell));
     }
     let (atlas, pixels) = face.part(bitmap.as_ref().expect("drawn above"), cell.flags);
     let place = face.atlases[atlas].insert(gpu, key, &pixels)?;
-    Ok(place.map(|place| (atlas, place)))
+    Ok(place.map_or(Place::Blank, |id| Place::Atlas(atlas, id)))
 }
 
 /// A character that no font has comes out blank.
@@ -678,4 +735,81 @@ fn group<const N: usize>(
         .commands
         .push(Command::CreateBindGroup(group, layout, entries));
     group
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exact_gpu_surface::{Boxes, Cx, Stage, Surface};
+
+    struct Screen<const ROWS: usize>(Grid);
+
+    impl<const ROWS: usize> Surface for Screen<ROWS> {
+        const PIPELINES: &'static [Pipeline] = &PIPELINES;
+
+        fn new(_: &mut Cx) -> Result<Self, Refusal> {
+            let mut grid = Grid::new(80, ROWS);
+            for row in 0..ROWS {
+                for column in 0..80 {
+                    let glyph = 33 + ((row * 80 + column) % 94) as u32;
+                    grid.set(
+                        row,
+                        column,
+                        &[Cell {
+                            glyph,
+                            ..Cell::default()
+                        }],
+                    );
+                }
+            }
+            Ok(Self(grid))
+        }
+
+        fn device(&mut self, _: &mut Gpu<'_>) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn draw(&mut self, view: &View, gpu: &mut Gpu<'_>) -> Result<Next, Refusal> {
+            let next = self.0.upload(view, gpu, &mut Boxes)?;
+            gpu.pass([0.; 4], |pass| self.0.paint(pass))?;
+            Ok(next)
+        }
+    }
+
+    #[test]
+    fn android_stops_when_the_atlas_fills_during_a_cold_upload() {
+        let mut stage = Stage::<Screen<1>>::new().unwrap();
+        stage.resize([640, 480], 18.);
+        stage.run(Duration::from_secs(1)).unwrap();
+        let grid = &stage.surface().0;
+        assert!(grid.retry.iter().any(|r| r.full));
+        assert!(grid.retry.iter().all(|r| !r.pending));
+        assert_eq!(stage.frames().len(), 1);
+    }
+
+    #[test]
+    fn android_fills_a_cold_screen_in_bounded_steps_then_rests() {
+        let mut stage = Stage::<Screen<24>>::new().unwrap();
+        stage.run(Duration::from_secs(1)).unwrap();
+        let writes = stage
+            .frames()
+            .iter()
+            .map(|frame| {
+                frame
+                    .commands
+                    .iter()
+                    .filter(|c| matches!(c, Command::WriteTexture(..)))
+                    .count()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(writes, [64, 30]);
+        assert!(
+            stage
+                .surface()
+                .0
+                .held
+                .iter()
+                .all(|p| matches!(p, Place::Atlas(..)))
+        );
+    }
 }

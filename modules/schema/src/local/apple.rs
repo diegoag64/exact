@@ -807,13 +807,13 @@ pub fn apple_provider(
         let folder = root.join("modules/packages/notifications/swift");
         let calls = |name| schema.operations.iter().any(|op| op.name == name);
         let mut sources = if calls(SCHEDULE) {
-            vec![
-                folder.join("ExactNotifications.swift"),
-                folder.join("NotificationProvider.swift"),
-            ]
+            vec![folder.join("ExactNotifications.swift")]
         } else {
             vec![folder.join("PushOnly.swift")]
         };
+        if calls(SCHEDULE) || calls(SUBSCRIBE) {
+            sources.push(folder.join("NotificationPath.swift"));
+        }
         if calls(NOTIFICATION_SETTINGS) {
             sources.push(folder.join("SettingsProvider.swift"));
         }
@@ -822,6 +822,7 @@ pub fn apple_provider(
         }
         if calls(SUBSCRIBE) {
             sources.push(folder.join("PushProvider.swift"));
+            sources.push(folder.join("PushRequest.swift"));
         }
         if schema.slices.iter().any(|slice| slice.name == BADGE.0) {
             sources.push(folder.join(match target {
@@ -865,6 +866,11 @@ pub fn apple_provider(
             {
                 return Err(format!("Reinstall {MAPS} with the matching MapLayers.swift.").into());
             }
+            if level.has_user()
+                && fs::read(folder.join("swift/MapUser.swift")).as_deref().ok() != Some(maps::USER)
+            {
+                return Err(format!("Reinstall {MAPS} with the matching MapUser.swift.").into());
+            }
             if level.has_points()
                 && fs::read(folder.join("swift/MapPoints.swift"))
                     .as_deref()
@@ -877,12 +883,15 @@ pub fn apple_provider(
         } else {
             (load(app, id, target)?, app.join("modules").join(slug(id)?))
         };
-        let sources = schema.slices[0]
+        let mut sources: Vec<_> = schema.slices[0]
             .adapter_sources(target)
             .ok_or_else(|| format!("{id} needs Swift sources for {}", target.as_str()))?
             .iter()
             .map(|path| folder.join(path))
             .collect();
+        if id == MAPS_PROVIDER && maps::Level::of(plan).has_user() {
+            sources.push(folder.join("swift/MapUser.swift"));
+        }
         (schema, folder, sources)
     };
     let grants: Vec<_> = schema

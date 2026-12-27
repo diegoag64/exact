@@ -127,6 +127,7 @@ extension SessionView {
     targetContentOffset target: UnsafeMutablePointer<CGPoint>
   ) {
     let view = scroll as? SnapScroll
+    defer { projectScrollDrag(self, scroll, velocity, target.pointee) }
     defer { view?.snapDragOrigin = nil }
     let id = UInt32(clamping: scroll.tag)
     guard let s = snapshot, let port: ExactSceneSnapPort = s.row(id, .snapport) else {
@@ -157,6 +158,7 @@ extension SessionView {
   }
 }
 
+private func projectScrollDrag(_: some UIView, _: UIScrollView, _: CGPoint, _: CGPoint) {}
 private func finishAuthoredSwipe(_: some UIView, _: UIScrollView, _: inout CGFloat) {}
 private func joinLayout(_: some UIView, _ change: () -> Void) { change() }
 private func scrollBorder<T>(_: T?) -> CGFloat { 0 }

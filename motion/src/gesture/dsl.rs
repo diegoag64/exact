@@ -618,8 +618,9 @@ fn parse_pan(args: &[&str]) -> Result<GestureClause, GestureError> {
     })
 }
 
+/// One finger still scrolls, so the browser keeps its panning on both axes.
 fn parse_pinch(args: &[&str]) -> Result<GestureClause, GestureError> {
-    let (mut min_scale_delta, mut scroll) = (0.05, ScrollPolicy::BlockScroll);
+    let (mut min_scale_delta, mut scroll) = (0.05, ScrollPolicy::DirectionalLock);
     for_each_kv(args, "pinch() expects key=value arguments", |k, v| {
         match k {
             "min-delta" => min_scale_delta = parse_f64(v)?,

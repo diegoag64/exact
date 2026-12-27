@@ -1,9 +1,9 @@
 import AppKit
 import QuartzCore
 
-/// Session-owned monotonic deadline wake timer (`LLP 1172.005` E1, `LLP 1258.003` D3, `P12`).
+/// The session's clock. It counts the time that the Mac sleeps; a timer's clock does not.
 func macHostNowMs() -> Double {
-  Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000.0
+  Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000.0
 }
 
 private final class MacDisplayLinkTarget: NSObject {
@@ -18,6 +18,7 @@ private final class MacDisplayLinkTarget: NSObject {
   }
 }
 
+/// Session-owned monotonic deadline wake timer (`LLP 1172.005` E1, `LLP 1258.003` D3, `P12`).
 final class MacWakeHost {
   private let framePaced: Bool
   private var timer: DispatchSourceTimer?
@@ -36,6 +37,15 @@ final class MacWakeHost {
   init(framePaced: Bool = false) {
     self.framePaced =
       framePaced && !ProcessInfo.processInfo.arguments.contains("--exact-background")
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(woke), name: NSWorkspace.didWakeNotification, object: nil)
+  }
+
+  /// An armed timer did not count the time asleep.
+  @objc private func woke() {
+    guard armedAt != nil, let host = timerHost else { return }
+    stopTimer()
+    rearm(host)
   }
 
   deinit {

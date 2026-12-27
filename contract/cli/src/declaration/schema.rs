@@ -4,6 +4,7 @@ use contract_syntax::ast::vnext::EnumVocab;
 use contract_syntax::{FieldDefault, FieldLiteral, File, ModuleKind, Span};
 use exact_module_schema::local::{shader, webview, BROWSER_PROVIDER};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 pub(super) fn read(json: &Value, digest: &str, span: Span, file: &mut File) -> Result<(), String> {
     if json["schemaVersion"] != 1 {
@@ -26,16 +27,23 @@ pub(super) fn read(json: &Value, digest: &str, span: Span, file: &mut File) -> R
             defaults.insert((shape.clone(), field.clone()), absent);
         }
     }
-    for (name, members) in super::object(&json["enums"]) {
-        let values = serde_json::from_value(members.clone()).map_err(|e| e.to_string())?;
+    let enums: BTreeMap<String, Vec<String>> = match &json["enums"] {
+        Value::Null => BTreeMap::new(),
+        rows => serde_json::from_value(rows.clone()).map_err(|e| e.to_string())?,
+    };
+    for (name, members) in &enums {
         let vocab = EnumVocab {
-            values,
+            values: members.clone(),
             default: None,
             span,
         };
         let enums = &mut file.names.vnext_mut().enum_vocabs;
         enums.insert(name.clone(), vocab);
     }
+    let enums = enums
+        .iter()
+        .map(|(name, members)| (name.as_str(), members.as_slice()))
+        .collect();
     let mut add = |entry: &Value, slice: &str| -> Result<(), String> {
         let mut module = super::module(entry, package, json, span)?;
         if local {
@@ -93,16 +101,12 @@ pub(super) fn read(json: &Value, digest: &str, span: Span, file: &mut File) -> R
                             cmd.name
                         ));
                     }
-                    let ty =
-                        exact_module_schema::export::type_string(&field.ty, &Default::default())?;
+                    let ty = exact_module_schema::export::type_string(&field.ty, &enums)?;
                     options[&field.name] =
                         json!({"type": ty, "wire": field.ty, "optional":field.optional});
                 }
                 let answers = match cmd.answers() {
-                    true => {
-                        exact_module_schema::export::type_string(&cmd.result, &Default::default())?
-                            .into()
-                    }
+                    true => exact_module_schema::export::type_string(&cmd.result, &enums)?.into(),
                     false => Value::Null,
                 };
                 let entry = json!({
@@ -122,7 +126,7 @@ pub(super) fn read(json: &Value, digest: &str, span: Span, file: &mut File) -> R
                 continue;
             }
             let wire = serde_json::from_value(export[field].clone()).map_err(|e| e.to_string())?;
-            let ty = exact_module_schema::export::type_string(&wire, &Default::default())?;
+            let ty = exact_module_schema::export::type_string(&wire, &enums)?;
             let slice = export["slice"].as_str().ok_or("source missing `slice`")?;
             let options = export.get("options").cloned().unwrap_or_else(|| json!({}));
             let mut descriptor = json!({"schemaWire": options, "schemaShapes":json["shapes"]});

@@ -468,3 +468,22 @@ fn a_short_body_does_not_expand_a_large_paged_pool() {
     println!("sparse pool admission allocated {bytes} bytes");
     assert!(bytes < plan.code_len() / 2, "{bytes} bytes");
 }
+
+#[test]
+fn unstyled_product_refuses_a_plain_table_before_boot() {
+    let plan = contract::compile(
+        "component App\n  view\n    table\n      tbody\n        tr\n          td\n            view\n",
+    ).unwrap();
+    let links = Links {
+        styles: None,
+        product: Some(&Product {
+            flex: false,
+            grid: false,
+            buttons: false,
+            bound_edges: &[],
+        }),
+        ..DYNAMIC
+    };
+    let report = links.admit_linked::<false, PROPERTY_WORDS>(&plan).unwrap();
+    assert_eq!(report.missing.get("layout.solver.grid"), Some(&1));
+}

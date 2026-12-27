@@ -154,6 +154,9 @@ impl Host {
 
     /// What the plan needs from this host, and what its presenters need from each other.
     fn needs(&self, plan: &Plan) -> Result<(impl IntoIterator<Item = Need>, Commands, SwiftFlags)> {
+        if selection::scroll_drag_end(plan) {
+            return Err(Failure::check(sharing::SCROLL_DRAG_END_REFUSAL));
+        }
         if selection::accessibility_focus(plan) {
             return Err(Failure::check(
                 "accessibilityfocuschange requires the iOS product builder to link the observer and receiver",
@@ -327,6 +330,7 @@ impl Host {
     /// declare, and a presenter declared without its companions. The message names each
     /// method to call and what to link with it.
     pub fn emit(mut self, plan: &Plan) -> Result<Bindings> {
+        self.hooks.select_event_fields(plan, false);
         let (needs, commands, flags) = self.needs(plan)?;
         let missing: Vec<_> = needs
             .into_iter()
@@ -373,6 +377,10 @@ impl Host {
                 .apple_backdrop
                 .then_some("exact_apple_backdrop")
                 .into_iter()
+                .chain(
+                    exact_core_plan::presentation::conditional_pan(plan)
+                        .then_some("exact_layout_pan"),
+                )
                 .collect(),
             gesture_header: link_or(hooks.gestures, GESTURE_BRIDGE_C_HEADER, ""),
         };
@@ -448,7 +456,8 @@ impl Host {
         sharing::emit(Some(carrier), commands, files, header, swift);
         let composition =
             hooks.field && captured_inputs::add_composition_sources(files, plan, false);
-        let native = receiver
+        let native = hooks.press_detail
+            || receiver
             || keys
             || hooks.hover
             || hooks.alerts

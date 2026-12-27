@@ -151,6 +151,10 @@ macro_rules! admission {
                     emit(&format!("style.{name}"), "Metadata");
                     continue;
                 }
+                // A product reads the lists of an `svg` from its vector catalogue.
+                if id == StyleId::Transform && !host_tool {
+                    continue;
+                }
                 let text = match id {
                     $(StyleId::$side => Some(stringify!($edge)),)*
                     StyleId::LineHeight => Some("LINE_HEIGHT"),
@@ -176,13 +180,13 @@ macro_rules! admission {
             $(if (localized || !matches!($key, "header.locale" | "table.locales" | "table.texts"))
                 && (results || $key != "table.route_results")
                 && (dates || $key != "table.date_styles")
-                && (geometry || !matches!($key, "handlers.event.resize" | "handlers.event.intersect"))
+                && (geometry || !matches!($key, "handlers.event.resize" | "handlers.event.intersect" | "handlers.event.truncationchange"))
                 && (grid_rows || $key != "style.grid_template_rows")
                 && (order || $key != "style.order")
                 && (text_fit || $key != "style.fit")
                 && (face_options || !matches!($key, "style.font_variant_caps" | "style.symbol_variant" | "style.allows_tightening"))
                 && (image_nodes || $key != "node.Image")
-                && (vectors || $key != "style.transform")
+                && (vectors && !host_tool || $key != "style.transform")
                 && (clips || !matches!($key, "node.SvgClipPath" | "node.SvgMask" | "style.clip_path" | "style.svg_mask"))
                 && (gradients || !matches!($key, "node.SvgLinearGradient" | "node.SvgRadialGradient" | "node.SvgStop" | "style.stop_color" | "style.stop_opacity"))
                 && (clips || gradients || $key != "node.SvgDefs") {
@@ -316,13 +320,15 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_hover_look)");
     println!("cargo:rustc-check-cfg=cfg(exact_modal_blur)");
     println!("cargo:rustc-check-cfg=cfg(exact_field_decorations)");
-    println!("cargo:rustc-check-cfg=cfg(exact_file_input)");
+    println!("cargo:rustc-check-cfg=cfg(exact_file_error)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_file_drops)");
     println!("cargo:rustc-check-cfg=cfg(exact_inline_atoms)");
     println!("cargo:rustc-check-cfg=cfg(exact_vertical_input)");
     println!("cargo:rustc-check-cfg=cfg(exact_atom_press)");
     println!("cargo:rustc-check-cfg=cfg(exact_live_options)");
     product::marked("exact_format_hours", product::code_links::FORMAT_HOURS);
+    product::marked("exact_live_time", product::code_links::LIVE_TIME);
+    product::marked("exact_transitions", product::code_links::TRANSITIONS);
     product::marked("exact_first_day", product::code_links::FIRST_DAY);
     update_kinds();
     product::marked("exact_accent_roles", product::code_links::ACCENT_ROLES);

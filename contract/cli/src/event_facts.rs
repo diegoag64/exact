@@ -5,7 +5,7 @@ use exact_plan::Plan;
 
 /// Only these hosts send the fields of a key and of a press. The web answers for all of them.
 fn sends(target: &str, record: &str) -> bool {
-    matches!(target, "android" | "linux") && record != "PointerEvent"
+    target == "macos" || matches!(target, "ios" | "android" | "linux") && record != "PointerEvent"
 }
 
 fn remedy(record: &str, field: &str) -> &'static str {
@@ -37,8 +37,8 @@ pub(super) fn refusals(
         }
         if !sends(target, record) {
             let hosts = match record {
-                "PointerEvent" => "web",
-                _ => "web, Android or Linux",
+                "PointerEvent" => "web or macOS",
+                _ => "web, macOS, iOS, Android or Linux",
             };
             let remedy = remedy(record, field);
             errors.push(LowerError {
@@ -46,7 +46,10 @@ pub(super) fn refusals(
                 message: format!("`{target}` does not send `{name}`. {remedy} Or target {hosts}."),
                 span: read.first,
             });
-        } else if record == "MouseEvent" && !matches!(field, "target" | "defaultPrevented") {
+        } else if target != "macos"
+            && record == "MouseEvent"
+            && !matches!(field, "target" | "defaultPrevented")
+        {
             let native = press_detail::unsupported(plan, &read.actions, target);
             if let Some((node, kind)) = native {
                 errors.push(LowerError {

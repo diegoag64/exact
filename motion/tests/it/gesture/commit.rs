@@ -694,7 +694,11 @@ fn photo_paging_only_commits_a_one_finger_pan() {
                             assert_eq!(*program_id, ids[1]);
                         }
                     }
-                    releases.extend(commits(&events).into_iter().map(|c| c.kind));
+                    let kinds = commits(&events).into_iter().map(|c| c.kind);
+                    // The guard reports its own pinch, which the page does not hear.
+                    let guard =
+                        |kind: &GestureCommitKind| matches!(kind, GestureCommitKind::Pinch(_));
+                    releases.extend(kinds.filter(|kind| !guard(kind)));
                     engine.value(1, Property::Scale).unwrap().x
                 };
                 step(1, Down, 156., 0.);

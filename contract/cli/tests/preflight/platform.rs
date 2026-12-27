@@ -297,7 +297,7 @@ fn a_check_without_a_host_judges_the_file_of_each_listed_platform() {
     manifest["host"]["android"] = json!({});
     app.manifest(&manifest);
     assert_eq!(refusals(&app, None), []);
-    manifest["host"]["linux"] = json!({});
+    manifest["host"]["windows"] = json!({});
     app.manifest(&manifest);
     let refused = [(UNSUPPORTED.to_owned(), "@exact/notifications".to_owned())];
     assert_eq!(refusals(&app, None)[..1], refused);

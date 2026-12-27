@@ -9,5 +9,5 @@ function scrollMetrics(id,key){
     const at=(offset,end)=>offset&&Math.abs(offset)>end-1?Math.sign(offset)*end:offset;
     const {scrollWidth,scrollHeight,clientWidth,clientHeight}=node;
     return [at(node.scrollLeft,scrollWidth-clientWidth),at(node.scrollTop,scrollHeight-clientHeight),scrollWidth,scrollHeight,clientWidth,clientHeight];
-  },true)??null;
+  },true,true)??null;
 }

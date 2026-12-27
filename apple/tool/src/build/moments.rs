@@ -68,6 +68,7 @@ const MOMENTS: [(&str, &str, &[&str]); 7] = [
         "retireLinkedView",
         "(_ host: SessionView, _ id: UInt32, _ view: UIView, departing: Bool, held: Bool)",
         &[
+            "detachPointer(view)",
             "discardRevealTravel(view)",
             "retireVideo(host, view, keepingDisplay: departing)",
             "retireNativeView(host, view)",
@@ -82,6 +83,7 @@ const MOMENTS: [(&str, &str, &[&str]); 7] = [
         "resetLinkedView",
         VIEW,
         &[
+            "detachPointer(view)",
             "resetRecycledVideo(host, view)",
             "resetRecycledNativeView(host, view)",
             "resetRecycledReader(host, view)",

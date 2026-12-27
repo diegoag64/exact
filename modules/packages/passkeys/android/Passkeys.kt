@@ -14,8 +14,6 @@ import kotlin.coroutines.Continuation
 import kotlin.coroutines.suspendCoroutine
 import org.json.JSONObject
 
-internal suspend fun isSupported(context: ExactModuleContext): Boolean = manager(context) != null
-
 // `getString` reads a null member as the text "null".
 private fun JSONObject.text(name: String) = (opt(name) as? String)?.ifEmpty { null }
 private fun JSONObject.required(name: String) = requireNotNull(text(name)) { "$name is missing" }
@@ -41,13 +39,17 @@ internal suspend fun create(context: ExactModuleContext, options: String): Passk
     ) { activity, signal, reply -> manager.createCredential(activity, request, signal, activity.mainExecutor, reply) }
 }
 
-internal suspend fun get(context: ExactModuleContext, options: String): PasskeyResult {
+internal suspend fun get(
+    context: ExactModuleContext, options: String, preferImmediatelyAvailableCredentials: Boolean?,
+): PasskeyResult {
     val json = JSONObject(options)
     json.required("rpId")
     val prf = json.optJSONObject("extensions")?.optJSONObject("prf")
     val asked = prf != null && (!prf.isNull("eval") || (prf.optJSONObject("evalByCredential")?.length() ?: 0) > 0)
     val manager = manager(context) ?: return ended("unsupported")
-    val request = requestOptions(options)
+    val request = if (preferImmediatelyAvailableCredentials == true) {
+        immediateRequest(options) ?: return ended("unsupported")
+    } else requestOptions(options)
     return ceremony<GetCredentialResponse, GetCredentialException>(
         context, asked, { it.credential.data.getString("${KEY}_AUTHENTICATION_RESPONSE_JSON") },
     ) { activity, signal, reply -> manager.getCredential(activity, request, signal, activity.mainExecutor, reply) }
@@ -102,26 +104,40 @@ private fun completed(text: String, asked: Boolean): PasskeyResult {
             second = outputs?.text("second"),
         ),
         message = null,
+        failure = null,
     )
 }
 
-private fun ended(status: String, message: String? = null) =
-    PasskeyResult(status = status, credential = null, prf = null, message = message)
+private fun ended(status: String, code: String? = null) =
+    PasskeyResult(status = status, credential = null, prf = null, message = null, failure = code?.let(::PasskeyFailure))
 
 private fun ended(error: Exception): PasskeyResult {
     val type = when (error) {
         is CreateCredentialException -> error.type
         is GetCredentialException -> error.type
-        else -> throw error
+        else -> return ended("unknown")
     }
-    // The platform's types and the WebAuthn errors of a password manager end alike.
-    val status = when (type.substringAfterLast("TYPE_")) {
-        "USER_CANCELED", "NOT_ALLOWED_ERROR", "ABORT_ERROR" -> "cancelled"
-        "NO_CREDENTIAL" -> "missing"
-        "INVALID_STATE_ERROR" -> "exists"
-        "NO_CREATE_OPTIONS", "NOT_SUPPORTED_ERROR", "CONSTRAINT_ERROR" -> "unsupported"
-        "SECURITY_ERROR" -> "refused"
-        else -> throw error
+    // A provider can put arbitrary text in its type. Keep only complete, documented values.
+    val status = when (type) {
+        GetCredentialException.TYPE_USER_CANCELED, CreateCredentialException.TYPE_USER_CANCELED -> "cancelled"
+        GetCredentialException.TYPE_INTERRUPTED, CreateCredentialException.TYPE_INTERRUPTED -> "interrupted"
+        GetCredentialException.TYPE_NO_CREDENTIAL -> "missing"
+        CreateCredentialException.TYPE_NO_CREATE_OPTIONS -> "unsupported"
+        GetCredentialException.TYPE_UNKNOWN, CreateCredentialException.TYPE_UNKNOWN -> "unknown"
+        else -> {
+            val method = if (error is CreateCredentialException) "CREATE" else "GET"
+            val prefix = "$FORMAT.TYPE_${method}_PUBLIC_KEY_CREDENTIAL_DOM_EXCEPTION/$FORMAT.TYPE_"
+            if (!type.startsWith(prefix)) return ended("unknown")
+            when (type.removePrefix(prefix)) {
+                "NOT_ALLOWED_ERROR", "ABORT_ERROR" -> "cancelled"
+                "INVALID_STATE_ERROR" -> "exists"
+                "NOT_SUPPORTED_ERROR", "CONSTRAINT_ERROR" -> "unsupported"
+                "SECURITY_ERROR" -> "refused"
+                "DATA_ERROR", "ENCODING_ERROR", "NETWORK_ERROR", "NOT_READABLE_ERROR",
+                "OPERATION_ERROR", "SYNTAX_ERROR", "TIMEOUT_ERROR", "UNKNOWN_ERROR" -> "unknown"
+                else -> return ended("unknown")
+            }
+        }
     }
-    return ended(status, error.message.takeIf { status == "refused" })
+    return ended(status, type)
 }

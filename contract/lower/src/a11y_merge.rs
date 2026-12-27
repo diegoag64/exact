@@ -52,9 +52,12 @@ pub(crate) fn lower_a11y_merge_with_templates(
 /// component (`LLP 1243.002` D4): returns `Ok(Some(expr))` for text-bearing bodies,
 /// `Ok(None)` for silent bodies (e.g. decorative `<svg>`), or `Err` when extraction
 /// cannot be summarized cleanly (caller keeps `a11y-merge` uses of this component inline).
+/// `router` is the page's router if `c` reads it. The label names it apart, since the component
+/// that merges the text can give its name to another value.
 pub(crate) fn component_template(
     file: &contract_syntax::File,
     c: &Component,
+    router: Option<&str>,
 ) -> Result<Option<Expr>, LowerError> {
     let resolved = contract_syntax::inline::resolved_derives(c).map_err(|e| LowerError {
         id: e.id,
@@ -69,7 +72,12 @@ pub(crate) fn component_template(
     let extracted = extract_nodes(&mut view, c.span, None)?;
     Ok(extracted.map(|expr| {
         let label = contract_syntax::inline::subst_values(&expr, &derive_map);
-        file.bind_data(label, Some(c))
+        let label = file.bind_data(label, Some(c));
+        let Some(router) = router else {
+            return label;
+        };
+        let page = Expr::Ident(contract_syntax::inline::page_router(router), c.span);
+        contract_syntax::inline::subst_values(&label, &[(router.to_owned(), page)].into())
     }))
 }
 

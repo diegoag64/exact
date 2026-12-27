@@ -75,6 +75,27 @@ fn seeded_account_open_observes_close_and_latest_size() {
     );
 }
 
+#[cfg(all(feature = "tray", feature = "commands"))]
+#[test]
+#[ignore = "requires a GTK display and a session bus"]
+fn seeded_a_relaunched_account_app_shows_its_hidden_window() {
+    let auth = api::account::AuthConfig {
+        grant: api::account::Grant::Password,
+        issuer: "https://notes.example".into(),
+        authorization_endpoint: String::new(),
+        token_endpoint: "https://notes.example/token".into(),
+        client_id: "notes".into(),
+        scopes: Vec::new(),
+        callback_uri: String::new(),
+        access_secret: "auth.access_token".into(),
+        token_request: None,
+    };
+    tray::tests::keep_an_account_app(
+        "desktop::account::tests::seeded_a_relaunched_account_app_shows_its_hidden_window",
+        |window| browser::launch("dev.exact.account", auth, None, |_| window()).unwrap(),
+    );
+}
+
 fn north(step: &SignInStep) -> Result<Proof, AuthError> {
     granted(step, "north")
 }
@@ -199,6 +220,63 @@ fn a_password_opens_the_account_and_its_sheet_ends_with_the_attempt() {
     assert_eq!(grants.map(|r| r.status).collect::<Vec<_>>(), [400, 200]);
     send(Action::End);
     worker.join().unwrap().unwrap();
+}
+
+/// [`password_manifest`], for a service that takes JSON.
+fn json_manifest() -> String {
+    let mut manifest: serde_json::Value = serde_json::from_str(&password_manifest()).unwrap();
+    manifest["auth"]["tokenRequest"] = serde_json::json!({
+        "format": "json",
+        "headers": {"apikey": "public-key"},
+        "usernameField": "email",
+        "subjectField": "user.id",
+    });
+    manifest.to_string()
+}
+
+/// Sign-in, renewal and the profile go to the addresses that the app declares, by either grant
+/// and in the service's own request format.
+#[test]
+fn an_account_opens_at_the_declared_endpoints() {
+    let code = include_str!("../../../../apps/notes/release/app.json").to_owned();
+    for (manifest, browser) in [(code, 1), (password_manifest(), 0), (json_manifest(), 0)] {
+        let fixture = fixture::notebook_at("/auth/v1", fixture::NOTES, &manifest, &[]).unwrap();
+        let store = Arc::new(SharedStore::new(OAuthMemoryStore::new()));
+        let authorize: Authorize = Arc::new(|step, _| match step {
+            SignInStep::Password => typed("north", exact_auth_test_idp::PASSWORD),
+            step => north(step),
+        });
+        let (input, mut pages, ended) = window_of(&fixture, &store, authorize, false, |_| {});
+        let outside = page(&mut pages);
+        input.send(Action::Presented(outside.receipt.id)).unwrap();
+        let sign_in = Action::Press(target(&outside, "Sign in").unwrap());
+        input.send(sign_in).unwrap();
+        wait_for(&input, &mut pages, |f| target(f, "Profile north").is_some());
+        input.send(Action::End).unwrap();
+        ended().unwrap();
+        // The next launch renews the access that ended.
+        fixture.provider.expire_access();
+        let no_login: Authorize = Arc::new(|_, _| panic!("repeated sign-in"));
+        let (input, mut pages, ended) = window_of(&fixture, &store, no_login, false, |_| {});
+        wait_for(&input, &mut pages, |f| target(f, "Profile north").is_some());
+        input.send(Action::End).unwrap();
+        ended().unwrap();
+        assert_eq!(fixture.provider.refreshes(), 1);
+        let served = fixture.provider.served();
+        let served: Vec<_> = served
+            .iter()
+            .map(|r| (r.method.as_str(), r.path.as_str(), r.status))
+            .collect();
+        let asked = [
+            ("GET", "/auth/v1/oauth/authorize", 302),
+            ("POST", "/auth/v1/oauth/token", 200),
+            ("GET", "/auth/v1/api/me", 200),
+            ("GET", "/auth/v1/api/me", 401),
+            ("POST", "/auth/v1/oauth/token", 200),
+            ("GET", "/auth/v1/api/me", 200),
+        ];
+        assert_eq!(served, asked[1 - browser..]);
+    }
 }
 
 /// A stream carries the token of the account on the screen. What the last account's connection
@@ -831,8 +909,20 @@ fn seeded_a_status_item_leaves_with_the_account_and_returns() {
         let locked = wait_for(input, pages, |f| target(f, "Sign in").is_some());
         assert_eq!(tip(&locked).as_deref(), Some("Signed out"));
         send(Action::Presented(locked.receipt.id));
-        let row = locked.status[0].status.menu[0].clone().unwrap();
-        send(Action::Status(row.node, row.generation));
+        // The next screen numbers its nodes as the last one did, so only the screen tells a
+        // click that was on its way from a new one.
+        let row = |f: &Frame| f.status[0].status.menu[0].clone().unwrap();
+        assert_eq!(row(&list), row(&locked));
+        let press = |f: &Frame| Action::Status(f.status[0].era, row(f).node, row(f).generation);
+        send(press(&list));
+        send(Action::Size(530, 450));
+        let still = wait_for(input, pages, |f| f.closes || f.size == (530, 450));
+        assert!(
+            !still.closes,
+            "a click for the last account closed the window"
+        );
+        send(Action::Presented(still.receipt.id));
+        send(press(&still));
         wait_for(input, pages, |f| f.closes);
     });
 }

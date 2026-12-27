@@ -65,6 +65,7 @@ fn read_provider(record: &str) -> Result<Provider, String> {
         client_id: client_id?,
         callback_uri: callback_uri?,
         access_secret: access_secret?,
+        token_request: None,
         scopes: scopes?
             .split(' ')
             .filter(|s| !s.is_empty())

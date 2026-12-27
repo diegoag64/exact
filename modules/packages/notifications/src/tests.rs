@@ -884,12 +884,14 @@ fn typecheck_swift6_against_generated_stub(stub_src: &str, adapter_rel: &str, ta
         .join("../../apple-runtime/ExactModules.swift")
         .canonicalize()
         .unwrap();
-    let adapter_swift = manifest_dir.join(adapter_rel).canonicalize().unwrap();
+    let source = std::fs::read_to_string(manifest_dir.join(adapter_rel)).unwrap();
 
     let tmp = std::env::temp_dir().join(format!("exact-swift6-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
 
+    let adapter_swift = tmp.join("Adapter.swift");
+    std::fs::write(&adapter_swift, crate::swift_tests::local_adapter(&source)).unwrap();
     let mod_path = tmp.join("ExactModules.swiftmodule");
     let build_rt = Command::new("swiftc")
         .args([
@@ -934,6 +936,10 @@ fn typecheck_swift6_against_generated_stub(stub_src: &str, adapter_rel: &str, ta
             tmp.to_str().unwrap(),
             stub_path.to_str().unwrap(),
             adapter_swift.to_str().unwrap(),
+            manifest_dir
+                .join("swift/NotificationPath.swift")
+                .to_str()
+                .unwrap(),
         ])
         .output()
         .unwrap();

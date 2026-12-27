@@ -143,7 +143,7 @@ fn the_advice_for_an_unbounded_page_scroller_works_on_every_host() {
 }
 
 #[test]
-fn transform_lists_of_css_are_web_only() {
+fn transform_lists_of_css_are_drawn_on_the_web_and_linux() {
     let sway = |rule: &str| {
         format!("fn lean(on: bool) -> string:\n  on ? \"skewX(5deg)\" : \"none\"\nkeyframes k:\n{rule}component App:\n  view:\n    box animation=\"k 1s\"\n")
     };
@@ -175,12 +175,14 @@ fn transform_lists_of_css_are_web_only() {
         ),
         (sway("  to transform=\"none\"\n"), "this `transform` list"),
     ] {
-        let web = check("web", &list);
-        assert_eq!(web.exit_code, 0, "{:?}", web.findings);
-        for host in ["ios", "android", "macos", "linux", "windows"] {
+        for host in ["web", "linux"] {
+            let out = check(host, &list);
+            assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+        }
+        for host in ["ios", "android", "macos", "windows"] {
             let out = check(host, &list);
             assert_ne!(out.exit_code, 0, "{host}: {list}");
-            let refusal = format!("{named} is drawn on the web only");
+            let refusal = format!("{named} is not drawn on `{host}`, only on the web and Linux");
             assert!(
                 (out.findings.iter()).any(|f| f.message.contains(&refusal) && f.range.is_some()),
                 "{host}: {list}{:?}",

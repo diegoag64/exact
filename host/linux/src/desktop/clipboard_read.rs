@@ -156,7 +156,7 @@ mod tests {
     use std::{cell::Cell, future::Future, pin::Pin, rc::Rc, sync::Arc, time::Instant};
 
     #[gtk4::test]
-    #[ignore = "requires a GTK display"]
+    #[ignore = "requires a GTK display with xdotool"]
     fn the_window_reads_text_of_at_most_one_mebibyte() {
         let window = Window::new();
         window.present();
@@ -180,6 +180,7 @@ mod tests {
         assert_eq!(read().unwrap().unwrap().len(), MAX_READ_BYTES);
         clipboard.set_text(&"a".repeat(MAX_READ_BYTES + 1));
         assert!(read().unwrap_err().contains("more than 1 MiB"));
+        window.close();
     }
 
     /// An app that owns the clipboard and has stopped answering.
@@ -219,12 +220,31 @@ mod tests {
         glib::MainContext::default().block_on(glib::timeout_future(time));
     }
 
-    fn until(what: &str, done: impl Fn() -> bool) {
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
         while !done() {
             assert!(Instant::now() < end, "waited too long for {what}");
             pause(Duration::from_millis(10));
         }
+    }
+
+    /// Shows the window and gives it the focus. A display without a window manager gives a new
+    /// window none once another test has moved the focus.
+    fn focus(window: &Window) {
+        let title = format!("Clipboard-{}-{:p}", std::process::id(), window.as_ptr());
+        window.set_title(Some(&title));
+        window.present();
+        until("the window", || window.is_mapped());
+        if !gdk::Display::default().unwrap().backend().is_wayland() {
+            let mut xdotool = std::process::Command::new("xdotool");
+            let window = ["search", "--sync", "--onlyvisible", "--name", &title];
+            let mut xdotool = xdotool.args(window).arg("windowfocus").spawn().unwrap();
+            until("xdotool", || {
+                let ended = xdotool.try_wait().unwrap();
+                ended.inspect(|status| assert!(status.success())).is_some()
+            });
+        }
+        until("the focus", || window.is_active());
     }
 
     fn edit(_: &str, _: &str, _: &Fields) -> Result<editor::Action, String> {
@@ -250,7 +270,7 @@ mod tests {
     }
 
     #[gtk4::test]
-    #[ignore = "requires a GTK display"]
+    #[ignore = "requires a GTK display with xdotool"]
     fn a_silent_owner_holds_up_no_dialog_and_ends_with_its_limit_or_the_window() {
         const LIMIT: Duration = Duration::from_millis(1500);
         let app = Pasting::new();
@@ -265,8 +285,7 @@ mod tests {
         let page = gtk4::ScrolledWindow::new();
         root.set_child(Some(&page));
         window.set_child(Some(&root));
-        window.present();
-        until("the window", || window.is_active() && window.is_mapped());
+        focus(&window);
         let card = Rc::new(DialogSlot::new(&root));
         let serve = |calls: &mut _| {
             let inbox = editor::Inbox::connect(calls, &factories, &registry).unwrap();
@@ -303,8 +322,7 @@ mod tests {
         assert!(editing(), "the read closed the dialog");
         end(serving);
         until("the dialog's end", || !editing());
-        // Without a window manager, no window has the focus now.
-        window.present();
+        focus(&window);
 
         // A press inside a dialog of the page reads too.
         let serving = serve(&mut calls);
@@ -322,6 +340,7 @@ mod tests {
         end(serving);
         pause(LIMIT * 2);
         assert!(replies().is_empty(), "the read outlived its window");
+        window.close();
     }
 
     /// Names the file where a second process of this test writes what it reads.
@@ -398,7 +417,7 @@ mod tests {
             let inbox = editor::Inbox::connect(&mut calls, &[], &registry).unwrap();
             let foreground = calls.foreground.clone();
             let window = Window::new();
-            window.present();
+            focus(&window);
             let none = None::<&ContentProvider>;
             window.clipboard().set_content(none).unwrap();
             let card = Rc::new(DialogSlot::new(&gtk4::Overlay::new()));
@@ -446,11 +465,12 @@ mod tests {
     impl Drop for Page {
         fn drop(&mut self) {
             end(self.serving.take().unwrap());
+            self.window.close();
         }
     }
 
     #[gtk4::test]
-    #[ignore = "requires a GTK display"]
+    #[ignore = "requires a GTK display with xdotool"]
     #[cfg(feature = "clipboard-rich")]
     fn another_app_reads_each_kind_and_the_page_follows_them() {
         if let Some(file) = std::env::var_os(READER) {
@@ -514,7 +534,7 @@ mod tests {
     }
 
     #[gtk4::test]
-    #[ignore = "requires a GTK display"]
+    #[ignore = "requires a GTK display with xdotool"]
     #[cfg(all(feature = "clipboard", feature = "clipboard-rich"))]
     fn a_press_reads_and_writes_the_clipboard_in_its_order() {
         if let Some(file) = std::env::var_os(READER) {
@@ -545,7 +565,7 @@ mod tests {
     }
 
     #[gtk4::test]
-    #[ignore = "requires a GTK display"]
+    #[ignore = "requires a GTK display with xdotool"]
     #[cfg(feature = "clipboard-rich")]
     fn the_page_learns_the_kinds_when_its_window_becomes_active_again() {
         let page = Page::open("copy");
@@ -554,16 +574,14 @@ mod tests {
         page.shows("offered", "text");
 
         let other = Window::new();
-        other.present();
-        until("the other window", || {
-            other.is_active() && !page.window.is_active()
-        });
+        focus(&other);
+        until("the page loses it", || !page.window.is_active());
         clipboard.set_content(None::<&ContentProvider>).unwrap();
         while glib::MainContext::default().iteration(false) {}
         assert_eq!(page.text("offered").as_deref(), Some("text"));
 
         other.destroy();
-        page.window.present();
+        focus(&page.window);
         page.shows("offered", "nothing");
     }
 }

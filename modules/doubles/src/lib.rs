@@ -3,8 +3,11 @@
 //! door-alphabet trace parity (LLP 1172.008 E12).
 #![forbid(unsafe_code)]
 
+mod qualify;
 #[cfg(test)]
 mod tests;
+
+pub use qualify::{qualify_double, QualifiedDouble, RecordedCall};
 
 use exact_engine_api::{DurableCompletion, DurableFailure, DurableFailureKind, Recovery};
 use exact_module_door::lease::{Admission, HostCoordinatorRegistry, LeaseId};
@@ -939,23 +942,21 @@ pub struct ProtocolCoverage {
 }
 
 impl ProtocolCoverage {
-    /// Evaluate protocol coverage for `reached_packages` against the qualified E12 double map.
-    /// Any reached package without a qualified double forces `coverage_complete = false`.
+    /// `reached` maps each package in scope to the operations that the app calls. A package
+    /// is modeled when a qualified double covers all of them.
     pub fn evaluate(
-        reached_packages: &BTreeSet<String>,
-        modeled: &BTreeMap<String, (String, Binding)>,
+        reached: &BTreeMap<String, BTreeSet<String>>,
+        modeled: &[QualifiedDouble],
     ) -> Self {
         let mut assumptions = Vec::new();
         let mut unmodeled_packages = Vec::new();
-        for pkg in reached_packages {
-            if let Some((ver, binding)) = modeled.get(pkg) {
-                assumptions.push(ProtocolAssumption {
-                    package_id: pkg.clone(),
-                    version: ver.clone(),
-                    binding: *binding,
-                });
-            } else {
-                unmodeled_packages.push(pkg.clone());
+        for (package, operations) in reached {
+            let double = modeled.iter().find(|double| {
+                double.package_id() == package && operations.iter().all(|op| double.covers(op))
+            });
+            match double {
+                Some(double) => assumptions.push(double.assumption.clone()),
+                None => unmodeled_packages.push(package.clone()),
             }
         }
         let coverage_complete = unmodeled_packages.is_empty();

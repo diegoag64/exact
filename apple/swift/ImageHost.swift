@@ -253,6 +253,11 @@ extension SessionView {
       #else
         let session = snapshot.header.session
       #endif
+      #if CANONICAL
+        if let given = view.canonicalPicture {
+          CanonicalPages.of(self)?.give(given.source, given.image)
+        }
+      #endif
       self.queueImageSize(session, revision, id, n.generation, source, size)
       if let size, size.width > 0, size.height > 0 {
         refreshChromeImage(self, id, n.generation)

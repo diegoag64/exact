@@ -25,8 +25,8 @@ mod control {
 mod events;
 /// No plan here scrolls its page.
 mod page_scroll {
-    pub(crate) fn events(_: &exact_plan::Plan) -> String {
-        String::new()
+    pub(crate) fn events(_: &exact_plan::Plan, _: bool, _: bool) -> Option<(String, String)> {
+        None
     }
 }
 #[allow(dead_code)]
@@ -63,8 +63,14 @@ fn every_generated_event_has_one_disposition() {
             ),
         }
     }
-    assert_eq!(kinds.len(), 98);
+    assert_eq!(kinds.len(), 101);
     assert!(admit(E::Accessibilityfocuschange).is_err());
+    assert_eq!(
+        admit(E::Truncationchange).unwrap().attachment,
+        Attachment::Truncation
+    );
+    assert_eq!(admit(E::Pinch).unwrap().dom, "pinch");
+    assert_eq!(admit(E::Pinchrelease).unwrap().dom, "pinchrelease");
     assert_eq!(admit(E::Scrollsnapchange).unwrap().dom, "scrollsnapchange");
     assert_eq!(admit(E::Compositionend).unwrap().dom, "compositionend");
     assert_eq!(admit(E::Compositionstart).unwrap().dom, "compositionstart");
@@ -121,6 +127,16 @@ fn event_payloads_and_attachments_follow_the_runner() {
         events::arguments(release, 2, false, false).unwrap(),
         ["e.height", "e.velocity"]
     );
+}
+
+#[test]
+fn the_page_hears_the_pinch_reports_of_the_motion_module() {
+    use exact_motion::gesture::{COMMIT_WIRE_PINCH as MOVES, COMMIT_WIRE_PINCH_RELEASE as ENDS};
+    let page = include_str!("../src/motion-runtime.js");
+    assert!(page.contains(&format!(
+        "ev.wireKind === {MOVES} || ev.wireKind === {ENDS}"
+    )));
+    assert!(page.contains(&format!("v.slice(0, 3), ev.wireKind === {ENDS}")));
 }
 
 const TOGGLE_BUTTON: &str = r#"component App:
@@ -681,7 +697,16 @@ fn cases() -> serde_json::Value {
         include_str!("fixtures/selection-popover.contract"),
         include_str!("fixtures/atom-press.contract"),
         include_str!("fixtures/snap-change.contract"),
+        r#"component App:
+  state size = 1
+  action zoom(scale: number, x: number, y: number):
+    size = scale
+  view:
+    column gesture="pinch" pinch=zoom pinchrelease=zoom:
+      text `${size}`
+"#,
         &copy_source(" tabindex=0"),
+        "component App:\n  state cut = false\n  action check(truncated: bool):\n    cut = truncated\n  view:\n    text (cut ? \"Cut\" : \"Whole\") line-clamp=2 truncationchange=check\n",
     ] {
         let (_, result) = build_source(source);
         assert_eq!(result.exit_code, 0, "{:?}", result.findings);

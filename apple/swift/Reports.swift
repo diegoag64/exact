@@ -69,13 +69,13 @@ struct ScrollOrigins {
 }
 
 @preconcurrency @MainActor
-func mainAxis(_ s: UIScrollView) -> (
+func mainAxis(_ s: UIScrollView, at destination: CGPoint? = nil) -> (
   offset: Double, maximum: Double, across: Bool, inset: Double, origins: ScrollOrigins, valid: Bool
 ) {
   let i = s.adjustedContentInset
   let size = s.contentSize
   let port = s.bounds.size
-  let raw = s.contentOffset
+  let raw = destination ?? s.contentOffset
   // Insets can make either axis scroll. Listeners use the axis published by the core.
   let axis = (s as? ReportingScroll)?.reportAxis ?? 0
   let across =
@@ -137,6 +137,7 @@ extension SessionView: UIScrollViewDelegate {
     guard let scroll = view as? UIScrollView else { return }
     let delegate = scroll.delegate
     scroll.delegate = nil
+    setScrollDrag(view, id, nil)
     resetPagePan(scroll)
     discardRevealTravel(scroll)
     #if SCROLL && VIEWPORT
@@ -205,11 +206,12 @@ extension SessionView: UIScrollViewDelegate {
     endScroll(scroll, id)
   }
   func scrollViewDidEndDragging(_ scroll: UIScrollView, willDecelerate decelerate: Bool) {
-    guard views[UInt32(clamping: scroll.tag)] === scroll else { return }
-    if scroll.panGestureRecognizer.state == .cancelled {
-      reports.moved.removeValue(forKey: UInt32(clamping: scroll.tag))
-    }
-    if !decelerate { endScroll(scroll, UInt32(clamping: scroll.tag)) }
+    let id = UInt32(clamping: scroll.tag)
+    guard views[id] === scroll else { return }
+    let cancelled = scroll.panGestureRecognizer.state == .cancelled
+    if cancelled { reports.moved.removeValue(forKey: id) }
+    scrollDragEndHook(self, scroll, id, cancelled, decelerate)
+    if !decelerate { endScroll(scroll, id) }
   }
   func scrollViewDidEndDecelerating(_ scroll: UIScrollView) {
     guard !scroll.isDragging else { return }
@@ -267,7 +269,8 @@ extension SessionView: UIScrollViewDelegate {
     guard axis.valid else { return }
     let movement = listMovementHook(self, scroll, active, ending)
     let listens = node.flags & SceneFlag.scrollCompletion != 0
-    let offset = listens ? max(0, min(axis.maximum, axis.offset)) : axis.offset
+    let position = axis.origins.along(axis.across).position
+    let offset = listens ? position : axis.offset
     let port = Double(axis.across ? scroll.bounds.width : scroll.bounds.height)
     let previous = reports.lastOffset.updateValue(axis.origins, forKey: id)?.along(axis.across)
     let delta = previous.map { offset - $0.position } ?? 0
@@ -275,22 +278,25 @@ extension SessionView: UIScrollViewDelegate {
       startNearbyImagesHook(self, scroll, delta)
     }
     var completed = false
-    if listens {
+    if listens || tracksScrollDrag(scroll) {
       // Distinguish a jump from UIKit clamping the old origin after a resize.
       let old = previous?.position ?? 0
       // Recover the raw origin in case a shorter document hid it.
       let raw = previous?.raw ?? 0
       let adjusted = max(0, min(axis.maximum, raw + axis.inset))
       let rounding = 4 * max(1, abs(old), abs(raw), abs(axis.inset)).ulp
-      if !ending && abs(offset - min(axis.maximum, old)) > rounding
-        && abs(offset - adjusted) > rounding
+      if !ending && abs(position - min(axis.maximum, old)) > rounding
+        && abs(position - adjusted) > rounding
       {
         if reports.applying {
-          reportSwipeWrite(self, id, node.generation, scroll)
+          if listens { reportSwipeWrite(self, id, node.generation, scroll) }
         } else {
-          reports.moved[id] = node.generation
+          markScrollDragMoved(scroll)
+          if listens { reports.moved[id] = node.generation }
         }
       }
+    }
+    if listens {
       // A jump has no end delegate call. Its queued position is already final.
       if !active && !reports.applying {
         completed = reports.moved.removeValue(forKey: id) == node.generation
@@ -448,7 +454,11 @@ private func checkRowRasterPendingScroll(_: some UIView, _: UIScrollView) {}
 private func startNearbyImagesHook(_: some UIView, _: UIScrollView, _: Double) {}
 private func rebalanceImagePriorities(_: some UIView) {}
 private func scrollTimelineMotionHook(_: some UIView, _: UInt32, _: UIScrollView) {}
+private func setScrollDrag(_: some UIView, _: UInt32, _: UInt32?) {}
+private func tracksScrollDrag(_: some UIScrollView) -> Bool { false }
+private func markScrollDragMoved(_: some UIScrollView) {}
 private func scrollDragStartHook(_: some UIView, _: UInt32) {}
+private func scrollDragEndHook(_: some UIView, _: UIScrollView, _: UInt32, _: Bool, _: Bool) {}
 private func listGestureHook(_: some UIView, _: UInt32, _: UInt32) -> Bool { false }
 private func listCoastHook(_: some UIView, _: UInt32, _: UInt32, _: Double, _: Double) -> Bool {
   false

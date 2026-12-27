@@ -143,7 +143,7 @@ component App:
 fn web_tests_preflight_the_whole_case_before_launch() {
     let suite = br#"test "point" on web
   tap "go"
-  tap "go" pinch 2
+  tap "go" mediasession "play"
   clock settle
 test "fault"
   clock +5 real
@@ -156,6 +156,12 @@ test "elsewhere"
 test "late" on web
   resize 390x844
   prefer pointer coarse
+test "burst"
+  burst
+    tap "go"
+    emit "go" done with 1
+test "mouse"
+  tap "go" drag 0 9 mouse into keyboard
 "#;
     let (out, _) = run(
         "exact test web screen.test.contract",
@@ -169,6 +175,8 @@ test "late" on web
         (10, "../etc/hosts"),
         (12, "/etc/hosts"),
         (15, "Move it to the launch lines"),
+        (19, "web tests do not support `emit"),
+        (21, "needs a finger"),
     ];
     assert_eq!(out.findings.len(), refused.len());
     for (i, (line, reason)) in refused.into_iter().enumerate() {
@@ -1069,8 +1077,7 @@ fn web_tests_refuse_every_other_step_before_launch() {
     use std::collections::BTreeSet;
 
     // ExpectPerf must follow Perf. A refusal names the enclosing block.
-    let refused = r#"tap "id" drag 10 0 into keyboard
-tap "id" drag 10 0 during "tree"
+    let refused = r#"tap "id" drag 10 0 during "tree"
 tap "@browser" dismissed
 prefer visibility-state hidden
 stored secret "auth.token" "fixture-canary"
@@ -1100,9 +1107,8 @@ tap midi "keys" 90 00 08
 perf
     tap "id"
   expect perf built "id" <= 1
-tap "id" pinch 2
-tap "id" pinch 2 expect refusal
 tap "id" mediasession "play"
+tap "id" mediasession "play" expect refusal
 "#;
     let mut suite = String::new();
     for (n, line) in refused.lines().enumerate() {

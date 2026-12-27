@@ -60,6 +60,8 @@ component App:
   action click(e: MouseEvent):
     clicks = clicks + 1
     describe("drag", e)
+  action discard(e: PointerEvent):
+    edges = edges + (e.buttons == 0 && e.pressure == 0 && e.offsetX > 0 ? "K" : "?")
   action edge(name: string):
     edges = edges + name
   action hoverDrag(entered: bool):
@@ -89,7 +91,7 @@ component App:
     column width="100%" height="100%":
       row height=120 width="100%":
         row width=pane height=120 testId="left":
-          button "Inbox" cursor=shape pointerdown=edge("B") pointerup=edge("E") press=edge("P") width=140 height=120 testId="inbox"
+          button "Inbox" cursor=shape pointerdown=edge("B") pointerup=edge("E") pointercancel=discard press=edge("P") width=140 height=120 testId="inbox"
           column width=140 height=120 pointermove=hear("M") pointerdown=hear("D") pointerup=hear("U"):
             button "Save" width=120 height=32 press=hear("C") testId="save"
             button "Watch" width=120 height=32 press=hear("P") pointerdown=hear("d") pointerup=hear("u") testId="watch"
@@ -144,10 +146,10 @@ component App:
       text ((inside ? "in/" : "out/") + exits.toString()) testId="hover"
       row width=680 height=40:
         column width=(40 + panX) height=40
-        column rotate="450deg" pan=shift panrelease=lift width=50 height=40 testId="thumb"
+        column rotate="450deg" -exact-pan-start=(panX > 0 ? "left 1px" : "auto") pan=shift panrelease=lift width=50 height=40 testId="thumb"
         button "Slide" rotate="0 0 -1 90deg" press=tapped pan=shift panrelease=lift pancancel=interrupted touch-action="pan-y" width=120 height=40 testId="slider"
         row pan=outer width=220 height=40:
-          row pan=(drawing ? none : grade) panrelease=finishGrade pancancel=cancelGrade touch-action="pan-y" width=220 height=40 testId="card":
+          row scale=0.75 -exact-pan-start="right 36px" pan=(drawing ? none : grade) panrelease=finishGrade pancancel=cancelGrade touch-action="pan-y" width=220 height=40 testId="card":
             button "Mode" press=mode width=80 height=40 testId="mode"
             text log testId="log"
       text ((panX.toString() + "/" + panY.toString()) + "/" + motionLog + "/" + velocity) testId="pan-state"

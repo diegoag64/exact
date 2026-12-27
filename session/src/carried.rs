@@ -179,6 +179,16 @@ pub(crate) fn failed(source: &str, why: &str) -> Reply {
     Reply::Called(Err(CallFailure::new(kind, message)))
 }
 
+/// Why a session does not answer an operation of a package.
+pub(crate) fn no_host(package: &str, operation: &str) -> String {
+    // The compiler puts `local/` before an Exact package whose calls the session carries.
+    let named = package.strip_prefix("local/");
+    let package = named
+        .filter(|name| name.starts_with('@'))
+        .unwrap_or(package);
+    format!("this session has no host whose `{package}` can answer `{operation}`; answer it in `exact test`, or run the app on a host")
+}
+
 /// The answer to a call of a session actor that a reset has ended.
 pub(crate) fn retired(source: &str) -> Reply {
     failed(source, "[js:retired]")
@@ -228,6 +238,10 @@ impl<C> Carried<C> {
             self.withheld = self.cancel(key);
         }
         vec![]
+    }
+
+    fn is_module(&self) -> bool {
+        matches!(self.running, Some(Running::Module(_)))
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -817,7 +831,7 @@ impl crate::startup::SuiteBuild {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Module::TypeScript(bytes) = module {
             let script = script(plan, bytes, faults, self.native.as_ref().map(|open| open()))?;
-            if !matches!(mode, CompileMode::Verification) {
+            if !mode.is_verification() {
                 let actor = actor(map);
                 let run = |hear| Running::Script(crate::scripts::Scripts::new(script, actor, hear));
                 return Ok(Some(inline_carrier(run, tell)));
@@ -856,7 +870,7 @@ fn answers(
 /// Whether an authored test or the verifier's walk runs the script, and so answers its HTTP
 /// requests and keeps its secrets.
 fn keeps_secrets(faults: Option<&Faults>, mode: CompileMode) -> bool {
-    faults.is_some() || matches!(mode, CompileMode::Verification)
+    faults.is_some() || mode.is_verification()
 }
 
 /// The verifier withholds each HTTP reply to a script, as it does for a Contract source.
@@ -867,7 +881,7 @@ fn script_worker(
     _mode: CompileMode,
 ) -> Result<ModuleWorker, String> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    if matches!(_mode, CompileMode::Verification) {
+    if _mode.is_verification() {
         return Ok(script(plan, bytes, _faults, None)?.withholding());
     }
     let config = exact_js_api::EngineConfig::default();
@@ -908,10 +922,13 @@ fn script(
             }
             if let Some(provider) = &native {
                 let (package, operation) = key;
-                return provider(exact_js_ibex::LocalRequest { package, operation, ..request });
+                return provider(exact_js_ibex::LocalRequest {
+                    package,
+                    operation,
+                    ..request
+                });
             }
-            let (package, operation) = key;
-            let why = format!("this session has no host whose `{package}` can answer `{operation}`; answer it in `exact test`, or run the app on a host");
+            let why = no_host(&key.0, &key.1);
             Err(CallFailure::new(CallFailureKind::Unavailable, why))
         }) as _
     });
@@ -972,6 +989,12 @@ pub(crate) fn ask<E: crate::Carries + crate::Resolved + crate::Provenance>(
                         return vec![];
                     }
                     table.carrier_asks += usize::from(carried.is_some());
+                }
+                // A host's own module answers packages too.
+                if !carried.as_ref().is_some_and(Carried::is_module) {
+                    if let Some(why) = state.lacks_host(&asked.source) {
+                        return vec![(capability, failed(&asked.source, &why))];
+                    }
                 }
                 let Some(carrier) = carried.as_mut() else {
                     let why = "no app carrier is configured; start the session with the app's data carrier";

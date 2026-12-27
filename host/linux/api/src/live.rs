@@ -349,7 +349,8 @@ pub(super) fn encode(out: &mut Vec<u8>, r: &Receipt, p: &Plan) -> Result<(), Str
 
 pub fn decode(bytes: &[u8], file: &Path, presenter: Provider) -> Result<(App, Plan), String> {
     let (mut header, body) = unpack(bytes)?;
-    if header.protocol != presenter.protocol() {
+    // `validate_header` compares what `package_protocol` adds with the plan.
+    if !header.protocol.starts_with(&presenter.protocol()) {
         return Err("expected Linux query presenter".into());
     }
     let (r, body) = Receipt::read(body, file, presenter)?;

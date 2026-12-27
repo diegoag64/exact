@@ -27,36 +27,44 @@ pub unsafe extern "C" fn exact_session_take_streams(
         Verdict::Accepted
     });
     for command in commands {
-        let (kind, id, idle, wait, request) = match command {
-            StreamCommand::Start {
-                id,
-                url,
-                headers,
-                idle_ms,
-                wait_ms,
-            } => {
-                let mut request = url + "\0";
-                for (name, value) in &headers {
-                    request.extend([name, "\0", value, "\0"]);
-                }
-                (0, id, idle_ms, wait_ms, request)
-            }
-            StreamCommand::Read(id) => (1, id, 0, 0, String::new()),
-            StreamCommand::Stop(id) => (2, id, 0, 0, String::new()),
-            #[cfg(exact_socket_streams)]
-            StreamCommand::Send(id, text) => (3, id, 0, 0, text),
-        };
-        emit(
-            context,
-            kind,
-            id,
-            idle,
-            wait,
-            request.as_ptr(),
-            request.len(),
-        );
+        emit_command(command, context, emit);
     }
     matches!(ran, Ok((_, true)))
+}
+
+pub fn emit_command(
+    command: StreamCommand,
+    context: *mut c_void,
+    emit: extern "C" fn(*mut c_void, u32, u64, u32, u32, *const u8, usize),
+) {
+    let (kind, id, idle, wait, request) = match command {
+        StreamCommand::Start {
+            id,
+            url,
+            headers,
+            idle_ms,
+            wait_ms,
+        } => {
+            let mut request = url + "\0";
+            for (name, value) in &headers {
+                request.extend([name, "\0", value, "\0"]);
+            }
+            (0, id, idle_ms, wait_ms, request)
+        }
+        StreamCommand::Read(id) => (1, id, 0, 0, String::new()),
+        StreamCommand::Stop(id) => (2, id, 0, 0, String::new()),
+        #[cfg(exact_socket_streams)]
+        StreamCommand::Send(id, text) => (3, id, 0, 0, text),
+    };
+    emit(
+        context,
+        kind,
+        id,
+        idle,
+        wait,
+        request.as_ptr(),
+        request.len(),
+    );
 }
 
 /// Kinds 0 to 4 are `StreamInput` in order. Kind 5 is a message, 6 a sent message, with status
@@ -75,6 +83,23 @@ pub unsafe extern "C" fn exact_session_stream_input(
     len: usize,
     now: f64,
 ) -> bool {
+    with_input(kind, status, bytes, len, |input| {
+        let ran = (raw.as_mut()).map(|session| {
+            session.run_recorded(|loaded| loaded.engine.stream_input(id, input, now))
+        });
+        matches!(ran, Some(Ok((_, true))))
+    })
+}
+
+/// # Safety
+/// Non-null bytes must be readable for len bytes until the callback returns.
+pub unsafe fn with_input<T>(
+    kind: u32,
+    status: u16,
+    bytes: *const u8,
+    len: usize,
+    run: impl FnOnce(StreamInput<'_>) -> T,
+) -> T {
     let bytes = if bytes.is_null() {
         &[]
     } else {
@@ -98,7 +123,5 @@ pub unsafe extern "C" fn exact_session_stream_input(
         7 => StreamInput::Refused(&text),
         _ => StreamInput::Failed(&text),
     };
-    let ran = (raw.as_mut())
-        .map(|session| session.run_recorded(|loaded| loaded.engine.stream_input(id, input, now)));
-    matches!(ran, Some(Ok((_, true))))
+    run(input)
 }

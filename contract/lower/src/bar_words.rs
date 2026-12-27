@@ -70,6 +70,8 @@ impl Lowerer<'_> {
     }
 
     fn always_titled(&self, children: &[Node]) -> bool {
+        let shown = controls::shown(children);
+        let children = shown.as_deref().unwrap_or(children);
         let Ok(spinner) = crate::button_spinner::spinner_as_image(children) else {
             return false;
         };

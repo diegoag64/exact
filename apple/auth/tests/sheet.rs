@@ -29,6 +29,7 @@ fn config(idp: &TestIdp) -> AuthConfig {
         scopes: vec!["profile".into()],
         callback_uri: CALLBACK.into(),
         access_secret: "auth.access_token".into(),
+        token_request: None,
     }
 }
 

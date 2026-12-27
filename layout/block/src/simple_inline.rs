@@ -4,6 +4,7 @@
 mod abs;
 mod intrinsic;
 mod patch;
+mod wrapper;
 use super::content_alignment;
 use super::geometry::*;
 #[cfg(exact_core_no_std)]
@@ -37,7 +38,6 @@ fn is_simple_block(tree: &dyn LayoutTree, node: NodeKey, info: &NodeInfo<'_>) ->
         || (s.display == Display::Inline
             && matches!(s.position, Position::Absolute | Position::Fixed)))
         && s.writing == Writing::default()
-        && info.deps.viewport == 0
         && !s.uses_ratio()
         && s.block.is_none()
         && !s.has_intrinsic_bounds(0)
@@ -412,7 +412,23 @@ fn try_answer_cold_block_inner(
         let follows = !same_width && child_space.fixed[0].is_some() && fitted.is_none();
         let slot = prev.filter(|_| !follows).map(|pf| (pf, child_idx));
         let childless = cinfo.children.is_empty();
-        let reused = if childless && missed > 1 {
+        let chain = if cinfo.is_wrapper() {
+            let slot = (prev, child_idx, metrics.used(0, Z));
+            wrapper::solve_wrappers(
+                (ch, cinfo),
+                slot,
+                &child_space,
+                ctx,
+                cold,
+                budget,
+                depth + 1,
+            )
+        } else {
+            None
+        };
+        let reused = if chain.is_some() {
+            Err(None)
+        } else if childless && missed > 1 {
             let kept = cold.reuse_slot(ctx.arena, slot, (ch, cinfo), &child_space);
             kept.map(|id| (id, true)).ok_or(None)
         } else {
@@ -422,6 +438,7 @@ fn try_answer_cold_block_inner(
             missed = if reused.is_ok() { 0 } else { missed + 1 };
         }
         let solved = match reused {
+            _ if chain.is_some() => chain.flatten(),
             Ok((id, _))
                 if prev.is_none() && simple_child(tree, ch, cinfo, cold).is_none()
                     || !reusable_child_style_ok(cs, cinfo) =>

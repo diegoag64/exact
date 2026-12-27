@@ -1,8 +1,6 @@
 package dev.exact.shell
 
 import android.app.Activity
-import android.view.SurfaceView
-import android.widget.FrameLayout
 
 open class ExactWorldSurface(activity: Activity, val name: String, val listener: Listener) {
     interface Listener {
@@ -19,8 +17,6 @@ open class ExactWorldSurface(activity: Activity, val name: String, val listener:
     init {
         check(activity.javaClass.simpleName == "ExactActivity")
     }
-
-    fun attachTo(root: FrameLayout) = SurfaceView().also(root.children::add)
 
     fun postMessage(text: String) = answer.also { if (it == POST_ACCEPTED) calls.add("post $text") }
 
@@ -50,8 +46,11 @@ open class ExactWorldSurface(activity: Activity, val name: String, val listener:
     }
 }
 
-class ExactAppSurface(activity: Activity, name: String, listener: Listener, private val heard: Runnable) :
+class ExactAppSurface(activity: Activity, name: String, listener: Listener, private val heard: Runnable, glyphs: Any) :
     ExactWorldSurface(activity, name, listener) {
+    interface Glyphs {
+        fun draw(name: String, weight: Int, italic: Boolean, size: Float, text: String?): ByteArray?
+    }
     private val messages = ArrayDeque<String>()
 
     init {

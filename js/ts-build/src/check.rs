@@ -215,17 +215,23 @@ fn diagnostic<'a>(
     error
 }
 
-pub(super) fn export_position(source: &str, name: Option<&str>) -> (u32, u32) {
+pub(super) fn export_offset(source: &str, name: &str) -> Option<usize> {
     let arena = Allocator::default();
     let parsed = Parser::new(&arena, source, SourceType::ts()).parse();
-    let offset = parsed
+    parsed
         .module_record
         .local_export_entries
         .iter()
         .chain(&parsed.module_record.indirect_export_entries)
         .filter_map(|entry| entry.export_name.span())
-        .find(|span| name == Some(span.source_text(source)))
-        .map_or(0, |span| span.start as usize);
+        .find(|span| span.source_text(source) == name)
+        .map(|span| span.start as usize)
+}
+
+pub(super) fn export_position(source: &str, name: Option<&str>) -> (u32, u32) {
+    let offset = name
+        .and_then(|name| export_offset(source, name))
+        .unwrap_or(0);
     let before = &source[..offset];
     (
         before.lines().count() as u32 + u32::from(before.is_empty() || before.ends_with('\n')),

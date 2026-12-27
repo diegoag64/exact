@@ -45,6 +45,7 @@ export const redirects: Record<string, string> = {
   '/docs/learn/contract-for-humans/time-motion-and-geometry': '/docs/learn/contract-for-humans/time-and-localization',
   '/docs/learn/contract-for-humans/where-to-go-next': '/docs/learn/contract-for-humans',
   '/docs/learn/contract-for-humans/writing-the-data-module': '/docs/learn/data',
+  '/docs/modules/send-a-batch-to-supabase-on-android': '/docs/modules/send-a-batch-to-supabase',
   '/docs/recipes/alternate-app-icons': '/docs/exact2/recipes/alternate-app-icons',
   '/docs/recipes/announce': '/docs/learn/accessibility#announce-a-result',
   '/docs/recipes/app-json': '/docs/reference/app-json',

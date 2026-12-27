@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 
 // What the readers of declared streams need from an app.
 
@@ -72,3 +72,14 @@ func sendEventStream(
   engine.receive(id, kind, status, text)
   return true
 }
+
+#if !ACCOUNT_STREAMS
+  func connectStream(
+    _ owner: EventStreams, _ stream: any StreamConnection, _ id: UInt64, _ parts: [String]
+  ) {
+    owner.open(stream, id, parts)
+  }
+  func finishStream(_ owner: EventStreams, _ id: UInt64, _ kind: StreamInput, _ text: String) {
+    owner.send(id, kind, 0, Data(text.utf8))
+  }
+#endif

@@ -47,9 +47,9 @@ use format::{unpack, unpack_plan, validate_header};
 pub use frames::iframe;
 pub use heif::{heif, heif_fits, heif_size, scaled, PACKAGED_EDGE};
 pub use images::{
-    large_jpeg, open_window, origin as http_origin, own_dimensions, own_raster, own_still,
-    packaged_sources, png, png_pixels, raster, sources as image_sources, still, Images, Raster,
-    Still, STILL_BYTES,
+    large_jpeg, open_window, origin as http_origin, own_dimensions, own_file, own_raster,
+    own_still, packaged_sources, png, png_pixels, raster, sources as image_sources, still, svg,
+    Images, Raster, Still, STILL_BYTES,
 };
 pub use local::{Binding, Row};
 pub use remote::{invalid_socket_url, read_url, socket_url, web_link};
@@ -183,6 +183,13 @@ pub fn reads_page(plan: &Plan) -> bool {
     plan.sources.iter().any(|s| plan.str(s.name) == "exactPage")
 }
 
+/// Whether a command only changes the colours of its window, so that a window without other
+/// commands can take it.
+#[cfg(any(feature = "activities", feature = "signed-live"))]
+pub(crate) fn recolours(name: &str, arguments: u64) -> bool {
+    matches!((name, arguments), ("setScheme", 1) | ("setMode", 2))
+}
+
 #[derive(Default, PartialEq)]
 struct Interactions {
     motion: bool,
@@ -248,8 +255,9 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
 }
 
 pub use presenter::{
-    clock, context_menus, field_groups, menus, unsupported, DataWindow, MotionWindow, CLOCK,
-    CLOCK_REPAIR, HIDE_REPAIR, READER, READER_REPAIR, TRAY, TRAY_REPAIR, VIDEO_REFUSAL,
+    clock, context_menus, context_part, field_groups, menus, unsupported, DataWindow, MotionWindow,
+    CLOCK, CLOCK_REPAIR, CONTEXT, CONTEXT_REPAIR, HIDE_REPAIR, READER, READER_REPAIR, TRAY,
+    TRAY_REPAIR, VIDEO_REFUSAL,
 };
 use presenter::{package_protocol, viewport_only, COLLECTION_MENUS};
 mod presenter;
@@ -374,7 +382,12 @@ pub fn symbol(source: &str) -> Option<&'static str> {
 }
 
 use exact_core_plan::native_tables::NativeTables;
-const WINDOW: NativeTables = NativeTables::GTK.with_full_screen();
+const WINDOW: NativeTables = {
+    let window = NativeTables::GTK.with_full_screen().with_intersections();
+    #[cfg(feature = "reader")]
+    let window = window.with_frame_moves();
+    window
+};
 
 pub fn desktop_links() -> exact_core_plan::Links {
     exact_core_plan::Links {
@@ -408,6 +421,7 @@ pub fn window_links(plan: &Plan) -> exact_core_plan::Links {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Gesture {
     Drag,
+    /// Recognizers that need every contact.
     Photo,
 }
 
@@ -418,12 +432,56 @@ pub fn gesture_spec(dataset: &str) -> Option<(Gesture, String)> {
     values.is_empty().then_some((gesture_kind(&spec)?, spec))
 }
 
+/// Whether a pan along each axis shares every drag of the element, alone or beside the
+/// recognizers of a zoomable photo. The relations decide between them as on every host.
+fn pages_and_dismisses(clauses: &[exact_motion::gesture::GestureClause]) -> bool {
+    use exact_motion::gesture::{
+        GestureClause::{Program, Recognizer},
+        GestureProgram::TransformPair,
+        GestureSpec::{Pan, Pinch, Tap},
+        PanAxes,
+        ScrollPolicy::{BlockScroll, DirectionalLock},
+    };
+    let mut seen = [0; 5];
+    for clause in clauses {
+        let kind = match clause {
+            // A third finger ends the gesture here.
+            Recognizer {
+                spec:
+                    Pan {
+                        axes,
+                        min_pointers: ..=2,
+                        ..
+                    },
+                scroll: DirectionalLock,
+            } if *axes != PanAxes::Any => usize::from(*axes == PanAxes::Vertical),
+            Program(TransformPair(pair)) if pair.scroll == BlockScroll => 2,
+            Recognizer {
+                spec: Pinch { .. },
+                scroll: BlockScroll,
+            } => 3,
+            Recognizer {
+                spec: Tap {
+                    required_taps: 2, ..
+                },
+                scroll: DirectionalLock,
+            } => 4,
+            _ => return false,
+        };
+        seen[kind] += 1;
+    }
+    seen[..2] == [1, 1] && seen[2..].iter().all(|&n| n <= 1)
+}
+
 fn gesture_kind(text: &str) -> Option<Gesture> {
     use exact_motion::gesture::{
         parse_gesture_dsl, DslRelation, GestureClause, GestureProgram, GestureSpec, InputChannel,
         ReleaseRule, ScrollPolicy, SequenceMode,
     };
     let dsl = parse_gesture_dsl(text).ok()?;
+    if pages_and_dismisses(&dsl.clauses) {
+        return Some(Gesture::Photo);
+    }
     if dsl.relations == [DslRelation::Simultaneous(0, 1)] {
         return matches!(dsl.clauses.as_slice(), [
             GestureClause::Program(GestureProgram::TransformPair(pair)),
@@ -612,14 +670,20 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     } else {
         collection
     };
+    if collection && presenter::editor_answers(p) {
+        return Err(presenter::ANSWERS_REFUSAL.into());
+    }
     if context_menus(p) && (collection && !COLLECTION_MENUS || !presenter.context_menus()) {
         return Err("This Linux window has no context menus. Remove contextmenu and contextPopover and put the actions on buttons.".into());
+    }
+    if cfg!(not(feature = "context-menus")) && context_menus(p) && presenter.queries() {
+        return Err(CONTEXT_REPAIR.into());
     }
     if status_item(p) {
         if cfg!(not(feature = "tray")) {
             return Err(TRAY_REPAIR.into());
         }
-        if !presenter.context_menus() {
+        if !presenter.status_items() {
             return Err(presenter::STATUS_REFUSAL.into());
         }
     }
@@ -686,6 +750,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     if !missing.is_empty() {
         return Err(unsupported(p, &missing));
     }
+    frames::check_moves(p)?;
     if !p.modules.is_empty() && !linked {
         return Err("Linux needs native implementations of the app-owned modules. Use an entry without those packages on this host.".into());
     }
@@ -704,6 +769,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     #[cfg(feature = "wall-clock")]
     let timed = services::check(app, p)?;
     let mut roots = 0;
+    let mut documents = 0;
     let sheets = sheet_transitions(p)?;
     let mut grips = std::collections::BTreeSet::new();
     let mut photo_scales = std::collections::BTreeSet::new();
@@ -938,6 +1004,12 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
             if !page && cfg!(not(feature = "reader")) {
                 return Err(READER_REPAIR.into());
             }
+            if !page && exact_core_link::reader::names_file(p, &n) {
+                if !app.images.documents.contains_key(&(site as u32 + 1)) {
+                    return Err("missing Linux document".into());
+                }
+                documents += 1;
+            }
             checked_bindings.extend(metadata::page_bindings(p, n));
             continue;
         }
@@ -964,6 +1036,9 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
     }
     if roots != app.vectors.len() {
         return Err("unexpected Linux vector record".into());
+    }
+    if documents != app.images.documents.len() {
+        return Err("unexpected Linux document".into());
     }
     // The compiler marks an option with two texts by its rows. A `textarea` is refused them.
     checked_bindings.extend(
@@ -1295,6 +1370,7 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                         | ListRows
                         | ListItemKey
                         | ReachMargin
+                        | IntersectMargin
                 ) && prop.widget_aria().is_none()
                 {
                     return Err(format!("unsupported Linux property {prop:?}"));

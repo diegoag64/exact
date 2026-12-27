@@ -238,12 +238,15 @@ component App:
         std::fs::write(writer.join("app.contract"), text).unwrap();
         android_plan(&writer)
     };
-    let plan = entry("");
-    assert!(exact_module_schema::local::provider_ids(&plan)
-        .next()
-        .is_none());
+    for options in ["", ", localOnly=true"] {
+        let plan = entry(options);
+        assert!(exact_core_plan::clipboard_writer_required(&plan));
+        assert!(exact_module_schema::local::provider_ids(&plan)
+            .next()
+            .is_none());
+    }
 
-    entry(", sensitive=true");
+    entry(", sensitive=true, localOnly=true");
     let out = dir.path().join("sensitive");
     stage_package(&writer, &out);
     assert!(out.join("Write.kt").exists() && out.join("WriteClip.kt").exists());

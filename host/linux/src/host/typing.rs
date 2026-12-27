@@ -3,11 +3,21 @@
 //! exact2's keyboard does (`host/painted/src/presenter/shortcuts.rs` and
 //! `keyboard_tests.rs`), which is what the web does.
 
-use super::{After, Calls, Editing, Editor, Host, Http};
+use super::{field_value, After, Calls, Editing, Editor, Host, Http};
+use crate::answer::Typed;
 use crate::font;
 use crate::keymap;
 use crate::keys::{Held, Keys};
 use exact_scene::Kind;
+
+/// What the system's keyboard was asked for, until its text is typed or dropped.
+pub(super) struct Asked {
+    pub field: u32,
+    pub generation: u32,
+    /// The field's text when the keyboard opened.
+    pub text: String,
+    pub reply: Option<String>,
+}
 
 impl<
         C: Calls,
@@ -18,6 +28,26 @@ impl<
         const SELECT: u32,
     > Host<C, H, DATA, EDITS, ROUTES, SELECT>
 {
+    /// Ok on the field `field`: put the system's keyboard up for it, titled with the
+    /// field's name. The keys are the keyboard's until it gives its text.
+    pub(super) fn ask_keyboard(&mut self, field: u32) {
+        let Some(keyboard) = self.keyboard.as_mut().filter(|_| self.typing.is_none()) else {
+            return;
+        };
+        let Some(item) = self.snapshot.item(field) else {
+            return;
+        };
+        let title = self.snapshot.name(field).unwrap_or_default();
+        let text = field_value(&self.snapshot, &self.companion, &self.typed, field);
+        self.typing = Some(Box::new(Asked {
+            field,
+            generation: item.node.generation,
+            text: text.to_string(),
+            reply: None,
+        }));
+        keyboard(&title, text, Typed::into(self.mailbox.clone()));
+    }
+
     /// Focus events share the input queue with text changes. A blur
     /// belongs to the edit that started it, even if the field survives.
     /// `other` is the node and generation of the other element of the move.
@@ -437,6 +467,8 @@ impl<
         let modifier = matches!(name, "Shift" | "Control" | "Alt" | "Meta");
         // Reordering checks the displayed frame before we request a focus repaint.
         let reveal = !modifier && !std::mem::replace(&mut self.ring, true);
+        #[cfg(feature = "app-surfaces")]
+        let canvas = self.live_focus().and_then(|node| self.kind(node)) == Some(Kind::Canvas);
         if self.heard(name, held, repeat, typed)? || modifier {
             self.stale |= reveal;
             return Ok(self.after());
@@ -455,6 +487,15 @@ impl<
             }
         }
         self.stale |= reveal;
+        // A terminal needs plain Tab and the arrows. The page still hears keydown.
+        #[cfg(feature = "app-surfaces")]
+        if canvas && !held.alt && !held.meta {
+            if name == "Tab" && held.control {
+                self.tab(held.shift);
+                self.settle()?;
+            }
+            return Ok(self.after());
+        }
         if name == "Tab" && held.types() {
             self.tab(held.shift);
         } else if back || name == "Escape" {
@@ -493,7 +534,7 @@ impl<
     /// the last around to the first. The stops with a positive `tabindex` come first, from
     /// the lowest, and the others follow in the page's order. From a focus that is no stop
     /// it goes on from that node's place in the page.
-    pub(super) fn tab(&mut self, back: bool) {
+    pub fn tab(&mut self, back: bool) {
         let order = self.snapshot.all_reading_order();
         let place = |node: u32| {
             let rank = self.tab_index(node).filter(|&index| index > 0);
@@ -536,6 +577,21 @@ impl<
             _ => return,
         }
         self.type_within_limit(field, &old, text);
+    }
+
+    /// Type the text the system's keyboard gave. It was made of the text the keyboard opened
+    /// on, so it is dropped if the field has another text since then or is gone.
+    pub(super) fn type_reply(&mut self) {
+        let Some(asked) = self.typing.take_if(|asked| asked.reply.is_some()) else {
+            return;
+        };
+        let item = self.snapshot.item(asked.field);
+        let mounted = item.is_some_and(|item| item.node.generation == asked.generation);
+        if let Some(text) = asked.reply {
+            if mounted && self.field_text(asked.field) == asked.text {
+                self.type_within_limit(asked.field, &asked.text, text);
+            }
+        }
     }
 
     /// Type `text`, which a keyboard made of `old`, into `field`, within the field's

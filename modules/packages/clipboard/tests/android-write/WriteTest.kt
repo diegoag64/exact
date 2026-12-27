@@ -45,15 +45,17 @@ private fun record(fields: Int, write: Answer.() -> Unit) = Answer().apply {
 
 private fun html(
     html: String, text: String? = null, sensitive: Boolean? = null, before: (ExactModuleContext) -> Unit = {},
-) = call("writeHtml", record(4) {
+) = call("writeHtml", record(5) {
     option(null, ::number)
     text(html)
+    option(null, ::boolean)
     option(sensitive, ::boolean)
     option(text, ::text)
 }, before).map { bytes -> Arguments(bytes).run { text().also { end() } } }
 
-private fun text(text: String, sensitive: Boolean? = null) = call("writeText", record(3) {
+private fun text(text: String, sensitive: Boolean? = null) = call("writeText", record(4) {
     option(null, ::number)
+    option(null, ::boolean)
     option(sensitive, ::boolean)
     text(text)
 })

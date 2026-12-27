@@ -194,7 +194,7 @@ test('a file drop reaches only the nearest mounted receiver when the picker load
 
 test('picked, pasted and dropped files wait for the app and reach only a mounted target', async () => {
   // The app answers each choice when the test says so, and calls an array method on what it is given.
-  await withPicker(`export const implementation = () => ({
+  await withWebModule('Files', `export const implementation = () => ({
     pickFiles: files => new Promise((resolve, reject) => {
       window.answer = refusal => refusal ? reject(Error(refusal))
         : resolve(files.map(f => ({ path: f.name, name: f.name, type: f.type, size: f.size })));
@@ -210,12 +210,12 @@ test('picked, pasted and dropped files wait for the app and reach only a mounted
   action leave:
     over = false
   action picked(files: Picked[]):
-    log = log + "picked " + files.map(f => f.name).join(",") + ";"
+    log = log + "picked " + files.map(f => f.name + "/" + f.type + "/" + f.size.toString()).join(",") + ";"
   action pasted(e: ClipboardEvent):
-    log = log + "pasted " + e.files.join(",") + ";"
+    log = log + "pasted " + e.files.map(f => f.name + "/" + f.type + "/" + f.size.toString()).join(",") + ";"
   action dropped(e: DragEvent):
     over = false
-    log = log + "dropped " + e.files.map(f => f.name).join(",") + ";"
+    log = log + "dropped " + e.files.map(f => f.name + "/" + f.type + "/" + f.size.toString()).join(",") + ";"
   view:
     column:
       button "Toggle" press=toggle
@@ -228,8 +228,6 @@ test('picked, pasted and dropped files wait for the app and reach only a mounted
 `, async page => {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await page.waitForFunction(() => typeof window.enablePicker === 'function');
-    await page.evaluate(() => window.enablePicker());
     const names = ['b.txt', 'a.txt'];
     const transfer = (target, types) => target.evaluate((node, [names, types]) => {
       const data = new DataTransfer();
@@ -259,7 +257,7 @@ test('picked, pasted and dropped files wait for the app and reach only a mounted
       await choose(source);
       expect(await text('log')).toBe(log);
       await answer();
-      log += `${source} b.txt,a.txt;`;
+      log += `${source} b.txt/text/plain/1,a.txt/text/plain/1;`;
       expect(await text('log')).toBe(log);
     }
     const toggle = page.getByRole('button', { name: 'Toggle' });

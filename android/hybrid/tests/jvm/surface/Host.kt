@@ -4,11 +4,32 @@ import android.app.Activity
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-const val EXACT_NATIVE_VIEWS_ENABLED = false
+class SurfaceGlyphs(fonts: ExactFontRegistry)
+class ExactFontRegistry
+class Primitives { val measurer = Measurer() }
+class Measurer { val fonts = ExactFontRegistry() }
 
-class ExactCanvasView {
-    var isOverSurface = false
+abstract class KeyCanvas(context: android.content.Context) : android.view.View(context) {
+    var paint: (android.graphics.Canvas) -> Unit = {}
+    override fun draw(canvas: android.graphics.Canvas) = paint(canvas)
 }
+
+class ExactCanvasView : SurfaceCanvas(android.content.Context()) {
+    val scene = Scene()
+    val primitives = Primitives()
+}
+
+class Scene {
+    var parent = 2
+    fun markAncestors(id: Int, into: MutableSet<Int>) {
+        check(id == 4)
+        into.add(parent)
+    }
+    var dirty = 0
+    fun markEnclosingRowDirty(id: Int) { dirty = id }
+}
+
+class SceneNode(val id: Int, val generation: Int)
 
 /** Both threads of the host are lists that the test empties. */
 class ExactActivity : Activity() {

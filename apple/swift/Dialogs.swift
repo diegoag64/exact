@@ -1003,6 +1003,7 @@ final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
     if !(controller.viewIfLoaded is Banner) { controller.view.tag = Int(id) }
     clearDismissEpoch(for: ObjectIdentifier(controller))
     let animate = shouldAnimateTransition(requestedAnimated, in: owner.viewIfLoaded)
+    if !(controller.viewIfLoaded is Banner) { interruptPointer(host) }
     if let banner = controller.viewIfLoaded as? Banner {
       guard let (container, frame) = bannerPlacement(id, in: host, on: owner) else {
         removePendingShow(id)
@@ -1476,3 +1477,5 @@ func retainDepartingDialogLayers(_ view: SessionView, replaced: [UInt32], animat
 @MainActor @inline(__always) private func attachNamedBox(
   _: some UIPopoverPresentationController, in _: UIView
 ) -> Bool { false }
+
+@MainActor private func interruptPointer(_: some AnyObject) {}

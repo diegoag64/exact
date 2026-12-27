@@ -559,7 +559,7 @@ function routeRestore(record=/*private-rows{*/entryPaths/*}else{*/current/*}priv
         &runtime,
         &select_template(include_str!("route-focus.js"), "scroll-task", task),
         &crate::page_scroll::session(plan, include_str!("route-commit.js")),
-        "  ",
+        choose(plan.facts.leaving.get().any, "  dropGone();", "  "),
         if retained { "/*native-pop{*/if(!target)/*}else{*//*}native-pop*/routeScrollConfirm(tabChanged,top);" } else { "" },
         // A replacement can reuse the entry key while a restore still waits.
         pick(!kinds.is_empty(), choose(task, "if(changed&&!moved)scrollCancel();", "if(changed&&!moved)routeScrollCancel();")),

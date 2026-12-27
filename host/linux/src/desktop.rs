@@ -13,6 +13,7 @@ pub use documents::run as run_documents;
 pub use script::run as run_script;
 #[cfg(feature = "activities")]
 pub mod activity;
+mod announce;
 mod appearance;
 mod backend;
 #[cfg(feature = "camera")]
@@ -34,6 +35,7 @@ mod drag;
 pub mod editor;
 #[cfg(feature = "facts")]
 mod facts;
+mod folders;
 mod fonts;
 #[cfg(feature = "commands")]
 mod forms;
@@ -92,8 +94,10 @@ mod workspace;
 #[path = "../trials/gtk/world_backend.rs"]
 pub mod world;
 use crate::{settings, Http};
+use announce::announce;
 use exact_linux_api as api;
 use exact_scene::Kind;
+pub(crate) use folders::*;
 use futures_channel::mpsc::{unbounded, UnboundedSender};
 use futures_util::{
     future::{select, Either},
@@ -131,25 +135,6 @@ fn drawing_area(widget: &Widget) -> DrawingArea {
             })
     } else {
         widget.clone().downcast::<DrawingArea>().unwrap()
-    }
-}
-
-/// Ask the screen reader to say `message`. A window that no screen reader can reach says nothing.
-fn announce(
-    from: &impl IsA<gtk4::Accessible>,
-    message: &str,
-    priority: gtk4::AccessibleAnnouncementPriority,
-) {
-    use glib::translate::{from_glib_full, ToGlibPtr};
-    // `at_context` does not allow for the null that GTK returns with `GTK_A11Y=none`.
-    let context: Option<gtk4::ATContext> = unsafe {
-        let from = from.as_ref().to_glib_none();
-        from_glib_full(gtk4::ffi::gtk_accessible_get_at_context(from.0))
-    };
-    // Without an accessibility bus GTK uses its test context, whose class has no `announce`.
-    // GTK calls the missing function (4.14 to 4.20).
-    if context.is_some_and(|context| context.type_().name() != "GtkTestATContext") {
-        from.announce(message, priority);
     }
 }
 
@@ -338,6 +323,9 @@ impl WindowState {
         if frame.watch_focus {
             native::hover::follow_focus(self.window.upcast_ref());
         }
+        if frame.observed && !self.ground.imp().follows.replace(true) {
+            scroll::follow_page(&self.body, &self.input);
+        }
         self.visit.set(frame.back);
         if let Some(back) = &self.back {
             back.set_visible(frame.back.is_some());
@@ -372,6 +360,10 @@ impl WindowState {
             );
             card.update_property(&[Property::Modal(true), Property::Label(&modal.title)]);
             dialog.content.set_size_request(modal.rect.w, modal.rect.h);
+            match &self.motion {
+                Some(player) if modal.motion.is_some() => player.fade(modal, card.upcast_ref()),
+                _ => card.set_opacity(modal.opacity.clamp(0., 1.).into()),
+            }
         }
         let veil = frame.dialog.as_ref().and_then(|modal| modal.veil);
         self.veil.set(&self.layers.root, &self.body, veil);
@@ -421,7 +413,7 @@ impl WindowState {
         } else {
             controls
         };
-        let aim = native::aim::bind(frame.aim, &controls, frame.dialog.is_some());
+        let aim = native::aim::bind(frame.aim, &controls, frame.dialog.is_some(), &self.input);
         let mut pending: Option<scroll::NewRow> = None;
         let mut controls = controls.into_iter();
         while let Some(mut c) = controls.next() {
@@ -737,6 +729,7 @@ impl WindowState {
             &self.editors,
             aim,
             frame.edit,
+            &self.input,
         ));
         if let Some(update) = &self.reorder {
             update(mounts, order, frame.receipt);
@@ -784,6 +777,9 @@ pub use start::{present, run};
 struct Options {
     #[cfg(feature = "notifications")]
     reminders: Option<reminders::Receiver>,
+    /// The numbers of `setAppBadge`, for the status item.
+    #[cfg(all(feature = "notifications", feature = "tray"))]
+    badges: Option<futures_channel::mpsc::UnboundedReceiver<u32>>,
     #[cfg(feature = "wayland-desktop")]
     first: Option<direct::First>,
     #[cfg(feature = "wayland-desktop")]
@@ -917,7 +913,7 @@ impl Options {
 
 fn window(
     name: String,
-    options: Options,
+    #[cfg_attr(not(feature = "tray"), allow(unused_mut))] mut options: Options,
     launch: impl FnOnce(text::Font, worker::Channels) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
     #[cfg(feature = "wayland-desktop")]
@@ -930,6 +926,10 @@ fn window(
         }
     }
     gtk4::init().map_err(|e| e.to_string())?;
+    #[cfg(feature = "tray")]
+    if let Some(spec) = &mut options.tray {
+        spec.launches = options.entry.launches();
+    }
     glib::MainContext::default().block_on(session(name, options, launch))
 }
 
@@ -1090,7 +1090,12 @@ async fn session(
         let quit = port.as_ref().map_or(quit, |port| Box::new(port.quit()));
         #[cfg(not(feature = "commands"))]
         let kept = Rc::default();
-        tray::Tray::new(&window, &ground, input.clone(), spec, kept, quit)
+        let tray = tray::Tray::new(&window, &ground, input.clone(), spec, kept, quit);
+        #[cfg(feature = "notifications")]
+        if let Some(counts) = options.badges {
+            tray.follow_badge(counts);
+        }
+        tray
     });
     // A pending kinetic scroll can still ask for its frame clock in the
     // same main-loop iteration. Keep the window mapped until the loop exits.
@@ -1353,6 +1358,19 @@ async fn session(
             window.close();
             continue;
         }
+        #[cfg(feature = "commands")]
+        let event = match event {
+            Either::Right((
+                Some(Ok(Frame {
+                    ranges: Some(ask), ..
+                })),
+                _,
+            )) => {
+                ask.answer(&state.widgets);
+                continue;
+            }
+            event => event,
+        };
         #[cfg(feature = "surfaces")]
         let event = match event {
             Either::Right((Some(Ok(Frame { drawn, .. })), _)) if !drawn.is_empty() => {
@@ -1412,6 +1430,9 @@ async fn session(
             Either::Right((None, _)) => break Err("desktop worker closed".to_string()),
         }
     };
+    // The app no longer answers its icon or a later launch.
+    #[cfg(feature = "tray")]
+    drop(state.tray.take());
     #[cfg(feature = "notifications")]
     if let Some(task) = listener {
         task.abort();
@@ -1473,28 +1494,4 @@ async fn session(
         return Err(message);
     }
     result
-}
-
-pub(crate) fn data_dir(app: &api::App) -> Result<std::path::PathBuf, String> {
-    app_dir(&app.id, app.dev)
-}
-
-fn app_dir(id: &str, dev: bool) -> Result<std::path::PathBuf, String> {
-    let space = if dev { "dev" } else { "apps" };
-    Ok(data_root()?.join(space).join(id))
-}
-
-fn data_root() -> Result<std::path::PathBuf, String> {
-    use std::path::PathBuf;
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .map(|p| p.join(".local/share"))
-        })
-        .ok_or("set HOME or XDG_DATA_HOME to an absolute path")?;
-    Ok(base.join("exact"))
 }

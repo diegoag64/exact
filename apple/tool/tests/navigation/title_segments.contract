@@ -5,10 +5,15 @@ component App:
   state cards = false
   state frozen = false
   state edits = 0
-  action showDeck:
-    cards = frozen ? cards : false
-  action showCards:
-    cards = frozen ? cards : true
+  state changes = 0
+  state repeats = 0
+  action choose(value: bool):
+    if !frozen:
+      if value == cards:
+        repeats = repeats + 1
+      else:
+        changes = changes + 1
+        cards = value
   action freeze:
     frozen = !frozen
   action openCard:
@@ -23,12 +28,13 @@ component App:
             header:
               h2 "Kanji"
               row role="tablist" aria-label=(frozen ? "Frozen views" : "Views"):
-                button "Deck" role="tab" aria-selected=!cards press=showDeck
-                button "Cards" role="tab" aria-selected=cards press=showCards
+                button "Deck" role="tab" aria-selected=!cards press=choose(false)
+                button "Cards" role="tab" aria-selected=cards press=choose(true)
               button "More" aria-haspopup="menu" popovertarget="more"
             column id="more" popover="auto" role="menu":
               button "Edit" press=edit popovertarget="more" popovertargetaction="hide"
             text `${cards ? "Cards" : "Deck"} panel, ${edits} edits`
+            text `Changes ${changes}, repeats ${repeats}`
             button "Open card" press=openCard min-height=72
             button "Freeze" press=freeze min-height=72
         elif e.name == "card":

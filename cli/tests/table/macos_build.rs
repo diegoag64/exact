@@ -251,6 +251,43 @@ component App:
     }
 }
 
+/// Every host refuses the built-in MIDI under the grant too, so none offers the grant.
+#[test]
+fn midi_names_the_module_to_install_and_never_a_grant() {
+    let manifest = br#"{"app":{"id":"org.example.midi","name":"Midi"}}"#;
+    let granted = b"export const grants = 'device.midi purpose.midi';\n";
+    let strings = br#"{"purpose.midi":"Plays."}"#;
+    let access = b"type Midi = { state: string }\ncomponent App:\n  resource midi = exactMIDI() as shape Midi\n  action connect:\n    requestMIDIAccess()\n  view:\n    button midi.state press=connect\n";
+    // The notes that an app sends to no device need no grant.
+    let log = b"type Message = { output: string, data: number[], timeStamp: number }\ntype Midi = { sent: Message[] }\ncomponent App:\n  resource midi = exactMIDI() as shape Midi\n  action log:\n    sendMIDI(\"\", [144, 60, 100])\n  view:\n    button `${midi.sent.length}` press=log\n";
+    let install = "`exact module install midi`";
+    for host in ["web", "ios", "macos", "android", "linux", "windows"] {
+        // Linux checks app.ts before it looks at the plan.
+        let grants = if host == "linux" {
+            &[false][..]
+        } else {
+            &[false, true]
+        };
+        for (source, granting) in [(&access[..], grants), (&log[..], &[false])] {
+            for &grant in granting {
+                let mut files: Vec<(&str, &[u8])> =
+                    vec![("app.json", manifest), ("app.contract", source)];
+                if grant {
+                    files.push(("app.ts", granted));
+                    files.push(("strings/en.json", strings));
+                }
+                let (out, _) = run(&format!("exact check {host}"), &files);
+                let said = format!("{:?}", out.findings);
+                assert_ne!(out.exit_code, 0, "{host}: {said}");
+                assert!(said.contains(install), "{host} {grant}: {said}");
+                for wrong in ["device.midi", "purpose.midi", "on the other hosts"] {
+                    assert!(!said.contains(wrong), "{host} {grant}: {said}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_missing_grant_names_the_first_call_and_its_file() {
     let manifest =

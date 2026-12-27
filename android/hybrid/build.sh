@@ -121,24 +121,29 @@ pkg=$(printf '%s' "${pkg:-$app_id}" | tr '-' '_')
 app_name="${app_name:-${settings#*:*:*:}}"
 
 android_recipe() {
+    # An app with sounds has a second library beside the first.
+    sound=""
+    [ "$has_sounds" = 0 ] || sound="${1%/*}/libexact_sound.so"
     # The version script's contents matter. Its absolute producer path does not.
-    python3 -I - "$stage" "$1" "$links" "$profile" "$rustflags" "$cargo_feature_flags" "$api_level" <<'PYEOF'
+    python3 -I - "$stage" "$1" "$sound" "$links" "$profile" "$rustflags" "$cargo_feature_flags" "$api_level" <<'PYEOF'
 from hashlib import sha256
 from pathlib import Path
 import sys
 stage = Path(sys.argv[1])
 key = sha256()
-key.update(b"product" if sys.argv[3] else b"dynamic")
-for arg in sys.argv[4:-1]:
+sound, links = sys.argv[3:5]
+key.update(b"product" if links else b"dynamic")
+for arg in sys.argv[5:-1]:
     key.update(arg.encode() + b"\0")
 # Preserve the published API 29 host recipes.
 minimum = sys.argv[-1]
 if minimum != "29":
     key.update(b"min-sdk=" + minimum.encode() + b"\0")
-if sys.argv[3]:
-    key.update(sha256(Path(sys.argv[3]).read_bytes()).digest())
-for path in (stage / "jni.map", Path(sys.argv[2])):
-    key.update(sha256(path.read_bytes()).digest())
+if links:
+    key.update(sha256(Path(links).read_bytes()).digest())
+for path in (stage / "jni.map", sys.argv[2], sound):
+    if path:
+        key.update(sha256(Path(path).read_bytes()).digest())
 print(key.hexdigest())
 PYEOF
 }
@@ -148,8 +153,10 @@ select_android_library() (
     for dir in "$1"/*; do
         lib="$dir/libexact_android.so"
         [ -f "$lib" ] || continue
+        [ "$has_sounds" = 0 ] || [ -f "$dir/libexact_sound.so" ] || continue
         if [ "$(android_recipe "$lib")" = "${dir##*/}" ]; then
             cp "$lib" "$2" || exit 1
+            [ "$has_sounds" = 0 ] || cp "$dir/libexact_sound.so" "${2%/*}/" || exit 1
             [ "$(android_recipe "$2")" = "${dir##*/}" ] && exit 0
             exit 1
         fi
@@ -542,6 +549,7 @@ for option in \
     "$has_resize:--cfg exact_geometry_observers" \
     "$has_video_policy:--cfg exact_video_policy" \
     "$has_video_alpha:--cfg exact_video_alpha" \
+    "$has_video_part:--cfg exact_video_part" \
     "$has_background_playback:--cfg exact_now_playing" \
     "$has_frames:--cfg exact_android_frames" \
     "$has_video:--cfg exact_video" \
@@ -557,6 +565,7 @@ for option in \
     "$has_focus_pairs:--cfg exact_focus_pairs" \
     "$has_list_reveals:--cfg exact_list_reveals" \
     "$has_reveal_results:--cfg exact_reveal_results" \
+    "$has_interest:--cfg exact_interest" \
     "$has_invokers:--cfg exact_invokers" \
     "$has_key_routes:--cfg exact_key_routes" \
     "$has_key_shortcuts:--cfg exact_android_shortcuts" \
@@ -568,6 +577,7 @@ for option in \
     "$has_scroll_drags:--cfg exact_scroll_drags" \
     "$has_tile_reorder:--cfg exact_tile_reorder" \
     "$has_snap_changes:--cfg exact_snap_changes" \
+    "$has_pinch:--cfg exact_pinch" \
     "$has_pointer_events:--cfg exact_pointer_events" \
     "$has_pull_refresh:--cfg exact_pull_refresh" \
     "$has_scroll_zoom:--cfg exact_scroll_zoom" \
@@ -945,11 +955,7 @@ else
     )
 fi
 [ "$installed" = 1 ] || { : > "$compiled" && cp "$stage/features" "$storage/features"; }
-if [ -x "$strip_bin" ]; then
-    "$strip_bin" --strip-all -o "$stage/lib/arm64-v8a/libexact_android.so" "$stage/unstripped/libexact_android.so"
-else
-    cp "$stage/unstripped/libexact_android.so" "$stage/lib/arm64-v8a/libexact_android.so"
-fi
+strip_library android
 
 delivery_library
 sound_library
@@ -963,7 +969,7 @@ if [ -n "$drawn" ]; then
         eval "$(bun "$root/gpu/scripts/vulkan-environment.mjs")"
     fi
     if [ "$has_surfaces" = 1 ]; then
-        echo "On Android, a surface fills the window behind the page. It gets no touches, keys or fonts yet." >&3
+        echo "On Android, a surface follows its canvas. It gets no touches or keys yet." >&3
         EXACT_VULKAN_MANIFEST_SHA256=$(host_tool exact-android-tool bake-surfaces "$app_dir" \
             "$stage/assets/app.plan" "$stage/world-table" "$root/target/android/world-target-$pkg")
         export EXACT_VULKAN_MANIFEST_SHA256
@@ -1058,6 +1064,7 @@ for f in "$host_dir"/*.kt; do
         PullRefreshStub.kt) [ "$has_pull_refresh" = 0 ] || f="$host_dir/scroll/PullRefresh.kt" ;;
         PointerInputStub.kt) [ "$has_pointer_events" = 0 ] || f="$host_dir/press/PointerInput.kt" ;;
         SnapChangesStub.kt) [ "$has_snap_changes" = 0 ] || f="$host_dir/scroll/SnapChanges.kt" ;;
+        PinchesStub.kt) [ "$has_pinch" = 0 ] || f="$host_dir/gestures/Pinches.kt" ;;
         ScrollZoomStub.kt) [ "$has_scroll_zoom" = 0 ] || f="$host_dir/scroll/ScrollZoom.kt" ;;
         RevealResultsStub.kt) [ "$has_reveal_results" = 0 ] || f="$host_dir/lists/RevealResults.kt" ;;
         ScrollSnapStub.kt) [ "$has_scroll_snap" = 0 ] || f="$host_dir/scroll/ScrollSnap.kt" ;;
@@ -1074,6 +1081,7 @@ for f in "$host_dir"/*.kt; do
         SoundsStub.kt) [ "$has_sounds" = 0 ] || { set -- "$@" "$stage/SoundSession.kt" "$host_dir/sounds/SoundOutput.kt"; f="$host_dir/sounds/Sounds.kt"; } ;;
         AccessSetsStub.kt) [ "$has_access_sets" = 0 ] || f="$host_dir/controls/AccessSets.kt" ;;
         ButtonValueStub.kt) [ "$has_button_value" = 0 ] || f="$host_dir/controls/ButtonValue.kt" ;;
+        InterestStub.kt) [ "$has_interest" = 0 ] || f="$host_dir/controls/Interest.kt" ;;
         DescriptionStub.kt) [ "$has_descriptions" = 0 ] || f="$host_dir/controls/Description.kt" ;;
         ElementActionsStub.kt) [ "$has_access_actions" = 0 ] || f="$host_dir/press/ElementActions.kt" ;;
         NodeViewsStub.kt) [ "$has_keyboard$has_frames" = 00 ] || f="$host_dir/order/NodeViews.kt" ;;
@@ -1211,6 +1219,7 @@ for f in "$host_dir"/*.kt; do
         "$has_motion_transaction:motion/MotionTransaction.kt" \
         "$has_audio_level:audio/PlaybackLevel.kt" \
         "$has_video_alpha:video/VideoAlpha.kt" \
+        "$has_video_part:video/VideoPart.kt" \
         "$has_video_picture:video/VideoPicture.kt" \
         "$has_video_poster:video/VideoPoster.kt" \
         "$has_dialogs:ExactDialogHostStub.kt" \
@@ -1227,6 +1236,11 @@ for f in "$host_dir"/*.kt; do
     done
     set -- "$@" "$f"
 done
+if [ "$has_video_part" = 1 ]; then
+    [ "$profile" = host-dev ] && diagnostics=true || diagnostics=false
+    printf 'package exact.android\ninternal const val VIDEO_PART_DIAGNOSTICS = %s\n' "$diagnostics" > "$stage/VideoDiagnostics.kt"
+    set -- "$@" "$stage/VideoDiagnostics.kt"
+fi
 if [ "$has_markdown" = 1 ]; then
     set -- "$@" "$host_dir/atoms/TextRuns.kt"
 fi
@@ -1262,7 +1276,7 @@ if [ "$has_frames" = 1 ]; then
     [ "$has_video" = 1 ] || set -- "$@" "$host_dir/video/VideoGeometry.kt"
 fi
 if [ "$has_video" = "1" ]; then
-    set -- "$@" "$host_dir/video/VideoGeometry.kt" "$host_dir/video/ExactVideoHost.kt"
+    set -- "$@" "$host_dir/video/VideoGeometry.kt" "$host_dir/video/VideoPositions.kt" "$host_dir/video/ExactVideoHost.kt"
     if [ "$has_video_controls" = "1" ]; then
         set -- "$@" "$host_dir/video/ExactVideoControls.kt"
     else
@@ -1358,6 +1372,9 @@ if [ "$has_images" = "1" ]; then
         fi
         set -- "$@" "$imf"
     done
+fi
+if [ "$has_surfaces" = 1 ] || [ "$has_video_alpha" = 1 ]; then
+    set -- "$@" "$host_dir/texture/TextureHolder.kt"
 fi
 if [ "$has_tier2" = "1" ]; then
     set -- "$@" "$host_dir"/tier2/*.kt

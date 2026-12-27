@@ -231,7 +231,7 @@ for(const variant of ['shared','local','timed']){
   expect(await run(s=>s)).toEqual(submissions(true));
   const missing=[[['POST','/',false]],null,[]];
   if(variant==='local'){
-   const early=await run(s=>once(s,'function commitView(){routeCommit();','function commitView(){patch(r,prepared);routeCommit();'));
+   const early=await run(s=>once(s,'function commitView(){','function commitView(){patch(r,prepared);'));
    expect(early).toEqual(missing);
   }else if(variant==='shared'){
    expect(await run(s=>s,true)).toEqual([['/order','/order',true],...submissions(true)]);

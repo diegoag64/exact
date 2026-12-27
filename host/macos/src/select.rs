@@ -167,7 +167,7 @@ macro_rules! selection_flags {
                     text_root: _, uikit: _, quick: _,
                     // `mac_reader` selects the reader of this host.
                     reader: _,
-                    mac_store, mac_store_package, mac_store_sources, data_actor, event_streams, $($core,)*
+                    queries, mac_store, mac_store_package, mac_store_sources, data_actor, event_streams, $($core,)*
                 } = &self.archive_plan;
                 let mut flags = std::collections::BTreeSet::new();
                 let mut add = |name, enabled: bool| flags.extend(enabled.then_some(name));
@@ -181,6 +181,7 @@ macro_rules! selection_flags {
                 add("image_error", self.image_events.error);
                 add("captured_clock", self.captured.is_some_and(|c| c.clock));
                 add("captured_shown", self.captured.is_some_and(|c| c.shown));
+                add("queries", queries.is_some());
                 add("store", mac_store.is_some() || mac_store_package.is_some() || !mac_store_sources.is_empty());
                 add("launch", !self.launch.is_empty());
                 add("tooltip_delays", self.archive_plan.interest && self.tooltip_delays != [None; 2]);
@@ -243,13 +244,14 @@ selection_flags! {
         mac_replacements: false,
         mac_focus: true derived(base.focus_events),
         mac_characters: true derived(base.character_ranges),
+        event_facts: true derived(base.event_facts),
         mac_text_export: false [shown] from exact_core_plan::text_export_required(plan),
         document_commands: false from exact_core_link::reader::selected(plan)
             && exact_core_plan::document_commands_required(plan),
         mac_export_check: false derived(base.archive_plan.mac_text_export
             || exact_core_plan::declares_text_export(plan)),
         markdown_runs: true [standard_library] from selection::markdown_labels(plan),
-        geometry_observers: true [input] from handles(plan, &[Resize, Intersect]),
+        geometry_observers: true [input] from handles(plan, &[Resize, Intersect, Truncationchange]),
         host_requires_std: true,
         paint_order: true,
         ibex_carrier: true from (!config.store || !config.store_sources.is_empty())
@@ -269,6 +271,7 @@ selection_flags! {
         atom_press: false [shown] from exact_core_plan::atom_press(plan),
         copy_image: true from exact_core_plan::copy_image_required(plan),
         clipboard_writer: true from exact_core_plan::clipboard_writer_required(plan),
+        clipboard_html: true from local::writes_clipboard_html(plan),
         header_default: true [hint] from selection::header_default(plan),
         title_segments: true from selection::headers::controls(plan).segments,
         button_hints: true [hint] from selection::native_property(plan, &[PropId::AccessibilityHint, PropId::AccessibilityInputLabels, PropId::AccessibilityValue]),
@@ -279,6 +282,8 @@ selection_flags! {
         file_picker: true from selection::native(plan, "File"),
         file_cancel: true [hint] from exact_core_plan::file_inputs(plan)
             .any(|id| exact_core_plan::handles(plan, &plan.node(id), Cancel)),
+        file_error: true [hint] from exact_core_plan::file_inputs(plan)
+            .any(|id| exact_core_plan::handles(plan, &plan.node(id), Error)),
         slider_text: true from exact_core_plan::own_spinbutton(plan)
             || exact_core_plan::needs_slider_text(plan),
         slider_limits: true from exact_core_plan::slider_limits(plan),
@@ -334,6 +339,7 @@ selection_flags! {
         scroll_indicators: true => "macosHasScrollIndicators" from selection::scroll_indicators(plan),
         scroll_policy: true [hint] from selection::native_property(plan, &exact_schema::safe_area::SCROLL_PROPERTIES),
         refresh: true [input] from exact_core_link::plan_uses_refresh(plan),
+        scroll_drag_start: true [input] from handles(plan, &[Scrolldragstart]),
         selection_results: true from !plan.selection_actions().is_empty(),
         reveal_following: true from !plan.reveal_actions().is_empty(),
         scroll_positions: true from selection::native_property(plan, &[PropId::ScrollLeft, PropId::ScrollTop])
@@ -346,6 +352,7 @@ selection_flags! {
         virtual_lists: true derived(base.scroll && exact_core_plan::lists::uses_window(plan)),
         pinned_headers: true derived(base.scroll && selection::pinned_headers(plan)),
         grouped_rows: true [hint] from presentation::has_grouped_rows(plan),
+        workspace_counts: true,
         viewport: true [hint],
         screen_reader: true from selection::reads_resource(plan, "exactViewport", &["screenReader"]),
         fullscreen: true from selection::reads_resource(plan, "exactViewport", &["displayMode", "fullscreen"]),
@@ -511,6 +518,7 @@ selection_flags! {
         links: true => "macosHasLinks" from selection::appkit::links(plan),
         external_links: true from exact_core_plan::plan_uses_hrefs(plan),
         link_titles: true from selection::appkit::titled_links(plan),
+        drag_files: true from selection::drag_files(plan),
         drag_links: true from selection::drag_links(plan),
         file_drops: true [shown] from plan.bindings.iter()
             .any(|b| b.is_prop(PropId::DropAccept) && b.direct_text(plan).is_some_and(exact_core_plan::file_drop_filter)),
@@ -562,6 +570,16 @@ selection_flags! {
             .any(|node| exact_core_plan::text_context_menu(plan, &node)
                 && (base.tier2 || !exact_core_plan::paragraph_context_menu(plan, &node)))),
         character_ranges: true from plan.names_character(),
+        key_caps: true => "macKeyCaps" from plan.optional_fields("KeyboardEvent").any(|f| f == r#"getModifierState("CapsLock")"#),
+        pointer_caps: true => "macPointerCaps" from ["MouseEvent", "PointerEvent"].into_iter()
+            .any(|record| plan.optional_fields(record).any(|f| f == r#"getModifierState("CapsLock")"#)),
+        press_pointer: true => "macPressPointer" from plan.optional_fields("MouseEvent").any(|f| f == "pointerType"),
+        event_facts: true from plan.reads_event_facts()
+            || plan.optional_fields("PointerEvent").any(|name| !matches!(name, "isPrimary" | "characterRange")),
+        pointer_movement: true => "macPointerMovement" from plan.optional_fields("PointerEvent")
+            .any(|name| matches!(name, "movementX" | "movementY")),
+        pointer_target: true => "macPointerTarget" from plan.optional_fields("PointerEvent").any(|name| name == "target"),
+        key_target: true => "macKeyTarget" from plan.optional_fields("KeyboardEvent").any(|name| name == "target"),
         definitions: false from local::shows_definitions(plan),
         focus_events: true => "macFocusEvents" from handles(plan, &[Focusin, Focusout])
             // A field reports its own editing. Any other element is seen by the window alone.
@@ -825,7 +843,10 @@ pub(crate) fn select_with_modules(
         || s.swipes
         || s.wheel
         || s.history_swipe
-        || handles(plan, &[Pan, Pointerdown, Pointermove, Pointerup])
+        || handles(
+            plan,
+            &[Pan, Pointerdown, Pointermove, Pointerup, Pointercancel],
+        )
         || s.double_clicks && double_clicks_unpressed(plan)
         || has_style(plan, StyleId::Cursor);
     s.image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
@@ -865,6 +886,8 @@ pub(crate) fn select_with_modules(
     s.workspace_columns = config.workspace_columns(plan).unwrap_or_default();
     s.archive_plan.mac_table = !s.workspace_columns.is_empty();
     s.workspace_activation = s.archive_plan.mac_table && s.double_clicks;
+    s.workspace_counts =
+        s.workspace && !s.archive_plan.mac_table && presentation::has_grouped_counts(plan);
     let needs = s.requirements();
     let shown = selection_input || needs.shown || needs.input;
     s.native_events = shown;

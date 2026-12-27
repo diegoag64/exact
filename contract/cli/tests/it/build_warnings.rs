@@ -378,3 +378,42 @@ component App:
     assert!(file.ends_with("stage.contract"), "{bound:?}");
     assert_eq!((bound.span.line, bound.span.col), (6, 3), "{bound:?}");
 }
+
+/// No edit limits the visits that an `outlet` keeps, so a check leaves them to `exact verify`.
+#[test]
+fn a_check_names_retained_visits_only_where_the_app_walks_them() {
+    let app = App::new("outlet-visits");
+    let source = r#"routes nav:
+  home "/" Home
+  item "/item/:id" Item
+source words(id: string) as shape string[8]
+  url "https://words.example/{id}"
+component App:
+  view:
+    column:
+      WALK
+      outlet
+component Home:
+  view:
+    text "Home"
+component Item(id: string):
+  resource list = words(id) as shape string[8] else empty()
+  view:
+    column:
+      for word, i in list key=i:
+        text word
+"#;
+    let bounds = |walk: &str| {
+        let path = app.write("app.contract", &source.replace("WALK", walk));
+        let report = contract::check_path(&path);
+        assert!(report.ok, "{:?}", report.diagnostics);
+        let bounds = report.diagnostics.into_iter().map(|d| d.error);
+        bounds.map(|e| e.message).collect::<Vec<_>>()
+    };
+    assert_eq!(bounds("text top(nav).name"), [""; 0]);
+    let walked = bounds("text stack(nav).map(v => v.name).join(\" \")");
+    let [visits] = walked.as_slice() else {
+        panic!("{walked:#?}")
+    };
+    assert!(visits.contains("cap it, for example `stack(nav).slice(-20)`"));
+}

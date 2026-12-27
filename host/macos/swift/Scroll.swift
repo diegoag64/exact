@@ -124,6 +124,13 @@ extension NSClipView {
     )
   }
 
+  /// Elastic travel beyond an edge does not change the direction of a swipe.
+  var boundedScrollPosition: CGPoint {
+    let m = scrollMetrics()
+    return CGPoint(
+      x: min(m.range.width, max(0, m.position.x)), y: min(m.range.height, max(0, m.position.y)))
+  }
+
   var scrollPosition: CGPoint {
     CGPoint(
       x: bounds.minX + contentInsets.left,
@@ -839,8 +846,9 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     guard host?.views[nodeId] === self else { return }
     if !endsByTimer { movedGeneration = nil }
     if host?.scrollReports.pending[nodeId]?.completed == true {
+      let owner = incarnation
       host?.flushMacScrollReports(finishedOnly: true)
-      guard host?.views[nodeId] === self else { return }
+      guard incarnation == owner, host?.views[nodeId] === self else { return }
     }
     settleTimer?.invalidate()
     settleTimer = nil
@@ -854,14 +862,18 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     if notification != nil {
       if macosHasSnap && snapAxis != 0 { snapSwipe = MacSnapSwipe(self) }
       lineWheel?.stop()
+      if endsByTimer {
+        handleDidLiveScroll(nil)
+      } else {
+        startMacScrollDrag(self, event)
+      }
     }
-    if endsByTimer, notification != nil { handleDidLiveScroll(nil) }
   }
 
   /// AppKit animates a page for about 0.2 seconds. A stalled frame must not end it.
   @objc private func handleDidLiveScroll(_ notification: Notification?) {
     if !isLiveScrolling { handleWillStartLiveScroll(nil) }
-    if macosHasSnap && snapAxis != 0 { snapSwipe.move(to: contentView.scrollPosition) }
+    if macosHasSnap && snapAxis != 0 { snapSwipe.move(to: contentView.boundedScrollPosition) }
     if endsByTimer { scheduleDeferredSettle(0.3) }
   }
 
@@ -1393,3 +1405,5 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     applyRoundedClip(radius: 0, border: NSEdgeInsets())
   }
 }
+
+@inline(__always) private func startMacScrollDrag(_: some NSScrollView, _: NSEvent?) {}

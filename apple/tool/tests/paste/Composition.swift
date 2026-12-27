@@ -24,7 +24,8 @@ struct Snapshot {
   func nativeInput(
     _ target: UInt32, _ event: SceneNativeEvent, request: UInt64, value: String
   ) -> Bool {
-    let files = value.prefix { $0 != "\0" }.split(separator: "\n").map(String.init)
+    let fields = value.components(separatedBy: "\0")
+    let files = stride(from: 0, to: fields.count, by: 4).map { fields[$0] }.prefix { !$0.isEmpty }
     XCTAssertEqual(Set(files), registered, "The event came before its files")
     if refuses {
       refused += 1
@@ -83,7 +84,7 @@ extension PasteTests {
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
       }
       XCTAssertEqual(host.pastes.count, 2)
-      XCTAssertTrue(host.pastes.last?.hasSuffix("/0/image.png\0") == true)
+      XCTAssertTrue(host.pastes.last?.contains("/0/image.png\0image.png\0image/png\0") == true)
     }
     try checkCopies(area, host)
   }

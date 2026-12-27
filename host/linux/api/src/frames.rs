@@ -25,6 +25,15 @@ pub(super) fn keeps(plan: &Plan) -> bool {
     sandboxes.any(|s| s.split_ascii_whitespace().any(|t| t == "allow-same-origin"))
 }
 
+/// Refuse a command that moves a page in an app that has none.
+pub(super) fn check_moves(plan: &Plan) -> Result<(), String> {
+    let moves = |name: &str, _| matches!(name, "navigate" | "traverseHistory" | "stopLoading");
+    if exact_core_plan::any_command(plan, moves) && !reader::web_pages(plan) {
+        return Err("`navigate`, `traverseHistory` and `stopLoading` move an `iframe` that shows a web page on Linux. This app has none. Give the `iframe` an address that starts with https:// as its first page.".into());
+    }
+    Ok(())
+}
+
 pub(super) fn shows(app: &App) -> bool {
     let window = match app.payload {
         None => true,
@@ -38,7 +47,7 @@ pub(super) fn shows(app: &App) -> bool {
 pub(super) fn documents(plan: &Plan, root: &Path) -> Result<BTreeMap<u32, String>, String> {
     let web = Web {
         allows: &["allow-same-origin", "allow-forms", "allow-popups"],
-        moves: false,
+        moves: true,
     };
     let events = &[Load, Message, Close];
     let documents = reader::documents(plan, root, false, "Linux", events, Some(web))?;

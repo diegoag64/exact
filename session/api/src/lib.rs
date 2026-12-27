@@ -216,6 +216,9 @@ pub enum Op {
     Turns(u64),
     /// Read the engine position without transferring turn records.
     Progress,
+    /// [`Op::Progress`] of an engine that starts as this platform if none has started. The
+    /// answer names the platform of an engine that already runs.
+    RunAs(String),
     /// Report the effects of turns from this index. The delivery report already
     /// accounts for a refused commit on the named reply.
     Effects {
@@ -359,6 +362,9 @@ pub struct Progress {
     pub now_ms: f64,
     /// The clamped position if the last turn scrolled.
     pub position: Option<exact_engine_api::ScrollPosition>,
+    /// The platform whose files the engine runs. An older session does not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

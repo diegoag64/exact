@@ -20,6 +20,7 @@ macro_rules! files {
 }
 /// A file for each level of the map.
 const SOURCES: [(&str, &str); 3] = files!["": "MapProvider.kt", "MapLayers.kt", "MapPoints.kt"];
+const USER: [(&str, &str); 1] = files!["": "MapUser.kt"];
 const PROJECT: [(&str, &str); 4] = files![
     "maplibre/": "build.gradle", "settings.gradle", "gradle.lockfile", "gradle/verification-metadata.xml"
 ];
@@ -36,8 +37,10 @@ pub(super) fn used(plan: &exact_plan::Plan) -> bool {
     views.any(|view| plan.str(view.package) == local::MAPS_PROVIDER)
 }
 
-fn linked(level: Level) -> &'static [(&'static str, &'static str)] {
-    &SOURCES[..level.native_source_count(Target::Android)]
+fn linked(level: Level) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    SOURCES[..level.native_source_count(Target::Android)]
+        .iter()
+        .chain(USER.iter().take(usize::from(level.has_user())))
 }
 
 /// The Kotlin files of the map that the plan places, for the style that `app.json` names.
@@ -57,22 +60,26 @@ pub(super) fn sources(
     }
     let mut files = vec![("MapStyle.kt", style.into())];
     for &(name, text) in linked(level) {
-        // The view with points extends the one with markers, which is final in an app without points.
-        let extended = level.has_points() && name == "MapLayers.kt";
-        files.push((
-            name,
-            if extended {
-                text.replacen(CLOSED, OPEN, 1).into()
-            } else {
-                text.into()
-            },
-        ));
+        // Only the last view in the chain is final and named MapSurface.
+        let base = match name {
+            "MapLayers.kt" if level.has_points() => Some("MapMarkers"),
+            "MapLayers.kt" | "MapPoints.kt" if level.has_user() => Some("MapContent"),
+            _ => None,
+        };
+        let mut source = Cow::Borrowed(text);
+        if let Some(base) = base {
+            let open = format!("internal open class {base}(");
+            source = text.replacen("internal class MapSurface(", &open, 1).into();
+        }
+        if level.has_user() && name == "MapPoints.kt" {
+            // The position lies above the points, so its layers do not put the points out of order.
+            let below = "style.layers.filter { it.id !in POSITION }.takeLast(";
+            source = source.replacen("style.layers.takeLast(", below, 1).into();
+        }
+        files.push((name, source));
     }
     Ok(files)
 }
-
-const CLOSED: &str = "internal class MapSurface(";
-const OPEN: &str = "internal open class MapMarkers(";
 
 /// The files of points that the map names. The app takes them with it only if `app.json` lists them.
 pub(super) fn points(
@@ -164,7 +171,7 @@ pub(super) fn record(
 ) -> (ModuleSchema, BTreeMap<String, String>) {
     let level = Level::of(plan);
     let mut hash = Sha256::new();
-    for (_, text) in linked(level).iter().chain(&PROJECT).chain(&REVIEWED) {
+    for (_, text) in linked(level).chain(&PROJECT).chain(&REVIEWED) {
         hash.update(Sha256::digest(text));
     }
     hash.update(Sha256::digest(style));

@@ -281,12 +281,11 @@ component App:
       button "Clear" press=clear
 "#;
     let (plan, map) = contract::compile_path_source_mapped(path, source).unwrap();
-    for host in ["ios", "macos", "web"] {
+    for host in ["ios", "macos", "web", "linux"] {
         contract::check_plan_target(&plan, host, Some(&map), path).unwrap();
     }
     for (host, why) in [
         ("android", "launcher counts the notifications"),
-        ("linux", "number on an icon"),
         ("windows", "windows"),
     ] {
         let errors = contract::check_plan_target(&plan, host, Some(&map), path).unwrap_err();

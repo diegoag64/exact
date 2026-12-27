@@ -588,7 +588,11 @@ impl Report<'_> {
         if kind.is_svg_element() {
             return;
         }
-        if !NODES.contains(&kind) {
+        #[cfg(feature = "surfaces")]
+        let canvas = kind == NodeType::Canvas && node.surface.is_some();
+        #[cfg(not(feature = "surfaces"))]
+        let canvas = false;
+        if !canvas && !NODES.contains(&kind) {
             let name = kind.name();
             return self.refuse(format!("Windows does not show `{name}` yet."), Some(site));
         }
@@ -652,6 +656,18 @@ impl Report<'_> {
         for index in node.bindings.iter() {
             let binding = self.plan.binding(index);
             let site = AdmissionSite::NodeBinding(id, index);
+            if canvas && binding.is_style(StyleId::TouchAction) {
+                let value = exact_core_plan::literal_value(self.plan, &binding);
+                if !matches!(
+                    value.as_ref().and_then(|v| v.as_str()),
+                    Some("auto" | "none" | "pan-x" | "pan-y")
+                ) {
+                    let why =
+                        "Use auto, none, pan-x or pan-y as a literal touch-action on a canvas.";
+                    self.refuse(why.into(), Some(site));
+                }
+                continue;
+            }
             if binding.kind == BindingKind::Style && binding.id == StyleId::Fit as u16 {
                 if !exact_core_plan::shrinks_one_line(self.plan, id, &binding, leaf) {
                     self.refuse(FIT.into(), Some(site));
@@ -968,6 +984,16 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
             .collect(),
         hints,
     };
+    #[cfg(feature = "surfaces")]
+    for row in plan.surfaces.iter() {
+        let name = plan.str(row.name);
+        if !app.surfaces.iter().any(|s| s == name) {
+            report.refuse(
+                format!("Name the Rust type of surface {name:?} under surfaces in app.json."),
+                None,
+            );
+        }
+    }
     let status = plan_uses_menu_placement(plan, "status");
     let leaf = exact_core_plan::leaf_test(plan);
     for (index, node) in plan.nodes.iter().enumerate() {
@@ -999,12 +1025,21 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
                     "Windows does not deliver `keycapture` yet. Put `keydown` on the element that has the focus, or name the chord in the `aria-keyshortcuts` of a button.".into()
                 } else if handler.event == EventKind::Compositionstart {
                     "Windows does not deliver `compositionstart` yet. Use `input`, which also runs while an input method composes.".into()
+                } else if handler.event == EventKind::Blur && owner.is_some_and(|n| {
+                    literal(plan, &plan.node(NodesId(n as u32)), PropId::InputMode)
+                        .is_some_and(|mode| mode.eq_ignore_ascii_case("decimal"))
+                }) {
+                    "Windows does not deliver `blur`, which numeric `bind` with `inputmode=\"decimal\"` needs. Bind a string and call `parseNumber` from a button action.".into()
                 } else if matches!(handler.event, EventKind::Scrolldragstart | EventKind::Scrolldragend) {
                     format!("Windows does not deliver the event {:?} yet. Nothing on Windows reports a finger on a list. To load more rows, use `reachend` on a virtualized `list`.", handler.event)
                 } else if handler.event == EventKind::Accessibilityfocuschange {
                     "Windows does not deliver `accessibilityfocuschange`. Keep the controls on screen.".into()
+                } else if handler.event == EventKind::Truncationchange {
+                    "Windows does not deliver `truncationchange` yet. Always offer the full text.".into()
                 } else if handler.event == EventKind::Scrollsnapchange {
                     "Windows does not deliver `scrollsnapchange` yet, and nothing there reports where a scroller comes to rest. Let the reader choose with a button on each card.".into()
+                } else if matches!(handler.event, EventKind::Pinch | EventKind::Pinchrelease) {
+                    format!("Windows does not deliver `{}` yet. Put buttons beside it that run the same action.", handler.event.name())
                 } else {
                     format!("Windows does not deliver the event {:?} yet.", handler.event)
                 },
@@ -1068,12 +1103,21 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
                 format!("Windows does not run `{action}` when a command names it in `then=` yet."),
                 None,
             );
-        } else if !COMMANDS.contains(&(name, arity)) {
+        } else if !COMMANDS.contains(&(name, arity))
+            && !(cfg!(feature = "surfaces")
+                && name == "postMessage"
+                && arity == 2
+                && !plan.surfaces.is_empty())
+        {
             let known = COMMANDS.iter().any(|(command, _)| *command == name);
             let message = match known {
                 true => format!("Windows does not run `{name}` with these arguments yet."),
                 false if name == "motion" => "Remove `motion(transition=\"none\")` from the Windows entry. Windows plays no transition, so each change already shows at once.".into(),
-                false => format!("Windows does not run the command `{name}` yet."),
+                false => {
+                    let repair = exact_core_plan::lists::repair_for(&format!("command.{name}"));
+                    let repair = repair.map(|text| format!(" {text}.")).unwrap_or_default();
+                    format!("Windows does not run the command `{name}` yet.{repair}")
+                }
             };
             report.refuse(message, None);
         }
@@ -1085,11 +1129,15 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     for resource in &plan.resources {
         let name = plan.str(resource.source);
         if exact_plan::host_owned_source(name)
+            && !(cfg!(feature = "surfaces") && name == "exactSurface" && !plan.surfaces.is_empty())
             && !["exactTime", "exactPage", "exactViewport"].contains(&name)
         {
             let mut message = format!("Windows does not supply `{name}()` yet.");
             if exact_core_plan::visible_rows(plan, &resource).is_some() {
                 message.push_str(" Nothing there reports which rows of a list show (`visibleKeys`). To load more rows near the end, use `reachend` on the list.");
+            }
+            if let Some(repair) = exact_core_plan::lists::repair_for(&format!("resource.{name}")) {
+                message.push_str(&format!(" {repair}."));
             }
             report.refuse(message, None);
         }
@@ -1232,7 +1280,13 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     let controls = report.controls;
     // The plain program has no reader for font files.
     let fonts = !plan.faces.is_empty();
-    let page = !plan.fetches.is_empty() || fields || art || controls || frames || fonts;
+    let page = (cfg!(feature = "surfaces") && !plan.surfaces.is_empty())
+        || !plan.fetches.is_empty()
+        || fields
+        || art
+        || controls
+        || frames
+        || fonts;
     #[cfg(feature = "modules")]
     let page = page || !plan.modules.is_empty();
     let translated = plan.locales.len() > 1 && (!plan.texts.is_empty() || plan.format.is_some());
@@ -1240,7 +1294,9 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     if plain && supported(bare.admit_selected::<false>(plan)).is_ok() {
         return Ok(Runner::Plain);
     }
-    let links = exact_core_link::dynamic_desktop(StyleColumn::Neutral).with_clipboard_writer(true);
+    let links = exact_core_link::dynamic_desktop(StyleColumn::Neutral)
+        .with_clipboard_writer(true)
+        .with_surface_errors(cfg!(feature = "surfaces") && !plan.surfaces.is_empty());
     match supported(links.admit_selected::<true>(plan)) {
         Ok(()) if exact_linux_api::sockets(&app.streams) => Ok(Runner::Sockets),
         Ok(()) if !app.streams.is_empty() => Ok(Runner::Streams),

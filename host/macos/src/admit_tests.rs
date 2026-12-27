@@ -101,6 +101,19 @@ fn macos_accepts_a_pan_event_after_bound_arguments() {
 }
 
 #[test]
+fn only_a_mac_scroll_drag_listener_links_the_start_event() {
+    let cfg = crate::MacosAppConfig::defaults_for("scroll");
+    for (event, hears) in [("scrolldragstart=grab", true), ("", false)] {
+        let source = format!("component App\n  state n = 0\n  action grab\n    n = n + 1\n  view\n    scroll height=120 {event}\n      text `{{n}}`\n");
+        let plan = contract::compile(&source).unwrap();
+        let selected = crate::build::select_for_plan(&plan, &cfg, true);
+        assert_eq!(selected.native_events, hears);
+        let (_, links) = crate::build::emit_links(&selected);
+        assert_eq!(links.contains("SceneNativeEvent.scrolldragstart"), hears);
+    }
+}
+
+#[test]
 fn macos_presents_refresh_with_and_without_other_native_hints() {
     let source = r#"component App
   state count = 0

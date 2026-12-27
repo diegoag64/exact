@@ -4,12 +4,30 @@ use std::ffi::OsString;
 
 /// Immutable launch input. The running engine owns the current URL.
 #[derive(Clone, Default)]
-pub struct LaunchUrl(Option<String>);
+pub struct LaunchUrl {
+    path: Option<String>,
+    /// What later launches ask, until the first window takes it.
+    #[cfg(feature = "tray")]
+    launches: std::sync::Arc<std::sync::Mutex<Option<super::tray::Launches>>>,
+}
 
 impl LaunchUrl {
     #[cfg(feature = "notifications")]
     pub(crate) fn reminder(path: &str) -> Self {
-        Self(Some(path.to_owned()))
+        Self::at(path)
+    }
+
+    /// Open at the URL of `other`.
+    #[cfg(feature = "notifications")]
+    pub(super) fn turn(&mut self, other: Self) {
+        self.path = other.path;
+    }
+
+    fn at(path: &str) -> Self {
+        Self {
+            path: Some(path.to_owned()),
+            ..Self::default()
+        }
     }
 
     pub fn split(args: &[OsString]) -> Result<(Self, &[OsString]), String> {
@@ -24,16 +42,42 @@ impl LaunchUrl {
         if flag != "--url" || !api::origin::local_path(path) {
             return Err(usage.into());
         }
-        Ok((Self(Some(path.into())), &[]))
+        Ok((Self::at(path), &[]))
     }
 
-    #[cfg(any(feature = "signed-updates", feature = "notifications"))]
+    #[cfg(any(
+        feature = "signed-updates",
+        feature = "notifications",
+        feature = "tray"
+    ))]
     pub fn explicit(&self) -> bool {
-        self.0.is_some()
+        self.path.is_some()
+    }
+
+    /// Nothing when an app with a status item runs already, and its window shows. Ask before the
+    /// app opens a store or asks for a folder, because the running copy holds them.
+    pub(super) fn first(
+        self,
+        _plan: &exact_plan::Plan,
+        _dev: bool,
+    ) -> Result<Option<Self>, String> {
+        #[cfg(feature = "tray")]
+        if !_dev && api::status_item(_plan) {
+            let Some(launches) = super::tray::Launches::first(self.explicit())? else {
+                return Ok(None);
+            };
+            *self.launches.lock().unwrap() = launches;
+        }
+        Ok(Some(self))
+    }
+
+    #[cfg(feature = "tray")]
+    pub(super) fn launches(&self) -> Option<super::tray::Launches> {
+        self.launches.lock().unwrap().take()
     }
 
     pub fn url(&self) -> &str {
-        self.0.as_deref().unwrap_or("/")
+        self.path.as_deref().unwrap_or("/")
     }
 
     /// Check the URL against the plan that the process opens, and load the plan's fonts. All text
@@ -44,7 +88,7 @@ impl LaunchUrl {
     }
 
     pub fn check(&self, plan: &exact_plan::Plan) -> Result<(), String> {
-        let Some(path) = self.0.as_deref() else {
+        let Some(path) = self.path.as_deref() else {
             return Ok(());
         };
         if plan.router.is_none() {
@@ -146,15 +190,21 @@ impl Package {
 }
 
 pub(super) fn print_protocol(provider: api::Provider) {
+    println!("{}", protocol(provider));
+}
+
+/// The protocol of `provider`, with the optional parts that this build links.
+fn protocol(provider: api::Provider) -> String {
     let tray = cfg!(feature = "tray").then_some(api::TRAY);
     let reader = cfg!(feature = "reader").then_some(api::READER);
     let surface = cfg!(feature = "surfaces").then_some(api::surfaces::PART);
     let streams = cfg!(feature = "event-streams").then_some(api::STREAMS);
     let sockets = cfg!(feature = "socket-streams").then_some(api::SOCKETS);
     let clock = cfg!(feature = "wall-clock").then_some(api::CLOCK);
-    let parts = tray.into_iter().chain(reader).chain(surface);
+    let context = cfg!(feature = "context-menus").then_some(api::CONTEXT);
+    let parts = tray.into_iter().chain(reader).chain(surface).chain(context);
     let linked: String = parts.chain(streams).chain(sockets).chain(clock).collect();
-    println!("{}{linked}", provider.protocol());
+    format!("{}{linked}", provider.protocol())
 }
 
 /// Checks the library beside the program for `--verify`.
@@ -190,7 +240,9 @@ pub(super) fn package_for<const MOTION: bool>(
             #[cfg(feature = "script-http")]
             p if p.app_http() => return Ok(Some((Package(bytes), false, entry))),
             #[cfg(feature = "origin")]
-            p if p.base() == api::Provider::Origin => super::origin::decode(&bytes, p).map(drop)?,
+            p if p.base() == api::Provider::Origin => {
+                check_surfaces(&super::origin::decode(&bytes, p)?.0)?
+            }
             #[cfg(feature = "activities")]
             api::Provider::Activities => api::activity::decode(&bytes).map(drop)?,
             #[cfg(feature = "activity-queries")]

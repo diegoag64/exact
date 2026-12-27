@@ -25,7 +25,7 @@ function watch(type,received,settled=()=>false){
   };
 }
 // Finds the point that the input goes to and watches for `type` there.
-function begin(host,watch,{form,target,at},type){
+function begin(host,watch,{form,target,at,keyboard},type){
   const node=host.node(target);
   if(!node)return {reason:'use a mounted test id',missing:true};
   if(!node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return {reason:'reveal the element first'};
@@ -33,6 +33,11 @@ function begin(host,watch,{form,target,at},type){
   if(!['hover','wheel','dragenter','drop'].includes(form)&&(node.matches(':disabled')||node.closest('[aria-disabled="true"]')))
     return {disabled:'the control is disabled'};
   if(['type','paste'].includes(form)&&node.readOnly)return {disabled:'the field is read-only'};
+  if(keyboard){
+    const field=document.activeElement;
+    const types=field.isContentEditable||field.matches('textarea,input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file],[type=button],[type=submit],[type=reset],[type=image])');
+    if(!types||field.readOnly)return {reason:'`into keyboard` needs the focus in a text field. Press the field first'};
+  }
   const box=node.getBoundingClientRect();
   const x=box.x+(at?at[0]:box.width/2),y=box.y+(at?at[1]:box.height/2),hit=document.elementFromPoint(x,y);
   if(!hit)return {reason:'the point is outside the viewport. Bring it into view with `scroll`'};
@@ -48,13 +53,26 @@ function begin(host,watch,{form,target,at},type){
   return {x,y};
 }
 // Where a drag ends. Its own element often covers the place, so the place need only be in view.
-function place(host,watch,{to,at}){
+function place(host,watch,{to,at,keyboard}){
   const node=host.node(to);
   if(!node)return {reason:'the drag ends on '+JSON.stringify(to)+', which is not mounted'};
   const box=node.getBoundingClientRect();
   const x=box.x+(at?at[0]:box.width/2),y=box.y+(at?at[1]:box.height/2);
-  if(x<0||y<0||x>=innerWidth||y>=innerHeight)return {reason:'the drag ends outside the viewport'};
+  if(x<0||y<0||x>=innerWidth||y>=innerHeight&&!keyboard)return {reason:'the drag ends outside the viewport'};
   return {x,y};
+}
+// The line and the distances from its middle on which two fingers pinch, as far apart as the visible
+// part of the element lets them be.
+function spread(host,watch,{target,scale},{x,y}){
+  const node=host.node(target),box=node.getBoundingClientRect();
+  const across=Math.min(x-Math.max(box.left,0),Math.min(box.right,innerWidth)-x)-1;
+  const down=Math.min(y-Math.max(box.top,0),Math.min(box.bottom,innerHeight)-y)-1;
+  const along=across>=down?[1,0]:[0,1],far=Math.max(across,down);
+  const [from,to]=scale>1?[far/scale,far]:[far,far*scale];
+  if(Math.min(from,to)<2)return {reason:'the element has no room for this pinch'};
+  if(![-from,from].every(by=>node.contains(document.elementFromPoint(x+along[0]*by,y+along[1]*by))))
+    return {reason:'another element takes one of the two fingers'};
+  return {along,from,to};
 }
 // Keys go to the element with the focus. Without one, the page's `main` hears them.
 function focused(host,watch,{target,phase}){
@@ -194,6 +212,18 @@ export function gestures({cdp,call,evaluate,surface,observe,traverse,inputBox,re
     dblclick:['dblclick',async point=>{await click(point);await click(point,'left',2);}],
     contextmenu:['contextmenu',point=>click(point,'right')],
     wheel:['wheel',(point,{by:[deltaX,deltaY]})=>mouse('mouseWheel',point,{deltaX,deltaY})],
+    pinch:['pointerdown',async(point,step)=>{
+      const {along,from,to,reason}=await page(spread,step,point);
+      if(reason)step.fail(reason);
+      const fingers=by=>[-by,by].map((by,id)=>({id,x:point.x+along[0]*by,y:point.y+along[1]*by}));
+      const send=(type,touchPoints)=>call('Input.dispatchTouchEvent',{type,modifiers,touchPoints});
+      // The second finger lands after the first.
+      await send('touchStart',fingers(from).slice(0,1));
+      await send('touchStart',fingers(from));
+      // A page can measure from the first move, so that one is short.
+      for(const part of [.01,.2,.4,.6,.8,1])await send('touchMove',fingers(from+(to-from)*part));
+      await send('touchEnd',[]);
+    }],
     down:['pointerdown',(point,{mouse})=>down(point,mouse)],
     dragenter:['dragenter',(point,{offer})=>over(point,offer)],
     drop:['drop',async(point,{offer})=>{
@@ -285,7 +315,7 @@ export function gestures({cdp,call,evaluate,surface,observe,traverse,inputBox,re
       return;
     }
     if(!('x' in point))fail(point.disabled??point.reason,point.missing);
-    if(!step.offer&&step.mouse!==false)await mouse('mouseMoved',point);
+    if(!step.offer&&step.mouse!==false&&form!=='pinch')await mouse('mouseMoved',point);
     const chosen=form==='type'?await page(choose,step):false;
     if(chosen)fail(chosen);
     if(chosen===false)await perform(point,{...step,fail});

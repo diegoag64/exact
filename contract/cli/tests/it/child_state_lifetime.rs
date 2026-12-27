@@ -4,6 +4,7 @@
 mod constant_conditions;
 mod keyed;
 mod mutations;
+mod request_inputs;
 
 use crate::exact_runner::Kernel;
 use crate::exact_runner::{
@@ -868,8 +869,9 @@ component Late(beat: action()):
   resource late = wait() as shape P[]
   view:
     column:
-      Fold(start=late.length > 0):
-        Tick(beat=beat)
+      if late.length > 0:
+        Fold(start=late.length > 0):
+          Tick(beat=beat)
 component Send:
   mutation sent as shape P
   action go:

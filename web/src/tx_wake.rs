@@ -197,6 +197,7 @@ pub(crate) fn replay(plan: &Plan, held_clicks: bool) -> String {
         .replace("/*deliver*/", &delivery)
 }
 
+// Waking aborts every listener here, so none needs to test whether the page is awake.
 fn build_wake_door(plan: &Plan) -> String {
     let script = "(()=>{const s=document.currentScript,r=s.parentElement,/*address*/s.remove();\
 async function verifiedRegion(p,i){if(!('integrity'in Request.prototype))throw Error('SRI');\
@@ -213,25 +214,27 @@ go=e=>{w=e?250:w;wake().catch(()=>{if(!aw){q.length=0;/*retry*/addEventListener(
 load=()=>mp||=(async()=>{const m=document.querySelector('script[type=\"importmap\"]'),\
 e=m&&Object.entries(JSON.parse(m.textContent).integrity||{})[0];\
 if(!e)throw Error('SRI');return(await verifiedRegion(e[0].slice(1),e[1])).default;})().catch(e=>{mp=0;throw e}),\
-wake=()=>api?Promise.resolve(api):load().then(fn=>{if(api)return api;aw=1;ac.abort();\
+pre=(e,s)=>{if(e.target?.closest?.(s))load().catch(()=>{})},\
+wake=()=>load().then(fn=>{if(api)return api;aw=1;ac.abort();\
 /*held*/\
 api=fn(r,verifiedRegion,iu);\
 /*replay*/\
-return api;}),nv=globalThis.navigation;\
-on(r,'pointerdown',e=>{/*out*/if(e.target?.closest?.('a,'+btn+','+inp))load().catch(()=>{})});\
-on(r,'focusin',e=>{if(e.target?.matches?.(inp))load().catch(()=>{})});\
+return api;}),nv=self.navigation;\
+on(r,'pointerdown',e=>{/*out*/pre(e,'a,'+btn+','+inp)});\
+on(r,'focusin',e=>pre(e,inp));\
 const mk=e=>{const t=e.target;if(t?.matches?.(inp)){/*note*/go()}};\
 on(r,'input',mk);on(r,'change',mk);\
 on(r,'click',e=>{const t=e.target?.closest?.(btn);if(!t||/*closed*/)return;/*point*/hold(e,0,t)});\
-on(r,'submit',e=>{if(e.target)hold(e,1,e.target)});\
-const tr=e=>{if(!aw&&e.navigationType==='traverse')wake().then(b=>b.onEntryChange(e),()=>location.reload());};\
+on(r,'submit',e=>hold(e,1,e.target));\
+const tr=e=>{if(e.navigationType==='traverse')wake().then(b=>b.onEntryChange(e),()=>location.reload());};\
 if(nv){\
-on(nv,'navigate',e=>{if(aw||!r.isConnected||!e.canIntercept||e.hashChange||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
+on(nv,'navigate',e=>{if(!r.isConnected||!e.canIntercept||e.hashChange||e.downloadRequest!==null||!/^push|replace$/.test(e.navigationType))return;\
 const a=e.sourceElement?.closest('a'),u=new URL(e.destination.url);\
 if(a?.matches('/*native-link*/')||u.origin!==location.origin)return;/*external*/\
 /*leave*/e.intercept({focusReset:'manual',scroll:/*scroll*/,async handler(){try{const b=await wake();e.signal.throwIfAborted();await b.runLink(e,u,a);}catch{if(!e.signal.aborted)location.reload();}}});});\
 on(nv,'currententrychange',tr);\
 }else on(self,'popstate',()=>tr({navigationType:'traverse'}));\
+/\\?/.test(iu)&&go();\
 })();";
     let script = script
         .replace("/*address*/", &crate::tx_opt::door_address(plan, true))

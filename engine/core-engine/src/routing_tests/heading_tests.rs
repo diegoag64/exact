@@ -106,7 +106,7 @@ component Reserved:
             .expect("header");
         assert_eq!(title, "Build");
         assert_eq!(chrome.title_weight, weight);
-        let leading = step % 3 == 0 && !cfg!(exact_host_appkit);
+        let leading = step % 3 == 0 && !cfg!(any(exact_host_appkit, exact_android_canvas));
         assert_eq!(chrome.title_mode, if leading { 2 } else { 0 });
         assert_eq!(chrome.subtitle == 0, subtitle.is_none());
         assert_eq!(
@@ -240,8 +240,9 @@ component App:
 }
 
 #[test]
-// AppKit keeps the title of a window where the system puts it.
-#[cfg(not(exact_host_appkit))]
+// AppKit keeps the title of a window where the system puts it, and the Android bar does not
+// read the title's alignment.
+#[cfg(not(any(exact_host_appkit, exact_android_canvas)))]
 fn leading_title_requires_the_heading_to_supply_its_own_alignment() {
     let plan = contract::compile(
         r#"routes nav:
@@ -276,6 +277,8 @@ component App:
     }
 }
 
+// The Android bar has no title segments.
+#[cfg(not(exact_android_canvas))]
 #[test]
 fn a_header_publishes_its_tabs_as_title_segments() {
     let plan = contract::compile(

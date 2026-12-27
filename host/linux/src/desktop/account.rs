@@ -20,7 +20,7 @@ use exact_auth_door::{
     AccountDoor, DoorCapability, DoorConfig, Exchanged, Phase, Proof, RefreshTicket, Refreshing,
     SharedStore, SignInStep, SignInTicket,
 };
-use exact_auth_oauth::AuthError;
+use exact_auth_oauth::{AuthError, ServiceTransport};
 use exact_engine_api::{Engine, Reply};
 use exact_origin_state::time::{launching_with, Launch, WallPoll};
 use exact_secrets::LeasedBackend;
@@ -112,8 +112,8 @@ struct Session<'a, B: LeasedBackend + 'static> {
     input: Sender<Action>,
     authorize: Authorize,
     asking: Option<(SignInTicket, Cancellable)>,
-    transport: Transport,
-    endpoint: String,
+    transport: Arc<ServiceTransport>,
+    issuer: String,
     agent: ureq::Agent,
     dev: bool,
     prompt: u64,
@@ -198,12 +198,12 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
         if let Some(streams) = &mut self.streams {
             streams.run(&mut self.door, &self.input);
         }
-        let transport = self.transport;
         for step in outbound.sign_in {
             let ticket = step.ticket().clone();
             if let SignInStep::Exchange { .. } = step.step() {
+                let transport = self.transport.clone();
                 self.task(move || {
-                    Answer::Exchange(ticket, step.exchange_with(&transport).unwrap())
+                    Answer::Exchange(ticket, step.exchange_with(&*transport).unwrap())
                 });
                 continue;
             }
@@ -213,13 +213,17 @@ impl<B: LeasedBackend + 'static> Session<'_, B> {
             self.task(move || Answer::Proof(ticket, authorize(step.step(), &cancel)));
         }
         for work in outbound.refresh {
+            let transport = self.transport.clone();
             self.task(move || {
-                Answer::Refresh(work.ticket().clone(), work.refresh_with(&transport))
+                Answer::Refresh(work.ticket().clone(), work.refresh_with(&*transport))
             });
         }
         let mut again = false;
         for work in outbound.requests {
-            if work.method() != "GET" || work.url() != self.endpoint || !work.body().is_empty() {
+            if work.method() != "GET"
+                || !api::account::at_issuer(&self.issuer, work.url())
+                || !work.body().is_empty()
+            {
                 return Err("Unsupported account request".into());
             }
             let subject = self.door.snapshot().subject.clone();
@@ -563,8 +567,9 @@ fn run<B: LeasedBackend + 'static>(
     dev: bool,
     #[cfg(feature = "script")] calls: Option<Calls>,
 ) -> Result<(), String> {
-    let transport = Transport::for_issuer(&config.auth.issuer)?;
-    let endpoint = format!("{}/api/me", config.auth.issuer);
+    Transport::for_issuer(&config.auth.issuer)?;
+    let transport = Arc::new(ServiceTransport::new(&config.auth));
+    let issuer = config.auth.issuer.clone();
     let wall = WallPoll::start(wall::read)?;
     let zero = wall.origin;
     let row = font.row;
@@ -607,7 +612,7 @@ fn run<B: LeasedBackend + 'static>(
         authorize,
         asking: None,
         transport,
-        endpoint,
+        issuer,
         agent: reads::agent(),
         dev,
         prompt: 0,

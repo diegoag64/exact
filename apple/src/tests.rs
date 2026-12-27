@@ -1077,12 +1077,12 @@ fn ibex_live_clock_anchors_at_construction_and_validates_samples() {
         session.clock_origin.is_some(),
         "ibex-carrier session must record clock_origin at construction"
     );
-    let backdated = std::time::Instant::now() - std::time::Duration::from_millis(25);
+    let backdated = crate::running_ms() - 25.;
     session.clock_origin = Some(backdated);
     let uptime = 250_000_000.;
     let base = session.resolve_uptime_anchor(|| uptime, 0.).unwrap();
     let elapsed = uptime - base;
-    let upper = backdated.elapsed().as_secs_f64() * 1000. + 5.;
+    let upper = crate::running_ms() - backdated + 5.;
     assert!(
         elapsed >= 25. && elapsed <= upper,
         "anchor must include time since session creation: elapsed={elapsed} upper={upper}"

@@ -24,6 +24,7 @@ pub(super) fn requirements(
         (!app.resources.is_empty(), "resources"),
         (app.origin_envelope.is_some(), "origin"),
         (worlds, "worlds"),
+        (crate::calls::live_queries(plan, dir, config), "queries"),
         (config.workspace.is_some(), "workspace_bindings"),
         (!config.url_schemes.is_empty(), "url_schemes"),
         (delivery, "delivery"),

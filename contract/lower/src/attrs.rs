@@ -298,6 +298,31 @@ fn style_fallback(value: &Expr) -> Option<&Expr> {
     (absent && (identity || clear) && matches!(**none, Expr::Str(..))).then_some(none)
 }
 
+// UIKit uses physical edges even when the writing direction changes.
+fn gesture_edges(value: &Expr) -> Option<u8> {
+    let Expr::Str(value, _) = value else {
+        return None;
+    };
+    if value.trim() == "none" {
+        return Some(0);
+    }
+    let mut mask = 0;
+    for edge in value.split_ascii_whitespace() {
+        let bit = match edge {
+            "top" => 1,
+            "left" => 2,
+            "bottom" => 4,
+            "right" => 8,
+            _ => return None,
+        };
+        if mask & bit != 0 {
+            return None;
+        }
+        mask |= bit;
+    }
+    (mask != 0).then_some(mask)
+}
+
 fn is_string_list(ty: &Ty) -> bool {
     matches!(ty, Ty::List(t) | Ty::BoundedList(t, _) if matches!(**t, Ty::String | Ty::Unknown))
 }
@@ -866,6 +891,13 @@ impl Lowerer<'_> {
                 );
             }
         }
+        if a.name == "truncationchange" && !tags::paragraph(tag) {
+            return err(
+                "lower-attr-tag",
+                format!("A `{tag}` cannot report `truncationchange`. Put it on the `text` or `p` that may lose words"),
+                a.span,
+            );
+        }
         // @ref LLP 1045 D3 — `none` or `markdown`, styling a `text`'s or a
         // `textarea`'s own string; another word did nothing.
         if a.name == "markup" {
@@ -1051,6 +1083,19 @@ impl Lowerer<'_> {
             }
             tags::AttrTarget::Prop(prop) => {
                 use exact_kernel_style::PropId;
+                if prop == PropId::DeferredGestureEdges {
+                    if let Some(sites) = &mut self.sites {
+                        sites.gesture_edges.get_or_insert(a.span);
+                    }
+                    let Some(mask) = gesture_edges(&a.value) else {
+                        let grammar = crate::vocab::accepts(prop).unwrap();
+                        return err("lower-attr-value", format!("`-exact-defer-system-gestures` takes a string literal containing {grammar}"), a.span);
+                    };
+                    let mut asm = Asm::new();
+                    asm.number(f64::from(mask));
+                    bindings.push(prop_row(prop, self.b.code(asm), a.written));
+                    return Ok(());
+                }
                 if prop == PropId::KeyboardAccessory {
                     if tag != "textarea" {
                         return err(

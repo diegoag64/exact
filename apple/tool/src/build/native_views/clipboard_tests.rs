@@ -71,3 +71,78 @@ component App:
     };
     assert!(refuses_the_read(&plan) && !refuses_the_read(&writer));
 }
+
+#[test]
+fn each_clipboard_write_links_only_its_own_files() {
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    fs::copy(
+        root().join("modules/packages/clipboard/tests/copy/app.json"),
+        app.path().join("app.json"),
+    )
+    .unwrap();
+    let write = ["Module.swift", "Write.swift"];
+    for (name, call, own, sanitizes) in [
+        ("writeText", r#"writeText(text="a")"#, None, false),
+        (
+            "writeText",
+            r#"writeText(text="a", localOnly=true)"#,
+            Some(vec!["WriteText.swift"]),
+            false,
+        ),
+        (
+            "writeHtml",
+            r#"send copied = writeHtml(html="<b>a</b>")"#,
+            Some(vec!["Sanitizer.swift", "WriteHtml.swift"]),
+            true,
+        ),
+        (
+            "writeUrl",
+            r#"writeUrl(url="https://example.org")"#,
+            Some(vec!["Address.swift", "WriteUrl.swift"]),
+            false,
+        ),
+    ] {
+        let source = format!(
+            r#"use {name} from "{}"
+component App:
+  mutation copied as shape string
+  action copy:
+    {call}
+  view:
+    button "Copy" press=copy
+"#,
+            local::clipboard::PACKAGE_ID
+        );
+        fs::write(&entry, source).unwrap();
+        for target in [Target::Ios, Target::Macos] {
+            let compiled =
+                contract::compile_path_ported_for_target(&entry, target.as_str()).unwrap();
+            let contract::PortCompiled::Ordinary(plan, _) = compiled else {
+                panic!("expected an ordinary app")
+            };
+            assert_eq!(writes_clipboard_html(&plan), sanitizes, "{call}");
+            // The host writes a text without options itself.
+            assert_eq!(
+                exact_core_plan::clipboard_writer_required(&plan),
+                own.is_none(),
+                "{call}"
+            );
+            let packages = resolve(&plan, app.path(), target).unwrap();
+            let linked = packages.providers.iter().flat_map(|provider| {
+                let names = provider
+                    .sources
+                    .iter()
+                    .map(|path| path.file_name().unwrap());
+                names.map(|name| name.to_str().unwrap())
+            });
+            let linked: BTreeSet<_> = linked.collect();
+            let expected = own.iter().flatten().copied();
+            let expected: BTreeSet<_> = match own {
+                Some(_) => expected.chain(write).collect(),
+                None => expected.collect(),
+            };
+            assert_eq!(linked, expected, "{call} on {}", target.as_str());
+        }
+    }
+}

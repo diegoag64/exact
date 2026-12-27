@@ -656,23 +656,7 @@ impl Scanner<'_> {
             let c = self.ch(i);
             let prev = if i == lo { ' ' } else { self.ch(i - 1) };
             let next = match c {
-                // The cell takes the second backslash, and the first then escapes the pipe.
-                '\\' if self.cell
-                    && i + 2 < hi
-                    && self.ch(i + 1) == '\\'
-                    && self.ch(i + 2) == '|' =>
-                {
-                    self.out
-                        .hidden
-                        .push((self.pos(i)..self.pos(i + 2), self.pos(i)..self.pos(i + 3)));
-                    Some(i + 3)
-                }
-                '\\' if i + 1 < hi && self.ch(i + 1).is_ascii_punctuation() => {
-                    self.out
-                        .hidden
-                        .push((self.pos(i)..self.pos(i + 1), self.pos(i)..self.pos(i + 2)));
-                    Some(i + 2)
-                }
+                '\\' => self.escape(i, hi),
                 '`' => self.code(i, hi),
                 // Nothing after its `&` is syntax, so the scan can go on there.
                 '&' => {
@@ -733,6 +717,25 @@ impl Scanner<'_> {
         }
     }
 
+    /// Hides the backslash at `i` if it escapes the character after it, and returns the place
+    /// after that character.
+    fn escape(&mut self, i: usize, hi: usize) -> Option<usize> {
+        let is = |k: usize, c: char| k < hi && self.ch(k) == c;
+        let escaped = if self.cell && is(i + 1, '\\') && is(i + 2, '|') {
+            // The cell takes the second backslash, and the first then escapes the pipe.
+            i + 2
+        } else if i + 1 < hi && self.ch(i + 1).is_ascii_punctuation() {
+            i + 1
+        } else {
+            return None;
+        };
+        let start = self.pos(i);
+        self.out
+            .hidden
+            .push((start..self.pos(escaped), start..self.pos(escaped + 1)));
+        Some(escaped + 1)
+    }
+
     /// Records the character reference that starts at `i`, if one does. A tab
     /// or line ending reads as the space that a browser draws for it.
     fn reference(&mut self, i: usize) {
@@ -745,17 +748,14 @@ impl Scanner<'_> {
 
     /// Hides the backslash of each `\|` in `inner`, text that keeps its other
     /// backslashes, and returns the text without them. GFM §4.10 (example 200)
-    /// unescapes a cell's pipes before it reads the cell's inline content. In a
-    /// `caption`, a second backslash then escapes the pipe and hides too.
-    fn cell_pipes(&mut self, inner: &B, outer: &B, caption: bool) -> Option<String> {
+    /// unescapes a cell's pipes before it reads the cell's inline content.
+    fn cell_pipes(&mut self, inner: &B, outer: &B) -> Option<String> {
         let text = self.source.get(inner.clone()).filter(|_| self.cell)?;
         let before = self.out.hidden.len();
-        self.out
-            .hidden
-            .extend(text.match_indices("\\|").map(|(at, _)| {
-                let from = at - usize::from(caption && text[..at].ends_with('\\'));
-                (inner.start + from..inner.start + at + 1, outer.clone())
-            }));
+        self.out.hidden.extend(
+            text.match_indices("\\|")
+                .map(|(at, _)| (inner.start + at..inner.start + at + 1, outer.clone())),
+        );
         (self.out.hidden.len() > before).then(|| text.replace("\\|", "|"))
     }
 
@@ -790,7 +790,7 @@ impl Scanner<'_> {
             }
             let outer = self.pos(i)..self.pos(j + len);
             let inner = self.pos(from)..self.pos(to);
-            self.cell_pipes(&inner, &outer, false);
+            self.cell_pipes(&inner, &outer);
             self.construct(CODE, outer, inner, None);
             return Some(j + len);
         }
@@ -800,7 +800,7 @@ impl Scanner<'_> {
     fn autolink(&mut self, i: usize, hi: usize, end: &mut AutolinkEnd) -> Option<usize> {
         let (c, scheme) = end.find(self.source, &self.cs[..hi], i)?;
         let (inner, outer) = (self.pos(i + 1)..self.pos(c), self.pos(i)..self.pos(c + 1));
-        let unescaped = self.cell_pipes(&inner, &outer, false);
+        let unescaped = self.cell_pipes(&inner, &outer);
         for k in i + 1..c {
             self.reference(k);
         }
@@ -842,7 +842,7 @@ impl Scanner<'_> {
     fn push_link(&mut self, i: usize, j: usize) -> usize {
         debug_assert!(!matches!(self.ch(j - 1), '*' | '_' | '~'));
         let range = self.pos(i)..self.pos(j);
-        let unescaped = self.cell_pipes(&range, &range, false);
+        let unescaped = self.cell_pipes(&range, &range);
         self.out.marks.push(Mark {
             href: Some(unescaped.map_or_else(|| Href::Range(range.clone()), Href::Owned)),
             range,
@@ -941,12 +941,18 @@ impl Scanner<'_> {
             self.pos(start)..self.pos(k + 1),
         );
         if img {
-            self.cell_pipes(&inner, &outer, true);
-            // A backslash stays in a caption, and keeps the reference after it.
-            for k in i + 1..j {
-                if self.ch(k - 1) != '\\' {
-                    self.reference(k);
-                }
+            // A caption is plain text: escapes and references are read, and no other syntax.
+            let mut at = i + 1;
+            while at < j {
+                let next = match self.ch(at) {
+                    '\\' => self.escape(at, j),
+                    '&' => {
+                        self.reference(at);
+                        None
+                    }
+                    _ => None,
+                };
+                at = next.unwrap_or(at + 1);
             }
         } else {
             self.scan(i + 1, j, depth + 1);

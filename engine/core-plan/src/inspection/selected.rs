@@ -156,7 +156,7 @@ pub(super) fn style_refusal<const SELECT: u32>(
     n: &exact_plan::NodesRow,
     b: &exact_plan::BindingsRow,
     supported: bool,
-    uikit: bool,
+    host: crate::AdmissionHost,
 ) -> Option<&'static str> {
     use crate::sites::BindingKey;
     use vocab::{NodeType, StyleId};
@@ -174,7 +174,13 @@ pub(super) fn style_refusal<const SELECT: u32>(
     if b.is_style(StyleId::Transform) {
         let clip = cfg!(any(not(exact_core_product), exact_vector_clips))
             && n.node_type == NodeType::SvgClipPath as u8;
-        if !(clip || sites::svg_part(n)) || b.direct_text(p).is_none() {
+        let drawn = if clip || sites::svg_part(n) {
+            b.direct_text(p).is_some()
+        } else {
+            // The host moves the box, and checks the lists.
+            host == crate::AdmissionHost::Gtk
+        };
+        if !drawn {
             return Some("value.style.transform");
         }
     }
@@ -189,11 +195,11 @@ pub(super) fn style_refusal<const SELECT: u32>(
         });
     }
     #[cfg(any(not(exact_core_product), exact_vector_gradients))]
-    if let Some(reason) = gradient_refusal(p, n, b, uikit) {
+    if let Some(reason) = gradient_refusal(p, n, b, host == crate::AdmissionHost::UIKit) {
         return Some(reason);
     }
     #[cfg(not(any(not(exact_core_product), exact_vector_gradients)))]
-    let _ = uikit;
+    let _ = host;
     if b.is_style(StyleId::ClipRule) {
         let svg = n.node_type == NodeType::Svg as u8
             || sites::svg_part(n)

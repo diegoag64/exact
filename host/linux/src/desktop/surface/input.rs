@@ -1,5 +1,8 @@
 //! The mouse, the fingers, the wheel and the keys of a canvas that a surface draws.
-use super::{library::Point, thread::Input, Live, View};
+use super::{
+    thread::{Input, Point, HOVER},
+    Live, View,
+};
 use gtk4::{gdk, glib, graphene, prelude::*, subclass::prelude::*};
 use std::rc::Rc;
 
@@ -7,7 +10,6 @@ const DOWN: u8 = 0;
 const MOVE: u8 = 1;
 const UP: u8 = 2;
 const CANCEL: u8 = 3;
-pub(super) const HOVER: u8 = 4;
 const LEAVE: u8 = 5;
 /// A wheel with steps has no phase.
 const STEP: u8 = 255;

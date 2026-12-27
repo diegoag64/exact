@@ -55,6 +55,7 @@ ImageBlurStubKt.class
 ImageEventsStubKt.class
 InlineControlsStubKt.class
 InputEditTextStubKt.class
+InterestStubKt.class
 KeptSecretsStubKt.class
 KeySurfaceStubKt.class
 KeyboardDismissalStubKt.class
@@ -74,6 +75,7 @@ OffsetWakeStubKt.class
 OpenUrlStubKt.class
 OptionGroupsStubKt.class
 OptionLinesStubKt.class
+PinchesStubKt.class
 PlaybackLevelStubKt.class
 PlayerReportsStubKt.class
 PointerInputStubKt.class
@@ -117,12 +119,14 @@ TextDecorationStubKt.class
 TextGroupsStubKt.class
 TextLanguageStubKt.class
 TextSelectionStubKt.class
+TextureHolderKt.class
 TileReorderStubKt.class
 TimePickerStubKt.class
 TogglesStubKt.class
 VectorLoopsStubKt.class
 VerticalInputStubKt.class
 VideoAlphaStubKt.class
+VideoPartStubKt.class
 VideoPictureStubKt.class
 VideoPosterStubKt.class
 VirtualHitTestStubKt.class

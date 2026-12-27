@@ -220,7 +220,7 @@ export function blurRedirectTests(page,once){
     [['pushState','/other','initial',false]],[['/other','initial']],[]]);
    const [lost]=await run('push',s=>once(
     once(s,'routePaint();const old=published','const old=published'),
-    'routeCommit();if(!routeBlur.undo){','routePaint();routeCommit();if(!routeBlur.undo){'));
+    'routeCommit();if(!routeBlur.undo){','routePaint();dropGone();routeCommit();if(!routeBlur.undo){'));
    expect([lost[1],lost[3],lost[7],lost[8]]).toEqual(['/detail','initial',[],[]]);
   });
  }

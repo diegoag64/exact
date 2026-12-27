@@ -20,7 +20,7 @@ pub(super) fn site(
     subject: &selection::Subject,
     lines: bool,
 ) -> Result<SiteResult, Diagnostic> {
-    let selected = subject.source(r)?;
+    let selected = subject.source(r, client)?;
     let mut geometry = None;
     let (file, site, revision) = match r.host {
         Some(host) if crate::is_web(host) && (lines || r.target.is_some()) => {
@@ -69,8 +69,8 @@ pub(super) fn site(
     };
     let sources = match (selected, revision) {
         (Some(sources), _) => sources,
-        (_, Some(revision)) => selection::snapshot(r, &file, &revision)?,
-        _ => selection::sources(r).map_err(|error| {
+        (_, Some(revision)) => selection::snapshot(r, client, &file, &revision)?,
+        _ => selection::sources(r, client).map_err(|error| {
             if r.host.is_some_and(crate::is_ios) && site.contract_revision.is_some() {
                 failure(format!("{file} differs from the mounted publication. Repair the source and reopen the app. {error}"))
             } else {
@@ -112,7 +112,7 @@ pub fn provenance(request: &Request) -> Outcome {
         let nodes =
             match parsed {
                 Some((col, line, file)) => {
-                    let table = development(r, None, None)?;
+                    let table = development(r, client, None, None)?;
                     table.nodes_at(file, line, col).into_iter().map(|(id, at)| {
                     json!({"node":id,"place":place(&at.path,at.range,at.position)})
                 }).collect::<Vec<_>>()
@@ -124,7 +124,7 @@ pub fn provenance(request: &Request) -> Outcome {
                         sources,
                         ..
                     } = site(r, client, &subject, false)?;
-                    let mounted = mounted_declaration(r, &file, &site, &sources)?;
+                    let mounted = mounted_declaration(r, client, &file, &site, &sources)?;
                     vec![json!({"node":mounted.id,"place":mounted.place})]
                 }
             };
@@ -142,10 +142,11 @@ pub fn provenance(request: &Request) -> Outcome {
 
 fn development(
     r: &Request,
+    client: &Client,
     sources: Option<&crate::authored::Sources>,
     session: Option<&mut contract::CompileSession>,
 ) -> Result<contract::DevelopmentTable, Diagnostic> {
-    let (plan, map) = mapped(r, sources, session)?;
+    let (plan, map) = mapped(r, client, sources, session)?;
     let bytes = plan.encode();
     let table = map.development_table(&bytes, &r.cwd).map_err(failure)?;
     contract::SourceMap::read_development_table(&table, &bytes).map_err(failure)
@@ -153,6 +154,7 @@ fn development(
 
 fn mapped(
     r: &Request,
+    client: &Client,
     sources: Option<&crate::authored::Sources>,
     session: Option<&mut contract::CompileSession>,
 ) -> Result<(exact_plan::Plan, contract::SourceMap), Diagnostic> {
@@ -163,7 +165,7 @@ fn mapped(
     let session = match session {
         Some(session) => session,
         None => {
-            own = contract::CompileSession::for_target(crate::target_of(r.host));
+            own = selection::compiler(r, client)?;
             &mut own
         }
     };
@@ -210,7 +212,7 @@ fn web_lookup(
     host: &str,
     mut at: SourcePosition,
 ) -> Result<Option<Located>, Diagnostic> {
-    let revision = || selection::sources(r).map_err(failure);
+    let revision = || selection::sources(r, client).map_err(failure);
     let local = (|| {
         let sources = revision()?;
         let col = at
@@ -221,7 +223,7 @@ fn web_lookup(
                     "give a position in the page's authored source",
                 )
             })?;
-        let mut session = contract::CompileSession::for_target(crate::target_of(r.host));
+        let mut session = selection::compiler(r, client)?;
         for (_, path, text) in sources.contracts() {
             if let Some(text) = text {
                 session.set_contract_overlay(path.to_owned(), text);
@@ -230,7 +232,7 @@ fn web_lookup(
         if let Some((path, text)) = sources.app_design().map_err(failure)? {
             session.set_design_overlay(Some((path.to_owned(), text.into())));
         }
-        let table = development(r, Some(&sources), Some(&mut session))?;
+        let table = development(r, client, Some(&sources), Some(&mut session))?;
         if sources.revision() != revision()?.revision() {
             return Err(failure(
                 "the app's source changed during lookup; reopen the page and retry",
@@ -286,7 +288,7 @@ pub fn lookup(request: &Request) -> Outcome {
             Some(host) => {
                 let source_revision = if crate::is_ios(host) && at.col.is_none() {
                     let local = (|| {
-                        let sources = selection::sources(r).map_err(failure)?;
+                        let sources = selection::sources(r, client).map_err(failure)?;
                         // A line the local source lacks is still sent with its revision: the
                         // carrier refuses a stale source before it says nothing is there.
                         at.resolve_column(|file| sources.text(file));
@@ -357,6 +359,7 @@ struct MountedDeclaration {
 
 fn mounted_declaration(
     r: &Request,
+    client: &Client,
     file: &str,
     site: &Site,
     sources: &crate::authored::Sources,
@@ -374,7 +377,7 @@ fn mounted_declaration(
             return Err(changed());
         }
     }
-    let (plan, map) = mapped(r, Some(sources), None)?;
+    let (plan, map) = mapped(r, client, Some(sources), None)?;
     let bytes = plan.encode();
     let table = map.development_table(&bytes, &r.cwd).map_err(failure)?;
     let table = contract::SourceMap::read_development_table(&table, &bytes).map_err(failure)?;
@@ -535,7 +538,7 @@ pub(super) fn inspection(
     let source = sources.text(&file).ok_or_else(|| missing("source"))?;
     let range = site.source.start as usize..site.source.end as usize;
     let text = source.get(range).ok_or_else(|| missing("range"))?;
-    let mounted = mounted_declaration(r, &file, &site, &sources)?;
+    let mounted = mounted_declaration(r, client, &file, &site, &sources)?;
     let rows: Value = serde_json::from_str(&mounted.map.json(&mounted.plan_bytes))
         .map_err(|e| internal(&e.to_string()))?;
     let node = &rows["nodes"][mounted.id];

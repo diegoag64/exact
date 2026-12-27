@@ -91,7 +91,7 @@ fn android_dialog_source_contracts_p9_selection_and_line_caps_hold() {
     }
     // Each event with a `clientX` needs the page's own origin inside a dialog.
     assert!(real.contains(
-        "if (PRESS_DETAIL || CONTEXT_MENUS || POINTER_EVENTS) pressViewport = hostCanvas()"
+        "if (PRESS_DETAIL || CONTEXT_MENUS || POINTER_EVENTS || PINCHES) pressViewport = hostCanvas()"
     ));
     assert!(build_sh.contains("ExactDialogHostStub.kt"));
     assert!(build_sh.contains("dialogs/ExactDialogHost.kt"));

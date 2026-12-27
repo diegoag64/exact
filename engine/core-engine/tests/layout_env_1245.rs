@@ -982,8 +982,8 @@ fn duo_reading_body_tracks_the_strip_without_centering_the_opposite_margin() {
     let app = include_str!("../../../apps/duo-lab/app.contract");
     let start = app.find("style ReadingBody:").unwrap();
     let end = start + app[start..].find("\nstyle ").unwrap();
-    let offsets =
-        &app[app.find("  derive gutter =").unwrap()..app.find("  action choose(").unwrap()];
+    let offsets = &app[app.find("  derive gutter =").unwrap()..];
+    let offsets = &offsets[..offsets.find("  action ").unwrap()];
     let plan = compile(&format!(
         r#"{}
 component App:

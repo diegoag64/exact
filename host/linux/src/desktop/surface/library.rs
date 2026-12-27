@@ -1,11 +1,8 @@
-//! The C interface of an app's `surface.so`, as `game/surface/linux/src/ffi.rs` defines it.
-use super::thread::Inbox;
-use std::{
-    ffi::{c_char, c_int, c_void, CStr, CString},
-    path::Path,
-    ptr,
-    sync::Arc,
-};
+//! The C interface of an app's surface library, as `game/surface/linux/src/ffi.rs` defines it.
+use super::Inbox;
+#[cfg(not(windows))]
+use std::ffi::{c_char, c_int, CStr, CString};
+use std::{ffi::c_void, path::Path, ptr, sync::Arc};
 
 type Handle = *mut c_void;
 
@@ -17,14 +14,17 @@ struct Host {
 }
 
 // The C library of the system has these, so an app that links its own modules needs no crate more.
+#[cfg(not(windows))]
 unsafe extern "C" {
     fn dlopen(file: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dlerror() -> *const c_char;
 }
+#[cfg(not(windows))]
 const RTLD_NOW: c_int = 2;
 
 /// What `dlopen` or `dlsym` found, or why it found nothing.
+#[cfg(not(windows))]
 fn found(address: *mut c_void) -> Result<*mut c_void, String> {
     if !address.is_null() {
         return Ok(address);
@@ -38,11 +38,35 @@ fn found(address: *mut c_void) -> Result<*mut c_void, String> {
 
 macro_rules! library {
     ($($name:ident = $symbol:literal($($arg:ty),*) $(-> $ret:ty)?;)*) => {
+        /// The library stays loaded because threads the app started can still run its code.
         struct Library {
             $($name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)*
         }
         impl Library {
-            /// The library stays loaded, as a thread that the app started can still run its code.
+            #[cfg(windows)]
+            fn open(file: &Path) -> Result<Self, String> {
+                use std::{ffi::c_char, io::Error, os::windows::ffi::OsStrExt};
+                #[link(name = "kernel32")]
+                unsafe extern "system" {
+                    fn LoadLibraryExW(file: *const u16, reserved: Handle, flags: u32) -> Handle;
+                    fn GetProcAddress(library: Handle, name: *const c_char) -> Handle;
+                }
+                const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+                let path: Vec<_> = file.as_os_str().encode_wide().chain([0]).collect();
+                let found = |p: Handle| (!p.is_null()).then_some(p).ok_or_else(|| Error::last_os_error().to_string());
+                // SAFETY: The program verified the DLL against the digest of its own build.
+                // Only system DLLs can supply its dependencies.
+                unsafe {
+                    let library = found(LoadLibraryExW(path.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32))?;
+                    Ok(Self {
+                        $($name: std::mem::transmute::<Handle, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(
+                            found(GetProcAddress(library, $symbol.as_ptr()))?,
+                        ),)*
+                    })
+                }
+            }
+
+            #[cfg(not(windows))]
             fn open(file: &Path) -> Result<Self, String> {
                 let path = CString::new(file.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
                 // SAFETY: The digest in the package says that the app's own build wrote this
@@ -95,7 +119,7 @@ pub(super) enum Again {
 
 /// A pointer (0), a turn of the wheel (1) or a pinch (2), in the numbers of the interface.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Point {
+pub struct Point {
     pub kind: u8,
     pub phase: u8,
     pub contact: u8,

@@ -10,10 +10,10 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 /// The hosts whose rows place a count.
-const HOSTS: [&str; 2] = ["web", "android"];
+const HOSTS: [&str; 4] = ["web", "android", "ios", "macos"];
 
 /// The text that `Count` draws.
-fn text(node: &Node) -> bool {
+pub(crate) fn text(node: &Node) -> bool {
     matches!(node, Node::Element { attrs, .. } if attrs.iter().any(|a| a.name == ROW_LOOK
         && matches!(&a.value, Expr::Str(look, _) if look == "count")))
 }
@@ -64,7 +64,7 @@ pub(crate) fn refusals(ex: &Expanded, file: &File, host: Option<&str>) -> Vec<Lo
                 continue;
             }
             let message = if placed {
-                "`Count` works on web and Android. For this host write the number as a `text` in the `link`, inside `if unread > 0:`, and `image \"symbol:forward-chevron\" alt=\"\"` after it."
+                "`Count` works on the web, Android, iOS and macOS. For this host write the number as a `text` in the `link`, inside `if unread > 0:`, and `image \"symbol:forward-chevron\" alt=\"\"` after it."
             } else {
                 "Put `Count` directly in a `link` that is a row of a `list` with a grouped `listStyle`, after the title. Only `image \"symbol:forward-chevron\"` can follow it. Elsewhere write a `text`."
             };

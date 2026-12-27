@@ -12,6 +12,9 @@ pub fn run_sends() -> Result<(), String> {
     if provider != app.provider(&plan) || (dev && !app.dev) {
         return Err("wrong Linux host or launch mode".into());
     }
+    let Some(entry) = entry.first(&plan, dev)? else {
+        return Ok(());
+    };
     let catalogue = vector::decode(&app)?;
     let options = Options::single(&app, &plan, entry, dev);
     with_sends(app, plan, (), catalogue, options)
@@ -77,7 +80,8 @@ pub fn run_providers(
     let Some((bundle, dev, entry)) = package_for::<false>(provider)? else {
         return Ok(());
     };
-    let (app, plan) = bundle.decode(|data| api::providers::decode(data, identity))?;
+    let (mut app, plan) = bundle.decode(|data| api::providers::decode(data, identity))?;
+    app.images.open_saved(&plan, data_dir(&app).ok());
     entry.check(&plan)?;
     if dev && !app.dev {
         return Err("wrong Linux module launch mode".into());
@@ -106,10 +110,15 @@ pub fn run_providers(
         return Err("Linux clipboard writer and application disagree".into());
     }
     let editors = editor::Inbox::connect(&mut calls, factories, &views)?;
+    #[cfg(all(feature = "notifications", feature = "tray"))]
+    let badges = Some(calls.badges());
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify")) {
         return entry::check_surfaces(&app);
     }
     fonts::load(&plan)?;
+    let Some(entry) = entry.first(&plan, dev)? else {
+        return Ok(());
+    };
     #[cfg(feature = "notifications")]
     let (receiver, entry) = {
         let mut entry = entry;
@@ -145,8 +154,16 @@ pub fn run_providers(
             let mut options = Options::collection(&app.id, commands, &plan, dev);
             options.entry = entry;
             options.hint_delays = app.hint_delays;
+            #[cfg(feature = "surfaces")]
+            {
+                options.surfaces = surface::App::new(&app);
+            }
             options.editors = editors;
             options.reminders = receiver;
+            #[cfg(feature = "tray")]
+            {
+                options.badges = badges;
+            }
             return window(app.name.clone(), options, move |font, channels| {
                 origin::run(
                     data_dir(&app)?,
@@ -168,6 +185,8 @@ pub fn run_providers(
         settings: settings::open(&plan, || data_dir(&app)),
         #[cfg(feature = "notifications")]
         reminders: receiver,
+        #[cfg(all(feature = "notifications", feature = "tray"))]
+        badges,
         #[cfg(all(feature = "notifications", feature = "commands"))]
         commands: commands.then(|| commands::Policy::read(&plan)),
         #[cfg(feature = "tray")]
@@ -211,6 +230,9 @@ pub fn run<const MOTION: bool, H: Http + 'static>(
         return Ok(());
     };
     let (app, plan) = bundle.open::<MOTION>(provider, dev, &entry)?;
+    let Some(entry) = entry.first(&plan, dev)? else {
+        return Ok(());
+    };
     #[cfg(feature = "commands")]
     if provider.base() == api::Provider::Commands {
         return windows::run::<MOTION, _>(app, plan, entry, dev, |_| Ok(()));

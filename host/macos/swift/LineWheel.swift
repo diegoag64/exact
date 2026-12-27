@@ -17,6 +17,10 @@ struct MacWheelAxis {
 
   mutating func turn(_ points: CGFloat, limit: CGFloat, pixel: CGFloat, now: Double, late: Double) {
     let next = min(limit, max(0, min(limit, target) + points))
+    turn(to: next, pixel: pixel, now: now, late: late)
+  }
+
+  mutating func turn(to next: CGFloat, pixel: CGFloat, now: Double, late: Double = 0) {
     guard next != target else { return }
     // Retarget at the event time, preserving velocity between display frames.
     let eventTime = now - late
@@ -104,14 +108,20 @@ struct MacWheelAxis {
     return run(retarget(event.macWheelPoints, at: CACurrentMediaTime(), late: late))
   }
 
-  /// Moves to a scroll position. Returns the time until it arrives.
+  /// Start the curve at the edge even if the clip is still bouncing beyond it.
   func glide(to position: CGPoint) -> Double {
+    run(aim(at: position, now: CACurrentMediaTime()))
+  }
+
+  func aim(at position: CGPoint, now: Double) -> Double {
     guard let clip = view?.contentView else { return 0 }
-    let unit = clip.convert(CGSize(width: 1, height: 1), from: nil)
-    let now = clip.scrollPosition
-    let delta = CGPoint(
-      x: (position.x - now.x) / unit.width, y: (position.y - now.y) / unit.height)
-    return run(retarget(delta, at: CACurrentMediaTime(), late: 0))
+    last = clip.scrollPosition
+    let start = clip.boundedScrollPosition
+    (x, y) = (MacWheelAxis(start.x), MacWheelAxis(start.y))
+    let pixel = clip.scrollPixel
+    x.turn(to: position.x, pixel: pixel, now: now)
+    y.turn(to: position.y, pixel: pixel, now: now)
+    return max(0, max(x.end, y.end) - now)
   }
 
   private func run(_ remaining: Double) -> Double {

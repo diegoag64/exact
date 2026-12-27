@@ -40,7 +40,8 @@ impl Hooks {
         let all_read = self.all_read();
         let [order, queue, last] = self.return_order();
         let shown = if self.checked { "(p.checked??p.value)" } else { "p.value" };
-        let read = format!("{bound}{observation}{declined}{consumed}{offered}if({shown}!==({select}{range}n.model){held}{keys}){queue}");
+        let model = if self.select || self.range { &format!("({select}{range}n.model)") } else { "n.model" };
+        let read = format!("{bound}{observation}{declined}{consumed}{offered}if({shown}!=={model}{held}{keys}){queue}");
         let read = if !restore {
             String::new()
         } else if all_read {

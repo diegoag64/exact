@@ -82,9 +82,21 @@ component App:
         .findings
         .iter()
         .any(|e| e.message.contains("notifications.deliver")));
+    let badge = br#"use setAppBadge from "@exact/notifications"
+component App:
+  action count:
+    setAppBadge(count=2)
+  view:
+    button "Count" press=count
+"#;
     for (out, runner, portal) in [
         (
             build(app, Some("notifications.deliver")),
+            "exact-linux-provider",
+            true,
+        ),
+        (
+            build(badge, Some("notifications.deliver")),
             "exact-linux-provider",
             true,
         ),

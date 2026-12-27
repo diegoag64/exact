@@ -7,6 +7,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class AccessibilityNodeInfo {
+    private CharSequence tooltipText;
+    public CharSequence getTooltipText() { return tooltipText; }
+    public void setTooltipText(CharSequence text) { tooltipText = text; }
     public static final int ACTION_FOCUS = 1;
     public static final int ACTION_CLEAR_FOCUS = 2;
     public static final int ACTION_SELECT = 4;

@@ -6,8 +6,8 @@ pub(super) const IBEX_CARRIER_C_HEADER: &str = "\
 void *exact_ibex_carrier_create(const uint8_t *, size_t, const uint8_t *, size_t);\n\
 bool exact_ibex_carrier_call(void *, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t **, size_t *);\n\
 const uint8_t *exact_ibex_carrier_error(void *, size_t *);\n\
-void exact_ibex_carrier_free(void *);\n\
-void *exact_mac_calls_start(const uint8_t *, size_t, const uint8_t *, size_t, const char *, void *, void (*)(void *, bool), void (*)(void *));\n\
+void exact_ibex_carrier_free(void *);\n";
+const APP_WORKER_HEADER: &str = "void *exact_mac_calls_start(const uint8_t *, size_t, const uint8_t *, size_t, const char *, void *, void (*)(void *, bool), void (*)(void *));\n\
 bool exact_mac_calls_pump(void *, void *);\n\
 void exact_mac_calls_close(void *);\n";
 
@@ -51,9 +51,7 @@ impl SwiftHooks {
     /// Automatically enabled on release Core products with lists or button measurements,
     /// keeping `apps/hello` at 0 B delta (P9), unless explicitly disabled via
     /// `EXACT_APPLE_WORKER=0` or `/apple/workerEngine: false` in `app.json`, or when an
-    /// unsupported companion feature (`field`, `scroll_geometry`, `ibex_carrier`, `tier2` or
-    /// `worlds`) would cast
-    /// the session handle as `*mut Session<CoreEngine>` instead of `*mut WorkerSession` (`P13`).
+    /// unsupported companion would cast the worker handle to `*mut Session<CoreEngine>` (`P13`).
     pub(crate) fn worker_engine_enabled(
         &self,
         app_dir: &Path,
@@ -71,6 +69,7 @@ impl SwiftHooks {
             && !self.field
             && !self.owner.scroll_geometry
             && !self.ibex_carrier
+            && !self.rust_queries
             && !self.tier2_text
             && !self.worlds
             && enabled(
@@ -274,7 +273,12 @@ impl SwiftHooks {
             pan.companions(sources);
         }
         header.when(self.ibex_carrier, IBEX_CARRIER_C_HEADER);
-        sources.swift(self.ibex_carrier, "native-views/AppWorker");
+        header.when(self.ibex_carrier || self.rust_queries, APP_WORKER_HEADER);
+        sources.swift(
+            self.ibex_carrier || self.rust_queries,
+            "native-views/AppWorker",
+        );
+        sources.swift(self.rust_queries, "queries/Queries");
         sources.swift(self.ibex_carrier, "swift/IbexCarrier");
         header.when(self.app_http, super::super::APP_HTTP_HEADER);
         sources.swift(self.app_http, "native-views/HttpSender");

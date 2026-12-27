@@ -1,7 +1,10 @@
 //! Play `transition` and `animation` on the window's frame clock. A step moves the widget
 //! that layout has placed, so it draws again and takes the pointer there without a layout.
 use super::*;
-use exact_motion::{Animations, Change, Engine, Property as Slot, Transitions, Value};
+use exact_motion::transform::{invert, Affine, TransformList, IDENTITY};
+use exact_motion::{
+    engine::TransformTrack, Animations, Change, Engine, Property as Slot, Transitions, Value,
+};
 use gtk4::graphene::Point;
 use std::fmt::Write;
 use std::rc::Weak;
@@ -12,6 +15,10 @@ pub(super) struct Motion {
     translate: Value,
     scale: Value,
     rotate: Value,
+    /// `None` where neither the box nor its keyframes have a `transform`.
+    list: Option<TransformList>,
+    /// From the center: pixels across and down, then percentages of the box.
+    origin: [f32; 4],
     transitions: Transitions,
     animations: Animations,
     exit: Animations,
@@ -40,7 +47,16 @@ impl Motion {
             exact_core_plan::named_animations(plan, &text)
                 .ok_or_else(|| format!("Linux cannot read the animation {text:?}"))
         };
+        let (animations, exit) = (list(style.animation)?, list(style.exit)?);
+        let listed = style.list.map(|text| {
+            TransformList::parse(&text)
+                .ok_or_else(|| format!("Linux cannot read the transform {text:?}"))
+        });
+        let mut played = animations.0.iter().chain(&exit.0);
+        let moved = played.any(|a| a.keyframes.transforms().next().is_some());
         Ok(Box::new(Self {
+            list: listed.transpose()?.or(moved.then(TransformList::default)),
+            origin: style.origin,
             translate: Value::four(x, y, across, down),
             scale: Value::new(wide, high),
             rotate: Value::scalar(style.degrees.into()),
@@ -48,8 +64,8 @@ impl Motion {
                 .transpose()
                 .map_err(|e| e.to_string())?
                 .unwrap_or(Transitions::NONE),
-            animations: list(style.animation)?,
-            exit: list(style.exit)?,
+            animations,
+            exit,
         }))
     }
 }
@@ -58,6 +74,8 @@ impl Motion {
 pub(super) trait Play {
     /// Take the box's new values, and draw it where it is on the way there.
     fn place(&self, c: &Control, widget: &Widget);
+    /// Take the dialog's new opacity, and draw its card on the way there.
+    fn fade(&self, dialog: &worker::Modal, card: &Widget);
     /// Whether the box plays an exit now that its element is gone.
     fn exits(&self, target: Target) -> bool;
     /// Play it. `root` is the box, or what a list has around it. It takes no input and stays over
@@ -73,6 +91,10 @@ struct Moved {
     animations: Animations,
     paint: exact_scene::Paint,
     shown: [Value; 5],
+    list: Option<TransformTrack>,
+    /// The matrix of the list that is drawn.
+    matrix: Affine,
+    origin: [f32; 4],
     /// The opacity and the scale at rest that the style sheet draws, because they change under
     /// the pointer.
     styled: [Option<Value>; 2],
@@ -90,6 +112,21 @@ struct Leaving {
     root: Widget,
     /// Where the layout had the root.
     place: gsk::Transform,
+}
+
+/// What a box looks like at rest, apart from what its `Motion` holds.
+struct Look {
+    size: (i32, i32),
+    paint: exact_scene::Paint,
+    opacity: Value,
+    styled: [Option<Value>; 2],
+    dark: bool,
+}
+
+impl Look {
+    fn opacity(value: f32) -> Value {
+        Value::scalar(value.clamp(0., 1.).into())
+    }
 }
 
 fn key(target: Target) -> u64 {
@@ -124,15 +161,33 @@ impl Moved {
                 self.recover();
             }
             Slot::BackgroundColor => self.recover(),
-            // GTK still picks a box that a zero factor leaves no area.
             Slot::Scale => {
-                let seen = value.x != 0. && value.y != 0.;
-                self.widget
-                    .set_child_visible(seen || self.styled[1] == Some(value));
+                self.reveal();
                 self.recover();
             }
             _ => {}
         }
+    }
+
+    /// GTK still picks a box that its transform leaves no area.
+    fn reveal(&self) {
+        let scale = self.scale();
+        let seen = scale.x != 0. && scale.y != 0. && invert(self.matrix).is_some();
+        self.widget.set_child_visible(seen);
+    }
+
+    /// Take the list that plays now. Returns whether it changed.
+    fn turn(&mut self, engine: &Engine, key: u64) -> bool {
+        let Some(track) = &self.list else {
+            return false;
+        };
+        let matrix = track.sample(engine, key).matrix();
+        if matrix == self.matrix {
+            return false;
+        }
+        self.matrix = matrix;
+        self.reveal();
+        true
     }
 
     /// Draw over the widget's style sheet what is on the way to it.
@@ -170,6 +225,7 @@ impl Moved {
     fn rests(&self) -> bool {
         [self.shown[1], self.scale(), self.shown[3]]
             == [Value::ZERO, Value::new(1., 1.), Value::ZERO]
+            && self.matrix == IDENTITY
     }
 
     /// GTK draws and picks with the transform of the last allocation.
@@ -187,9 +243,10 @@ impl Moved {
         let [_, by, _, turn, _] = self.shown;
         let scale = self.scale();
         let (wide, high) = (self.size.0 as f32, self.size.1 as f32);
-        let part = |pixels: f64, percent: f64, side: f32| {
-            pixels as f32 + percent as f32 / 100. * side + side / 2.
-        };
+        let part =
+            |pixels: f64, percent: f64, side: f32| pixels as f32 + percent as f32 / 100. * side;
+        let [x, y, across, down] = self.origin.map(f64::from);
+        let origin = [part(x, across + 50., wide), part(y, down + 50., high)];
         let mut placed = parent.child_transform(w).unwrap_or_default();
         if let Some(Leaving { root, place, .. }) = &self.leaving {
             if root == w {
@@ -199,11 +256,26 @@ impl Moved {
                 root.allocate(width, height, -1, Some(place.clone()));
             }
         }
-        let transform = placed
-            .translate(&Point::new(part(by.x, by.z, wide), part(by.y, by.w, high)))
+        let mut transform = placed
+            .translate(&Point::new(
+                part(by.x, by.z, wide) + origin[0],
+                part(by.y, by.w, high) + origin[1],
+            ))
             .rotate(turn.x as f32)
-            .scale(scale.x as f32, scale.y as f32)
-            .translate(&Point::new(-wide / 2., -high / 2.));
+            .scale(scale.x as f32, scale.y as f32);
+        let [a, b, c, d, x, y] = self.matrix;
+        let area = a * d - b * c;
+        // `reveal` hides a box without an area.
+        if self.matrix != IDENTITY && area != 0. {
+            let (angle, wide) = (b.atan2(a), a.hypot(b));
+            // GTK draws these sharp, and a bare matrix through a texture.
+            transform = transform
+                .translate(&Point::new(x, y))
+                .rotate(angle.to_degrees())
+                .skew(((a * c + b * d) / area).atan().to_degrees(), 0.)
+                .scale(wide, area / wide);
+        }
+        let transform = transform.translate(&Point::new(-origin[0], -origin[1]));
         let (width, height) = (w.allocated_width(), w.allocated_height());
         w.allocate(width, height, w.allocated_baseline(), Some(transform));
         parent.queue_draw();
@@ -235,6 +307,14 @@ impl State {
                 moved.show(slot, value);
             }
         }
+        moved.turn(&self.engine, key);
+    }
+
+    /// When the list of a box can change next.
+    fn next_turn(&self) -> Option<f64> {
+        let boxes = self.boxes.iter();
+        let next = boxes.filter_map(|(key, m)| m.list.as_ref()?.next_change(&self.engine, *key));
+        next.reduce(f64::min)
     }
 
     /// Take out the boxes whose exit is over, and what is inside them.
@@ -357,6 +437,12 @@ impl Player {
                 moved |= shown.posed.get() || !shown.rests();
             }
         }
+        for (key, shown) in &mut state.boxes {
+            if let Some(track) = &mut shown.list {
+                track.present(&state.engine);
+                moved |= shown.turn(&state.engine, *key);
+            }
+        }
         if moved {
             self.request_pose();
         }
@@ -364,7 +450,12 @@ impl Player {
         let gone = state.release(|engine, key, m| end(engine, key, m).is_some_and(|at| at <= now));
         let leaving = state.boxes.iter().filter(|(_, m)| m.leaving.is_some());
         let ends = leaving.filter_map(|(key, m)| end(&state.engine, *key, m));
-        let next = ends.chain(state.engine.next_change()).reduce(f64::min);
+        let changes = state
+            .engine
+            .next_change()
+            .into_iter()
+            .chain(state.next_turn());
+        let next = ends.chain(changes).reduce(f64::min);
         drop(borrowed);
         discard(gone);
         next
@@ -411,7 +502,9 @@ impl Player {
         // The engine rests while keyframes without a property play. Their box still has to go.
         let busy = {
             let state = self.state.borrow();
-            !state.engine.quiescent() || state.boxes.values().any(|m| m.leaving.is_some())
+            !state.engine.quiescent()
+                || state.boxes.values().any(|m| m.leaving.is_some())
+                || state.next_turn().is_some()
         };
         let Some(window) = window.filter(|_| busy) else {
             return;
@@ -464,6 +557,10 @@ impl Player {
                     let _ = state.engine.snap(key, slot, target);
                 }
             }
+            let track = state.boxes.get_mut(&key).and_then(|m| m.list.as_mut());
+            if let Some(track) = track.filter(|_| still) {
+                track.snap();
+            }
             state.animate(key);
             state.show(key);
         }
@@ -476,24 +573,20 @@ impl Player {
         self.request_pose();
         self.run();
     }
-}
 
-impl Play for Rc<Player> {
-    fn place(&self, c: &Control, widget: &Widget) {
-        let Some(motion) = &c.motion else { return };
-        let key = key(c.target);
+    fn take(&self, target: Target, motion: &Motion, widget: &Widget, look: Look) {
+        let Look {
+            size,
+            paint,
+            opacity,
+            styled,
+            dark,
+        } = look;
+        let key = key(target);
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
-        let paint = c.background.unwrap_or_default();
-        let size = (c.rect.w, c.rect.h);
-        let opacity = Value::scalar(c.meta.opacity.clamp(0., 1.).into());
-        let styled = c.hover.as_ref().map_or([None; 2], |h| {
-            [
-                h.fades().then_some(opacity),
-                h.scales().then_some(motion.scale),
-            ]
-        });
-        let before = state.boxes.remove(&key).filter(|m| m.widget == *widget);
+        let mut before = state.boxes.remove(&key).filter(|m| m.widget == *widget);
+        let track = before.as_mut().and_then(|m| m.list.take());
         state.boxes.insert(
             key,
             Moved {
@@ -505,6 +598,9 @@ impl Play for Rc<Player> {
                 paint,
                 styled,
                 posed: Cell::new(before.as_ref().is_some_and(|m| m.posed.get())),
+                list: track,
+                matrix: IDENTITY,
+                origin: motion.origin,
                 cover: before.map(|m| m.cover).unwrap_or_default(),
                 shown: [
                     Value::scalar(1.),
@@ -536,11 +632,49 @@ impl Play for Rc<Player> {
                 velocity: None,
             });
         }
+        let moved = state.boxes.get_mut(&key).unwrap();
+        match (&motion.list, &mut moved.list) {
+            (None, list) => *list = None,
+            (Some(to), list) => list
+                .get_or_insert_with(|| TransformTrack::new(to.clone()))
+                .observe(&mut state.engine, key, to.clone()),
+        }
         // An animation takes its `light-dark()` colors when it starts.
-        let dark = Some(c.palette.dark);
-        state.engine.set_node_dark(key, dark, false);
+        state.engine.set_node_dark(key, Some(dark), false);
         state.animate(key);
         state.show(key);
+    }
+}
+
+impl Play for Rc<Player> {
+    fn place(&self, c: &Control, widget: &Widget) {
+        let Some(motion) = &c.motion else { return };
+        let opacity = Look::opacity(c.meta.opacity);
+        let look = Look {
+            size: (c.rect.w, c.rect.h),
+            paint: c.background.unwrap_or_default(),
+            opacity,
+            styled: c.hover.as_ref().map_or([None; 2], |h| {
+                [
+                    h.fades().then_some(opacity),
+                    h.scales().then_some(motion.scale),
+                ]
+            }),
+            dark: c.palette.dark,
+        };
+        self.take(c.target, motion, widget, look);
+    }
+
+    fn fade(&self, dialog: &worker::Modal, card: &Widget) {
+        let Some(motion) = &dialog.motion else { return };
+        let look = Look {
+            size: (0, 0),
+            paint: Default::default(),
+            opacity: Look::opacity(dialog.opacity),
+            styled: [None; 2],
+            dark: dialog.dark,
+        };
+        self.take(dialog.target, motion, card, look);
     }
 
     fn exits(&self, target: Target) -> bool {

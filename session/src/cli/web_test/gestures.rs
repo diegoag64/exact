@@ -1,33 +1,37 @@
 //! Steps that the page's helper sends as several browser events (LLP 1172.025.000 §1.7).
-use super::{ask_clock, Browser, Clock, Move, Problem, Requests};
+use super::{ask_clock, clock, Action, Browser, Clock, Move, Problem, Remembered, Requests};
 use crate::hosts::journal::TestJournal;
 use crate::test_driver::fixture;
-use contract_syntax::{DragLeg, DragOffer, Step, TapForm};
+use contract_syntax::{DragLeg, DragOffer, DuringOp, Span, Step, TapForm};
 use serde_json::{json, Value};
 use std::path::Path;
 
 /// A browser exchange has 30 seconds. One wait takes at most this much of it.
 const LONGEST_MS: f64 = 20_000.;
 
-enum Event {
+enum Event<'a> {
     Send(Value),
     /// Time passes for the person and on the page's clock.
     Wait(f64),
     /// The pointer moves for this long, for the person and on the page's clock.
     Move(Value, f64),
+    /// The test looks at the page while the pointer is down.
+    Check(Span, Action<'a>),
+    /// Only the page's clock moves while the pointer is down.
+    Clock(Move),
 }
 
-pub(super) struct Gesture {
+pub(super) struct Gesture<'a> {
     /// The input as a report names it.
     name: String,
     /// What happens, in order.
-    events: Vec<Event>,
+    events: Vec<Event<'a>>,
     /// The text may belong to a secure field, so the checkpoint leaves it out.
     typed: bool,
 }
 
 /// `None` if no browser input stands for the step.
-pub(super) fn read(step: &Step, root: &Path) -> Option<Result<Gesture, String>> {
+pub(super) fn read<'a>(step: &'a Step, root: &Path) -> Option<Result<Gesture<'a>, String>> {
     let (target, form, modifiers, refused) = match step {
         Step::Scroll { target, .. } => {
             return Some(Ok(one("scroll", target, json!({}))));
@@ -49,7 +53,7 @@ pub(super) fn read(step: &Step, root: &Path) -> Option<Result<Gesture, String>> 
                 "type",
                 target,
                 json!({"text":text,"append":append}),
-            )))
+            )));
         }
         Step::TypeRefusal {
             target,
@@ -66,7 +70,7 @@ pub(super) fn read(step: &Step, root: &Path) -> Option<Result<Gesture, String>> 
             text,
             ..
         } => return Some(Ok(edit(kind, target, json!({ "text": text })))),
-        Step::Drag { .. } => return drag(step),
+        Step::Drag { .. } => return Some(drag(step)),
         Step::Pick { target, paths, .. } => {
             let files = files(paths, root);
             return Some(files.map(|files| one("pick", target, json!({ "files": files }))));
@@ -107,7 +111,8 @@ pub(super) fn read(step: &Step, root: &Path) -> Option<Result<Gesture, String>> 
                 offer.map(|offer| one("drop", target, json!({"offer":offer,"refused":refused}))),
             );
         }
-        TapForm::Pinch { .. } | TapForm::MediaSession { .. } => return None,
+        TapForm::Pinch { scale, at } => ("pinch", json!({"scale":scale,"at":at})),
+        TapForm::MediaSession { .. } => return None,
     };
     if refused && matches!(form, TapForm::Into(_) | TapForm::History(_)) {
         return None;
@@ -117,7 +122,7 @@ pub(super) fn read(step: &Step, root: &Path) -> Option<Result<Gesture, String>> 
     Some(Ok(one(kind, target, more)))
 }
 
-fn edit(form: &str, target: &str, event: Value) -> Gesture {
+fn edit(form: &str, target: &str, event: Value) -> Gesture<'static> {
     Gesture {
         typed: true,
         ..one(form, target, event)
@@ -129,7 +134,7 @@ fn press(
     key: &str,
     phase: Option<&str>,
     duration: Option<f64>,
-) -> Result<Gesture, String> {
+) -> Result<Gesture<'static>, String> {
     let half = |phase: Option<&str>| one("key", target, json!({"key":key,"phase":phase}));
     let Some(ms) = duration else {
         return Ok(half(phase));
@@ -140,7 +145,7 @@ fn press(
     Ok(held)
 }
 
-fn wait(word: &str, ms: f64) -> Result<Event, String> {
+fn wait(word: &str, ms: f64) -> Result<Event<'static>, String> {
     if (0. ..=LONGEST_MS).contains(&ms) {
         return Ok(Event::Wait(ms));
     }
@@ -160,8 +165,30 @@ fn offered(offer: &DragOffer, root: &Path) -> Result<Value, String> {
     Ok(json!({"items":items,"files":files(&offer.files, root)?,"dragOperationsMask":1}))
 }
 
-/// `None` for the forms that need a phone's keyboard or a driver's reads.
-fn drag(step: &Step) -> Option<Result<Gesture, String>> {
+/// What the test does at the end of a move, before the pointer rests or lifts.
+fn during(op: &DuringOp) -> Result<Event<'_>, String> {
+    Ok(match op {
+        DuringOp::Expect(step) => {
+            let check = match &**step {
+                Step::ExpectText { target, value, .. } => Action::Text(target, value),
+                Step::ExpectTree {
+                    target, present, ..
+                } => Action::Tree(target, *present),
+                step => Action::Check(step),
+            };
+            Event::Check(step.span(), check)
+        }
+        DuringOp::Read(op) => {
+            let op = op.trim();
+            let by = op.strip_prefix("clock").and_then(|arg| clock(arg.trim()));
+            Event::Clock(by.ok_or_else(|| {
+                format!("web tests do not support `during \"{op}\"`. Use `expect state`, `expect tree`, `expect text`, `clock data`, `clock settle` or `clock +MS`.")
+            })?)
+        }
+    })
+}
+
+fn drag(step: &Step) -> Result<Gesture<'_>, String> {
     let Step::Drag {
         target,
         dx,
@@ -169,21 +196,23 @@ fn drag(step: &Step) -> Option<Result<Gesture, String>> {
         to,
         from,
         mouse,
-        into: None,
+        into,
         press,
         over,
         hold,
-        during,
+        during: ops,
         path,
         ..
     } = step
     else {
-        return None;
+        unreachable!("the caller matched a drag");
     };
-    if !during.is_empty() || path.iter().any(|leg| !leg.during.is_empty()) {
-        return None;
+    let keyboard = into.is_some();
+    if keyboard && *mouse {
+        return Err("`into keyboard` needs a finger. Remove `mouse`.".into());
     }
-    let mut gesture = one("down", target, json!({"at":from,"mouse":mouse}));
+    let down = json!({"at":from,"mouse":mouse,"keyboard":keyboard});
+    let mut gesture = one("down", target, down);
     gesture.name = format!("drag {target}");
     let first = DragLeg {
         dx: *dx,
@@ -192,27 +221,26 @@ fn drag(step: &Step) -> Option<Result<Gesture, String>> {
         hold: *hold,
         during: Vec::new(),
     };
-    let events = || {
-        let mut events = Vec::new();
-        events.extend(press.map(|ms| wait("press", ms)).transpose()?);
-        for (index, leg) in std::iter::once(&first).chain(path).enumerate() {
-            let ms = leg.over.unwrap_or(0.);
-            wait("over", ms)?;
-            let mut to_there = json!({"form":"move","target":target,"by":[leg.dx, leg.dy],"ms":ms});
-            if let Some((to, at)) = to.as_ref().filter(|_| index == 0) {
-                to_there["to"] = json!(to);
-                to_there["at"] = json!(at);
-            }
-            events.push(Event::Move(to_there, ms));
-            events.extend(leg.hold.map(|ms| wait("hold", ms)).transpose()?);
+    let events = &mut gesture.events;
+    events.extend(press.map(|ms| wait("press", ms)).transpose()?);
+    let legs = std::iter::once((&first, ops)).chain(path.iter().map(|leg| (leg, &leg.during)));
+    for (index, (leg, ops)) in legs.enumerate() {
+        let ms = leg.over.unwrap_or(0.);
+        wait("over", ms)?;
+        let mut to_there = json!({"form":"move","target":target,"by":[leg.dx, leg.dy],"ms":ms});
+        if let Some((to, at)) = to.as_ref().filter(|_| index == 0) {
+            to_there["to"] = json!(to);
+            to_there["at"] = json!(at);
+            to_there["keyboard"] = json!(keyboard);
         }
-        events.extend(one("up", target, json!({})).events);
-        Ok(events)
-    };
-    Some(events().map(|events| {
-        gesture.events.extend(events);
-        gesture
-    }))
+        events.push(Event::Move(to_there, ms));
+        for op in ops {
+            events.push(during(op)?);
+        }
+        events.extend(leg.hold.map(|ms| wait("hold", ms)).transpose()?);
+    }
+    events.extend(one("up", target, json!({})).events);
+    Ok(gesture)
 }
 
 /// Paths are relative to the test file, and the browser needs whole ones.
@@ -227,7 +255,7 @@ fn files(paths: &[String], root: &Path) -> Result<Vec<String>, String> {
     paths.iter().map(read).collect()
 }
 
-fn one(form: &str, target: &str, mut event: Value) -> Gesture {
+fn one(form: &str, target: &str, mut event: Value) -> Gesture<'static> {
     event["form"] = json!(form);
     event["target"] = json!(target);
     Gesture {
@@ -248,13 +276,14 @@ fn held(modifiers: &str) -> Result<Vec<&str>, String> {
     }
 }
 
-impl Gesture {
+impl<'a> Gesture<'a> {
     pub(super) fn execute(
         self,
         browser: &mut dyn Browser,
         journal: &mut TestJournal,
         requests: &mut Requests,
         inputs: &mut Vec<String>,
+        remembered: &mut Remembered<'a>,
     ) -> Result<(), Problem> {
         let ask = |browser: &mut dyn Browser, event: &Value| {
             let reply = browser.ask(&json!({ "gesture": event }));
@@ -264,10 +293,15 @@ impl Gesture {
                 None => Ok(reply),
             }
         };
-        for event in &self.events {
+        for event in self.events {
+            if matches!(event, Event::Clock(_) | Event::Check(..)) {
+                // The app gets its replies first, as after a whole input.
+                requests.serve(browser, journal, true)?;
+                requests.release(browser, journal)?;
+            }
             match event {
                 Event::Send(event) => {
-                    ask(browser, event)?;
+                    ask(browser, &event)?;
                     journal.gestured(&match self.typed {
                         true => self.name.clone(),
                         false => event.to_string(),
@@ -275,7 +309,15 @@ impl Gesture {
                 }
                 Event::Wait(ms) => {
                     ask(browser, &json!({"form":"wait","ms":ms}))?;
-                    requests.clock(browser, journal, Move::By(*ms))?;
+                    requests.clock(browser, journal, Move::By(ms))?;
+                }
+                Event::Clock(by) => requests.clock(browser, journal, by)?,
+                Event::Check(span, check) => {
+                    match check.execute(browser, journal, requests, inputs, remembered) {
+                        // The pointer still lifts, so that later steps find the page as it would be.
+                        Err(Problem::Failed(why)) => requests.missed.push((span, why)),
+                        done => done?,
+                    }
                 }
                 Event::Move(event, ms) => {
                     let from = ask_clock(browser, json!("read"))?.now;

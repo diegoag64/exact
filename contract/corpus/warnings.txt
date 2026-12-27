@@ -74,6 +74,11 @@ component App:
         column delete=remove(n.id):
           text n.title
 ---
+== lower-idle-button
+component App:
+  view:
+    button "Save"
+---
 == lower-dialog-role
 component App:
   view:
@@ -380,6 +385,13 @@ component App:
       if failed(reserved) || failed(cancelled):
         text "No connection. Try again."
       text note
+---
+== lower-shared-twice
+component App:
+  view:
+    row:
+      text "Find" sharedElement="label"
+      text "Search" sharedElement="label"
 ---
 == lower-lowest-param
 routes nav:

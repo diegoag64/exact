@@ -52,10 +52,16 @@ impl Hooks {
             "const edited=r._draftEdits?.();"
         });
         let restored = persisted("edited&&n.hasAttribute('data-exact-persist')?!edited.has(n):");
-        let discrete = pick(
-            self.checked || self.range || self.calendar || self.select,
-            "if(n._control!==2){controlPublish(n,value,shape);continue;}",
-        );
+        let [item, reading, discrete] =
+            if self.checked || self.range || self.calendar || self.select {
+                [
+                    "n,v,s",
+                    "[n,value,shape,p]",
+                    "if(n._control!==2){controlPublish(n,value,shape);continue;}",
+                ]
+            } else {
+                ["n,v", "[n,value,p]", ""]
+            };
         let unread = optional(self.unread_row, || {
             format!("if(!n._input&&!n._change){{if({bound_val}cur!==value)controlRepair(n,true);continue;}}")
         });
@@ -98,8 +104,8 @@ impl Hooks {
                {reload}\
                const items=controlEarly;controlEarly=null;if(!items?.length)return;\
                {read}\
-               const active=document.activeElement,reads=items.map(([n,v,s])=>[n,v,s,controlRead(n)]),deliveries=[];let last;\
-               for(const [n,value,shape,p]of reads){{\
+               const active=document.activeElement,reads=items.map(([{item}])=>[{item},controlRead(n)]),deliveries=[];let last;\
+               for(const {reading}of reads){{\
                  {discrete}\
                  n.model=value;const cur=p.value,cold=n.defaultValue;\
                  {lookup}\
@@ -108,7 +114,7 @@ impl Hooks {
                  {unread}\
                  {kept}\
                  const seen=cur===value||r._ed?.target===n&&{opening_edit}{logged};\
-                 if(n===active){{n._hold=true;n.addEventListener('keyup',e=>{{if(!e.isComposing)controlRelease(n);}});n.addEventListener('blur',()=>controlRelease(n));if(!seen){{{focused}{hold_offer}}}continue;}}\
+                 if(n===active){{n._hold=true;n.addEventListener('keyup',e=>{{if(!e.isComposing)controlRelease(n);}});n.addEventListener('blur',()=>controlRelease(n));if(!seen){focused}{hold_offer}continue;}}\
                  if(seen)continue;\
                  deliveries.push({queued});\
                }}\

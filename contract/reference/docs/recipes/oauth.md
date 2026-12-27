@@ -27,8 +27,9 @@ For an app that signs in to its own service, use the
   to its account server and enable credentialed CORS for the site.
   For a popup that returns a callback URL, the web also supports
   [`openAuthSession`](../../../../modules/PACKAGES.md#exactauth-session).
-- **Linux** requires an account collection. The only permitted profile
-  request is `GET /api/me` at the issuer with the declared bearer token.
+- **Linux** requires an account collection. The only permitted
+  request is a `GET` of one address at the issuer, such as `/api/me`, with
+  the declared bearer token. It answers the signed-in `subject`.
   It can also [sign in with a
   password](../../../../docs/site/pages/sign-in.md#sign-in-with-a-password-on-linux).
 - **Android** can [read the account](../../../../docs/site/pages/sign-in.md#sign-in-on-android)

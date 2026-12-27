@@ -62,13 +62,13 @@ test "adding two tasks gives each one its own row":
 
 ## Paging columns
 
-For paging on iOS, Android and Linux, group cards into rows and put `reachend=` on a
+For paging on iOS and Android, group cards into rows and put `reachend=` on a
 `list virtualized=true` with one direct keyed `for`. See the
 [long list recipe](long-lists.md). A plain scroller has no collection edges.
 Use `scroll=` on it to read offsets.
 
-The web, macOS and standalone iOS apps deliver `intersect`. To load an icon
-on entry, put `intersect=seen(i)` on the keyed row and check
+The web, macOS, Linux and standalone iOS apps deliver `intersect`. To
+load an icon on entry, put `intersect=seen(i)` on the keyed row and check
 `e.isIntersecting` in `action seen(i: number, e: IntersectionObserverEntry)`.
 Rows mounted just outside the scroller get an initial false reading.
 
@@ -76,7 +76,7 @@ For paging, put one marker after the columns inside their scroller.
 The bottom margin below starts the next page when the marker
 comes within 800 pixels of the visible area.
 
-**Targets** Web, macOS, iOS
+**Targets** Web, macOS, Linux, iOS
 
 ```contract
 component Feed:

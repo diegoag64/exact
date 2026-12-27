@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.util.Log
 import java.nio.ByteBuffer
+import kotlin.math.roundToInt
 
 internal const val EXACT_AUDIO = true
 
@@ -64,6 +65,7 @@ internal class ExactAudioHost(
         var player: MediaPlayer? = null
         var prepared = false
         var started = false
+        var played = false
         var ended = false
         var flags = PAUSED
         var volume = 1f
@@ -73,10 +75,13 @@ internal class ExactAudioHost(
         var payload = src
         /** What the system controls asked for, until the app changes `paused`. */
         var userPaused: Boolean? = null
+        /** The bound `currentTime` in seconds, or -1. */
+        var position = -1f
         /** The millisecond that the player goes to when it is ready, or -1. */
         var goal = -1
         /** A move left the stopped sound at its end, where Play starts it over. */
-        var rewinds = false
+        var atEnd = false
+        var seeking: PlayerMoves? = null
 
         fun has(flag: Int): Boolean = flags and flag != 0
         val audible get() = volume > 0f && !has(MUTED)
@@ -107,12 +112,13 @@ internal class ExactAudioHost(
         val end = buf.position() + size
         val gone = HashSet(sounds.keys)
         while (buf.position() < end) {
-            check(end - buf.position() >= 24) { "truncated EXAU row" }
+            check(end - buf.position() >= if (MEDIA_SEEK) 28 else 24) { "truncated EXAU row" }
             val node = buf.int
             val generation = buf.int
             val flags = buf.int
             val volume = buf.float
             val rate = buf.float
+            val position = if (MEDIA_SEEK) buf.float else -1f
             val length = buf.int
             check(length in 0..end - buf.position()) { "invalid EXAU src length $length" }
             val payload = String(ByteArray(length).also(buf::get), Charsets.UTF_8)
@@ -129,17 +135,27 @@ internal class ExactAudioHost(
             sound.flags = flags
             sound.volume = volume
             sound.rate = rate
+            val moved = sound.position != position
+            sound.position = position
+            if (moved) aim(sound)
             if (sound !== old) {
                 old?.let(::release)
                 sounds[node] = sound
                 open(sound)
             } else if (plays && sound.player == null) {
+                if (sound.goal < 0) aim(sound)
                 open(sound)
             }
+            if (MEDIA_SEEK) move(sound)
             sync(sound)
             gone.remove(node)
         }
         for (node in gone) sounds.remove(node)?.let(::release)
+    }
+
+    /** Makes the bound `currentTime` the next move. */
+    private fun aim(sound: Sound) {
+        if (sound.position >= 0f) sound.goal = (sound.position * 1000.0).roundToInt()
     }
 
     /** Moves a sound, as soon as its player is ready, and does not start it. */
@@ -149,12 +165,29 @@ internal class ExactAudioHost(
         move(sound)
     }
 
-    private fun move(sound: Sound) {
-        val player = sound.player?.takeIf { sound.prepared && sound.goal >= 0 } ?: return
-        val to = sound.goal
+    private fun move(sound: Sound, restart: Boolean = false) {
+        val player = sound.player?.takeIf { sound.prepared && (restart || sound.goal >= 0) } ?: return
+        val requested = sound.goal
         sound.goal = -1
         try {
-            sound.rewinds = (sound.ended || !sound.wanted) && player.duration in 1..to
+            val length = player.duration
+            val replay = restart || length in 1..requested && !sound.started && !sound.stopped
+            val to = if (replay) 0 else requested
+            sound.atEnd = length in 1..to
+            // Before the first start Android can acknowledge zero and still play from
+            // the previous seek, even if it was the end. A new decoder starts at zero.
+            if (to == 0 && !sound.played && sound.seeking != null) {
+                stories.releaseStory(player)
+                player.release()
+                sound.prepared = false
+                sound.seeking = null
+                sound.goal = 0
+                open(sound)
+                return
+            }
+            val moves = sound.seeking ?: PlayerMoves().also { sound.seeking = it }
+            if (to == 0 && !sound.started) moves.waitToStart = true
+            moves.go(if (length > 0) minOf(to, length) else to)
             if (PLAYER_REPORTS) reports?.moves(sound.node, to)
             player.seekTo(to.toLong(), MediaPlayer.SEEK_CLOSEST)
             if (PLAYBACK_LEVEL) sound.moves++
@@ -193,8 +226,16 @@ internal class ExactAudioHost(
         }
         if (MEDIA_SEEK) player.setOnSeekCompleteListener {
             if (sound.player === it) {
-                publish(sound, it)
+                val moves = sound.seeking ?: return@setOnSeekCompleteListener
+                moves.arrive()
                 if (PLAYER_REPORTS) reports?.arrives(sound.node)
+                if (moves.underWay) return@setOnSeekCompleteListener
+                if (moves.waitToStart) {
+                    moves.waitToStart = false
+                    sync(sound)
+                } else {
+                    publish(sound, it)
+                }
             }
         }
         if (PLAYER_REPORTS) player.setOnMediaTimeDiscontinuityListener { it, at ->
@@ -202,8 +243,10 @@ internal class ExactAudioHost(
         }
         player.setOnCompletionListener {
             if (sound.player === it) {
+                if (MEDIA_SEEK && sound.seeking?.waitToStart == true) return@setOnCompletionListener
                 sound.started = false
                 sound.ended = true
+                if (MEDIA_SEEK) sound.atEnd = true
                 stories.releaseStory(it)
                 if (PLAYER_REPORTS) reports?.ends(sound.node)
             }
@@ -242,8 +285,13 @@ internal class ExactAudioHost(
                 sound.started = false
             } else {
                 if (!sound.started) {
-                    if (MEDIA_SEEK && sound.rewinds) seek(sound.node, 0)
+                    if (MEDIA_SEEK && sound.atEnd) {
+                        move(sound, restart = true)
+                        return
+                    }
+                    if (MEDIA_SEEK && sound.seeking?.waitToStart == true) return
                     player.start()
+                    if (MEDIA_SEEK) sound.played = true
                 }
                 sound.started = true
                 // A player that is not playing would start when it gets a speed.
@@ -313,6 +361,9 @@ internal class ExactAudioHost(
         sound.player = null
         sound.prepared = false
         sound.started = false
+        sound.seeking = null
+        sound.atEnd = false
+        sound.played = false
         sound.appliedRate = 1f
     }
 

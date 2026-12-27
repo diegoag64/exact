@@ -22,9 +22,9 @@ internal fun bundle(subtype: String, options: String) = Bundle().apply {
     putString("${KEY}_REQUEST_JSON", options)
 }
 
-internal fun requestOptions(options: String): GetCredentialRequest {
+internal fun requestOptions(options: String, metadata: Bundle = Bundle()): GetCredentialRequest {
     val data = bundle("GET_PUBLIC_KEY_CREDENTIAL_OPTION", options)
-    return GetCredentialRequest.Builder(Bundle())
+    return GetCredentialRequest.Builder(metadata)
         .addCredentialOption(CredentialOption.Builder(PASSKEY, data, data).build())
         .build()
 }

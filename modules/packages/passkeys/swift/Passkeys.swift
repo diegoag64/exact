@@ -4,22 +4,12 @@ import ExactAppModules
 import ExactModules
 import Foundation
 
-#if os(macOS)
-  import Security
-#endif
-
 extension ExactPasskeysModule {
-  func isSupported(
-    context call: CallContext, args: ExactPasskeys_IsSupportedArgs
-  ) async throws -> Bool {
-    Ceremony.associated
-  }
-
   func create(
     context call: CallContext, args: ExactPasskeys_CreateArgs
   ) async throws -> PasskeyResult {
     let options = try CreationOptions(json: args.options)
-    guard let request = try options.request(), Ceremony.associated else {
+    guard let request = try options.request(), Self.associated else {
       return PasskeyResult(status: .unsupported)
     }
     return try await perform(request, call, prf: options.extensions?.prf != nil)
@@ -30,14 +20,15 @@ extension ExactPasskeysModule {
   ) async throws -> PasskeyResult {
     let options = try RequestOptions(json: args.options)
     let request = try options.request()
-    guard Ceremony.associated else { return PasskeyResult(status: .unsupported) }
+    guard Self.associated else { return PasskeyResult(status: .unsupported) }
     let prf = options.extensions?.prf
     return try await perform(
-      request, call, prf: prf?.eval != nil || prf?.evalByCredential?.isEmpty == false)
+      request, call, immediate: args.preferImmediatelyAvailableCredentials == true,
+      prf: prf?.eval != nil || prf?.evalByCredential?.isEmpty == false)
   }
 
   private func perform(
-    _ request: ASAuthorizationRequest, _ call: CallContext, prf: Bool
+    _ request: ASAuthorizationRequest, _ call: CallContext, immediate: Bool = false, prf: Bool
   ) async throws -> PasskeyResult {
     try await context.present(call) { presenter, reply in
       #if os(macOS)
@@ -53,7 +44,7 @@ extension ExactPasskeysModule {
         case .failure(let error): reply.fail(error)
         }
       }
-      ceremony.start()
+      ceremony.start(immediate: immediate)
       return { ceremony.stop() }
     }
   }
@@ -82,21 +73,14 @@ final class Ceremony: NSObject, @MainActor ASAuthorizationControllerDelegate,
     controller.presentationContextProvider = self
   }
 
-  func start() { controller.performRequests() }
-  func stop() { controller.cancel() }
-
-  /// A Mac app has passkeys only if its signature names a domain, which takes a profile.
-  static var associated: Bool {
-    #if os(macOS)
-      let name = "com.apple.developer.associated-domains" as CFString
-      let value = SecTaskCreateFromSelf(nil).flatMap {
-        SecTaskCopyValueForEntitlement($0, name, nil)
-      }
-      return (value as? [String])?.contains { $0.hasPrefix("webcredentials:") } ?? false
-    #else
-      return true
-    #endif
+  func start(immediate: Bool = false) {
+    if !immediate {
+      controller.performRequests()
+    } else if !performImmediately(controller) {
+      finish(.success(PasskeyResult(status: .unsupported)))
+    }
   }
+  func stop() { controller.cancel() }
 
   func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
     window
@@ -121,7 +105,7 @@ final class Ceremony: NSObject, @MainActor ASAuthorizationControllerDelegate,
   func authorizationController(
     controller: ASAuthorizationController, didCompleteWithError error: any Error
   ) {
-    finish(Result { try PasskeyResult(error) })
+    finish(.success(PasskeyResult(error)))
   }
 }
 
@@ -135,21 +119,23 @@ extension PasskeyResult {
     self.init(status: status, credential: nil, prf: nil, message: nil)
   }
 
-  /// The endings an app can act on are data. Anything else fails the call.
-  init(_ error: any Error) throws {
-    let code = (error as? ASAuthorizationError)?.errorCode
-    switch code {
-    case ASAuthorizationError.canceled.rawValue: self.init(status: .cancelled)
-    // The names of these two are newer than the oldest system: matchedExcludedCredential and
-    // deviceNotConfiguredForPasskeyCreation.
-    case 1006: self.init(status: .exists)
-    case 1010: self.init(status: .unsupported)
-    case ASAuthorizationError.failed.rawValue:
-      // Most often the domain's file does not name this app.
-      self.init(
-        status: .refused, credential: nil, prf: nil, message: error.localizedDescription)
-    default: throw error
+  init(_ error: any Error) {
+    guard let code = (error as? ASAuthorizationError)?.errorCode else {
+      self.init(status: .unknown)
+      return
     }
+    let status: PasskeyStatus
+    switch code {
+    case ASAuthorizationError.canceled.rawValue: status = .cancelled
+    case ASAuthorizationError.failed.rawValue: status = .refused
+    // matchedExcludedCredential and deviceNotConfiguredForPasskeyCreation are newer than the minimum OS.
+    case 1006: status = .exists
+    case 1010: status = .unsupported
+    default: status = .unknown
+    }
+    self.init(
+      status: status, credential: nil, prf: nil, message: nil,
+      failure: PasskeyFailure(code: String(code)))
   }
 
   init(_ made: ASAuthorizationPlatformPublicKeyCredentialRegistration, prf asked: Bool) throws {

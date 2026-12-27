@@ -19,7 +19,9 @@ pub(super) fn event_args(
             0
         }
         #[cfg(exact_geometry_observers)]
-        Resize | Intersect => remaining,
+        Resize | Intersect | Truncationchange => remaining,
+        #[cfg(all(feature = "intersections", not(exact_geometry_observers)))]
+        Intersect => remaining,
         Input | Change | Selectionchange | Compositionstart | Compositionend | Dblclick | Hover => {
             remaining
         }

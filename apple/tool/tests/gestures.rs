@@ -100,6 +100,12 @@ fn a_photo_measures_both_touches_in_its_own_space() -> Result<()> {
 }
 
 #[test]
+#[ignore = "taps a button and types in a field in a release app on an owned simulator"]
+fn event_facts_in_a_release_app() -> Result<()> {
+    drag_test("gestures/event-facts", "event-facts", "testEventFacts")
+}
+
+#[test]
 #[ignore = "samples the mounted photo and gesture layers on an owned simulator"]
 fn gesture_timing_follows_the_current_style() -> Result<()> {
     let source = root().join("apple/tool/tests/gestures/gesture-timing/app.contract");
@@ -124,6 +130,12 @@ fn gesture_timing_follows_the_current_style() -> Result<()> {
     assert_eq!(samples["card"], 150.0);
     assert_eq!(samples["swipe"], serde_json::json!([150, 150, 40, 160]));
     Ok(())
+}
+
+#[test]
+#[ignore = "drives two fingers, a scroll and a sheet on an owned iOS simulator"]
+fn a_pointer_hold_has_one_end() -> Result<()> {
+    drag_test("gestures/pointer", "pointer", "testPointer")
 }
 
 fn drag_test(dir: &str, app: &str, test: &str) -> Result<()> {

@@ -856,12 +856,13 @@ fn build_snapshot(
     plan: Arc<Plan>,
     index: &PlanIndex,
     eval: EvalState,
+    owned: Option<exact_core_plan::OwnedState<'_>>,
     journal: &[String],
     root_font: Option<f32>,
     auto_padding: f32,
     row_ordinals: bool,
 ) -> Result<DevStyleSnapshot, String> {
-    let mut builder = Builder::new(&plan, index, &eval);
+    let mut builder = Builder::new(&plan, index, &eval, owned);
     builder.auto_padding = auto_padding;
     builder.row_ordinals = row_ordinals;
     builder.journal.extend_from_slice(journal);
@@ -959,8 +960,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 eval.tail.insert(row.resource.0 as usize, t);
             }
         }
-        // Initialize owned (scoped/arm) slots from their plan initializers so expressions
-        // inside mounted regions/component uses evaluate against real values.
+        // Give owned (scoped/arm) slots their plan initializers. The builder reads those of a
+        // mounted instance from its frame.
         eval.init_slots(|_, s| s.owner.is_some());
 
         if let Some(unanswered) = request {
@@ -987,6 +988,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             authored_arc,
             &index,
             eval,
+            session.owned_state(),
             session.journal(),
             Some(session.core().body_font().points()),
             self.admitted
@@ -1285,7 +1287,16 @@ pub fn project_document(
             row.late && !slot_overrides.iter().any(|(name, _)| overrides(row, name))
         });
     }
-    build_snapshot(Arc::clone(plan), index, eval, &[], None, 0., row_ordinals)
+    build_snapshot(
+        Arc::clone(plan),
+        index,
+        eval,
+        None,
+        &[],
+        None,
+        0.,
+        row_ordinals,
+    )
 }
 
 /// Project a static [`Plan`] (at its initial state, or with explicit root slot overrides) into a

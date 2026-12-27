@@ -5,14 +5,19 @@ import os
 @MainActor final class FileDrop {
   private static let key = NSObject()
   fileprivate static let address = UnsafeRawPointer(Unmanaged.passUnretained(key).toOpaque())
-  let item = LocalLinkTransfer(type: "Files", data: "x-exact/file")
+  let item = LocalLinkTransfer(type: "Files", data: "")
   let directory = PickedFiles.directory(under: FileManager.default.temporaryDirectory)
   private var parts: [PickedFiles.Part?] = []
   private var pending = 0
   weak var host: SessionView?
 
   static func transfer(_ session: UIDropSession) -> FileDrop? {
-    guard session.localDragSession == nil else { return nil }
+    guard
+      session.localDragSession == nil
+        || session.items.allSatisfy({
+          $0.itemProvider.preferredPresentationStyle == .attachment && $0.localObject == nil
+        })
+    else { return nil }
     let previous = objc_getAssociatedObject(session, address) as? FileDrop
     // UIKit ends the interaction before providers finish. The copy owns the preview now.
     if let previous, !previous.parts.isEmpty || previous.item.ended { return nil }
@@ -45,7 +50,22 @@ import os
     return file.identifier
   }
 
-  func load(_ items: [UIDragItem], deliver: @escaping @MainActor (PickedFiles) -> Bool) {
+  static func offers(_ items: [UIDragItem], to filter: FileDropFilter) -> Bool {
+    items.allSatisfy { item in
+      guard let id = representation(item) else { return false }
+      let name = item.itemProvider.suggestedName
+      let suffix = name.map { ($0 as NSString).pathExtension } ?? ""
+      return filter.accepts(name: suffix.isEmpty ? nil : name) {
+        UTType(filenameExtension: suffix)?.preferredMIMEType
+          ?? (id == UTType.fileURL.identifier ? nil : UTType(id)?.preferredMIMEType)
+      }
+    }
+  }
+
+  func load(
+    _ items: [UIDragItem], filter: FileDropFilter,
+    deliver: @escaping @MainActor (PickedFiles) -> Bool
+  ) {
     pending = items.count
     parts = Array(repeating: nil, count: pending)
     let directory = directory
@@ -69,6 +89,9 @@ import os
           }
           let scoped = fileURL && source.startAccessingSecurityScopedResource()
           defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+          guard filter.accepts(source, hovering: false) else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+          }
           try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
           return try PickedFiles.Part(source, at: index, in: directory)
         }
@@ -118,11 +141,21 @@ import os
   FileDrop.transfer(session)?.item
 }
 
+@MainActor func acceptsFiles(
+  _ host: SessionView, _ session: UIDropSession, _ path: DropPath, _ scene: Snapshot
+) -> Bool {
+  guard let visit = path.receiver, let filter = FileDropFilter(visit.row, in: scene) else {
+    return false
+  }
+  return FileDrop.offers(session.items, to: filter)
+}
+
 @MainActor func importFiles(
   _ host: SessionView, _ session: UIDropSession, _ item: LocalLinkTransfer, _ path: DropPath,
   _ scene: Snapshot
 ) {
   guard let visit = path.receiver, let view = host.views[visit.row.node], let window = view.window,
+    let filter = FileDropFilter(visit.row, in: scene),
     let drop = FileDrop.transfer(session), drop.item === item
   else {
     item.end()?.finish()
@@ -134,7 +167,7 @@ import os
     objc_setAssociatedObject(host, FileDrop.address, drop, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
   let header = scene.header
-  drop.load(session.items) { [weak host, weak view, weak window] files in
+  drop.load(session.items, filter: filter) { [weak host, weak view, weak window] files in
     let id = visit.row.node
     guard let host, let view, let window, view.window === window, host.views[id] === view,
       let current = host.snapshot, header.session == current.header.session,
@@ -143,7 +176,9 @@ import os
     // A drop target need not be pressable. Recheck its policy at the release coordinates.
     var live = DropPath()
     live.include(id, current, item, client: visit.client) { visit.offset }
-    guard live.receiver?.matches(visit) == true else { return false }
+    guard let receiver = live.receiver, receiver.matches(visit),
+      FileDropFilter(receiver.row, in: current)?.types == filter.types
+    else { return false }
     // The action can read the selection immediately. Only a reader keeps it afterwards.
     let retained = registerPickedFiles(host, files.directory, files.paths)
     if item.commit(live, on: host, scene: current, files: files.payload) { return retained }

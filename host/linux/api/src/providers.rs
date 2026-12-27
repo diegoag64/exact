@@ -107,7 +107,7 @@ impl ReminderLinks {
             return Ok(());
         };
         Err(format!(
-            "To use scheduleLocal or cancelLocal on Linux, omit {omit}."
+            "To use scheduleLocal, cancelLocal or setAppBadge on Linux, omit {omit}."
         ))
     }
 }
@@ -133,6 +133,9 @@ pub(super) fn validate(app: &App, plan: &Plan) -> Result<(), String> {
                     || match plan.str(m.declared) {
                         "scheduleLocal" => !plan.str(m.request).starts_with("schema:local:"),
                         "cancelLocal" => !plan.str(m.request).starts_with("schema:dismiss:"),
+                        "setAppBadge" | "clearAppBadge" => {
+                            !plan.str(m.request).starts_with("schema:badge:")
+                        }
                         _ => true,
                     };
             }
@@ -155,7 +158,7 @@ pub(super) fn validate(app: &App, plan: &Plan) -> Result<(), String> {
         })
     {
         return Err(
-            "Use Linux providers for the operations, streams and views of local modules, for local reminders, for the clipboard or for nearbyServices.".into(),
+            "Use Linux providers for the operations, streams and views of local modules, for local reminders and app badges, for the clipboard or for nearbyServices.".into(),
         );
     }
     if data.collection.is_some() || data.module.is_some() {

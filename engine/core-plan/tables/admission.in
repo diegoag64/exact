@@ -50,7 +50,7 @@ admission! {
     }
     native_readers {
         (1, [Autocapitalize, Autocomplete, Autocorrect, EnterKeyHint, InputMode, Markup, Maxlength, Multiple, Spellcheck, SmartQuotes, SmartDashes, SmartInsertDelete, TextReplacement, WritingSuggestions, KeyboardAccessory]),
-        (2, [ViewportFit, StatusBarStyle, SystemBarsHidden, ScrollInsetAdjustment, ScrollIndicatorAdjustment, ScrollContentInset, ScrollVerticalIndicatorInsets, ScrollHorizontalIndicatorInsets, LayoutMargins, DirectionalLayoutMargins, PreservesSuperviewLayoutMargins, InsetsLayoutMarginsFromSafeArea, RespectsSystemMinimumLayoutMargins]),
+        (2, [ViewportFit, StatusBarStyle, SystemBarsHidden, DeferredGestureEdges, ScrollInsetAdjustment, ScrollIndicatorAdjustment, ScrollContentInset, ScrollVerticalIndicatorInsets, ScrollHorizontalIndicatorInsets, LayoutMargins, DirectionalLayoutMargins, PreservesSuperviewLayoutMargins, InsetsLayoutMarginsFromSafeArea, RespectsSystemMinimumLayoutMargins]),
         (8, [DisabledStyled]),
         (16, [Closedby, NavigationDetent, NavigationGrabber]),
         (32, [Destructive, AlertPart, Commandfor, Command, Popover, Popovertarget, Popovertargetaction]),
@@ -379,6 +379,7 @@ admission! {
         ("handlers.event.keyup", Metadata),
         ("handlers.event.resize", Metadata),
         ("handlers.event.intersect", Metadata),
+        ("handlers.event.truncationchange", Metadata),
         ("handlers.event.scroll", Metadata),
         ("handlers.event.scrollend", Metadata),
         ("handlers.event.refresh", Metadata),

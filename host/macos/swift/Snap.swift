@@ -16,14 +16,19 @@ struct MacSnapSwipe {
   init() {}
 
   @MainActor init(_ scroll: SceneScrollView) {
-    start = scroll.contentView.scrollPosition
-    // A swipe during a turn counts from the stop to which the scroller turns.
-    origin = scroll.lineWheel?.target ?? start
-    last = (start, CACurrentMediaTime())
+    self.init(scroll, event: NSApp?.currentEvent?.type, at: CACurrentMediaTime())
   }
 
-  mutating func move(to offset: CGPoint) {
-    let time = CACurrentMediaTime()
+  @MainActor init(_ scroll: SceneScrollView, event: NSEvent.EventType?, at time: TimeInterval) {
+    // Dragging the scrollbar chooses an absolute position.
+    guard event != .leftMouseDown, event != .leftMouseDragged else { return }
+    start = scroll.contentView.boundedScrollPosition
+    // A swipe during a turn counts from the stop to which the scroller turns.
+    origin = scroll.lineWheel?.target ?? start
+    last = (start, time)
+  }
+
+  mutating func move(to offset: CGPoint, at time: TimeInterval = CACurrentMediaTime()) {
     // Frames can arrive together after a stall.
     guard let last, offset != last.offset, time - last.time >= 0.03 else { return }
     let passed = time - last.time
@@ -37,10 +42,14 @@ struct MacSnapSwipe {
   /// The side to which a swipe that has ended flicks on each axis, or 0, and the offset it counts
   /// from. After a quick release AppKit slows the clip down for about 0.2 seconds and ends the
   /// swipe 0.1 seconds later. When the fingers rest, it ends the swipe as they lift.
-  func flick(_ port: ExactSceneSnapPort) -> (side: CGPoint, origin: CGPoint)? {
-    guard let last, let quick, last.time - quick.time >= 0.12,
-      CACurrentMediaTime() - last.time < Self.rest
-    else { return nil }
+  func release(_ port: ExactSceneSnapPort, at time: TimeInterval = CACurrentMediaTime()) -> (
+    side: CGPoint, origin: CGPoint?
+  ) {
+    guard let last else { return (.zero, nil) }
+    // Momentum can reach the edge before we measure a flick. The swipe still crossed stops.
+    guard let quick, last.time - quick.time >= 0.12,
+      time - last.time < Self.rest
+    else { return (.zero, origin) }
     var origin = origin
     let side = SnapAreas.flick(
       port, speed: quick.speed, from: start, to: quick.offset, origin: &origin)
@@ -69,18 +78,9 @@ struct MacSnapSwipe {
     let port = snapshotSnapPortRow(snapshot, id)
   else { return proposed }
   let (range, visible) = snapBox(scroll)
-  let nearest = snapshot.snapAreas.target(id, port, proposed, range: range, visible: visible)
-  guard let (side, origin) = scroll.snapSwipe.flick(port), side != .zero else { return nearest }
-  // AppKit has coasted freely, also past stops where a flick must stop. Only a flick that would
-  // return turns to the next stop.
-  let next = snapshot.snapAreas.target(
+  let (side, origin) = scroll.snapSwipe.release(port)
+  return snapshot.snapAreas.target(
     id, port, proposed, range: range, visible: visible, dragOrigin: origin, flick: side)
-  func turns(_ side: CGFloat, _ nearest: CGFloat, _ origin: CGFloat) -> Bool {
-    side != 0 && side * (nearest - origin) <= 0.5
-  }
-  return CGPoint(
-    x: turns(side.x, nearest.x, origin.x) ? next.x : nearest.x,
-    y: turns(side.y, nearest.y, origin.y) ? next.y : nearest.y)
 }
 
 /// Turns to the stop of the gesture that ends. Returns the time until it arrives, or nil at rest.

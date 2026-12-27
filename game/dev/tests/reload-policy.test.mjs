@@ -115,6 +115,12 @@ describe('LLP 1229 static policy & zero-release-bytes containment', () => {
     expect(kinds(changed(load, 'let library = found(dlopen(newest(), RTLD_NOW))?;'))).toEqual(['library-path']);
     expect(kinds(changed('Library::open(file)', 'Library::open(&newest())'))).toEqual(['library-path']);
 
+    const windows = 'LoadLibraryExW(path.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)';
+    expect(kinds(changed('file.as_os_str().encode_wide()', 'newest().encode_wide()'))).toEqual(['library-path']);
+    expect(kinds(changed(windows, `${windows}; ${windows}`))).toEqual(['second-library-load']);
+    expect(kinds(changed(windows, 'LoadLibraryExW(newest(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)'))).toEqual(['library-path']);
+    expect(kinds(changed('GetProcAddress(library,', 'FreeLibrary(library); GetProcAddress(library,'))).toEqual(['library-unload']);
+
     // The one caller compares the file with the digest in the app's package first.
     const caller = readFileSync(join(REPO, 'host/linux/src/desktop/surface/thread.rs'), 'utf8');
     expect(caller.split('Session::open(').length).toBe(2);

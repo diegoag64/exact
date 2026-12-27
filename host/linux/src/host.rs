@@ -441,7 +441,7 @@ pub struct Host<
     /// The system's keyboard, where the system has one.
     keyboard: Option<Keyboard>,
     /// The text the system's keyboard opened on, while it is up.
-    typing: Option<String>,
+    typing: Option<Box<typing::Asked>>,
     /// What the system does when Back has no step left.
     leave: Option<Leave>,
     /// Which keys the display's keyboard is, and the modifier keys held on it.
@@ -549,6 +549,22 @@ impl<
             Self::start_measured(plan, (1, url, |_| {}), calls, http, size, links, platform)?;
         host.settle()?;
         Ok(host)
+    }
+
+    #[cfg(feature = "app-surfaces")]
+    pub fn surface_engine(&mut self) -> &mut CoreEngine<DATA, EDITS, ROUTES, SELECT> {
+        &mut self.engine
+    }
+
+    #[cfg(feature = "app-surfaces")]
+    pub fn surface_picture(&mut self, node: u32, generation: u32, picture: Option<Picture>) {
+        let key = crate::paint::canvas_source(node, generation);
+        if let Some(picture) = picture {
+            self.given.insert(key, picture);
+            self.stale = true;
+        } else {
+            self.stale |= self.given.remove(&key).is_some();
+        }
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -751,6 +767,8 @@ impl<
                     self.calls.write_text(text);
                 });
             }
+            #[cfg(feature = "app-surfaces")]
+            self.engine.collect_surface_messages();
             let commands = self.engine.drain_terminal_commands();
             for call in &calls {
                 // A completion in the next turn cannot reuse the initiating press.
@@ -784,10 +802,11 @@ impl<
                     #[cfg(all(test, not(feature = "services")))]
                     Mail::Sent(call, line) => drop((call, line)),
                     Mail::Fetched(capability, reply) => self.deliver_fetch(capability, reply),
-                    Mail::Typed(field, text) => {
-                        if let Some((old, text)) = self.typing.take().zip(text) {
-                            self.type_within_limit(field, &old, text);
-                        }
+                    Mail::Typed(text) => {
+                        self.typing = self.typing.take().zip(text).map(|(mut asked, text)| {
+                            asked.reply = Some(text);
+                            asked
+                        });
                     }
                 }
             }
@@ -834,7 +853,12 @@ impl<
             }
             // The action after an answer.
             self.obey();
+            // `take` leaves later changes in the engine while a frame waits.
+            let current = self.unshown.is_none() && !self.awaiting_display;
             self.take()?;
+            if current {
+                self.type_reply();
+            }
             if quiet && !std::mem::take(&mut self.posted) {
                 if self.unshown.is_none() && !self.awaiting_display {
                     self.show_dialogs();
@@ -1212,11 +1236,15 @@ impl<
         };
         let nodes = self.companion.nodes.values();
         let mut held: Vec<&str> = nodes.filter_map(|m| m.image_source.as_deref()).collect();
+        #[cfg(feature = "app-surfaces")]
+        let canvas = |source: &str| source.starts_with("\0canvas/");
+        #[cfg(not(feature = "app-surfaces"))]
+        let canvas = |_: &str| false;
         held.sort_unstable();
         held.dedup();
         let before = self.given.len();
         self.given
-            .retain(|source, _| held.binary_search(&source.as_str()).is_ok());
+            .retain(|source, _| canvas(source) || held.binary_search(&source.as_str()).is_ok());
         self.stale |= self.given.len() != before;
         #[cfg(feature = "artwork")]
         let artwork = self.artwork.as_deref();
@@ -1247,18 +1275,6 @@ impl<
         self.leave = Some(leave);
     }
 
-    /// Ok on the field `field`: put the system's keyboard up for it, titled with the
-    /// field's name. The keys are the keyboard's until it gives its text.
-    fn ask_keyboard(&mut self, field: u32) {
-        let Some(keyboard) = self.keyboard.as_mut().filter(|_| self.typing.is_none()) else {
-            return;
-        };
-        let title = self.snapshot.name(field).unwrap_or_default();
-        let text = field_value(&self.snapshot, &self.companion, &self.typed, field);
-        self.typing = Some(text.to_string());
-        keyboard(&title, text, Typed::into(field, self.mailbox.clone()));
-    }
-
     /// Transfer ordered focus, reveal and editor requests to the native presenter.
     pub fn take_native_aim(&mut self) -> Vec<(u32, Aimed)> {
         std::mem::take(self.native_aim.get_or_insert_with(Vec::new))
@@ -1282,6 +1298,13 @@ impl<
             .is_some_and(|frame| frame.scrollers.iter().any(|s| s.node == node))
     }
 
+    fn moves_observers(&self, _node: u32) -> bool {
+        #[cfg(feature = "desktop")]
+        return self.engine.scroll_moves_observers(_node);
+        #[cfg(not(feature = "desktop"))]
+        false
+    }
+
     fn post_scroll(&mut self, node: u32, position: ScrollPosition) -> bool {
         // A queued offset can already be covered by the latest refill.
         // A second, shorter step could otherwise retire visible rows.
@@ -1289,7 +1312,11 @@ impl<
             .scroll_quiet_interval(node)
             .is_some_and(|(lo, hi)| (lo..hi).contains(&position.offset))
         {
-            return false;
+            // The rows stay, and what reads the offset still follows it.
+            let moved = self.engine.move_quiet_window(node, position.offset);
+            if moved || !self.moves_observers(node) {
+                return false;
+            }
         }
         self.engine.post(Event::Scroll {
             node,

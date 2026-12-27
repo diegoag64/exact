@@ -15,6 +15,27 @@ for the build, tests and file transfers. Wait on Windows. Interactive
 tests need the signed-in desktop and run one at a time. Record
 [private desktop and foreground results separately](../../llp/1197-the-windows-host-in-exact3.rfc.md#d7-native-windows-msvc-ci-by-capability-class-and-m3-platform-order).
 
+## Draw a canvas with an app surface
+
+Name the Rust type in the app's `surfaces` table and put a `canvas` at the point where the
+picture belongs. The [meter](../../apps/surface-meter/) builds its drawer in the app crate.
+
+```contract
+canvas surface=meter(level=level) message=heard error=failed width=320 height=48 aria-label="Input level"
+```
+
+Build on Windows x64 with Cargo, the Windows SDK and the C++ build tools. For shaders put
+`spirv-val` from SPIRV-Tools 2025.1 on the path or set `EXACT_SPIRV_VAL` to its location.
+Ship `surface.dll` with the program and `app.exact`. Each canvas draws on a Vulkan device,
+including when the window uses software painting. Use `error=` to show the reason if the
+device cannot open. A press puts the keyboard on that canvas. Wheel turns go to it unless
+its `touch-action` leaves that direction to the page.
+
+Tab and Shift+Tab stay with the canvas. Use Ctrl+Tab to move to the next control and
+Ctrl+Shift+Tab to move to the previous one. The page can listen for `keydown` and pointer
+events on the canvas while the drawer handles the same input. A failed canvas releases
+focus and takes no further input. Surface text uses installed fonts and single-colour glyphs.
+
 ## Open one compiled plan
 
 The checkout's own Hello builds differently, into one executable. From `apps/hello`

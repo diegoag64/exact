@@ -101,3 +101,7 @@ test = true
 name = "held_drive"
 required-features = ["native-window"]
 test = true
+
+[[example]]
+name = "platform_loop"
+test = true

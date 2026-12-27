@@ -76,16 +76,29 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     /// A pointer that touches at one point, `moved` from its last event.
     #[cfg(not(exact_core_product))]
-    pub fn pointer_facts(&self, inner: SlotId, [dx, dy]: [f64; 2]) -> Vec<Value> {
+    pub fn pointer_facts(&self, inner: SlotId, moved: [f64; 2]) -> Vec<Value> {
         self.facts("PointerEvent", |field| match field {
             "isPrimary" => Value::Bool(true),
             "characterRange" => Value::NONE,
-            "target" => self.nearest_id(inner),
+            _ => self.pointer_field(field, || Some(inner), moved, 0),
+        })
+    }
+
+    /// Hit testing is needed only for a handler that reads the target.
+    pub fn pointer_field(
+        &self,
+        field: &str,
+        inner: impl FnOnce() -> Option<SlotId>,
+        [dx, dy]: [f64; 2],
+        flags: u8,
+    ) -> Value {
+        match field {
+            "target" => inner().map_or_else(|| Value::str(""), |slot| self.nearest_id(slot)),
             "width" | "height" => Value::Number(1.),
             "movementX" => Value::Number(dx),
             "movementY" => Value::Number(dy),
-            field => locked(field, 0),
-        })
+            field => locked(field, flags),
+        }
     }
 
     fn key_prevented(&self) -> bool {

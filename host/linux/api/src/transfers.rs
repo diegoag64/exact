@@ -29,6 +29,9 @@ pub(super) fn validate(p: &Plan) -> Result<(), String> {
                 if !exact_core_plan::literal_value(p, &b)
                     .is_some_and(|v| v.as_str().is_some_and(local_type))
                 {
+                    if key == DropAccept {
+                        return Err("On Linux, set `dropAccept` to one type such as `x-exact/card` and give a drag source in the same app that type.".into());
+                    }
                     return Err("Linux transfers require a literal x-exact/ type".into());
                 }
             }

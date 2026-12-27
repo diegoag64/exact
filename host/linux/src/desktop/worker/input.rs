@@ -151,6 +151,8 @@ pub(in crate::desktop) enum Action {
     #[cfg(feature = "origin")]
     WriterReleased,
     Size(i32, i32),
+    /// How far the window has scrolled its page to the right and down.
+    Page([f32; 2]),
     #[cfg(all(feature = "canvas-trial", exact_canvas_draw))]
     CanvasSize(canvas::WindowSample),
     Back(u64),
@@ -167,9 +169,14 @@ pub(in crate::desktop) enum Action {
         Option<exact_engine_api::MouseRelease>,
     ),
     Dismiss(u64, u64, usize),
-    /// Ask for the context menu of a control, from this place in the window.
+    /// Ask for the context menu of a control, from this place in the window. The answer
+    /// says whether the text there can open the menu that GTK gives it.
     #[cfg(feature = "context-menus")]
-    Context(Target, [i32; 4]),
+    Context(
+        Target,
+        [i32; 4],
+        Option<futures_channel::oneshot::Sender<bool>>,
+    ),
     /// Show the hint of a button, or none.
     Hint(Option<Target>),
     #[cfg(feature = "commands")]
@@ -184,14 +191,18 @@ pub(in crate::desktop) enum Action {
     Contact(Target, Box<exact_engine_api::Contact>),
     #[cfg(feature = "commands")]
     Command(Target, Option<commands::Chord>),
-    /// Press a status item or a row of its menu: its node and generation.
+    /// What became of the `setSelectionRange` with this ticket.
+    #[cfg(feature = "commands")]
+    Selected(u32, String),
+    /// Press a status item or a row of its menu: the era of its item, its node and generation.
     #[cfg(feature = "tray")]
-    Status(u32, u32),
+    Status(u64, u32, u32),
     /// The window hid behind its status item, or came back for this many times.
     #[cfg(feature = "tray")]
     Kept(bool, u16),
     Submit(Target, u64),
     Hover(Target, Option<[f32; 4]>),
+    Intersect(Target, exact_core_engine::Intersection),
     Height(Target, Box<height::Event>),
     Gesture(Target, u64, exact_motion::gesture::GestureCommitKind),
     /// A key by name, and the lock keys that are on.

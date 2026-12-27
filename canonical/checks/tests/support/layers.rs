@@ -93,7 +93,9 @@ impl Layers {
     /// What the layers show once every tile is drawn, as `Screen::draw` gives it.
     pub fn look(&mut self, pictures: &[Picture], scrolled: impl Fn(u32) -> [i32; 2]) -> Vec<u8> {
         loop {
-            let plan = self.host.refresh(&mut self.tiles, [255; 3], &scrolled);
+            let plan = self
+                .host
+                .refresh(&mut self.tiles, Some([255; 3]), &scrolled, |_| None, &[]);
             if !plan.busy && plan.wanted.is_empty() {
                 break;
             }

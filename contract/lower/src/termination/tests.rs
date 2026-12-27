@@ -726,3 +726,19 @@ component Picker:
         .iter()
         .all(|site| site.holds_for_all_admitted_values()));
 }
+
+/// `calendarAdd` answers a day of ten characters or none, so what cuts it counts no list steps.
+#[test]
+fn a_part_of_a_calendar_day_is_text() {
+    let plan = compile(
+        r#"component App:
+  state date = "2026-10-09"
+  derive days = range(7).map(i => calendarAdd(date, i, "days") ?? date)
+  view:
+    column:
+      for d in days key=d:
+        text d.slice(8)
+"#,
+    );
+    assert_eq!(plan_warnings(&plan).len(), 0, "{:?}", plan_warnings(&plan));
+}

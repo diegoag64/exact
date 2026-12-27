@@ -475,6 +475,29 @@ fn orientation_resolves_after_resize_handlers_settle() {
 }
 
 #[test]
+fn truncation_settles_before_the_next_press_in_an_authored_test() {
+    let source = r#"component App:
+  state long = false
+  state reports = ""
+  action record(truncated: bool):
+    reports = `${reports}${truncated},`
+  action toggle:
+    long = !long
+  view:
+    column:
+      p (long ? "one two three four five six seven eight nine ten" : "one") width=80 height=40 flex-shrink=0 overflow="hidden" font-size=16 line-clamp=2 truncationchange=record
+      button "Toggle" press=toggle testId="toggle"
+"#;
+    let (_dir, mut engine) = open(source, true);
+    let reports = ["reports".into()];
+    assert_eq!(engine.state(&reports).unwrap(), [r#""false,""#]);
+    press(&mut engine, "toggle");
+    assert_eq!(engine.state(&reports).unwrap(), [r#""false,true,""#]);
+    press(&mut engine, "toggle");
+    assert_eq!(engine.state(&reports).unwrap(), [r#""false,true,false,""#]);
+}
+
+#[test]
 fn a_resize_reports_the_content_box_once_per_size_and_mount() {
     let source = r#"component App:
   state shown = true
@@ -929,4 +952,72 @@ fn a_refused_swipe_toggle_keeps_what_the_authored_scroll_committed() {
     scroll(&mut engine, "row", ScrollMotion::End);
     assert!(!engine.turns(0).last().unwrap().writes.is_empty());
     assert_eq!(log(&mut engine), "100:");
+}
+
+#[test]
+fn hidden_text_reports_false_on_mount_and_when_hidden_again() {
+    let source = r#"component App:
+  state visible = false
+  state reports = ""
+  action record(cut: bool):
+    reports = `${reports}${cut},`
+  action toggle:
+    visible = !visible
+  view:
+    column:
+      column display=(visible ? "flex" : "none"):
+        text "one two three four" width=60 height=80 font-size=16 line-clamp=2 truncationchange=record
+      button "Toggle" press=toggle testId="toggle"
+"#;
+    let (_dir, mut engine) = open(source, true);
+    let reports = ["reports".into()];
+    assert_eq!(engine.state(&reports).unwrap(), [r#""false,""#]);
+    press(&mut engine, "toggle");
+    press(&mut engine, "toggle");
+    assert_eq!(engine.state(&reports).unwrap(), [r#""false,true,false,""#]);
+}
+
+#[test]
+fn authored_text_reports_line_and_width_limits() {
+    for (width, style, expected) in [
+        (60, "line-clamp=2", true),
+        (110, "line-clamp=2", false),
+        (110, r#"line-clamp=2 white-space="nowrap""#, false),
+        (
+            110,
+            r#"line-clamp=2 white-space="pre" text-overflow="ellipsis" overflow="visible""#,
+            false,
+        ),
+        (
+            110,
+            r#"line-clamp=2 white-space="nowrap" overflow="hidden" text-overflow="clip""#,
+            false,
+        ),
+        (
+            110,
+            r#"line-clamp=2 white-space="pre" overflow="hidden" text-overflow="ellipsis""#,
+            true,
+        ),
+        (
+            0,
+            r#"white-space="nowrap" overflow="hidden" text-overflow="ellipsis""#,
+            false,
+        ),
+    ] {
+        let source = format!(
+            r#"component App:
+  state reports = ""
+  action record(cut: bool):
+    reports = `${{reports}}${{cut}},`
+  view:
+    text "one two three four" width={width} height=80 font-size=16 {style} truncationchange=record
+"#
+        );
+        let (_dir, engine) = open(&source, true);
+        assert_eq!(
+            engine.state(&["reports".into()]).unwrap(),
+            [format!(r#""{expected},""#)],
+            "{style}"
+        );
+    }
 }

@@ -11,6 +11,8 @@ use exact_plan::Value;
 pub(super) struct Sizes {
     epoch: Option<u64>,
     reported: BTreeMap<Mount, [f64; 2]>,
+    /// Whether each text that listens is cut.
+    cut: BTreeMap<Mount, bool>,
 }
 
 fn aligned(
@@ -132,18 +134,30 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let core = session.core();
         let shown = crate::wake::Shown::new(session.open_modals().unwrap_or(&[]));
         let mut next = BTreeMap::new();
+        let mut cuts = BTreeMap::new();
         let mut changes = Vec::new();
         for (row, _) in reader.preorder(&self.view.sites.roots).flatten() {
             let id = row.id;
-            let Some(handler) = session.handler_row(id, EventKind::Resize) else {
-                continue;
-            };
-            if !self
-                .judge_wake(&reader, &shown, id)
-                .is_some_and(|r| r.eligible)
-            {
+            let handler = session.handler_row(id, EventKind::Resize);
+            let tells = session.handler(id, EventKind::Truncationchange).is_some();
+            if handler.is_none() && !tells {
                 continue;
             }
+            let displayed = self
+                .judge_wake(&reader, &shown, id)
+                .is_some_and(|r| r.eligible);
+            let target = mount(&row, &session.style_reader());
+            if tells {
+                let cut = displayed && core.layout_driver().is_some_and(|d| d.cuts_text(id));
+                cuts.insert(target, cut);
+                if sizes.cut.get(&target) != Some(&cut) {
+                    let args = vec![Value::Bool(cut)];
+                    changes.push((target, row.number, EventKind::Truncationchange, args));
+                }
+            }
+            let Some(handler) = handler.filter(|_| displayed) else {
+                continue;
+            };
             let [_, _, width, height] = row.frame().map(f64::from);
             let [t, r, b, l] = core
                 .layout_driver()
@@ -158,7 +172,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .map(|bits| f64::from(f32::from_bits(bits)));
             let w = (width - l - r - bl - br).max(0.);
             let h = (height - t - b - bt - bb).max(0.);
-            let target = mount(&row, &session.style_reader());
             let size = [w, h];
             next.insert(target, size);
             if sizes.reported.get(&target) == Some(&size) {
@@ -171,18 +184,19 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     [l, t, w, h, t, l + w, t + h, l].map(Value::Number).into(),
                 ));
             }
-            changes.push((target, row.number, args));
+            changes.push((target, row.number, EventKind::Resize, args));
         }
         sizes.epoch = Some(reader.epoch());
         sizes.reported = next;
+        sizes.cut = cuts;
         let changed = !changes.is_empty();
-        for ((id, generation), node, args) in changes {
+        for ((id, generation), node, event, args) in changes {
             // An earlier listener can remove or replace a later one.
             let session = self.session.as_ref().unwrap();
             if session.shown_target(&self.view.numbers, node, generation) != Some(id) {
                 continue;
             }
-            let verdict = self.deliver_action_args(id, EventKind::Resize, &args, writes);
+            let verdict = self.deliver_action_args(id, event, &args, writes);
             if verdict != Verdict::Accepted {
                 return Err(verdict);
             }

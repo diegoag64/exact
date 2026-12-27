@@ -9,6 +9,35 @@ async function fullscreenChange(p, action) {
 }
 
 export function registerSelectionRegressions({mode, app, column, editorSource, page, publish, key, activeTestId, read, readLog, press, patch}) {
+  for (const tag of ['textarea', 'input']) {
+    test(`${mode} ${tag} keeps rewritten text when the reader types again`, async () => {
+      const replacement = 'red 👍🏽 kite';
+      await page(mode, editorSource(tag, true, {replacement}), async p => {
+        for (const [text, selected, range, typed] of [
+          ['redkite', [0, 3], [0, 3], '! 👍🏽 kite'],
+          ['redkite', [3, 7], [9, 13], 'red 👍🏽 !'],
+          ['big 👍🏽 kite', [0, 3], [3, 3], 'red! 👍🏽 kite'],
+          ['red 👍 kite', [4, 6], [8, 8], 'red 👍🏽! kite'],
+          ['red 👍 kite', [6, 6], [8, 8], 'red 👍🏽! kite'],
+          ['red 👍 kite', [0, 11], [13, 13], 'red 👍🏽 kite!'],
+        ]) {
+          await press(p, '#entry');
+          await p.evaluate('document.getElementById("entry").select()');
+          await p.send('Input.insertText', {text});
+          expect((await read(p)).draft).toBe(text);
+          await p.evaluate(`document.getElementById('entry').setSelectionRange(${selected}, 'backward')`);
+          await press(p, '[data-testid=rewrite]');
+          const after = await read(p);
+          await key(p, '!', 'Digit1', 49, 8);
+          expect(await read(p)).toMatchObject({value:typed, draft:typed});
+          expect(after).toMatchObject({active:'entry', value:replacement});
+          expect(after.selection.slice(0, 2)).toEqual(range);
+          if (range[0] < range[1]) expect(after.selection[2]).toBe('backward');
+        }
+      });
+    });
+  }
+
   test(`${mode} focus within follows each listener across unnamed buttons`, async () => {
     const source = `component App
   state events = ""

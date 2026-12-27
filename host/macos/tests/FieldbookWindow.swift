@@ -133,6 +133,15 @@ extension ExactMacAppDelegate {
         RunLoop.main.run(until: Date().addingTimeInterval(0.35))
       }
       panel.layoutIfNeeded()
+      let shot = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "\(UUID().uuidString).png")
+      defer { try? FileManager.default.removeItem(at: shot) }
+      _ = try! host.captureSnapshotPNG(to: shot)
+      let picture = NSBitmapImageRep(data: try! Data(contentsOf: shot))!
+      let content = panel.contentView!
+      precondition(
+        picture.pixelsWide == Int(content.convertToBacking(content.bounds).integral.width),
+        "the picture shows the page behind the panel")
       if #available(macOS 26.0, *) {
         guard let glass = descendant(NSGlassEffectView.self, dialog),
           glass.style == .regular, glass.cornerRadius == 18, glass.bounds.size == dialog.bounds.size

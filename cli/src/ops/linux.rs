@@ -57,7 +57,9 @@ fn parts(app: &api::App, plan: &exact_plan::Plan) -> Vec<Part> {
     let sockets = api::sockets(&app.streams);
     let sockets = sockets.then_some((api::SOCKETS, api::SOCKETS_REPAIR));
     let clock = api::clock(app, plan).then_some((api::CLOCK, api::CLOCK_REPAIR));
-    let parts = tray.into_iter().chain(reader).chain(surface);
+    let context = api::context_part(app, plan);
+    let context = context.then_some((api::CONTEXT, api::CONTEXT_REPAIR));
+    let parts = tray.into_iter().chain(reader).chain(surface).chain(context);
     parts.chain(streams).chain(sockets).chain(clock).collect()
 }
 
@@ -90,7 +92,7 @@ impl Product {
     }
 }
 
-pub(super) fn collection(
+fn collection(
     map: &contract::SourceMap,
     bytes: Vec<u8>,
     plan: &exact_plan::collection::CollectionPlan,
@@ -117,7 +119,7 @@ pub(super) fn collection(
     if api::providers::reminders(plan.plan()) {
         providers::check_settings(plan.plan(), drawing.is_some())?;
         if plan.account_partition().is_some() {
-            return Err("Use scheduleLocal or cancelLocal with a device-local collection on Linux. Omit the account partition.".into());
+            return Err("Use scheduleLocal, cancelLocal or setAppBadge with a device-local collection on Linux. Omit the account partition.".into());
         }
         let app = providers::reminders(map, plan.plan(), dev, release, Some(bytes))?;
         return Ok((app, plan.plan().clone()));
@@ -168,11 +170,25 @@ pub(super) fn collection(
         scopes: auth.scopes,
         callback_uri: auth.callback,
         access_secret: auth.secret,
+        token_request: auth
+            .token_request
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| format!("app.json auth.tokenRequest: {error}"))?,
     };
     let module = script
         .then(|| compile_script(calls::compile, map, plan.plan(), &[], release))
         .transpose()?;
     api::account::prepare(root, bytes, config, dev, module, &streams)
+}
+
+pub(super) fn check_collection(
+    map: &contract::SourceMap,
+    bytes: Vec<u8>,
+    plan: &exact_plan::collection::CollectionPlan,
+) -> Result<(), String> {
+    let (app, plan) = collection(map, bytes, plan, false, false)?;
+    surface::library(map, &plan, &app).map(drop)
 }
 
 pub(super) fn select_scroll_views(map: &contract::SourceMap, plan: &mut exact_plan::Plan) {
@@ -405,8 +421,12 @@ fn compile(
             Ok((app, folded.unwrap_or(plan), extras))
         }
         contract::PortCompiled::Collection(c) => {
-            collection(&c.map, c.envelope, &c.plan, dev, release.is_some())
-                .map(|(app, plan)| (app, plan, Extras::default()))
+            let (app, plan) = collection(&c.map, c.envelope, &c.plan, dev, release.is_some())?;
+            let extras = Extras {
+                surfaces: surface::library(&c.map, &plan, &app)?,
+                ..Default::default()
+            };
+            Ok((app, plan, extras))
         }
     }
 }
@@ -816,7 +836,7 @@ fn compact_pngs(images: &mut api::Images) {
     let mut files: Vec<_> = images
         .files
         .iter_mut()
-        .filter(|(path, _)| path.ends_with(".png"))
+        .filter(|(path, _)| path.to_ascii_lowercase().ends_with(".png"))
         .collect();
     files.sort_unstable_by(|(_, a), (_, b)| (a.len(), a).cmp(&(b.len(), b)));
     let mut groups: Vec<_> = files.chunk_by_mut(|a, b| a.1 == b.1).collect();

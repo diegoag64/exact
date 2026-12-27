@@ -12,7 +12,9 @@ commands = []
 # With `commands` or `providers`, admit menus in a window that shows a collection.
 collections = []
 tray = ["exact-core-plan/kept-window"]
-reader = []
+# Admit context menus in a window with Rust queries.
+context-menus = []
+reader = ["exact-core-plan/frame-moves"]
 event-streams = []
 socket-streams = ["event-streams"]
 surfaces = []
@@ -44,7 +46,7 @@ exact-auth-oauth = { path = "../../../auth/oauth", optional = true }
 exact-module-schema = { path = "../../../modules/schema", optional = true }
 exact-motion = { path = "../../../motion" }
 exact-core-link = { path = "../../../engine/core-link" }
-exact-core-plan = { path = "../../../engine/core-plan", features = ["full-screen"] }
+exact-core-plan = { path = "../../../engine/core-plan", features = ["full-screen", "intersections"] }
 exact-plan = { path = "../../../plan" }
 exact-svg-file = { path = "../../svg-file" }
 exact-kernel-style = { path = "../../../kernel/style" }
@@ -60,6 +62,6 @@ jpeg-decoder = { version = "0.3.2", default-features = false, optional = true }
 sha2 = "0.10"
 
 [dev-dependencies]
-exact-linux-api = { path = ".", features = ["local-photos"] }
+exact-linux-api = { path = ".", features = ["local-photos", "queries"] }
 contract = { path = "../../../contract/cli" }
 tempfile = "3"

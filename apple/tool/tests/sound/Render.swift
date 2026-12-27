@@ -15,6 +15,11 @@ final class Clock: @unchecked Sendable {
   var refuses = false
 }
 
+// Shadows Darwin's clock on a device that slept for an hour.
+func clock_gettime_nsec_np(_ id: clockid_t) -> UInt64 {
+  DispatchTime.now().uptimeNanoseconds + (id == CLOCK_MONOTONIC_RAW ? 3_600_000_000_000 : 0)
+}
+
 @main
 struct Render {
   static let rate = 48000.0
@@ -44,6 +49,10 @@ struct Render {
 
     let clock = Clock()
     var device = SoundDevice()
+    let rendered = device.heard(AVAudioTime(hostTime: mach_absolute_time()))
+    guard let rendered, abs(rendered - device.now()) < 1000 else {
+      fatalError("a slice is heard \(String(describing: rendered)) on a clock of \(device.now())")
+    }
     device.now = { clock.now }
     device.finished = .dataRendered
     device.slice = { _ in 5 }

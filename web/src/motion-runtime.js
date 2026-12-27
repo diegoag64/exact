@@ -42,7 +42,6 @@ function tapPosition(el, e) {
 
 function touchActionCss(mask) {
   const m = mask & 0x3f;
-  if (m === 0) return 'none';
   if (m === 0x3f) return 'auto';
   if (m === 0x1f) return 'manipulation';
   const horizontal = ['', 'pan-left', 'pan-right', 'pan-x'][m & 3];
@@ -68,9 +67,7 @@ function translationAxis(px, percent) {
 function defaultController(views) {
   const active = new Map();
   function cancel(key) {
-    const anim = active.get(key);
-    if (!anim) return;
-    try { anim.cancel(); } catch {}
+    try { active.get(key)?.cancel(); } catch {}
     active.delete(key);
   }
   return {
@@ -165,7 +162,6 @@ export async function engine({
     visObserver.observe(el);
   };
   const unwatchVis = (id) => {
-    if (!visObserver) return;
     const el = views.get(id);
     if (el && observedEls.delete(el)) visObserver.unobserve(el);
     else for (const [k, v] of observedEls) if (v === id) { observedEls.delete(k); visObserver.unobserve(k); }
@@ -346,7 +342,92 @@ export async function engine({
     scope.addEventListener('pointerdown', endTaken, true);
   };
   /*}else{*//*}surface*/
-  /*percent{*/// The module takes a knee as a number. The default one stands until a press measures the element.
+  const canAct = el => el?.isConnected && !inertAncestor(el) && !el.closest?.(':is([disabled],:disabled):not(fieldset)');
+  /*pinch{*/const pinchDeltaOf = dsl => {
+    const clause = dsl.match(/\bpinch\b\s*(\([^)]*)?/);
+    return clause ? +(clause[1]?.match(/\bmin-delta\s*=\s*([^\s,)]+)/)?.[1] ?? 0.05) : undefined;
+  };
+  // The module recognizes two fingers. A trackpad sends no pointers, so its pinch is measured here.
+  const hearPinches = (el, delta, fingers) => {
+    const listeners = new AbortController(), active = {passive: false, signal: listeners.signal};
+    // `owner` is what the app hears: 'touch', 'wheel' or 'safari'. `began` is whose gesture Safari reports.
+    let owner = null, last, frame = 0, scale = 1, rest, began;
+    const finish = (values = last) => {
+      owner = null;
+      cancelAnimationFrame(frame);
+      frame = 0;
+      el.$pinchrelease?.(...values);
+    };
+    const move = (by, values) => {
+      if (owner && owner !== by) finish();
+      owner = by;
+      last = values;
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        if (canAct(el)) el.$pinch?.(...last);
+      });
+    };
+    el.$pinched = (values, ended) => {
+      if (!ended) {
+        began = 'touch';
+        move('touch', values);
+      } else if (owner === 'touch') finish(values);
+    };
+    // The page can change the declaration from an action or a patch, so the release waits for it.
+    el.$interrupt = () => {
+      if (!owner) return;
+      const [, x, y] = last, key = el.getAttribute('data-k');
+      owner = null;
+      queueMicrotask(() => {
+        if (el.isConnected && el.getAttribute('data-k') === key) el.$pinchrelease?.(1, x, y);
+      });
+    };
+    const heard = () => (el.$pinch || el.$pinchrelease) && canAct(el);
+    // A browser that scrolls with both fingers would cancel their pointers.
+    el.addEventListener('touchmove', e => {
+      if (e.touches?.length > 1) began ??= 'touch';
+      if (fingers() > 1 && e.cancelable && (owner === 'touch' || heard())) e.preventDefault();
+    }, active);
+    const zoom = (by, next, e) => {
+      scale = next;
+      if (owner === by || Math.abs(scale - 1) >= delta) move(by, [scale, e.clientX, e.clientY]);
+    };
+    // Browsers send a trackpad's pinch as a wheel with Control and do not say when it ends.
+    el.addEventListener('wheel', e => {
+      if (!e.ctrlKey || e.defaultPrevented || !heard()) return;
+      e.preventDefault();
+      if (owner && owner !== 'wheel') return;
+      clearTimeout(rest);
+      rest = setTimeout(() => {
+        scale = 1;
+        if (owner === 'wheel') finish();
+      }, 250);
+      const by = e.deltaY * (e.deltaMode === 1 ? 16 : 1);
+      zoom('wheel', scale * Math.exp(-Math.min(25, Math.max(-25, by)) / 100), e);
+    }, active);
+    // Safari sends events of its own, also for two fingers on the screen. Their end can follow the last pointer.
+    for (const type of ['gesturestart', 'gesturechange', 'gestureend']) el.addEventListener(type, e => {
+      const ends = type === 'gestureend';
+      if (type === 'gesturestart') began = null;
+      if (fingers()) began ??= 'touch';
+      if (e.defaultPrevented || !(heard() || ends && owner)) return;
+      e.preventDefault();
+      if (!ends) began ??= 'safari';
+      if (began !== 'safari' || owner === 'touch') return;
+      zoom('safari', e.scale, e);
+      if (!ends) return;
+      began = null;
+      scale = 1;
+      if (owner === 'safari') finish();
+    }, active);
+    return () => {
+      listeners.abort();
+      el.$pinched = el.$interrupt = null;
+      clearTimeout(rest);
+      cancelAnimationFrame(frame);
+    };
+  };
+  /*}else{*//*}pinch*//*percent{*/// The module takes a knee as a number. The default one stands until a press measures the element.
   const withKnee = (dsl, width) => dsl.replace(/(\bknee\s*=)([^,)%]*)%/g, (text, name, percent) =>
     percent > 0 && percent <= 100 ? name + (percent * width / 100 || 64) : text);
   /*}else{*//*}percent*//*rules{*/// The module does not know `cancel-press` or `haptic`. Each node keeps the rules of its swipes, by program.
@@ -424,7 +505,7 @@ export async function engine({
       /*rules{*/rules.delete(node);
       /*}else{*//*}rules*/return gpResult(w.m_gp_cancel_node?.(node));
     },
-    attachProgram(el, programId, { onEvent, onPresent, onHaptic, onCommit, ancestorScrollAxes, cancelNodeOnDetach, handleBinding } = {}) {
+    attachProgram(el, programId, { onEvent, onPresent, onHaptic, onCommit, ancestorScrollAxes, cancelNodeOnDetach, handleBinding/*pinch{*/, pinchDelta/*}else{*//*}pinch*/ } = {}) {
       const id = handleBinding?.node ?? viewId(el);
       if (id == null) return () => {};
       const prevTouchAction = el.style?.touchAction ?? '';
@@ -509,8 +590,7 @@ export async function engine({
             else if (choice) continue;
             /*}else{*//*}haptic*/onHaptic?.(ev);
           } else if (ev.type === 'commit') {
-            const ok = targetEl?.isConnected && !inertAncestor(targetEl) && !targetEl.closest?.(':is([disabled],:disabled):not(fieldset)');
-            if (ok) {
+            if (canAct(targetEl)/*pinch{*/ || ev.wireKind === 78 && targetEl?.isConnected/*}else{*//*}pinch*/) {
               const v = ev.values;
               if (ev.wireKind === 9) targetEl.$swipe?.();
               else if (ev.wireKind === 10) targetEl.$swipeleft?.();
@@ -527,7 +607,8 @@ export async function engine({
                 }
               }
               else if (ev.wireKind === 15) /*surface{*/takeClick(targetEl), /*}else{*//*}surface*/targetEl.$longpress?.();
-              else if (ev.wireKind === 16 && v.every(Number.isFinite)) targetEl.$panrelease?.(...v);
+              /*pinch{*/else if (ev.wireKind === 77 || ev.wireKind === 78) targetEl.$pinched?.(v.slice(0, 3), ev.wireKind === 78);
+              /*}else{*//*}pinch*/else if (ev.wireKind === 16 && v.every(Number.isFinite)) targetEl.$panrelease?.(...v);
               onCommit?.(ev);
             }
           }
@@ -549,9 +630,11 @@ export async function engine({
       // Track the contact beyond the hit box without taking the child's click.
       const scope = el.ownerDocument?.defaultView ?? el;
       let contacts;
-      /*percent{*/el.$held = () => contacts;
+      /*pinch{*/// For each contact that an element inside this one also follows, whether that one still does.
+      const inner = new Map();
+      /*}else{*//*}pinch*//*percent{*/el.$held = () => contacts;
       /*}else{*//*}percent*/// A native drag, of a link or of selected text, would cancel the pointer of a gesture that moves.
-      const keepPointer = (e) => { if (handleBinding || !/^(auto|manipulation)$/.test(el.style?.touchAction)) e.preventDefault(); };
+      const keepPointer = (e) => { if (handleBinding || !/^(auto|manipulation)$/.test(el.style?.touchAction)/*pinch{*/ && el.style.touchAction !== 'pan-x pan-y'/*}else{*//*}pinch*/) e.preventDefault(); };
       const stopTracking = () => {
         scope.removeEventListener('dragstart', keepPointer, true);
         for (const type of GP_SAMPLES) scope.removeEventListener(type, onPointer, true);
@@ -605,7 +688,19 @@ export async function engine({
           }
         }
         /*}else{*//*}tap*/
-        const batch = gestureProgram.pointer(pointer, phase, point.clientX ?? 0, point.clientY ?? 0, timeS, chain, lead, trail);
+        /*pinch{*/// One element gives each sample. The innermost knows its own tap position and captures its pointer.
+        let given = false;
+        if (!handleBinding) {
+          if (phase === 0) {
+            const within = e.$follows;
+            inner.set(pointer, within);
+            e.$follows = () => contacts?.has(pointer) || within?.();
+          }
+          given = e.$given || inner.get(pointer)?.();
+          e.$given ||= !given;
+          if (phase >= 2) inner.delete(pointer);
+        }
+        /*}else{*//*}pinch*/const batch = /*pinch{*/given ? gpResult() : /*}else{*//*}pinch*/gestureProgram.pointer(pointer, phase, point.clientX ?? 0, point.clientY ?? 0, timeS, chain, lead, trail);
         dispatchBatch(batch, phase === 1 ? e : null/*knee{*/, e/*}else{*//*}knee*/);
         /*surface{*/
         // An unsteady press moves a little. Until the drag takes it, its click belongs to the button inside.
@@ -620,13 +715,15 @@ export async function engine({
         scheduleDeadline(timeS);
       };
       el.addEventListener('pointerdown', onPointer);
-      let detached = false;
+      /*pinch{*/const endPinches = pinchDelta === undefined ? null : hearPinches(el, pinchDelta, () => contacts?.size);
+      /*}else{*//*}pinch*/let detached = false;
       const detach = () => {
         if (detached) return;
         detached = true;
         if (deadlineTimer != null) { clearTimeout(deadlineTimer); deadlineTimer = null; }
         el.removeEventListener('pointerdown', onPointer);
-        if (contacts) stopTracking();
+        /*pinch{*/endPinches?.();
+        /*}else{*//*}pinch*/if (contacts) stopTracking();
         /*surface{*/if (!handleBinding) el.$touchAction = el.$live = undefined;
         /*}else{*//*}surface*/if (!handleBinding && el.style) el.style.touchAction = prevTouchAction;
         if (cancelNodeOnDetach) gestureProgram.cancelNode(id);
@@ -690,7 +787,8 @@ export async function engine({
     gesture(el, dsl, opts) {
       if (!w.m_gp_register_dsl) return null;
       if (el.$gestureDsl === dsl && el.$gestureDetach) return el.$gestureDetach;
-      if (el.$gestureDetach) { el.$gestureDetach(); el.$gestureDetach = null; el.$gestureDsl = null; }
+      /*pinch{*/el.$interrupt?.();
+      /*}else{*//*}pinch*/if (el.$gestureDetach) { el.$gestureDetach(); el.$gestureDetach = null; el.$gestureDsl = null; }
       if (!dsl) return null;
       const id = viewId(el);
       if (id == null) return null;
@@ -702,7 +800,7 @@ export async function engine({
         gpHeightNodes.add(id);
         if (heights.has(id)) observeHeight(id, heights.get(id));
       }
-      const rawDetach = gestureProgram.attachProgram(el, pid, { ...opts, cancelNodeOnDetach: true });
+      const rawDetach = gestureProgram.attachProgram(el, pid, { ...opts, cancelNodeOnDetach: true/*pinch{*/, pinchDelta: pinchDeltaOf(dsl)/*}else{*//*}pinch*/ });
       const detach = () => {
         if (el.$gestureDetach === detach) { el.$gestureDetach = null; el.$gestureDsl = null; }
         if (bindsHeight) gpHeightNodes.delete(id);
@@ -869,7 +967,8 @@ export async function mountMotion(root, options = {}) {
     const record = records.get(el);
     if (!record) return;
     /*photo{*/record.disconnect?.();/*}else{*//*}photo*/
-    el.$gestureDetach?.();
+    /*pinch{*/if (!closed && root.contains(el) && el.getAttribute('data-k') === record.key) el.$interrupt?.();
+    /*}else{*//*}pinch*/el.$gestureDetach?.();
     mo.gone(record.id);
     records.delete(el);
     views.delete(record.id);

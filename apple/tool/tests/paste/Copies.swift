@@ -57,8 +57,14 @@ extension PasteTests {
       area.paste(nil)
       settle(label) { !host.pastes.isEmpty }
       let paste = (host.pastes.first ?? "").components(separatedBy: "\0")
-      let files = paste[0].components(separatedBy: "\n")
-      XCTAssertEqual(files.map { $0.components(separatedBy: "/").last }, names, label)
+      XCTAssertEqual(paste.count, names.count * 4 + 2, label)
+      for (index, name) in names.enumerated() where index * 4 + 3 < paste.count {
+        let start = index * 4
+        XCTAssertTrue(paste[start].hasSuffix("/" + name), label)
+        XCTAssertEqual(paste[start + 1], name, label)
+        XCTAssertFalse(paste[start + 2].isEmpty, label)
+        XCTAssertGreaterThan(Int(paste[start + 3]) ?? -1, 0, label)
+      }
       XCTAssertEqual(paste.last, text, label)
     }
 

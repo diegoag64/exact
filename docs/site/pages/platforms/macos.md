@@ -263,7 +263,7 @@ Run the executable in a built app with these flags to press, type and resize wit
 | --- | --- |
 | `--exact-probe <report.json>` | Writes a report when the script ends: the `texts` of every mounted screen, also of one that a pushed screen or another tab hides, `focused_test_id`, `dialogs_open`, the window size and the script's result. The other flags in this table except `--exact-background` need it. Without it they make the app exit with status 1. |
 | `--exact-script '<steps>'` | Runs the [steps](#script-steps) in order. |
-| `--exact-snapshot-png <image.png>` | Saves a picture of the page before the report is written, with any open dialog. A transition that is still running appears at its end, so watch it on the screen. |
+| `--exact-snapshot-png <image.png>` | Saves a picture of the page before the report is written, with any open dialog. A sheet, dialog or popover with a window of its own, as without `--exact-background`, is in the picture alone. A transition that is still running appears at its end, so watch it on the screen. |
 | `--exact-background` | Runs without showing a window. Such a run cannot show system prompts: a module's `present` operation needs a visible window in the active app and is refused with `busy`. A `CADisplayLink` that a module takes from its view never fires, so step its animation from a timer in such a run. The system runs no animation in a window that is not on screen and draws its switches grey, as in an inactive window, so check both without this flag. |
 | `--exact-exit-after-probe` | Quits after the report is written. The exit status is 1 if the script missed a step. |
 | `--exact-settings-dir <dir>` | Keeps `persist` state in [a directory you choose](../data.md#isolate-a-packaged-macos-probe). |
@@ -349,10 +349,17 @@ Send one JSON object per connection, on one line. The reply is one line of JSON.
 
 | Command | Result |
 | --- | --- |
-| `{"op":"snapshot","path":"/abs/out.png"}` | Writes a picture of the window, or of the sheet in front. `images_pending` is `true` if an image was still loading. The command fails while a visible game canvas has no frame at its current size, so send it again. |
+| `{"op":"snapshot","path":"/abs/out.png"}` | Writes a picture of the window, or of the sheet, dialog or popover in front if it has a window of its own. `images_pending` is `true` if an image was still loading. The command fails while a visible game canvas has no frame at its current size, so send it again. |
 | `{"op":"resize","width":800,"height":600}` | Sets the size of the content, no smaller than `minWidth` by `minHeight`, and returns it. |
-| `{"op":"layout","testId":"notes"}` | Returns the frame of each element with that `testId`, from the top left corner of its window or sheet. A search field in the toolbar can have a negative `y`. Leave `testId` out for every element that has one. A scroll view adds `offsetX`, `offsetY`, `contentWidth`, `contentHeight`, `viewportWidth` and `viewportHeight`. |
+| `{"op":"layout","testId":"notes"}` | Returns the frame of each element with that `testId`, from the top left corner of its window, sheet or dialog. A search field in the toolbar can have a negative `y`. Leave `testId` out for every element that has one. A scroll view adds `offsetX`, `offsetY`, `contentWidth`, `contentHeight`, `viewportWidth` and `viewportHeight`. |
 | `{"op":"scroll","testId":"notes","deltaY":240}` | Scrolls by a distance in points. A positive number shows content further down, or further right in a horizontal list. Use `offset` in place of `deltaY` to go to a position. |
+| `{"op":"press","testId":"save"}` | Presses the element, as the step `press:save` does. |
+| `{"op":"type","testId":"name","text":"Ada"}`, `{"op":"submit","testId":"name"}` | Replaces the text of a field, or submits the field as Enter does. The text can contain `;`. |
+| `{"op":"key","key":"j"}` | Sends a key-down event without modifiers. Add `"keyCode":53` for a key without a character, such as Escape. A chord such as ⌘K has no command here. Use the step `shortcut:Meta+K` of [`--exact-script`](#script-steps). |
+| `{"op":"select","testId":"size","value":"m"}`, `{"op":"range","testId":"volume","value":4}`, `{"op":"toggle","testId":"done"}` | Changes a menu of options, a slider, or a checkbox or switch. |
+| `{"op":"open","url":"/notes/3"}`, `{"op":"back"}` | Opens a URL of the app, or goes back a page. |
+| `{"op":"show"}` | Returns the `url`, the `texts` of every mounted screen, `view_count` and `revision`, a number that grows with each change of the page. The commands above that act on the page return the same. An action can finish after its reply, so send `show` until the text you expect is there. |
+| `{"op":"close"}` | Quits the app. |
 | `{"op":"metrics"}` | Returns the counts and timings that `--exact-probe` writes. |
 | `{"op":"trace","action":"start","dir":"/abs/trace","width":720}` | Records a small gray picture now, after each update of the window and after each `scroll`. Without `width`, it is 720 pixels wide. |
 | `{"op":"trace","action":"stop"}` | Ends the trace and returns the number of `frames` and of `dropped` updates. |

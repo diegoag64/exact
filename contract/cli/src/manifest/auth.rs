@@ -22,6 +22,8 @@ pub struct AuthManifest {
     pub scopes: Vec<String>,
     pub callback: String,
     pub secret: String,
+    /// `tokenRequest` of a password sign-in, as written: the host that sends it reads it.
+    pub token_request: Option<serde_json::Value>,
 }
 
 impl Manifest {
@@ -130,6 +132,7 @@ impl Manifest {
         let apple = auth.remove("apple");
         let scopes = auth.remove("scopes");
         let parameters = auth.remove("authorizationParameters");
+        let token_request = auth.remove("tokenRequest");
         let has_resource = auth.contains_key("resource");
         let has_user_info = auth.contains_key("userInfoEndpoint");
         let mut string = |key: &str| match auth.remove(key) {
@@ -191,7 +194,13 @@ impl Manifest {
                 scopes: scopes.map_or(Ok(Vec::new()), |scopes| read_scopes(Some(scopes)))?,
                 callback,
                 secret,
+                token_request,
             }));
+        }
+        if token_request.is_some() {
+            return Err(
+                "app.json auth.tokenRequest is a setting of a `password` sign-in; remove it".into(),
+            );
         }
         let mut authorization_endpoint = endpoint("authorizationEndpoint")?;
         let resource = has_resource.then(|| endpoint("resource")).transpose()?;
@@ -224,6 +233,7 @@ impl Manifest {
             scopes,
             callback,
             secret,
+            token_request,
         }))
     }
 }

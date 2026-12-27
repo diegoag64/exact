@@ -121,7 +121,7 @@ final class RevealResultsTest {
         var commands = SceneCommandsKt.readSceneCommands(wire.flip());
         for (var canvas : sheet == null ? List.of(page) : List.of(page, sheet)) {
             commands.position(0);
-            canvas.revealRows$main(commands, true, this::inFront);
+            CanvasScrollKt.revealRows(canvas, commands, true, this::inFront);
         }
         expect(answers.isEmpty(), "an answer inside the batch");
     }

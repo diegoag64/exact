@@ -695,7 +695,7 @@ impl CoreLayoutDriver {
         system_spacing! { let style = self.spaced(id, style); }
         let space = meta.root_space().unwrap_or_default();
         let mut solved = self.solve_uncached(id, kind, &style, space)?;
-        if self.tables.is_some() && kind.is_table_part() {
+        if cfg!(exact_grid_solver) && self.tables.is_some() && kind.is_table_part() {
             let mut out = match solved {
                 Some(out) => out,
                 None => self.box_style(kind, &style)?,
@@ -1400,6 +1400,11 @@ impl LayoutDriver for CoreLayoutDriver {
 
     fn glyph_lines_styled(&self, id: SlotId, default_decorations: u8) -> Option<String> {
         (self.inline.as_ref()?.glyph_lines)(self, id, default_decorations)
+    }
+
+    #[cfg(any(not(exact_core_product), exact_geometry_observers))]
+    fn cuts_text(&self, id: SlotId) -> bool {
+        self.text_is_cut(id)
     }
 
     fn set_env_revision(&mut self, rev: u64) {

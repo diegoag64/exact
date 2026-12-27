@@ -124,6 +124,21 @@ impl LayoutJob {
             })
     }
 
+    /// Marks what reads the height of the page of `root`, if that changed.
+    #[cold]
+    #[inline(never)]
+    fn set_page(&mut self, root: NodeKey, height: Option<LayoutUnit>) {
+        let old = self.tree.set_page(root, Some(height));
+        // A root loses its height when a turn that took it away is undone.
+        if old == Some(height) {
+            return;
+        }
+        if self.state.txn.active {
+            self.state.txn.undo.push(TxnUndo::Page(root, old));
+        }
+        self.mark_page_readers(root);
+    }
+
     async fn validate(
         &mut self,
         roots: &[(NodeKey, ConstraintSpace, Solver)],
@@ -145,6 +160,9 @@ impl LayoutJob {
             slices.charge().await;
             if !self.tree.contains(r) {
                 continue;
+            }
+            if self.tree.has_pages(r) {
+                self.set_page(r, space.page());
             }
             let changed = match self.state.accepted_roots.get(&r) {
                 None => true,

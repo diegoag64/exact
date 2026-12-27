@@ -95,6 +95,8 @@ fn burst_accepts_only_indented_inputs_and_keeps_each_line() {
         "expect focused \"a\"",
         "tap \"a\" hover",
         "type \"a\" key \"j\" down",
+        "emit \"a\" done expect refusal",
+        "defer emit \"a\" done as late",
     ] {
         let text = format!("test \"bad\"\n  burst\n    {input}\n");
         let err = contract::tests(&text).unwrap_err();

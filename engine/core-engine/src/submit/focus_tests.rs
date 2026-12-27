@@ -36,8 +36,11 @@ fn shown_hover_rechecks_the_mount_after_an_earlier_crossing() {
 "#,
     )
     .unwrap();
-    #[cfg(not(exact_native))]
-    let mut host = {
+    // Only an iOS or AppKit build of `Host::new` names a host that admits `HoverEvent`.
+    let mut host = if cfg!(exact_host_appkit) {
+        Host::new(&plan)
+    } else {
+        use exact_core_plan::native_tables::NativeTables;
         let inputs = crate::failure_tests::test_host(crate::Viewport {
             width: 320.,
             height: 640.,
@@ -45,15 +48,17 @@ fn shown_hover_rechecks_the_mount_after_an_earlier_crossing() {
         });
         let mut links =
             exact_core_link::dynamic_window(exact_core_plan::StyleColumn::Neutral, true);
-        links.native = Some(&exact_core_plan::native_tables::NativeTables::GTK);
+        links.native = Some(if cfg!(exact_native) {
+            &NativeTables::UIKIT_TEST
+        } else {
+            &NativeTables::GTK
+        });
         Host {
             engine: crate::CoreEngine::selected(&plan, 7, inputs, links).unwrap(),
             scene: Default::default(),
             last: None,
         }
     };
-    #[cfg(exact_native)]
-    let mut host = Host::new(&plan);
     #[cfg(exact_native)]
     host.engine.install_hover_receiver();
     host.engine.open("/").unwrap();

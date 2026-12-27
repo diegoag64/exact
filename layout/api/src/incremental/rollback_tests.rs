@@ -745,6 +745,11 @@ fn kept_style_answers_follow_every_change_and_its_undoing() {
     let content = LengthValue::Keyword(SizeKeyword::MinContent);
     let mut styles = vec![
         edit(|s| s.display = Display::Block),
+        edit(|s| {
+            s.display = Display::Block;
+            s.position = Position::Static;
+            s.size[1] = LengthValue::Percent(1.);
+        }),
         edit(|s| s.position = Position::Absolute),
         edit(|s| s.inset[0] = LengthValue::Px(3.)),
         edit(|s| s.order = 1),
@@ -791,6 +796,8 @@ fn kept_style_answers_follow_every_change_and_its_undoing() {
         let kept = info.hints.node_flags & both;
         let measured = [both, SubtreeHints::NODE_PLAIN_ITEM][usize::from(info.has_leaf)];
         assert_eq!(kept, style.cold_flex_flags() & measured, "{step}");
+        let wrapper = info.hints.node_flags & SubtreeHints::NODE_WRAPPER != 0;
+        assert_eq!(wrapper, style.is_wrapper() && !info.has_leaf, "{step}");
         // Reading the answers compares each kept one with the style.
         assert_eq!(info.is_simple_flex(), style.is_simple_flex(), "{step}");
         assert_eq!(info.is_plain_item(), style.is_plain_item(), "{step}");

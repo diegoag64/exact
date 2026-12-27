@@ -11,8 +11,8 @@
 //! word. Counts after `of` (`${done} of ${total} cards`) are checked too,
 //! since the total can be 1.
 
-use super::screens::same;
 use crate::LowerError;
+use contract_syntax::same::same;
 use contract_syntax::{BinOp, Expr, Node, Span, Stmt, TemplatePart, UnOp};
 use contract_types::{infer, Checked, Ref, Scope, Shapes, Ty};
 use std::collections::BTreeSet;

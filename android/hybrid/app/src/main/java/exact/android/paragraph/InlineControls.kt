@@ -98,7 +98,7 @@ internal fun SceneState.inlineHit(node: SceneNode, x: Float, y: Float, accessibl
 }
 
 internal fun CanvasHitResult.pressInline(
-    scene: SceneState, node: SceneNode, sx: Float, sy: Float, x: Float, y: Float,
+    scene: SceneState, node: SceneNode, sx: Float, sy: Float, x: Float, y: Float, height: Float,
 ): Boolean {
     if (node.kind != KIND_TEXT || node.children.isEmpty() || node.inert || node.isPointerNone || node.isDisabled) return false
     val (action, rect) = scene.inlineHit(node, x, y, accessible = false) ?: return false
@@ -108,8 +108,8 @@ internal fun CanvasHitResult.pressInline(
     pressableBoxY = rect.top
     if (TEXT_SELECTION && scene.selectable(node)) textId = node.id
     hitAny = true
-    include(action)
-    include(node)
+    include(action, x - rect.left, y - rect.top, rect.height())
+    include(node, x, y, height)
     return true
 }
 

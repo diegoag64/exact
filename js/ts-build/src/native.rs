@@ -32,26 +32,25 @@ pub fn native_product(
     env: &PublicEnv,
     actor: bool,
 ) -> Result<Product, BuildError> {
-    product(
-        req,
-        env,
-        if actor {
-            Publication::Actor
-        } else {
-            Publication::Shared
-        },
-        None,
-        None,
-    )
+    product(req, env, raw_publication(actor), None, None)
+}
+
+fn raw_publication(actor: bool) -> Publication {
+    if actor {
+        Publication::Actor
+    } else {
+        Publication::Shared
+    }
 }
 
 /// retain the private map for the exact output of this invocation.
 pub fn native_product_with_map(
     req: &BuildRequest<'_>,
     env: &PublicEnv,
+    actor: bool,
 ) -> Result<(Product, String), BuildError> {
     let mut map = String::new();
-    let product = product(req, env, Publication::Shared, Some(&mut map), None)?;
+    let product = product(req, env, raw_publication(actor), Some(&mut map), None)?;
     Ok((product, map))
 }
 

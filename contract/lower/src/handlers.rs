@@ -135,6 +135,8 @@ impl Lowerer<'_> {
             event,
             "pan"
                 | "panrelease"
+                | "pinch"
+                | "pinchrelease"
                 | "detentrelease"
                 | "heightrelease"
                 | "transformgeometry"

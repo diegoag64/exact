@@ -268,8 +268,10 @@ pub use handoff::{compatible, decode_live, live_product, Handoff};
 
 #[cfg(feature = "signed-live")]
 pub fn live_links() -> exact_core_plan::Links {
+    use exact_core_plan::native_tables::NativeTables;
+    const LIVE: NativeTables = NativeTables::GTK_LIVE.with_intersections();
     exact_core_plan::Links {
-        native: Some(&exact_core_plan::native_tables::NativeTables::GTK_LIVE),
+        native: Some(&LIVE),
         ..desktop_links()
     }
 }

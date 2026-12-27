@@ -10,6 +10,8 @@ enum SceneTable: UInt32 {
 struct ExactSceneNode {
   var node: UInt32
   var generation: UInt32
+  var x: Float = 0
+  var y: Float = 0
   var width: Float
   var height: Float
 }
@@ -158,6 +160,8 @@ final class DeferredLayer: CALayer {
 final class DeferredView: UIView {
   override class var layerClass: AnyClass { DeferredLayer.self }
 }
+
+func reorderCredit(_: SessionView, _: UInt32) -> UIEdgeInsets { .zero }
 
 @MainActor func scrollsLeft(_ host: SessionView, _ id: UInt32) -> Bool { host.leftward == id }
 

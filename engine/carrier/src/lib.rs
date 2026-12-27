@@ -9,6 +9,8 @@
 #![forbid(unsafe_code)]
 #[cfg(feature = "build")]
 mod build;
+#[cfg(feature = "build")]
+pub mod live;
 mod process;
 pub mod source;
 use exact_data_seam::{DataError, DataSource, Value};

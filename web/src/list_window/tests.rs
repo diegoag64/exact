@@ -11,7 +11,7 @@ fn release(routed: bool, selection: Selection) -> String {
         false,
         Default::default(),
         false,
-        false,
+        (false, false),
         (false, false, false),
     )
     .unwrap()

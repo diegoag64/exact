@@ -119,7 +119,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 1.
             };
             let record = crate::input::pointer_record(
-                "touch",
+                ("touch", 1.),
                 offset,
                 client,
                 button,

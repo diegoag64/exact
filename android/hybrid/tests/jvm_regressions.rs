@@ -347,6 +347,7 @@ fn android_hybrid_kotlin_compiles_full_and_stub_and_passes_jvm_regressions() {
     gestures.push(root.join("android/hybrid/tests/jvm/KeyboardDismissalTest.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/ScrollDragsTest.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/SnapChangesTest.java"));
+    gestures.push(root.join("android/hybrid/tests/jvm/PinchTest.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/InterruptedScrollTest.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/RevealResultsTest.java"));
     gestures.push(root.join("android/hybrid/tests/jvm/PullRefreshTest.java"));
@@ -755,6 +756,7 @@ object PlainStubParityTest {
         "ChildOrderStubKt.class",
         "CompositionStubKt.class",
         "ContextPressStubKt.class",
+        "InterestStubKt.class",
         "DescriptionStubKt.class",
         "DialPaintsStubKt.class",
         "DialogBackdropStubKt.class",
@@ -811,6 +813,7 @@ object PlainStubParityTest {
         "ShortcutsStubKt.class",
         "SliderStubKt.class",
         "SnapChangesStubKt.class",
+        "PinchesStubKt.class",
         "SpinbuttonStubKt.class",
         "StateWordsStubKt.class",
         "StatusBarStubKt.class",
@@ -835,6 +838,8 @@ object PlainStubParityTest {
     ] {
         fs::remove_file(android.join(file)).unwrap();
     }
+    assert!(!android.join("TextureHolder.class").exists());
+    assert!(!android.join("TextureHolderKt.class").exists());
     assert!(!android.join("CompositionNative.class").exists());
     assert!(!android.join("SettingsNative.class").exists());
     // D8 keeps unused methods and the callbacks Kotlin generates for them.
@@ -894,6 +899,7 @@ object PlainStubParityTest {
                 "ElementActionsStubKt",
                 "AccessSetsStubKt",
                 "ButtonValueStubKt",
+                "InterestStubKt",
                 "DescriptionStubKt",
                 "SharedElementsStub",
                 "ExitMotionStub",
@@ -909,6 +915,7 @@ object PlainStubParityTest {
                 "ScrollDragsStubKt",
                 "SwipeRowsStubKt",
                 "SnapChangesStubKt",
+                "PinchesStubKt",
                 "FieldCommandsStubKt",
                 "CompositionStubKt",
                 "CompositionNative",
@@ -1086,7 +1093,7 @@ object PlainStubParityTest {
             "finishInterruptedPan",
             "refreshLayoutPans",
             "includePan",
-            "hasLayoutPan",
+            "keepPanStart",
             "choosePan",
         ] {
             assert!(!code.contains(helper), "listener-free host kept {helper}");
@@ -1229,6 +1236,8 @@ object PlainStubParityTest {
     );
     stub_video_kt
         .push(root.join("android/hybrid/app/src/main/java/exact/android/video/VideoGeometry.kt"));
+    stub_video_kt
+        .push(root.join("android/hybrid/app/src/main/java/exact/android/video/VideoPositions.kt"));
     stub_video_kt
         .push(root.join("android/hybrid/app/src/main/java/exact/android/video/ExactVideoHost.kt"));
     stub_video_kt.push(java.join("media/PlaybackServiceStub.kt"));

@@ -361,6 +361,7 @@ pub(crate) struct Facts {
     pub(crate) covered_regions: Cell<bool>,
     /// A live route session owns the change or blur of a departing field.
     pub(crate) route_blur: Cell<bool>,
+    pub(crate) leaving: Cell<crate::leaving::Held>,
     /// View emission found cached rows or mounted scopes that need rollback.
     pub(crate) cache_journal: Cell<bool>,
     pub(crate) binding_only: Cell<bool>,

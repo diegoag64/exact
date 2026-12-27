@@ -8,15 +8,18 @@ matching outlines elsewhere). `image "symbol:sf/<name>"` is any SF Symbol by App
 ```contract
 component Toolbar:
   state starred = false
+  state chosen = ""
   action star:
     starred = !starred
+  action choose(name: string):
+    chosen = name
   view:
     row gap=16 padding=16 align-items="center":
-      button aria-label="Add" testId="add":
+      button press=choose("add") aria-label="Add" testId="add":
         image "symbol:add"
       button press=star aria-label=(starred ? "Unstar" : "Star") testId="star":
         image (starred ? "symbol:star-fill" : "symbol:star")
-      button aria-label="Share" testId="share":
+      button press=choose("share") aria-label="Share" testId="share":
         image "symbol:share"
       image "symbol:sf/cloud.sun.rain" aria-label="Showers later" font="-exact-title1"
       row gap=6 align-items="center":

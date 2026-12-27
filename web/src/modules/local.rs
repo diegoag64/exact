@@ -425,6 +425,7 @@ pub(super) fn bundle(
             row.1.clone_from(&view.name);
         }
     }
+    split::own_imports(&meta, &mut files)?;
     let Some(links) = split::links(&files) else {
         return Err(format!("{file}: use static paths to bundle every imported dependency").into());
     };

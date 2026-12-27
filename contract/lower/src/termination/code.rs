@@ -955,7 +955,12 @@ impl Pass<'_> {
             | ElementFromPoint | ScrollMetrics => self.opaque(Input::Geometry),
             LangOf => self.unknown(Form::Text, Input::Geometry),
             SharedFiles => self.opaque(Input::SharedFiles),
-            Map | Filter | CalendarDiff | CalendarAdd | UtcOffsetAt | TimestampAt | ParseNumber => {
+            CalendarAdd => {
+                // A day key has 10 characters, as `2026-10-09` does.
+                let day = Value::measured(self.graph.number(10), Form::Text, input);
+                self.option(day)
+            }
+            Map | Filter | CalendarDiff | UtcOffsetAt | TimestampAt | ParseNumber => {
                 self.unknown_call(Form::Unknown, args, input)
             }
         };

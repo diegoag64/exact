@@ -21,6 +21,8 @@ pub(super) struct GroundData {
     pub(super) drawn: Cell<bool>,
     pub(super) pending: Cell<Option<u64>>,
     pub(super) first: Cell<bool>,
+    /// The worker hears how far the page has scrolled.
+    pub(super) follows: Cell<bool>,
     pub(super) aim: RefCell<Vec<native::aim::Request>>,
 }
 

@@ -1,3 +1,4 @@
+use crate::ends_operand;
 use crate::lex::{follows_name_op, is_expr_prefix_keyword, Tok, TokKind};
 use std::borrow::Cow;
 
@@ -599,11 +600,15 @@ pub(crate) fn may_have_ts_type_annotation(tokens: &[Tok<'_>]) -> bool {
     }
 
     // On one line JavaScript has neither `type name` nor `operand!`, except in `!=`.
-    // `type * n` can be a product, which the JavaScript parse settles.
+    // `type * n` can be a product and `x as y` an alias in an import or export list. The
+    // JavaScript parse settles both.
     let typed = tokens.windows(2).enumerate().any(|(i, pair)| {
         let [left, right] = pair else { return false };
         left.line == right.line
             && match (&left.kind, &right.kind) {
+                (left, TokKind::Ident(id)) if matches!(id.as_ref(), "as" | "satisfies") => {
+                    matches!(left, TokKind::RBrace) || ends_operand(left)
+                }
                 (TokKind::Ident(id), TokKind::Ident(_) | TokKind::LBrace | TokKind::Other('*')) => {
                     id == "type"
                 }

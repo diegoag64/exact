@@ -115,11 +115,15 @@ pub use host_commands::{
 #[cfg(exact_live_reads)]
 mod feeds;
 mod input;
+#[cfg(feature = "intersections")]
+mod intersections;
 mod journal;
 #[cfg(exact_later_rows)]
 mod later;
 #[cfg(not(exact_core_no_std))]
 mod lifecycle;
+#[cfg(any(exact_geometry_observers, feature = "intersections"))]
+mod root_margin;
 #[cfg(not(exact_core_no_std))]
 pub use lifecycle::{CoreLifecycle, Lifecycle, LifecycleDialogs, LifecyclePublisher};
 #[cfg(any(all(exact_native, exact_popover_anchor), not(exact_core_no_std)))]
@@ -214,6 +218,8 @@ mod terminal_motion;
 mod terminal_reload;
 #[cfg(not(exact_core_no_std))]
 pub use exact_core_plan::CarryReport;
+#[cfg(feature = "intersections")]
+pub use intersections::{Intersection, Observer};
 #[cfg(not(exact_core_no_std))]
 #[cfg(not(any(target_os = "android", target_os = "ios", exact_no_scene_colours)))]
 pub use publication::HeldLooks;
@@ -567,7 +573,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let window = make_window(used);
         let reply_epoch = (DATA && exact_core_plan::uses_data(plan, used)).then_some(epoch.clone());
         let sites = publication::Sites::new(shared.clone(), used, links)?;
-        let view = PublicationState::new(scene, generation, sites, used);
+        let view = PublicationState::new(scene, generation, sites, plan, used);
         let log = TurnLog {
             #[cfg(any(exact_native, exact_engine_development))]
             passwords: match input::fields::typed(SELECT) && used.contains_key("prop.type") {

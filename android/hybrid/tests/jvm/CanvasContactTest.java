@@ -102,7 +102,7 @@ final class CanvasContactTest {
 
     private void reveal(boolean smooth, int target) {
         var request = ByteBuffer.allocate(24).putInt(target).putInt(1).putInt(0).putInt(0).putInt(smooth ? 1 : 0).putInt(0);
-        canvas.revealRows$main(request.flip(), true, null);
+        CanvasScrollKt.revealRows(canvas, request.flip(), true, null);
     }
 
     private void frame(boolean halfway) {
@@ -462,7 +462,7 @@ final class CanvasContactTest {
     private void fieldDetach() {
         // The editor replays its saved hit, even if the canvas has moved since DOWN.
         var hit = new CanvasHitResult();
-        hit.include(list);
+        hit.include(list, 450f, 316f, list.getHeight());
         var down = MotionEvent.obtain(1, time += 20, ACTION_DOWN, 450, 316, 0);
         try {
             check(canvas.handleTouch$main(down, hit, 0), "field DOWN rejected");

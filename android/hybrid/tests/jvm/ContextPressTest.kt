@@ -43,7 +43,7 @@ private class Presser(create: (SceneState, (Int) -> Unit, Heard) -> ExactCanvasV
     val canvas = create(scene, { told += "press $it" }, { id, kind, value -> told += "$id $kind $value" })
 
     /** [past] is the height of an earlier point in the same batch. */
-    fun touch(action: Int, x: Int, y: Int, button: Int = 0, past: Int? = null) {
+    fun touch(action: Int, x: Int, y: Int, button: Int = 0, past: Int? = null): MotionEvent {
         time += 20
         val event = MotionEvent.obtain(1L, time, action, x * 2f, y * 2f, 0)
         event.javaClass.getMethod("setButtonForTest", Int::class.java).invoke(event, button)
@@ -51,6 +51,7 @@ private class Presser(create: (SceneState, (Int) -> Unit, Heard) -> ExactCanvasV
         if (past != null) batch.invoke(event, x * 2f, past * 2f)
         check(canvas.onTouchEvent(event)) { "unhandled touch $action" }
         event.recycle()
+        return event
     }
 
     fun down(x: Int, y: Int) = touch(MotionEvent.ACTION_DOWN, x, y)
@@ -77,6 +78,51 @@ private class Presser(create: (SceneState, (Int) -> Unit, Heard) -> ExactCanvasV
 }
 
 internal fun testContextPresses(create: (SceneState, (Int) -> Unit, Heard) -> ExactCanvasView) = Presser(create).run {
+    val button = scene.nodes.getValue(BACK)
+    val wire = java.nio.ByteBuffer.allocate(5).put(0x2d).putInt(NOTE)
+    wire.rewind()
+    button.readInterest(wire)
+    button.label = "Back"
+    button.flags = button.flags or FLAG_FOCUSABLE
+    fun spoken() = checkNotNull(canvas.accessibilityNodeProvider.createAccessibilityNodeInfo(BACK))
+    requireHybridEquals("Copy this note", spoken().tooltipText, "the virtual button has the hint")
+    button.description = "Earlier page"
+    requireHybridEquals("Earlier page", spoken().tooltipText, "one explicit description wins")
+    requireHybridEquals("Back", spoken().contentDescription, "the hint leaves the name alone")
+    button.description = ""
+    val hover = MotionEvent.obtain(0, 0, MotionEvent.ACTION_HOVER_MOVE, 60f, 420f, 0)
+    canvas.hoverHint(hover)
+    requireHybridEquals("Copy this note", canvas.hintAnchor?.tooltipText, "hover still works with a context menu")
+    hover.recycle()
+    down(30, 210)
+    check(canvas.pendingHint == null)
+    up(30, 210)
+    expect("tap with a hint and a menu", "press $BACK")
+    button.contextMenu = 0
+    val tap = down(30, 210)
+    check(canvas.pendingHint != null)
+    up(30, 210)
+    check(canvas.pendingHint == null && canvas.hintAnchor == null)
+    expect("tap cancels the hint", "press $BACK")
+    val aborted = down(30, 210)
+    button.forgetInterest()
+    checkNotNull(canvas.pendingHint).run()
+    touch(MotionEvent.ACTION_CANCEL, 30, 210)
+    button.hintId = NOTE
+    val held = down(30, 210)
+    checkNotNull(canvas.pendingHint).run()
+    val lift = up(30, 210)
+    val copies = tap.javaClass.getField("liveCopies")
+    val retained = listOf(tap, aborted, held, lift).map(copies::getInt)
+    val anchor = checkNotNull(canvas.hintAnchor)
+    val point = anchor.javaClass.getField("touchForTest").get(anchor) as List<*>
+    requireHybridEquals(listOf(0, 0, 0, 0) to listOf(20f, 20f), retained to point, "retained events and lift in the button")
+    requireHybridEquals("Copy this note", canvas.hintAnchor?.tooltipText, "Android hides the hint of a long press")
+    expect("a long press consumes the tap")
+    button.contextMenu = HISTORY
+    button.forgetInterest()
+    check(scene.hint(button) == null)
+
     hold(30, 170)
     expect("a hold on a row without ink", "$ROW 18 10.0,70.0,30.0,170.0,0,0,16")
     hold(130, 110)

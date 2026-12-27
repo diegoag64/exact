@@ -16,6 +16,8 @@ use exact_layout::*;
 
 #[cfg(exact_button_metrics)]
 pub(super) mod button;
+#[cfg(any(not(exact_core_product), exact_geometry_observers))]
+mod cut;
 #[cfg(exact_host_appkit)]
 mod field;
 #[cfg(exact_text_fit)]
@@ -625,6 +627,19 @@ impl super::NodeMeta {
 }
 
 impl super::CoreLayoutDriver {
+    #[cfg(any(exact_text_fit, not(exact_core_product), exact_geometry_observers))]
+    fn content_room(&self, key: NodeKey) -> Option<[LayoutUnit; 2]> {
+        let fragment = self.job.accepted_fragment(key)?;
+        Some(self.job.arena().with(fragment, |f| {
+            let (p, b) = (&f.padding, &f.border);
+            [
+                f.size.width - p.left - p.right - b.left - b.right,
+                f.size.height - p.top - p.bottom - b.top - b.bottom,
+            ]
+            .map(|side| side.max(LayoutUnit::ZERO))
+        }))
+    }
+
     pub(crate) fn keeps_line_lengths(&self, kind: LayoutKind, style: &ComputedStyle) -> bool {
         !self.is_tier2_text(kind, style)
             && matches!(kind, LayoutKind::Text | LayoutKind::AbsentText)
@@ -661,14 +676,18 @@ impl super::CoreLayoutDriver {
         let reservation = self.option_labels(id, kind).or(reservation);
         let label = matches!(kind, LayoutKind::Text | LayoutKind::AbsentText);
         let transform = style.text_transform();
-        let text = if label && transform != 0 {
+        // The Markdown reader transforms the words it shows, never the source.
+        let text = if label && transform != 0 && !markdown {
             DriverText::from_owned(
                 exact_core::style_ir::apply_text_transform(text, transform).into_owned(),
             )
         } else {
             text.clone()
         };
-        let font = font_size(kind, style).with_markdown(markdown);
+        let mut font = font_size(kind, style);
+        if markdown {
+            font = font.with_markdown(transform);
+        }
         // Android reports no size for a symbol, whose natural size is one em square.
         let natural = natural.or_else(|| {
             let em = font.units as f32 / 64.0;

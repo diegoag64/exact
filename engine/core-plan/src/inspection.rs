@@ -31,7 +31,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     let target = target(links);
     let host = target.presenter();
     let preview = links.preview(host);
-    let finder = host == AppKit
+    let file_targets = matches!(host, AppKit | UIKit)
         && cfg!(any(
             not(exact_core_product),
             exact_core_dynamic,
@@ -291,6 +291,12 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
         });
         rules.by_index_mut(rule_idx).2 += 1;
         let &(ref key, rule, _, _) = rules.by_index(rule_idx);
+        if !cfg!(exact_live_time) && needs_live_time(|k| key == k) {
+            emit("live-time.unlinked");
+        }
+        if !cfg!(exact_transitions) && needs_transitions(|k| key == k) {
+            emit("transitions.unlinked");
+        }
         // A product for one app draws what its build has admitted.
         #[cfg(not(exact_core_no_std))]
         if styled && native && crate::fixed_position(p, &b) {
@@ -584,17 +590,17 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     if links.layout.is_none() && needs_layout(p) {
         a.count_str("layout.container-unlinked", 1, true);
     }
-    if styled {
-        if let Some(product) = links.product.filter(|g| !g.flex || !g.grid) {
-            let (flex, grid) = if SELECT & links.property_mask & LISTS != 0 {
-                computed::solvers::<SELECT>(p)
-            } else {
-                computed::declared_solvers::<SELECT>(p)
-            };
-            let flex = flex || (!product.flex && links.sheet_headers(p, host).is_some());
-            a.count_str(UnlinkedFlex.key(), usize::from(flex && !product.flex), true);
-            a.count_str(UnlinkedGrid.key(), usize::from(grid && !product.grid), true);
-        }
+    if let Some(product) = links.product.filter(|g| !g.flex || !g.grid) {
+        let (flex, grid) = if !styled {
+            (false, !product.grid && computed::has_table(p))
+        } else if SELECT & links.property_mask & LISTS != 0 {
+            computed::solvers::<SELECT>(p)
+        } else {
+            computed::declared_solvers::<SELECT>(p)
+        };
+        let flex = flex || (styled && !product.flex && links.sheet_headers(p, host).is_some());
+        a.count_str(UnlinkedFlex.key(), usize::from(flex && !product.flex), true);
+        a.count_str(UnlinkedGrid.key(), usize::from(grid && !product.grid), true);
     }
     let mut boxes = Vec::with_capacity(p.nodes.len());
     let children = selected::child_counts(p);
@@ -632,7 +638,11 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
     let has_refreshing = has_prop(PropId::Refreshing);
     let has_submit = lookup("handlers.event.submit").is_some();
     let has_error = lookup("handlers.event.error").is_some();
-    let surfaces = SURFACES && (apple || matches!(host, AndroidCanvas | AdmissionHost::Gtk));
+    let surfaces = SURFACES
+        && (apple
+            || matches!(host, AndroidCanvas | AdmissionHost::Gtk)
+            || (host == AdmissionHost::Portable
+                && links.property_mask & links::SURFACE_ERRORS != 0));
     let reports = AUDIO_REPORTS && (apple || host == AndroidCanvas);
     let no_images = host == AndroidCanvas
         && (reports || surfaces)
@@ -750,8 +760,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
             if media.is_some() && !sound {
                 a.count_str("node.UnsupportedVideo", 1, true);
             }
-            let plays =
-                host == UIKit || host == AndroidCanvas && native_tables::unmoved_audio(p, &n);
+            let plays = host == UIKit || host == AndroidCanvas && native_tables::whole_audio(p, &n);
             if sound && !(plays && native_tables::foreground_audio(p, &n)) {
                 site(AdmissionSite::Node(node_id), "node.Audio");
                 a.count_str("node.Audio", 1, true);
@@ -844,7 +853,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                 }
                 #[cfg(not(exact_core_no_std))]
                 E::Pointerdown | E::Pointermove | E::Pointerup | E::Pointercancel
-                    if host == AndroidCanvas
+                    if matches!(host, AndroidCanvas | UIKit)
                         && (matches!(name, Some("TextInput" | "NativeView" | "WebView"))
                             || name == Some("Text") && runs::in_text(&opt_outs.mounts, &n)) =>
                 {
@@ -854,7 +863,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                     None => Some("handlers.drop-target"),
                     Some(b) => (!b.direct_text(p).is_some_and(|t| {
                         t.starts_with("x-exact/") && !t.contains([',', ' '])
-                            || finder && file_drop_filter(t)
+                            || file_targets && file_drop_filter(t)
                     }))
                     .then_some("value.prop.dropAccept"),
                 },
@@ -892,18 +901,15 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                 {
                     Some("handlers.submit-target")
                 }
-                #[cfg(any(
-                    not(exact_core_product),
-                    target_os = "linux",
-                    all(exact_host_appkit, exact_file_input)
-                ))]
+                #[cfg(any(not(exact_core_product), target_os = "linux", exact_file_error))]
                 E::Error if sites::file_input(p, &n) => {
-                    (!matches!(host, AdmissionHost::Gtk | AppKit) && !preview)
+                    (host != AdmissionHost::Gtk && !apple && !preview)
                         .then_some("handlers.file-error")
                 }
                 #[cfg(any(not(exact_core_product), exact_core_dynamic, exact_mac_file_drops))]
                 E::Error if handles(p, &n, E::Drop) => {
-                    let files = finder
+                    let files = host == AppKit
+                        && file_targets
                         && literal_text(p, &n, PropId::DropAccept).is_some_and(file_drop_filter);
                     (!files && !preview).then_some("handlers.drop-error")
                 }
@@ -1119,8 +1125,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
                 site(at, key);
                 a.count_str(key, usize::from(count), true);
             };
-            if let Some(reason) =
-                selected::style_refusal::<SELECT>(p, &n, &b, rule.is_some(), host == UIKit)
+            if let Some(reason) = selected::style_refusal::<SELECT>(p, &n, &b, rule.is_some(), host)
             {
                 mark(location, reason, true);
             }
@@ -1191,10 +1196,14 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32, const DOCUMENT: 
             }
             #[cfg(not(exact_core_no_std))]
             if b.is_style(StyleId::TransformOrigin)
-                && (!(apple || host == AndroidCanvas)
-                    || !styles
+                && !match host {
+                    // The window moves a box around any one point.
+                    AdmissionHost::Gtk => b.direct_text(p).is_some(),
+                    _ if apple || host == AndroidCanvas => styles
                         .and_then(|unit| unit.paint?.scale_origin)
-                        .is_some_and(|check| check(p, &n, &b)))
+                        .is_some_and(|check| check(p, &n, &b)),
+                    _ => false,
+                }
             {
                 mark(location, "value.style.transform_origin", true);
             }

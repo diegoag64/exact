@@ -1001,3 +1001,80 @@ fn manifest_id_reaches_the_bundle_and_both_keychain_sections() -> exact_apple_to
     )));
     simulator::check_keychain_sections(&product.executable, &[(id, 2)])
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "links the Supabase example for both Apple hosts and runs its Swift calls on macOS"]
+fn supabase_through_generated_calls() -> exact_apple_tool::Result<()> {
+    use exact_apple_tool::{build::native_views::local, run, run_swift_in, strings};
+    let app = repo_root().join("android/hybrid/tests/fixtures/supabase");
+    for (host, sdk_name, triple) in [
+        ("ios", "iphonesimulator", "arm64-apple-ios17.0-simulator"),
+        ("macos", "macosx", "arm64-apple-macos14"),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let out = dir.path();
+        let source = app.join("app.contract");
+        let built =
+            contract::compile_path_for_build(&source, Default::default(), Some(host)).unwrap();
+        let plan = built.compiled.0.unwrap().0;
+        let packages = if host == "ios" {
+            local::ios(&plan, &app)?
+        } else {
+            local::macos(&plan, &app)?
+        };
+        assert!(packages.calls);
+        let sdk = run("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
+        packages.attach(
+            &local::Build {
+                out,
+                cache: out,
+                resources: out,
+                sdk: &sdk,
+                sdk_name,
+                triple,
+                has_exact_modules: false,
+            },
+            &mut vec![],
+        )?;
+        if host == "macos" {
+            let path = out.to_str().unwrap();
+            let mut args = strings(&[
+                "--sdk",
+                sdk_name,
+                "swiftc",
+                "-swift-version",
+                "6",
+                "-target",
+                triple,
+                "-I",
+                path,
+                "-L",
+                path,
+                "-lExactModules",
+                "-lExactAppModules",
+                "-o",
+                "probe",
+            ]);
+            args.push(
+                out.join("LocalSupabaseBindings.swift")
+                    .display()
+                    .to_string(),
+            );
+            for folder in ["apple", "macos"] {
+                for file in fs::read_dir(app.join("modules/supabase").join(folder))? {
+                    args.push(file?.path().display().to_string());
+                }
+            }
+            args.push(
+                repo_root()
+                    .join("apple/tool/tests/native_views/Supabase.swift")
+                    .display()
+                    .to_string(),
+            );
+            run_swift_in(out, &args, out)?;
+            run(out.join("probe").to_str().unwrap(), &[])?;
+        }
+    }
+    Ok(())
+}

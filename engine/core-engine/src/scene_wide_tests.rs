@@ -578,6 +578,65 @@ fn a_label_edit_can_accompany_a_change_to_snap_padding() {
 }
 
 #[test]
+fn a_change_to_snap_spacing_alone_publishes_its_row() {
+    let plan = contract::compile(
+        r#"component App:
+  state port = 8
+  state area = 0
+  action pad:
+    port = port == 8 ? 16 : 8
+  action space:
+    area = area == 0 ? 5 : 0
+  action same:
+    port = port
+    area = area
+  view:
+    column:
+      button "Pad" testId="pad" press=pad
+      button "Space" testId="space" press=space
+      button "Same" testId="same" press=same
+      scroll width=200 height=100 overflow-x="auto" overflow-y="hidden" scroll-snap-type="x mandatory" scroll-padding-left=port:
+        row width=400 height=100:
+          text "One" width=200 flex-shrink=0 scroll-snap-align="start"
+          text "Two" width=200 flex-shrink=0 scroll-snap-align="start" scroll-margin-left=area
+"#,
+    )
+    .unwrap();
+    let mut delta = boot_pager(&plan, 2, Seed::None);
+    let mut whole = boot_pager(&plan, 2, Seed::FullProjection);
+    // Where the port rests to show the second page.
+    let rest = |host: &Host| {
+        let sides = &host.scene.tables().sides;
+        let port = sides.snapports.values().next().unwrap().0;
+        sides
+            .snapareas
+            .values()
+            .map(|(area, _)| area.x)
+            .fold(0., f32::max)
+            - port.padding_left
+    };
+    assert_eq!(rest(&delta), 192.);
+    for (step, at) in [
+        ("pad", 184.),
+        ("space", 179.),
+        ("pad", 187.),
+        ("space", 192.),
+    ] {
+        compare(&mut delta, &mut whole, step);
+        assert_eq!(rest(&delta), at, "{step}");
+        assert_eq!(delta.apply(&Op::Press("same")), "(Queued, Accepted)");
+        assert!(delta.engine.take_revision().unwrap().is_none());
+    }
+    // Two changes before a frame that cancel out show nothing new, and one after them does.
+    for step in ["pad", "pad"] {
+        assert_eq!(delta.apply(&Op::Press(step)), "(Queued, Accepted)");
+    }
+    assert!(delta.engine.take_revision().unwrap().is_none());
+    compare(&mut delta, &mut whole, "pad");
+    assert_eq!(rest(&delta), 184.);
+}
+
+#[test]
 fn structural_edits_keep_snap_rows_in_scroller_coordinates() {
     for spacing in ["", " scroll-padding-left=inset"] {
         let source = format!(

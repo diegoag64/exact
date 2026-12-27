@@ -147,7 +147,7 @@ function routeSplitModal(){
   const selected=new Set(nav.stack.slice(1).map(visit=>String(visit[0])));
   let blocked=false;
   for(const [node,visit]of routeSplitModals){
-    if(!node.isConnected)routeSplitModals.delete(node);
+    if(!node.isConnected/*leaving{*/||isLeaving(node)/*}else{*//*}leaving*/)routeSplitModals.delete(node);
     else if(selected.has(visit))blocked=true;
   }
   if(!blocked){
@@ -206,7 +206,7 @@ function routeSplitCommit(){
   }/*}else{*//*}split-asks*//*}else{*//*}split-watch*//*}else{*//*}split-decl*/
   const pane=routeSplitPane;
   /*split-modal{*/const modal=routeSplitModal();/*}else{*//*}split-modal*/
-  if(!pane?.isConnected){
+  if(!pane?.isConnected/*leaving{*/||isLeaving(pane)/*}else{*//*}leaving*/){
     routeSplitPane=routeSplitProject=undefined;
     /*split-decl{*/routeSplitShown=routeSplitPanes.length>0;/*}else{*/routeSplitShown=false;/*}split-decl*/
     /*split-position{*/routeSplitKeep(undefined);/*}else{*//*}split-position*/
@@ -254,7 +254,7 @@ routeSplitMedia.addEventListener('change',({matches})=>{
 /*split-decl{*/function routeSplitDeclCommit(){
   routeSplitPanes.length=0;
   const stack=nav.stack;
-  for(const [id,node]of routeSplitNodes)if(!node.isConnected)/*split-asks{*/{routeSplitNodes.delete(id);routeSplitAsks.delete(id);}/*}else{*/routeSplitNodes.delete(id);/*}split-asks*/
+  for(const [id,node]of routeSplitNodes)if(!node.isConnected/*leaving{*/||isLeaving(node)/*}else{*//*}leaving*/)/*split-asks{*/{routeSplitNodes.delete(id);routeSplitAsks.delete(id);}/*}else{*/routeSplitNodes.delete(id);/*}split-asks*/
   const root=routeSplitNodes.get(stack.find(([id])=>routeSplitNodes.has(id))?.[0]),host=root?.parentElement??r;
   /*split-tabs{*/const current=new Set(stack.map(([id])=>id));
   for(const [id,node]of routeSplitNodes)if(node.dataset.routeTop==='false'&&!current.has(id)){
@@ -288,7 +288,7 @@ function routeSplitVisible(visit){
 }
 function routeSplitPlace(root,host,stack,w,fold){
   const {cols,modal}=routeSplitColumns(stack,w,fold);
-  /*}else{*//*}split-reader*/const hasEmpty=cols.at(-1)<2&&root?.matches(':has(~[data-route-split-empty])');
+  /*}else{*//*}split-reader*/const hasEmpty=cols.at(-1)<2&&/*leaving{*/[...host.children].some(n=>n.matches('[data-route-split-empty]')&&!isLeaving(n))/*}else{*/root?.matches(':has(~[data-route-split-empty])')/*}leaving*/;
   const widths=new Map();
   for(let i=0;i<stack.length;i++){
     const spec=/*split-asks{*/routeSplitSpec(stack[i])/*}else{*/routeSplits[stack[i][1]]/*}split-asks*/;

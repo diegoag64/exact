@@ -28,6 +28,7 @@ fn pointer_drag_input_is_selected_for_appkit_only() {
         ("pointerdown=track", true),
         ("pointermove=track", true),
         ("pointerup=track", true),
+        ("pointercancel=track", true),
     ] {
         let plan = contract::compile(&format!(
             "component App:\n  state x = 0\n  action track(e: PointerEvent):\n    x = e.clientX\n  view:\n    column width=7 height=100 {binding}\n"
@@ -40,7 +41,7 @@ fn pointer_drag_input_is_selected_for_appkit_only() {
             assert!(selected.native_hints && selected.captured.is_some_and(|c| c.shown));
             exact_core_link::emit_appkit(&plan, false, false, true, selected.scene_admission)
                 .unwrap_or_else(|error| panic!("{binding}: {error}"));
-            assert!(exact_core_link::admit_ios(&plan, false).is_err());
+            assert!(exact_core_link::admit_ios(&plan, false).is_ok());
         }
     }
 }

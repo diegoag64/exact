@@ -981,8 +981,8 @@ const facts = {
     refusal: 'an unread field shows its model',
     source: textPage('  state other = "A"\n  action act\n    other = "D"\n', `      ${textField}\n      input value=other readonly=false testId="other" aria-label="Other"\n`),
     parts: [
-      ['if(n._input||n._change){const p=controlRead(n);if(p.value!==(n.model)){const item=[n,p];if(n===active)last=item;else pending.push(item);}continue;}controlRepair(n);',
-        'const p=controlRead(n);if(p.value!==(n.model)){const item=[n,p];if(n===active)last=item;else pending.push(item);}'],
+      ['if(n._input||n._change){const p=controlRead(n);if(p.value!==n.model){if(n===active)last=[n,p];else pending.push([n,p]);}continue;}controlRepair(n);',
+        'const p=controlRead(n);if(p.value!==n.model){if(n===active)last=[n,p];else pending.push([n,p]);}'],
     ],
   },
   many: {
@@ -990,7 +990,7 @@ const facts = {
     source: orderSource(false),
     parts: [
       ['const active=document.activeElement,pending=[];let last;', 'const pending=[];'],
-      ['{const item=[n,p];if(n===active)last=item;else pending.push(item);}', 'pending.push([n,p]);'],
+      ['{if(n===active)last=[n,p];else pending.push([n,p]);}', 'pending.push([n,p]);'],
       ['if(last)pending.push(last);for(const [n,p] of pending)', 'for(const [n,p] of pending)'],
     ],
   },

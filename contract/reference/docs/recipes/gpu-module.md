@@ -4,9 +4,16 @@ An app can draw a `canvas` in Rust with its own WGSL shaders: a meter, a wavefor
 terminal. You write a type that implements `Surface` and name it in `app.json`. The build
 compiles the shaders and links the type into the app.
 
-macOS, Android, [Linux](#build-for-linux), [the web](#build-for-the-web) and
+macOS, Android, Windows, [Linux](#build-for-linux), [the web](#build-for-the-web) and
 [standalone iOS builds](../../../../docs/site/pages/platforms/ios.md#build-a-standalone-simulator-app)
-have this today. `exact check` refuses `surfaces` for Windows.
+support app surfaces.
+
+On Windows x64, build from an Exact checkout with Cargo, the Windows SDK and the
+C++ build tools. Put `spirv-val` from SPIRV-Tools 2025.1 on the path and run
+`exact build windows`. Distribute `surface.dll` beside the program and `app.exact`.
+Each canvas needs a Vulkan driver even when the window paints in software.
+Use `error=` to tell the person when the device cannot open. Windows draws glyphs from
+installed fonts in a single colour, including emoji.
 
 For a game with a simulation, use `worlds` and the [game guide](../../../../game/GUIDE.md).
 
@@ -147,6 +154,8 @@ presenters for it as well:
 cargo install --locked --profile linux --path host/linux --features query-clock,surfaces --bin exact-linux-queries --bin exact-linux-timed-queries
 ```
 
+Add `context-menus` to the features if the app has `contextmenu` or `contextPopover`.
+
 An app with [its own modules](../../../../modules/AUTHORING.md) needs no other presenter, because its build
 links one.
 
@@ -162,9 +171,10 @@ shell, because that one uses a software driver. The build writes your crate and 
 `surface.so`. Keep that file beside `app` when you copy the app; the package that `--release` writes
 holds it already.
 
-The app draws with Vulkan 1.3 in a GTK window. An app with a collection, an account, live activities,
-build facts, signed updates, server regions or a game cannot have such a canvas on Linux. `exact dev
-linux` builds the crate too, and starts the app again after an edit to it.
+The app draws with Vulkan 1.3 in a GTK window. An app with an account, live activities, build facts,
+signed updates, server regions or a game cannot have such a canvas on Linux. An app with a
+[device collection](../../../../docs/site/pages/data.md#check-which-hosts-run-it) can. `exact dev linux`
+builds the crate too, and starts the app again after an edit to it.
 
 ## When each method runs
 
@@ -189,7 +199,7 @@ All methods run on the surface's own thread. The state lives as long as the `can
 including while it is hidden, and nothing saves it.
 
 An `Err` ends the surface and leaves the rest of the app running. The reason goes to the action
-that `error=` names on the `canvas`, to the system log on iOS and Android and to standard error on macOS and Linux.
+that `error=` names on the `canvas`, to the system log on iOS and Android and to standard error on macOS, Linux and Windows.
 On the web a panic does the same:
 
 ```text
@@ -370,6 +380,11 @@ A gesture that starts on the canvas is yours, also inside a page that scrolls. T
 and down to the page, write `touch-action="pan-y"` on the `canvas`; `pan-x` leaves the ones to the
 sides, and `auto` both.
 
+On Windows, click the canvas to give it the keyboard. Tab and Shift+Tab go to the drawer,
+so a terminal can complete a command. Ctrl+Tab moves to the next control and Ctrl+Shift+Tab
+to the previous one. The canvas's `keydown` and pointer handlers also run. A canvas that
+fails releases the keyboard and stops taking input.
+
 In a browser the canvas hears keys while it has the focus, which a tap or Tab gives it. Tab also
 leaves it, and the browser keeps its own shortcuts, so do not count on a key with Control or Command.
 A pinch comes from two fingers, or from a trackpad in a browser that sends it as a wheel with
@@ -394,7 +409,7 @@ On Linux, the screen reader reads both when the canvas has no elements inside it
 
 ## Show several at once
 
-On iOS, macOS and Linux, up to four of these canvases can run at a time, as the panes of a terminal.
+On Android, iOS, macOS, Linux and Windows, up to four of these canvases can run at a time, as the panes of a terminal.
 Each has its own thread and GPU device, and removing one leaves the others as they are. One more shows
 nothing, and its `error=` hears why:
 
@@ -402,7 +417,8 @@ nothing, and its `error=` hears why:
 At most 4 app surfaces can be mounted at a time. Remove one before showing "terminal".
 ```
 
-A canvas on a page behind the one in front still counts. On the web each canvas has a worker of its
+A canvas on a page behind the one in front still counts, also while a new page moves in. One more is
+refused at once and stays stopped when the other page leaves. On the web each canvas has a worker of its
 own, and several at once have not been tried.
 
 Canvases can share a name. Some things then belong to each canvas, and some to the name:
@@ -522,12 +538,18 @@ that `device` makes everything again.
 ## On Android
 
 - The default is Android 13 (API 33). For Android 11 or 12 set `host.android.minSdkVersion` to 30. The device needs Vulkan 1.1.
-- The surface fills the window behind the page, whatever the size of its `canvas`. Give the page
-  no background where the surface should show. Pixels that the surface leaves clear are black.
+- Place the surface’s `canvas` on the main page. Android cannot show it in a sheet or dialog.
+  The page draws the surface in paint order and clips it to the canvas’s rounded corners.
+  Scrolling clips the picture without resizing it. A hidden or empty canvas keeps its state.
+  Each dimension must fit the device’s texture limit and be at most 8192 pixels. A larger
+  canvas ends the surface and raises `error=` once. To start again after an error, remove
+  the canvas and mount it again. Resizing it alone leaves it stopped.
 - The surface gets its arguments and `postMessage`, and sends messages, errors and `exactSurface`
   values. It gets no fingers and no keys, and no description reaches TalkBack.
-- `cx.glyphs()` draws each character as a box. Bring your own rasterizer for text.
-- The app can mount one surface at a time. A second one raises `error`.
+- `cx.glyphs()` uses Android’s fonts and your Contract’s `font` declarations. The grid measures
+  `0` at the display density. Each `grid.upload` draws up to 64 new clusters. Return its
+  `Next` from `draw` so the grid can finish filling the atlas on later frames.
+- Up to four surfaces can run at once. A fifth raises `error=` and stays stopped until remounted.
 - Choose either `surfaces` or `worlds`. An app with surfaces cannot use Android signed updates.
 - `exact check android` checks the manifest and canvas names. The build links the surface crate
   and checks the names and types of the arguments against `ARGS`.

@@ -439,9 +439,9 @@ If no Swift file is in `modules/apple/`, or if `updateHatch` skips `name`, the a
 
 ### `exact dev ios` refuses the Swift file
 
-The `exact dev ios` of an installed toolchain reports `dev.refused` because the prebuilt development host can't load Swift files from `modules/apple/`. Install the CLI from an Exact checkout, and `exact dev ios` [links the whole app](platforms/ios.md#link-the-whole-app-from-a-checkout) with your hatch. You can also [build a standalone Simulator app](platforms/ios.md#build-a-standalone-simulator-app) yourself.
+The `exact dev ios` of an installed toolchain reports `dev.refused` because the prebuilt development host can't load Swift files from `modules/apple/`. Install the CLI from an Exact checkout on a Mac with Xcode, and `exact dev ios` [links the whole app](platforms/ios.md#link-the-whole-app-from-a-checkout) with your hatch. In the app folder, `exact build ios --sdk simulator` (or `exact build ios --sdk device --unsigned` to sign separately) also [links the whole app](platforms/ios.md#build-the-app) when you leave out `--host-pack` and `--profile app-drop`.
 
-Neither build accepts a hatch with Swift in `modules/apple/` in an app that uses a collection, draws a canvas or declares `surfaces` or `worlds`.
+No build accepts a hatch with Swift in `modules/apple/` in an app that uses a collection, draws a canvas or declares `surfaces` or `worlds`.
 
 ### A change to the view stays after the hatch ends
 
@@ -492,9 +492,9 @@ component About:
 `exact test web` accepts only some steps:
 
 - **At launch:** `at`, `size`, `epoch`, `time-zone`, `locale`, `stored NAME JSON`, `before data`, and `prefer` with `prefers-color-scheme`, `prefers-reduced-motion` or `pointer`.
-- **After launch:** `tap` in every form but `pinch`, `mediasession` and `midi`, `scroll`, `type`, `pick`, `burst`, `back`, `answer events` for a stream in `event_streams`, `answer fetch`, `fail fetch`, `pass fetch`, `answer call`, `fail call`, the `defer` and `release` steps for sends, fetches and calls, `clock data`, `clock settle`, `clock +MS`, `resize`, `reload`, `expect fetch`, `expect request`, `expect no requests`, `expect text`, `expect tree`, `expect state`, `expect sent`, `expect layout`, `remember layout`, `expect name`, `expect focused`, `expect enabled`, `expect disabled`, `expect refusal`, `expect no failures` and screenshot comparisons.
+- **After launch:** `tap` in every form but `mediasession` and `midi`, `scroll`, `type`, `pick`, `burst`, `back`, `answer events` for a stream in `event_streams`, `answer fetch`, `fail fetch`, `pass fetch`, `answer call`, `fail call`, the `defer` and `release` steps for sends, fetches and calls, `clock data`, `clock settle`, `clock +MS`, `resize`, `reload`, `expect fetch`, `expect request`, `expect no requests`, `expect text`, `expect tree`, `expect state`, `expect sent`, `expect layout`, `remember layout`, `expect name`, `expect focused`, `expect enabled`, `expect disabled`, `expect refusal`, `expect no failures` and screenshot comparisons.
 
-It checks the whole case before opening a browser. If any step is unsupported, such as a drag with `into keyboard` or `during`, the case is `unknown` and no steps run. A `stored` line also makes the case `unknown` in an app with web sign-in. `answer events` or `expect sent` for a stream of a local module or a standard package also makes the case `unknown`, because the browser runs the module itself and counts only mutation sends. Run that test with plain `exact test`. See [Run a file in a browser](testing.md#run-a-file-in-a-browser).
+It checks the whole case before opening a browser. If any step is unsupported, such as `rotate` or an `emit` in a `burst`, the case is `unknown` and no steps run. A `stored` line also makes the case `unknown` in an app with web sign-in. `answer events` or `expect sent` for a stream of a local module or a standard package also makes the case `unknown`, because the browser runs the module itself and counts only mutation sends. Run that test with plain `exact test`. See [Run a file in a browser](testing.md#run-a-file-in-a-browser).
 
 ### A resource stays pending in a test
 

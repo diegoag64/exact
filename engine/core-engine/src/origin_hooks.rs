@@ -229,25 +229,33 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if !exact_core_plan::EVENT_FACTS {
             return record;
         }
+        let [left, top] = view.scene.snapshot().padding_edge(node);
+        let point = at.map(|[x, y]| [x + left, y + top]);
+        match Self::event_target(view, session, node, point) {
+            Some(inner) => {
+                exact_core_plan::with_facts(record, session.press_facts(inner, Some(flags)))
+            }
+            None => record,
+        }
+    }
+
+    pub(super) fn event_target(
+        view: &PublicationState<SELECT>,
+        session: &Session<DATA, SELECT>,
+        node: u32,
+        border: Option<[f64; 2]>,
+    ) -> Option<SlotId> {
         let scene = view.scene.snapshot();
         let reader = session.reader();
         let slot = |node| view.numbers.resolve(&reader, node);
-        let [left, top] = scene.padding_edge(node);
         let travel =
             |port| slot(port).map_or([0.; 2], |slot| Self::travel(session, &view.numbers, slot));
         let hears = |child| {
             let style = slot(child).and_then(|slot| reader.extended(slot));
             style.and_then(|style| style.interactive) != Some(false)
         };
-        let inner = at.map_or(node, |[x, y]| {
-            scene.innermost(node, [x + left, y + top], travel, hears)
-        });
-        match slot(inner) {
-            Some(inner) => {
-                exact_core_plan::with_facts(record, session.press_facts(inner, Some(flags)))
-            }
-            None => record,
-        }
+        let inner = border.map_or(node, |point| scene.innermost(node, point, travel, hears));
+        slot(inner).or_else(|| slot(node))
     }
 
     /// The place of a pointer in the padding box of an element.

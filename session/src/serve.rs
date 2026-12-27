@@ -28,7 +28,7 @@ fn work_checkpoint(local: &Option<Live>, hosts: &hosts::Running, host: &str) -> 
 }
 
 /// The session's one thread that touches the engine.
-pub(super) fn serve(begun: Begun, mut local: Option<Live>, demand: Option<&Deferred>) {
+pub(super) fn serve(mut begun: Begun, mut local: Option<Live>, demand: Option<&Deferred>) {
     let inbox = &begun.inbox;
     let mut hosts = hosts::Running::new(
         begun.hosts.clone(),
@@ -59,10 +59,24 @@ pub(super) fn serve(begun: Begun, mut local: Option<Live>, demand: Option<&Defer
             None => inbox.recv().map_err(|_| Woke::Disconnected),
         };
         if let Ok(Msg::Call(seq, Ok(op), tell)) = &msg {
+            let platform = match op {
+                Op::RunAs(name) => {
+                    let known = crate::platform(name);
+                    if known.is_none() {
+                        let why = format!("unknown platform `{name}`");
+                        let error = Refused::new(Code::Malformed, why);
+                        let _ = tell.send(reply(engine_checkpoint(&local), *seq, Err(error)));
+                        continue;
+                    }
+                    known
+                }
+                _ => None,
+            };
             if local.is_none()
                 && handles::Handles::target(op).is_none()
                 && !matches!(op, Op::StartVerify(_) | Op::Handles | Op::WaitHandle { .. })
             {
+                begun.compile_mode = CompileMode::development(platform);
                 match demand.expect("deferred engine")(&begun) {
                     Ok(engine) => local = Some(engine),
                     Err(why) => {

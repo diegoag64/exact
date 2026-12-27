@@ -249,16 +249,20 @@ scroll position, a loaded frame. `CLAIM_ROWS` and the placements in
 ordered ranges, large pages, pages with one request) must keep it.
 `web/tests/row-moves-browser.test.mjs` counts the moves in each.
 
-If an element that can leave holds a text field, a scroller, a popover, a dialog,
-a video or a native or web view, the walk leaves it in the document and steps
-over it. The outermost patch removes all of them once it has written every row
-(`leaving.rs`). If a write throws, none has been removed, so they keep the
-draft, focus, selection and scroll position they had. What runs after the walk
-(the head, media and pane steps) finds them removed. An option leaves its select
-at once, because the select chooses among all its options when its value is
-written. The slots of a windowed list are patched on their own and remove their
-elements at the end of that patch, so a refused turn can still lose a draft in
-one. A page without such an element ships none of this. The page and the route
+If an element that can leave holds a text field, a select, a scroller, a popover,
+a dialog, a video or a native or web view, the walk leaves it in the document and
+steps over it. The outermost patch removes all of them once it has written every
+row and the head, media and pane steps have run (`leaving.rs`). These
+steps pass over what leaves (`isLeaving`). If a write or a step throws, none has
+been removed, so they keep the draft, focus, selection and scroll position they
+had. A page with routes holds them until the browser has taken the new address.
+On a page with exits the hold ends with the patch, because the copies that play
+an exit take their places after the walk. An option leaves its select at once,
+because the select chooses among all its options when its value is written.
+
+A windowed list patches its slots inside that patch and adds the slots that leave
+to the same hold. After a refusal it draws the rows it had again in the next
+frame. A page without such an element ships none of this. The page and the route
 files of a split share a session, so there one route with such an element
 selects it for all. `web/tests/commit-windows/leaving.mjs` refuses a patch in
 each form of the walk.

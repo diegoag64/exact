@@ -19,6 +19,7 @@ pub(super) fn check(jdk: &tools::Jdk, full_classes: &Path, stub_classes: &Path) 
             "ScrollDrags.class",
             "SwipeRows.class",
             "SnapChanges.class",
+            "PinchesKt.class",
             "PointerHold.class",
             "PointerCanvas.class",
             "PointerHit.class",

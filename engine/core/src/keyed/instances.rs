@@ -440,6 +440,11 @@ impl<V: Clone> Instances<V> {
             Some((address, *id, Context(Some(frame))))
         })
     }
+    /// The value that the mounted frame at `address` holds in one of its own slots.
+    pub fn frame_slot(&self, address: &str, slot: u32) -> Option<Ref<'_, V>> {
+        let local = local_slot(&self.frames.get(address)?.locals, slot)?;
+        Some(local.value.borrow())
+    }
     /// Enumerate the mounted frames that own a slot, with their enclosing row.
     pub fn row_owners(&self, slot: u32) -> impl Iterator<Item = (&V, Context<V>)> {
         self.frames.iter().filter_map(move |(_, frame)| {

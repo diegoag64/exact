@@ -571,6 +571,9 @@ impl SubtreeHints {
     /// or as the height to measure against (`ConstraintSpace::block_measurement_target`).
     pub(crate) const NODE_NO_OWN_BLOCK_OFFER: u8 = 1 << 6;
 
+    /// `BoxStyle::is_wrapper` holds. Read by `NodeInfo::is_wrapper`.
+    pub(crate) const NODE_WRAPPER: u8 = 1 << 7;
+
     /// Conservative default-deny summary for trees or synthetic nodes that do not track hints.
     pub const UNPROVEN: Self = Self {
         unproven_natural_height: 1,

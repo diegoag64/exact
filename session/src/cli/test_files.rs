@@ -268,34 +268,36 @@ fn browsed(
 /// The platforms that `--target` names, each once.
 fn platforms(request: &Request) -> Result<Vec<&'static str>, Diagnostic> {
     let named = request.strings("target");
-    let refuse = |message: String, fix: Fix| record(ids::CLI_ARGUMENT_MALFORMED, message, fix);
-    let help = || {
-        let argv = ["exact", "help", "test"];
-        Fix::command(
-            "See what `test` takes",
-            Applicability::MachineApplicable,
-            argv,
-        )
-    };
     if let (Some(host), [_, ..]) = (request.host, named) {
         let message = format!("`exact test {host}` runs the tests on {host} itself: leave out `--target`, or leave out `{host}` to run them without a host");
-        return Err(refuse(message, help()));
+        return Err(malformed_target(request, message));
     }
     let mut platforms = Vec::new();
     for name in named {
-        let known = contract::MODULE_TARGETS.iter().find(|known| *known == name);
-        let Some(platform) = known else {
-            let names = contract::MODULE_TARGETS.join(", ");
-            return Err(refuse(
-                format!("`--target` takes one of {names}, not `{name}`"),
-                help(),
-            ));
-        };
-        if !platforms.contains(platform) {
+        let platform = named_platform(request, name)?;
+        if !platforms.contains(&platform) {
             platforms.push(platform);
         }
     }
     Ok(platforms)
+}
+
+/// The platform that `--target` names.
+pub(super) fn named_platform(request: &Request, name: &str) -> Result<&'static str, Diagnostic> {
+    crate::platform(name).ok_or_else(|| {
+        let names = contract::MODULE_TARGETS.join(", ");
+        let message = format!("`--target` takes one of {names}, not `{name}`");
+        malformed_target(request, message)
+    })
+}
+
+pub(super) fn malformed_target(request: &Request, message: String) -> Diagnostic {
+    let fix = Fix::command(
+        format!("See what `{}` takes", request.verb),
+        Applicability::MachineApplicable,
+        ["exact", "help", request.verb],
+    );
+    record(ids::CLI_ARGUMENT_MALFORMED, message, fix)
 }
 
 /// Runs the files once, or once for each platform that `--target` names.

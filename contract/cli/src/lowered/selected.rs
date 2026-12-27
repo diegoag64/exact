@@ -121,6 +121,18 @@ pub(super) fn compile_loaded_lowered_with_holes(
     result
 }
 
+/// [`declare_inferred_types`] from the whole program, for a reader that does not lower it.
+pub(crate) fn infer_selected_types(
+    selected: &mut File,
+    whole: &File,
+    strings: Option<std::sync::Arc<contract_types::strings::Strings>>,
+) {
+    let style = contract_lower::tags::style;
+    if let Ok(checked) = contract_types::check_all_for_verification(whole, style, strings) {
+        declare_inferred_types(selected, &checked);
+    }
+}
+
 /// Write the types that `checked` inferred into the declarations of `selected` that name none. An
 /// arm that is left out can hold the only call or write that settles one.
 pub(super) fn declare_inferred_types(selected: &mut File, checked: &contract_types::Checked<'_>) {

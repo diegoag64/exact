@@ -27,7 +27,7 @@ fn android_accepts_both_reveals_and_still_locates_an_unsupported_file_input() {
 }
 
 #[test]
-fn linux_and_macos_admit_an_error_action_on_a_file_input() {
+fn file_pickers_admit_an_error_action_on_a_file_input() {
     let source = br#"component App:
   state problem = ""
   action loaded(files: Picked[]):
@@ -44,20 +44,17 @@ fn linux_and_macos_admit_an_error_action_on_a_file_input() {
         let files: Files = &[("app.contract", source), ("app.json", manifest)];
         run(&format!("exact check {host}"), files).0
     };
-    for host in ["linux", "macos"] {
+    for host in ["ios", "linux", "macos"] {
         let out = check(host);
-        assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }
-    for host in ["ios", "android"] {
-        let out = check(host);
-        let found = finding(&out, "handlers.file-error").expect(host);
-        assert!(found.message.contains("Linux and macOS"), "{found:?}");
-        assert_eq!(
-            finding_sites(&out, "handlers.file-error"),
-            [("app.contract", 9)],
-            "{host}"
-        );
-    }
+    let out = check("android");
+    let found = finding(&out, "handlers.file-error").unwrap();
+    assert!(found.message.contains("iOS, Linux and macOS"), "{found:?}");
+    assert_eq!(
+        finding_sites(&out, "handlers.file-error"),
+        [("app.contract", 9)]
+    );
 }
 
 #[test]
@@ -83,6 +80,21 @@ fn only_finder_drop_targets_admit_import_errors() {
         )
         .0
     };
+    for host in ["ios", "macos", "android", "linux"] {
+        let out = check(host, r#"dropAccept="image/*, .csv""#);
+        if matches!(host, "ios" | "macos") {
+            assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+        } else {
+            assert_ne!(out.exit_code, 0, "{host}");
+            assert!(
+                out.findings
+                    .iter()
+                    .any(|f| f.message.contains("dropAccept")),
+                "{host}: {:?}",
+                out.findings
+            );
+        }
+    }
     let files = r#"dropAccept="x-exact/file" error=failed"#;
     let out = check("macos", files);
     assert_eq!(out.exit_code, 0, "{:?}", out.findings);
@@ -275,7 +287,7 @@ fn a_hint_of_whole_characters_passes_its_driven_test() {
 fn check_pairs_unsupported_bindings_with_their_own_repairs() {
     let button = br#"component App:
   view:
-    button "Save" -exact-control-size="small"
+    button "Save" id="save" -exact-control-size="small"
 "#;
     let source = r#"component App:
   state size = "small"
@@ -628,6 +640,194 @@ exact-data-seam={path="../../sdk/data/seam"}"#;
             b"exact_logic_abi::export!(sample_data::Queries,sample_data::Queries);",
         ),
     ]
+}
+
+const LIVE_APP: &[u8] = br#"{"app":{"id":"org.example.live","name":"Live"},"rust":{"module":{"package":"sample-logic"}}}"#;
+const LIVE_QUERY: &[u8] = br#"component App:
+  state page = 1
+  resource count = articles(page) as shape number
+  view:
+    text count.toString()
+"#;
+
+#[cfg(target_os = "macos")]
+#[test]
+fn live_rust_queries_need_a_standalone_ios_preview() {
+    use exact_apple_tool::build::resident::{InteractiveHost, Resident};
+    let app = super::Scratch::new(&live_files(LIVE_QUERY, LIVE_APP));
+    let preview = || Resident::preflight_interactive("dev", &app.0).unwrap().host;
+    assert!(
+        matches!(preview(), InteractiveHost::Standalone(reason) if reason.contains("rust.module.package"))
+    );
+    std::fs::write(
+        app.0.join("app.ts"),
+        "export function articles(page: number) { return page }",
+    )
+    .unwrap();
+    assert!(matches!(preview(), InteractiveHost::Resident));
+}
+
+#[test]
+fn live_rust_queries_refuse_a_data_actor_with_or_without_a_source_map() {
+    let manifest = br#"{"app":{"id":"org.example.live","name":"Live"},"rust":{"module":{"package":"sample-logic"}},"dataActor":{"scope":"session-reset","sources":["articles"]}}"#;
+    let files = live_files(LIVE_QUERY, manifest);
+    let (out, app) = run("exact check macos", &files);
+    assert!(
+        out.findings.iter().any(|d| d.message.contains("dataActor")),
+        "{:?}",
+        out.findings
+    );
+    let plan = contract::compile(std::str::from_utf8(LIVE_QUERY).unwrap()).unwrap();
+    let config = exact_macos::MacosAppConfig::load(&app.0).unwrap();
+    let error = exact_macos::calls::compile(&plan, &app.0, &config, false, false).unwrap_err();
+    assert!(error.contains("dataActor"), "{error}");
+}
+
+#[test]
+fn live_rust_queries_allow_sends_only_to_other_providers() {
+    let source = r#"api desk:
+  url "https://example.com"
+  source save(page: number) -> number:
+    post "/save"
+    body json
+component App:
+  state page = 1
+  resource count = articles(page) as shape number
+  mutation saved as shape number
+  action save:
+    send saved = desk.save(page)
+  view:
+    button count.toString() press=save
+"#;
+    let builtin = br#"component App:
+  state draft = ""
+  resource count = articles(1) as shape number
+  mutation result as shape RangeResult
+  action insert(range: TextRange):
+    send result = commitTextRange(range=range, replacement=some("x"))
+  view:
+    column:
+      text count.toString()
+      textarea id="note" aria-label="Note" placeholder="Note" bind=draft selectionchange=insert
+"#;
+    for command in ["exact check ios", "exact check macos"] {
+        let bad = source.replace("desk.save(page)", "articles(page)");
+        let (out, _) = run(command, &live_files(bad.as_bytes(), LIVE_APP));
+        assert!(
+            out.findings
+                .iter()
+                .any(|d| d.message.contains("can only answer resource queries")),
+            "{command}: {:?}",
+            out.findings
+        );
+        for allowed in [source.as_bytes(), builtin] {
+            let (out, _) = run(command, &live_files(allowed, LIVE_APP));
+            assert_eq!(out.exit_code, 0, "{command}: {:?}", out.findings);
+        }
+    }
+}
+
+#[test]
+fn live_rust_queries_require_a_linked_provider() {
+    let mut files = live_files(LIVE_QUERY, LIVE_APP);
+    let (android, _) = run("exact check android", &files);
+    assert_ne!(android.exit_code, 0);
+    assert!(
+        android.findings.iter().any(|d| [
+            "rust.module.package",
+            "sample-logic",
+            "articles",
+            "app.ts"
+        ]
+        .iter()
+        .all(|part| d.message.contains(part))),
+        "{:?}",
+        android.findings
+    );
+    for host in ["ios", "macos"] {
+        let (pack, _) = run(&format!("exact check {host} --host-pack pack"), &files);
+        assert_ne!(pack.exit_code, 0);
+        assert!(
+            pack.findings
+                .iter()
+                .any(|d| d.message.contains("rust.module.package")
+                    && d.message.contains("standalone")),
+            "{:?}",
+            pack.findings
+        );
+    }
+
+    for command in [
+        "exact check macos",
+        "exact check ios",
+        "exact build ios --sdk simulator --plan",
+    ] {
+        let (answer, dir) = run(command, &files);
+        assert_eq!(answer.exit_code, 0, "{command}: {:?}", answer.findings);
+        assert!(!dir.0.join("target").exists());
+        if command.contains("build") {
+            assert_eq!(answer.result["build_mode"], "local-xcode");
+        }
+    }
+    let (store, _) = run(
+        "exact build ios --release --profile app-store --plan",
+        &files,
+    );
+    assert!(store.findings.iter().any(|d| {
+        d.message.contains("rust.module.package need a") && d.message.contains("`--release`")
+    }));
+    let without = |folder: &str| -> Vec<_> {
+        let kept = files.iter().filter(|(name, _)| !name.starts_with(folder));
+        kept.copied().collect()
+    };
+    let (mac, _) = run("exact check macos", &without("logic/"));
+    assert_ne!(mac.exit_code, 0);
+    assert!(
+        mac.findings.iter().all(|d| d.message.contains("/logic")),
+        "{:?}",
+        mac.findings
+    );
+    let app = super::Scratch::new(&files);
+    std::fs::create_dir(app.0.join("app.ibc")).unwrap();
+    let ios = exact_cli::run(&["check".into(), "ios".into()], &app.0);
+    assert!(
+        ios.findings
+            .iter()
+            .any(|d| d.message.contains("app.ibc directory")),
+        "{:?}",
+        ios.findings
+    );
+    let mut fixed = files.clone();
+    fixed.push(("rust/Cargo.toml", b""));
+    let (android, _) = run("exact check android", &fixed);
+    assert!(
+        finding(&android, "rust.module.package").is_none(),
+        "{:?}",
+        android.findings
+    );
+    // An app without queries still builds on the host pack that the command names.
+    let mut still = files.clone();
+    still[0].1 = b"component App:\n  view:\n    text \"hello\"\n";
+    let (host, _) = run("exact build ios --host-pack missing --plan", &still);
+    assert!(
+        host.findings.iter().any(|d| d.message.contains("missing")),
+        "{:?}",
+        host.findings
+    );
+    files.last_mut().unwrap().1 = b"exact_logic_abi::export!(other::Queries,other::Queries);";
+    for command in ["exact check ios", "exact check macos"] {
+        let (answer, _) = run(command, &files);
+        assert_ne!(answer.exit_code, 0, "{command}");
+        assert!(
+            answer
+                .findings
+                .iter()
+                .any(|d| d.message.contains("logic/src/lib.rs")
+                    && d.message.contains("sample-logic")),
+            "{:?}",
+            answer.findings
+        );
+    }
 }
 
 #[test]

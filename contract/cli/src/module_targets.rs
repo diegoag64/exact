@@ -298,9 +298,6 @@ fn check_target_with(
             Span::default(),
         )]);
     }
-    if let Some(error) = map_user_refusal(plan, target, sources) {
-        return Err(vec![error]);
-    }
     if sources.is_none() && !can_bind_dialog(target) && binds_dialog(plan) {
         return Err(vec![dialog_bind_refusal(target, Span::default())]);
     }

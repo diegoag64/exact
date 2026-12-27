@@ -120,7 +120,7 @@ final class InterruptedScrollTest {
     private void wheel(int y, float up, boolean across) {
         var step = MotionEvent.obtain(1L, time += 20, ACTION_SCROLL, 80, y, across ? android.view.KeyEvent.META_SHIFT_ON : 0);
         step.wheelForTest = up;
-        expect(canvas.scrollByWheel$main(step, false), "the wheel turns nothing");
+        expect(CanvasScrollKt.scrollByWheel(canvas, step, false), "the wheel turns nothing");
     }
 
     private void frames(boolean halfway) {

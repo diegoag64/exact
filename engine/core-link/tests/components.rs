@@ -655,3 +655,10 @@ component Wrap:
         }
     }
 }
+
+#[test]
+fn terminal_driver_keeps_grid_for_a_plain_plan() {
+    let plan = contract::compile("component App:\n  view:\n    text \"hello\"\n").unwrap();
+    let links = exact_core_link::emit_terminal(&plan).unwrap();
+    assert!(links.contains("grid: true"), "{links}");
+}

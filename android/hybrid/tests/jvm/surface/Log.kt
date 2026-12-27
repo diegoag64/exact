@@ -7,3 +7,5 @@ object Log {
 
     @JvmStatic fun e(tag: String, text: String): Int = w(tag, text)
 }
+
+class LruCache<K, V>(capacity: Int) : HashMap<K, V>(capacity)

@@ -1125,7 +1125,7 @@ fn check_with_sites(
         }
     }
     sink.surfaces = capture_sites.then(BTreeMap::new);
-    for e in tasks::starts_from_request(&expanded) {
+    for e in tasks::starts_from_request(&called.components, &expanded) {
         sink.push(e);
     }
     // A comparison in the expanded root is judged where it was written.

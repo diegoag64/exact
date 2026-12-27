@@ -2,7 +2,7 @@ private final class PanTouch: UITouch {
   var point = CGPoint(x: 83, y: 170)
   weak var target: UIView?
   override var view: UIView? { target }
-  override func location(in view: UIView?) -> CGPoint { point }
+  override func location(in view: UIView?) -> CGPoint { view?.convert(point, from: nil) ?? point }
 }
 
 private final class TestPan: LayoutPan {
@@ -74,6 +74,52 @@ private final class TestPan: LayoutPan {
 
   @MainActor static func checkScrollPolicy() {
     let event = UIEvent()
+    for (side, point) in [
+      CGPoint(x: 20, y: 50), CGPoint(x: 80, y: 50),
+      CGPoint(x: 50, y: 20), CGPoint(x: 50, y: 80),
+    ].enumerated() {
+      for p in [point, CGPoint(x: 50, y: 50), CGPoint(x: -0.25, y: 10)] {
+        let box = UIView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let pan = TestPan { _ in fatalError("touch-down sent a sample") }
+        box.addGestureRecognizer(pan)
+        pan.policy = (Float(20).bitPattern << 1) | (UInt32(side) << 6) | 4
+        pan.touch.point = p
+        pan.touchesBegan([pan.touch], with: event)
+        precondition(pan.refused == (p != point))
+      }
+    }
+    let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+    scroll.contentSize = CGSize(width: 100, height: 500)
+    let window = UIWindow(frame: scroll.bounds)
+    window.addSubview(scroll)
+    let scaled = UIView(frame: scroll.bounds)
+    scroll.addSubview(scaled)
+    scaled.transform = CGAffineTransform(scaleX: 0.5, y: 0.5)
+    let gate = TestPan { _ in fatalError("outside pull sent a sample") }
+    scaled.addGestureRecognizer(gate)
+    gate.touch.target = scaled
+    gate.policy = (Float(20).bitPattern << 1) | 4
+    gate.touch.point = CGPoint(x: 40, y: 50)
+    gate.touchesBegan([gate.touch], with: event)
+    let inside = !gate.refused
+    gate.reset()
+    gate.refused = false
+    scaled.transform = scaled.transform.rotated(by: .pi / 2)
+    gate.touchesBegan([gate.touch], with: event)
+    precondition(!gate.refused, "rotation keeps the left band on the screen's left")
+    gate.reset()
+    gate.policy |= 1
+    gate.touch.point.x = 51
+    gate.touchesBegan([gate.touch], with: event)
+    let blocks =
+      !gate.refused && gate.gestureRecognizerShouldBegin(gate)
+      && gate.canPrevent(scroll.panGestureRecognizer)
+    precondition(inside && blocks, "scaled band \(inside), none inside scroller \(blocks)")
+    let parent = TestPan { _ in }
+    scroll.addGestureRecognizer(parent)
+    precondition(!parent.gestureRecognizer(parent, shouldRequireFailureOf: gate))
+    gate.track(.began, translation: .zero, velocity: .zero)
+    gate.track(.ended, translation: CGPoint(x: 0, y: 30), velocity: .zero)
     for axis: UInt32 in [2, 3] {
       let handle = UIScrollView(frame: CGRect(x: 0, y: 0, width: 300, height: 300))
       handle.contentSize = CGSize(width: 600, height: 600)
@@ -180,6 +226,9 @@ private final class TestPan: LayoutPan {
     handle.addGestureRecognizer(gate)
     gate.touchDown(CGPoint(x: 84, y: 155), on: handle)
     sample(.began, 86, 170)
+    let narrow = gate.policy | (Float(1).bitPattern << 1)
+    precondition(!ScrollPolicyPan.interruptsContact(gate.policy, narrow))
+    gate.policy = narrow
     sample(.changed, 88, 173)
     sample(.ended, 87, 177)
     gate.reset()

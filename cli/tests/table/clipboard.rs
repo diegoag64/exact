@@ -1,4 +1,4 @@
-use super::run;
+use super::{finding, run};
 use std::path::Path;
 
 #[test]
@@ -86,7 +86,12 @@ fn rich_clipboard_calls_answer_on_supported_hosts() {
         ("app.contract", entry.as_bytes()),
         ("app.test.contract", &tests[..]),
     ];
-    for op in ["exact check linux", "exact test"] {
+    for op in [
+        "exact check ios",
+        "exact check macos",
+        "exact check linux",
+        "exact test",
+    ] {
         let (out, _) = run(op, &files);
         assert_eq!(out.exit_code, 0, "{op}: {:?}", out.findings);
     }
@@ -101,7 +106,7 @@ component App:
 "#;
     let ungranted =
         r#"{"app":{"id":"dev.exact.copy","name":"Copy"},"packages":["@exact/clipboard"]}"#;
-    for host in ["linux", "web"] {
+    for host in ["ios", "macos", "linux", "web"] {
         let check = |manifest: &str| {
             let files = [
                 ("app.json", manifest.as_bytes()),
@@ -122,8 +127,6 @@ component App:
         panic!()
     };
     for (host, refused, instead) in [
-        ("ios", 3, "`readText`"),
-        ("macos", 3, "`readText`"),
         ("android", 2, "`readText`"),
         ("windows", 3, "`copyText`"),
         ("web", 1, "asking to read it"),
@@ -250,21 +253,11 @@ pub(super) fn refuses(op: &str, config: &[u8], entry: &str, found: &[&[&str]]) {
 
 #[test]
 fn each_host_refuses_the_clipboard_writes_that_it_lacks() {
-    for op in [
-        "exact check android",
-        "exact check linux",
-        "exact check web",
-    ] {
-        copies(op, COPY, &[]);
+    for host in ["android", "linux", "web"] {
+        copies(&format!("exact check {host}"), COPY, &[]);
     }
     let html = "`writeHtml` from `@exact/clipboard` is not available on";
-    for (host, instead) in [
-        ("ios", "with `writeText`"),
-        ("macos", "with `writeText`"),
-        ("windows", "with `copyText`"),
-    ] {
-        copies(&format!("exact check {host}"), COPY, &[&[html, instead]]);
-    }
+    copies("exact check windows", COPY, &[&[html, "with `copyText`"]]);
 
     let text = r#"use writeText as put from "@exact/clipboard"
 component App:
@@ -289,11 +282,9 @@ component App:
     }
     let sensitive = "Remove `sensitive` from `writeText`";
     for host in ["ios", "macos"] {
-        copies(
-            &format!("exact check {host}"),
-            &secret,
-            &[&[sensitive, "works on Android"]],
-        );
+        let check = format!("exact check {host}");
+        copies(&check, &secret, &[&[sensitive, "works on Android"]]);
+        copies(&check, COPY, &[&[sensitive]]);
     }
     let marked = r#"    if page.platform == "android":
       put(text="314159", sensitive=true)
@@ -312,12 +303,16 @@ component App:
             "android",
             "clears the clipboard by itself after about an hour",
         ),
-        ("ios", "yet"),
         ("macos", "has no expiry"),
         ("linux", "has no expiry"),
         ("web", "has no expiry"),
     ] {
         copies(&format!("exact check {host}"), &expiring, &[&[expiry, why]]);
+    }
+    copies("exact check ios", &expiring, &[]);
+    let local = text.replace("OPTION", ", localOnly=hide");
+    for host in ["android", "ios", "macos", "linux", "web"] {
+        copies(&format!("exact check {host}"), &local, &[]);
     }
     let markup = COPY.replace(r#", text="Total 42")"#, ", expiresIn=60000)");
     copies(
@@ -351,7 +346,7 @@ component App:
     };
     let package = |plan: &exact_plan::Plan| plan.str(plan.modules[0].package).to_owned();
     let option = b"expiresIn";
-    for target in ["android", "ios", "linux", "web"] {
+    for target in ["android", "ios", "macos", "linux", "web"] {
         let plain = plan("", target);
         assert_eq!(package(&plain), "@exact/clipboard");
         assert!(!plain.encode().windows(option.len()).any(|w| w == option));
@@ -359,4 +354,35 @@ component App:
     let secret = ", sensitive=true";
     assert_eq!(package(&plan(secret, "android")), "local/@exact/clipboard");
     assert_eq!(package(&plan(secret, "linux")), "@exact/clipboard");
+    let local = ", localOnly=true";
+    for (target, linked) in [
+        ("android", "@exact/clipboard"),
+        ("ios", "local/@exact/clipboard"),
+        ("macos", "local/@exact/clipboard"),
+        ("linux", "@exact/clipboard"),
+        ("web", "@exact/clipboard"),
+    ] {
+        assert_eq!(package(&plan(local, target)), linked, "{target}");
+    }
+}
+
+#[test]
+fn refusing_the_keyboard_package_names_blur() {
+    let entry = b"use dismiss from \"@exact/keyboard\"
+component App:
+  action hide:
+    dismiss()
+  view:
+    button \"Hide\" press=hide";
+    let manifest = br#"{
+      "app": {"id": "com.example.sample", "name": "Sample"},
+      "packages": ["@exact/keyboard"]
+    }"#;
+    let files: [(&str, &[u8]); 2] = [("app.json", manifest), ("app.contract", entry)];
+    let (out, _) = run("exact check ios", &files);
+    let d = finding(&out, "modules.send").unwrap();
+    assert!(
+        d.message.contains("Call `blur()`") && d.fixes.is_empty(),
+        "{d:?}"
+    );
 }

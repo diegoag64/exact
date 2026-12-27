@@ -23,6 +23,8 @@ pub(super) const STATUS_REFUSAL: &str = "This Linux window has no status item. A
 /// Ends the protocol of a presenter that links status items.
 pub const TRAY: &str = "+tray";
 
+pub(super) const ANSWERS_REFUSAL: &str = "A Linux window that shows a collection cannot say what a field has selected or where it draws its text. Remove `then=` from `setSelectionRange`, and `rangeFrame`, in this entry.";
+
 pub const TRAY_REPAIR: &str = "This presenter was built without status items. Install it again with the `tray` Cargo feature.";
 
 /// Ends the protocol of a presenter that links the pages of an `iframe`.
@@ -35,6 +37,16 @@ pub const READER_REPAIR: &str =
 pub const CLOCK: &str = "+clock";
 
 pub const CLOCK_REPAIR: &str = "This presenter was built without translations, `exactTime()` and countdowns. Install it again with the `wall-clock` Cargo feature.";
+
+/// Ends the protocol of a presenter that links context menus.
+pub const CONTEXT: &str = "+context";
+
+pub const CONTEXT_REPAIR: &str = "This presenter was built without context menus. Install it again with the `context-menus` Cargo feature.";
+
+/// Whether context menus are an optional part of the app's presenter.
+pub fn context_part(app: &App, plan: &Plan) -> bool {
+    app.provider(plan).queries() && context_menus(plan)
+}
 
 /// Whether the clock is a part of the app's presenter. Without requests and sample rows, the
 /// clock has a presenter of its own.
@@ -76,8 +88,19 @@ pub(super) struct Commands {
     pub open_window: bool,
 }
 
+/// Whether an action hears from the window's own editors.
+pub(super) fn editor_answers(plan: &Plan) -> bool {
+    exact_core_plan::uses_range_frame(plan)
+        || exact_core_plan::any_command(plan, |name, _| {
+            name.starts_with(exact_plan::SELECTION_THEN)
+        })
+}
+
 pub(super) fn commands(plan: &Plan) -> Commands {
-    let mut found = Commands::default();
+    let mut found = Commands {
+        editor: exact_core_plan::uses_range_frame(plan),
+        ..Default::default()
+    };
     exact_core_plan::any_command(plan, |name, _| {
         found.editor |= exact_core_plan::text_method(name).is_some();
         found.open_window |= name == "openWindow";
@@ -102,6 +125,9 @@ pub(super) fn package_protocol(app: &App, plan: &Plan) -> String {
     }
     if provider != Provider::Plain && commands(plan).editor {
         protocol.push_str("-editor");
+    }
+    if editor_answers(plan) {
+        protocol.push_str("-answers");
     }
     if context_menus(plan) {
         protocol.push_str("-context");
@@ -337,8 +363,24 @@ impl Provider {
         )
     }
 
-    /// Whether this presenter opens context menus, and puts status items in a panel.
+    /// Whether this presenter answers the resources of an app with its Rust crate.
+    pub(super) fn queries(self) -> bool {
+        match self {
+            #[cfg(feature = "queries")]
+            Self::Queries => true,
+            #[cfg(feature = "query-clock")]
+            Self::TimedQueries => true,
+            _ => false,
+        }
+    }
+
     pub(super) fn context_menus(self) -> bool {
+        self.queries() || self.status_items()
+    }
+
+    /// Whether this presenter puts status items in a panel. Each such presenter also opens
+    /// context menus.
+    pub(super) fn status_items(self) -> bool {
         match self {
             #[cfg(feature = "providers")]
             Self::Providers => return true,

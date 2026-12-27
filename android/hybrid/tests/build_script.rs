@@ -20,6 +20,7 @@ profile=host-dev
 api_level=29
 rustflags="--cfg exact_native"
 cargo_feature_flags=app-modules
+has_sounds=0
 links="$stage/core-links.rs"
 rec() {{ android_recipe "$stage/libexact_android.so"; }}
 expected=$(rec)
@@ -49,6 +50,18 @@ for file in jni.map core-links.rs libexact_android.so; do
     test "$expected" != "$(rec)"
     mv "$stage/save" "$stage/$file"
 done
+has_sounds=1
+printf mixer > "$stage/libexact_sound.so"
+sounds=$(rec)
+test "$sounds" != "$expected"
+mkdir "$stage/hosts/$sounds" "$stage/taken"
+cp "$stage/libexact_android.so" "$stage/hosts/$sounds/"
+if select_android_library "$stage/hosts" "$stage/taken/host"; then exit 1; fi
+printf wrong > "$stage/hosts/$sounds/libexact_sound.so"
+if select_android_library "$stage/hosts" "$stage/taken/host"; then exit 1; fi
+cp "$stage/libexact_sound.so" "$stage/hosts/$sounds/"
+select_android_library "$stage/hosts" "$stage/taken/host"
+cmp "$stage/taken/libexact_sound.so" "$stage/libexact_sound.so"
 "#
     );
     assert!(std::process::Command::new("/bin/sh")
@@ -56,6 +69,37 @@ done
         .status()
         .unwrap()
         .success());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_installed_toolchain_packages_its_sound_library() {
+    let delivery = include_str!("../delivery.sh");
+    let strip = &delivery[delivery.find("strip_library() {").unwrap()..];
+    let strip = strip.split_once("\n}\n").unwrap().0;
+    let probe = format!(
+        r#"set -eu
+{strip}
+}}
+host_library() {{ exit 1; }}
+exec 3>&1
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/unstripped" "$stage/lib/arm64-v8a"
+printf mixer > "$stage/unstripped/libexact_sound.so"
+installed=1 has_background_playback=0 strip_bin=
+packed() {{ sound_session=$1; . "$2"; sound_library; ls "$stage/lib/arm64-v8a"; }}
+test -z "$(packed 0 "$1")"
+test "$(packed ambient "$1")" = libexact_sound.so
+cmp "$stage/lib/arm64-v8a/libexact_sound.so" "$stage/unstripped/libexact_sound.so"
+"#
+    );
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", &probe, "sh"])
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/sounds.sh"))
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
 
 #[test]
@@ -1063,6 +1107,7 @@ echo "$f"
             "has_snap_changes",
             "scroll/SnapChanges.kt",
         ),
+        ("PinchesStub.kt", "has_pinch", "gestures/Pinches.kt"),
         (
             "PullRefreshStub.kt",
             "has_pull_refresh",

@@ -6,7 +6,14 @@ import android.os.CancellationSignal
 import android.os.OutcomeReceiver
 import java.util.concurrent.Executor
 
-class CreateCredentialException(val type: String, message: String?) : Exception(message)
+class CreateCredentialException(val type: String, message: String?) : Exception(message) {
+    companion object {
+        const val TYPE_NO_CREATE_OPTIONS = "android.credentials.CreateCredentialException.TYPE_NO_CREATE_OPTIONS"
+        const val TYPE_INTERRUPTED = "android.credentials.CreateCredentialException.TYPE_INTERRUPTED"
+        const val TYPE_USER_CANCELED = "android.credentials.CreateCredentialException.TYPE_USER_CANCELED"
+        const val TYPE_UNKNOWN = "android.credentials.CreateCredentialException.TYPE_UNKNOWN"
+    }
+}
 class PrepareGetCredentialResponse
 class GetCredentialException(val type: String, message: String?) : Exception(message) {
     companion object {
@@ -34,11 +41,11 @@ class CredentialOption(val type: String, val data: Bundle, val query: Bundle) {
     }
 }
 
-class GetCredentialRequest(val options: List<CredentialOption>) {
-    class Builder(data: Bundle) {
+class GetCredentialRequest(val options: List<CredentialOption>, val metadata: Bundle) {
+    class Builder(private val data: Bundle) {
         private val options = mutableListOf<CredentialOption>()
         fun addCredentialOption(option: CredentialOption) = apply { options.add(option) }
-        fun build() = GetCredentialRequest(options)
+        fun build() = GetCredentialRequest(options, data)
     }
 }
 

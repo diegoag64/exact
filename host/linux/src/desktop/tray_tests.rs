@@ -271,17 +271,81 @@ fn windows() -> usize {
     })
 }
 
+/// Set in a process that launches the app again, to its `--url` or to nothing.
+const AGAIN: &str = "EXACT_TRAY_AGAIN";
+
+/// The URL that this process was launched with.
+fn entry() -> LaunchUrl {
+    let args = std::env::var_os(AGAIN).filter(|args| !args.is_empty());
+    let args = args.map_or(vec![], |path| vec!["--url".into(), path]);
+    LaunchUrl::split(&args).unwrap().0
+}
+
+/// Launch the app again, as a launcher does. That process has to end by itself.
+fn again(panel: &Panel, test: &str, url: &str) -> std::process::Output {
+    again_from(&std::env::current_exe().unwrap(), panel, test, url)
+}
+
+fn again_from(
+    program: &std::path::Path,
+    panel: &Panel,
+    test: &str,
+    url: &str,
+) -> std::process::Output {
+    let mut again = std::process::Command::new(program)
+        .args(["--exact", "--ignored", "--nocapture", test])
+        .env(AGAIN, url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ended = None;
+    let start = Instant::now();
+    while ended.is_none() && start.elapsed() < Duration::from_secs(20) {
+        panel.rest();
+        ended = again.try_wait().unwrap();
+    }
+    let _ = again.kill();
+    assert!(ended.is_some(), "the second launch goes on");
+    again.wait_with_output().unwrap()
+}
+
+/// A launch shows the hidden window, but one with a URL is refused and leaves it hidden.
+fn relaunch(panel: &Panel, test: &str) {
+    let refused = again(panel, test, "/");
+    let reason = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && reason.contains("--url"),
+        "{reason}"
+    );
+    assert_eq!(windows(), 0);
+    let shown = again(panel, test, "");
+    let reason = String::from_utf8_lossy(&shown.stderr);
+    assert!(shown.status.success(), "{reason}");
+    panel.window(true);
+    assert_eq!(windows(), 1);
+}
+
 fn operate(context: &glib::MainContext) {
     let mut panel = Panel::new(context);
     panel.until("page", |_| hide());
     // The page shows the attempt only after the window has answered it.
     panel.until("attempt", |_| on_gtk(|w| says(w, "Tried 1")));
     panel.window(true);
+    let test = "desktop::tray::tests::seeded_a_status_item_keeps_the_app_without_its_window";
+    assert!(again(&panel, test, "").status.success());
+    panel.window(true);
     panel.open();
+    panel.put_away();
+    panel.window(false);
+    relaunch(&panel, test);
+    panel.until("page of the relaunch", |_| {
+        on_gtk(|w| says(w, "Back 1 visible"))
+    });
     panel.put_away();
     panel.click("Show __window");
     panel.window(true);
-    panel.until("returned page", |_| on_gtk(|w| says(w, "Back 1 visible")));
+    panel.until("returned page", |_| on_gtk(|w| says(w, "Back 2 visible")));
     rows(&panel);
     icon(&panel);
     disabled(&panel);
@@ -394,7 +458,10 @@ fn second_window(panel: &Panel) {
 }
 
 /// Run an app in this thread and its panel in another.
-fn with_panel(operate: fn(&glib::MainContext), run: impl FnOnce()) {
+fn with_panel(operate: impl FnOnce(&glib::MainContext) + Send + 'static, run: impl FnOnce()) {
+    if std::env::var_os(AGAIN).is_some() {
+        return run();
+    }
     gtk4::init().unwrap();
     let panel = std::thread::spawn(move || {
         let context = glib::MainContext::new();
@@ -406,6 +473,8 @@ fn with_panel(operate: fn(&glib::MainContext), run: impl FnOnce()) {
     });
     run();
     panel.join().unwrap();
+    // The next launch opens a window of its own.
+    assert!(Launches::first(false).unwrap().unwrap().is_some());
 }
 
 #[test]
@@ -428,9 +497,12 @@ fn seeded_a_status_item_keeps_the_app_without_its_window() {
     let ink = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M0 0h16v16H0z"/></svg>"#;
     std::fs::write(assets.join("ink.svg"), ink).unwrap();
     let app = api::describe(root.path(), &plan, false).unwrap();
-    with_panel(operate, || {
-        windows::run::<false, _>(app, plan, LaunchUrl::default(), false, |_| Ok(())).unwrap();
-    });
+    let run = || {
+        if let Some(entry) = entry().first(&plan, false).unwrap() {
+            windows::run::<false, _>(app, plan, entry, false, |_| Ok(())).unwrap();
+        }
+    };
+    with_panel(operate, run);
 }
 
 #[test]
@@ -525,13 +597,16 @@ fn seeded_a_collection_has_a_status_item() {
         let send = |action| input.send(action).unwrap();
         let first = wait_for(input, pages, |f| target(f, "Added 0").is_some());
         assert!(target(&first, "Notes").is_none() && target(&first, "Add").is_none());
-        let item = &first.status[0].status;
+        let Item {
+            era, status: item, ..
+        } = &first.status[0];
+        let era = *era;
         assert_eq!(item.tip, "0 added");
         let row = |at: usize| item.menu[at].clone().unwrap();
         send(Action::Presented(first.receipt.id));
 
-        send(Action::Status(row(0).node, row(0).generation + 1));
-        send(Action::Status(row(0).node, row(0).generation));
+        send(Action::Status(era, row(0).node, row(0).generation + 1));
+        send(Action::Status(era, row(0).node, row(0).generation));
         let added = wait_for(input, pages, |f| {
             f.controls.iter().any(|c| c.name.starts_with("Note "))
         });
@@ -542,12 +617,16 @@ fn seeded_a_collection_has_a_status_item() {
         let mut asked = |ask| wait_for(input, pages, move |f| f.asked == Some(ask));
         send(Action::Press(target(&added, "Hide").unwrap()));
         asked(Ask::Hide);
-        send(Action::Status(item.button.node, item.button.generation));
+        send(Action::Status(
+            era,
+            item.button.node,
+            item.button.generation,
+        ));
         asked(Ask::Show);
         send(Action::Press(target(&added, "Blink").unwrap()));
         asked(Ask::Hide);
         asked(Ask::Show);
-        send(Action::Status(row(1).node, row(1).generation));
+        send(Action::Status(era, row(1).node, row(1).generation));
         wait_for(input, pages, |f| f.closes);
     });
 }
@@ -556,6 +635,12 @@ fn seeded_a_collection_has_a_status_item() {
 fn operate_collection(context: &glib::MainContext) {
     let mut panel = Panel::new(context);
     panel.open();
+    panel.put_away();
+    panel.window(false);
+    relaunch(
+        &panel,
+        "desktop::tray::tests::seeded_a_status_item_keeps_a_collection_without_its_window",
+    );
     panel.put_away();
     panel.click("Add");
     panel.until("the new note's tip", |p| p.tip() == "1 added");
@@ -569,27 +654,195 @@ fn operate_collection(context: &glib::MainContext) {
 }
 
 #[cfg(feature = "origin")]
+fn run_collection(root: &std::path::Path, change: impl FnOnce(&mut Options)) {
+    let (app, envelope) = origin::tests::compiled(root, NOTES);
+    if let Some(entry) = entry().first(envelope.plan(), false).unwrap() {
+        show_collection(root, app, envelope, entry, change).unwrap();
+    }
+}
+
+#[cfg(feature = "origin")]
+fn show_collection(
+    root: &std::path::Path,
+    app: api::App,
+    envelope: exact_plan::collection::CollectionPlan,
+    entry: LaunchUrl,
+    change: impl FnOnce(&mut Options),
+) -> Result<(), String> {
+    let mut options = Options::collection(&app.id, true, envelope.plan(), false);
+    options.entry = entry;
+    change(&mut options);
+    let store = root.join("data");
+    window(app.name.clone(), options, move |font, channels| {
+        origin::run(
+            store,
+            app,
+            envelope,
+            Default::default(),
+            font,
+            channels,
+            false,
+            #[cfg(any(feature = "script", feature = "notifications"))]
+            None,
+        )
+    })
+}
+
+#[cfg(feature = "origin")]
 #[test]
 #[ignore = "requires a GTK display and a session bus"]
 fn seeded_a_status_item_keeps_a_collection_without_its_window() {
     let root = tempfile::tempdir().unwrap();
+    with_panel(operate_collection, || run_collection(root.path(), |_| ()));
+}
+
+/// A launch while the first copy has no window yet. That window answers it, and stays the only one.
+#[cfg(feature = "origin")]
+#[test]
+#[ignore = "requires a GTK display and a session bus"]
+fn seeded_a_status_item_answers_a_launch_before_the_window_opens() {
+    let root = tempfile::tempdir().unwrap();
     let (app, envelope) = origin::tests::compiled(root.path(), NOTES);
-    let options = Options::collection(&app.id, true, envelope.plan(), false);
-    let store = root.path().join("data");
-    with_panel(operate_collection, || {
-        window(app.name.clone(), options, move |font, channels| {
-            origin::run(
-                store,
-                app,
-                envelope,
-                Default::default(),
-                font,
-                channels,
-                false,
-                #[cfg(any(feature = "script", feature = "notifications"))]
-                None,
-            )
-        })
-        .unwrap();
+    let (named, wait) = mpsc::channel();
+    let operate = move |context: &glib::MainContext| {
+        wait.recv().unwrap();
+        let panel = Panel::new(context);
+        let test =
+            "desktop::tray::tests::seeded_a_status_item_answers_a_launch_before_the_window_opens";
+        let second = again(&panel, test, "");
+        let reason = String::from_utf8_lossy(&second.stderr);
+        assert!(second.status.success(), "{reason}");
+        panel.window(true);
+        assert_eq!(windows(), 1);
+        on_gtk(|w| w.close());
+    };
+    with_panel(operate, || {
+        let Some(entry) = entry().first(envelope.plan(), false).unwrap() else {
+            return;
+        };
+        named.send(()).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        show_collection(root.path(), app, envelope, entry, |_| ()).unwrap();
     });
+}
+
+/// `launch` starts an app with an account, given the window to run.
+#[cfg(feature = "account")]
+pub(in crate::desktop) fn keep_an_account_app(
+    test: &'static str,
+    launch: impl FnOnce(Box<dyn FnOnce() -> Result<(), String>>),
+) {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().to_owned();
+    let operate = move |context: &glib::MainContext| {
+        let mut panel = Panel::new(context);
+        panel.open();
+        panel.put_away();
+        panel.window(false);
+        // Another build of the app has a file of its own.
+        let program = std::env::current_exe().unwrap();
+        let folder = tempfile::tempdir_in(program.parent().unwrap()).unwrap();
+        let build = folder.path().join("build");
+        std::fs::hard_link(program, &build).unwrap();
+        for url in ["", "/"] {
+            let refused = again_from(&build, &panel, test, url);
+            let reason = String::from_utf8_lossy(&refused.stderr);
+            assert!(!refused.status.success(), "{reason}");
+            assert!(reason.contains("another build"), "{reason}");
+        }
+        panel.window(false);
+        relaunch(&panel, test);
+        panel.put_away();
+        panel.click("Leave");
+    };
+    with_panel(operate, || {
+        let (app, envelope) = origin::tests::compiled(&store, NOTES);
+        if let Some(entry) = entry().first(envelope.plan(), false).unwrap() {
+            launch(Box::new(move || {
+                show_collection(&store, app, envelope, entry, |_| ())
+            }));
+        }
+    });
+}
+
+/// What a panel reads for the number: the state, the title, and the corner of the icon.
+#[cfg(all(feature = "origin", feature = "notifications"))]
+impl Panel {
+    fn count(&self) -> (String, String, Vec<[u8; 4]>) {
+        let drawn: Vec<Pixels> = self.read("OverlayIconPixmap").get().unwrap();
+        let attention = (
+            self.read("AttentionIconName"),
+            self.read("AttentionIconPixmap"),
+        );
+        assert_eq!(attention, (self.read("IconName"), self.read("IconPixmap")));
+        let middle = |(width, height, bytes): &Pixels| {
+            let at = ((height / 2 * width + width / 2) * 4) as usize;
+            bytes[at..at + 4].try_into().unwrap()
+        };
+        let text = |name| self.read(name).get().unwrap();
+        (
+            text("Status"),
+            text("Title"),
+            drawn.iter().map(middle).collect(),
+        )
+    }
+}
+
+#[cfg(all(feature = "origin", feature = "notifications"))]
+#[test]
+#[ignore = "requires a GTK display and a session bus"]
+fn seeded_a_panel_shows_and_clears_the_number_on_the_icon() {
+    let root = tempfile::tempdir().unwrap();
+    let (badge, counts) = unbounded();
+    let operate = move |context: &glib::MainContext| {
+        let mut panel = Panel::new(context);
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let heard = told.clone();
+        let _signals = panel.bus.subscribe_to_signal(
+            None,
+            Some(ITEM),
+            None,
+            None,
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| heard.borrow_mut().push(signal.signal_name.to_owned()),
+        );
+        // Without a panel the number shows nowhere and the window stays.
+        badge.unbounded_send(12).unwrap();
+        panel.until("page", |_| on_gtk(|w| says(w, "Hide")));
+        panel.window(true);
+        panel.open();
+        panel.until("the number", |p| {
+            p.read("Status").str() == Some("NeedsAttention")
+        });
+        let (_, title, dot) = panel.count();
+        assert!(title.ends_with(" (12)"), "{title}");
+        let red = [255, 191, 28, 40];
+        assert_eq!(dot, [red; 2]);
+        panel.put_away();
+        panel.window(false);
+        told.borrow_mut().clear();
+        badge.unbounded_send(0).unwrap();
+        let all = ["NewTitle", "NewOverlayIcon", "NewStatus"];
+        panel.until("signals", |_| told.borrow().len() == 3);
+        assert_eq!(*told.borrow(), all);
+        let name = title.strip_suffix(" (12)").unwrap();
+        assert_eq!(panel.count(), ("Active".into(), name.into(), vec![]));
+        // One digit is in the picture, and the same number again changes nothing.
+        badge.unbounded_send(1).unwrap();
+        badge.unbounded_send(1).unwrap();
+        panel.until("signals", |_| told.borrow().len() == 6);
+        assert_ne!(panel.count().2, [red; 2]);
+        panel.rest();
+        assert_eq!(told.borrow().len(), 6);
+        // The next panel reads the number too.
+        panel.quit();
+        panel.window(true);
+        panel.open();
+        assert_eq!(panel.count().0, "NeedsAttention");
+        panel.put_away();
+        panel.click("Leave");
+    };
+    let run = || run_collection(root.path(), |options| options.badges = Some(counts));
+    with_panel(operate, run);
 }

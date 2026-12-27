@@ -324,7 +324,7 @@ impl Emitter<'_> {
 
     fn program(&mut self, name: &str) -> Result<(), CompileError> {
         let root = self.root();
-        self.check_mutations()?;
+        self.check_mutations(self.root())?;
         let types = &self.checked.types;
         let ct = &types.components[0];
         let mut o = String::new();
@@ -657,18 +657,18 @@ impl Emitter<'_> {
         Ok(format!("[{}]", resources.join(",\n    ")))
     }
 
-    fn check_mutations(&self) -> Result<(), CompileError> {
-        if let Some((_, span)) = self.root.mutations.iter().find_map(|m| m.failed.as_ref()) {
+    fn check_mutations(&self, component: &Component) -> Result<(), CompileError> {
+        if let Some((_, span)) = component.mutations.iter().find_map(|m| m.failed.as_ref()) {
             return Err(refuse(
                 "Lean cannot represent `on failed(e)`. Check the handler with a hostless test",
                 *span,
             ));
         }
         let takes = |name: &str| {
-            let action = self.root.actions.iter().find(|a| a.name == name);
+            let action = component.actions.iter().find(|a| a.name == name);
             action.is_some_and(|a| !a.params.is_empty())
         };
-        let mut thens = self.root.mutations.iter().filter_map(|m| m.then.as_ref());
+        let mut thens = component.mutations.iter().filter_map(|m| m.then.as_ref());
         if let Some((_, span)) = thens.find(|(name, _)| takes(name)) {
             return Err(refuse(
                 "Lean cannot represent a `then` action that takes the answer. Check the handler with a hostless test",

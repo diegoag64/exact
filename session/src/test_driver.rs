@@ -49,10 +49,12 @@ use calls::*;
 #[derive(Clone, Copy)]
 pub enum CompileMode {
     Development,
+    /// A session on a platform's own files, still without its host.
+    DevelopmentFor(&'static str),
     Authored,
-    /// Authored tests on a platform's own files, still without its host.
     AuthoredFor(&'static str),
     Verification,
+    VerificationFor(&'static str),
 }
 
 impl CompileMode {
@@ -61,16 +63,38 @@ impl CompileMode {
         platform.map_or(Self::Authored, Self::AuthoredFor)
     }
 
+    pub(crate) fn development(platform: Option<&'static str>) -> Self {
+        platform.map_or(Self::Development, Self::DevelopmentFor)
+    }
+
+    pub fn verification(platform: Option<&'static str>) -> Self {
+        platform.map_or(Self::Verification, Self::VerificationFor)
+    }
+
+    /// The platform whose files the engine runs.
+    pub(crate) fn platform(self) -> Option<&'static str> {
+        match self {
+            Self::DevelopmentFor(platform)
+            | Self::AuthoredFor(platform)
+            | Self::VerificationFor(platform) => Some(platform),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_verification(self) -> bool {
+        matches!(self, Self::Verification | Self::VerificationFor(_))
+    }
+
     pub(crate) fn is_authored(self) -> bool {
         matches!(self, Self::Authored | Self::AuthoredFor(_))
     }
 
-    /// A compiler session for an engine of this mode.
-    pub(crate) fn compiler(self) -> contract::CompileSession {
+    /// A compiler session for an engine of this mode. Every mode for a platform compiles what
+    /// the platform's authored tests run.
+    pub fn compiler(self) -> contract::CompileSession {
         match self {
             Self::Development | Self::Verification => contract::CompileSession::for_target(None),
-            Self::Authored => contract::CompileSession::for_test(None),
-            Self::AuthoredFor(platform) => contract::CompileSession::for_test(Some(platform)),
+            _ => contract::CompileSession::for_test(self.platform()),
         }
     }
 
@@ -80,7 +104,7 @@ impl CompileMode {
     ) -> Result<(Plan, contract::SourceMap), contract::CompileError> {
         let mut session = self.compiler();
         match self {
-            Self::Verification => session.compile_path_for_verification(entry),
+            _ if self.is_verification() => session.compile_path_for_verification(entry),
             _ => session.compile_path_mapped(entry),
         }
     }
@@ -91,7 +115,7 @@ impl CompileMode {
         entry: &Path,
     ) -> Result<contract::PortCompiled, contract::CompileError> {
         let capture = match self {
-            Self::Verification => contract_lower::CaptureSites::Verification,
+            _ if self.is_verification() => contract_lower::CaptureSites::Verification,
             _ => contract_lower::CaptureSites::WithOmissions,
         };
         self.compiler().compile_path_captured(entry, capture)
@@ -122,8 +146,10 @@ impl CompileMode {
 
     pub(crate) fn start(self, app: &Compiled, session: u64) -> Result<CoreEngine, String> {
         match self {
-            Self::Development => CoreEngine::compiled(app, session),
-            Self::Verification => CoreEngine::compiled_for_verification(app, session),
+            Self::Development | Self::DevelopmentFor(_) => CoreEngine::compiled(app, session),
+            Self::Verification | Self::VerificationFor(_) => {
+                CoreEngine::compiled_for_verification(app, session)
+            }
             Self::Authored | Self::AuthoredFor(_) => {
                 let plan = app.plan();
                 let accounts = plan.account_call().is_some()
@@ -168,7 +194,7 @@ pub struct TestApp<'a> {
     pub fixtures: &'a Path,
     pub carrying: &'a Carrying,
     pub suite: Option<&'a SuitePlan<'a>>,
-    /// The platform whose files the tests run on. Without one they run on the shared files.
+    /// The platform whose files the sessions run on. Without one they run on the shared files.
     pub platform: Option<&'static str>,
 }
 
@@ -231,6 +257,11 @@ impl<'a> TestApp<'a> {
         }
         faults.lock().secrets = secrets::Secrets::new(root.into());
         run_case(self, test, mode, &faults, read).map_err(|why| (faults.lock().active_step, why))
+    }
+
+    /// The mode of the verifier's own sessions.
+    pub fn verification(self) -> CompileMode {
+        CompileMode::verification(self.platform)
     }
 
     /// Keep the input record across reloads, including replies served by fixtures.
@@ -300,7 +331,11 @@ pub fn check_calls(
             None => compiled.as_ref().map(test_plan).map_err(Clone::clone),
         }
     };
-    for step in tests.iter().flat_map(|test| &test.steps) {
+    let steps = tests.iter().flat_map(|test| &test.steps);
+    for step in steps.flat_map(|step| match step {
+        Step::Burst { steps, .. } => steps,
+        step => std::slice::from_ref(step),
+    }) {
         if let Step::Emit {
             target,
             event,
@@ -498,7 +533,7 @@ pub fn run<T>(
 
 // One store per authored test. A fresh engine reads it before dependent initializers run.
 #[derive(Default)]
-pub(super) struct Settings(Mutex<std::collections::HashMap<String, String>>);
+pub struct Settings(Mutex<std::collections::HashMap<String, String>>);
 
 impl exact_core_plan::RootSettings for Settings {
     fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value> {
@@ -1249,6 +1284,15 @@ fn drive(
                 text.clone()
             };
             Event::Text { node, text }
+        }
+        Step::Emit {
+            target,
+            event,
+            payload,
+            ..
+        } => {
+            let node = require(target, "view")?;
+            Event::View(emit::mounted(client, node, target, event, payload)??)
         }
         Step::Back { .. } => Event::Back,
         Step::Clock { arg, .. } if arg == "data" => return settle(client),

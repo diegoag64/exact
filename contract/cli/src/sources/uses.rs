@@ -686,7 +686,7 @@ pub(super) type ImportScopes = (UniqueNames, Vec<Scope>);
 impl Loader<'_, '_> {
     pub(super) fn import_scopes(&mut self) -> Result<ImportScopes, Vec<CompileError>> {
         let mut unique = self.unique_names();
-        let mut shapes = HashMap::new();
+        let mut types = HashMap::new();
         for (index, names) in unique.iter_mut().enumerate() {
             let Origin::Pinned(id) = &self.sources.origins[index] else {
                 continue;
@@ -713,15 +713,16 @@ impl Loader<'_, '_> {
             };
             let declaration: serde_json::Value = serde_json::from_str(&self.sources.texts[index])
                 .map_err(|e| error(e.to_string()))?;
-            // One declaration per originating package and shape, even when
-            // two providers share a record through a type-only import.
-            for shape in &self.units[index].file.shapes {
-                let owner = declaration["shapeOrigins"][&shape.name]
-                    .as_str()
-                    .unwrap_or(id);
-                let key = (Kind::Call, shape.name.clone());
-                let name = shapes
-                    .entry((owner.to_owned(), shape.name.clone()))
+            // One declaration per originating package and type, even when
+            // two providers share it through a type-only import.
+            let file = &self.units[index].file;
+            let enums = file.names.vnext().into_iter();
+            let enums = enums.flat_map(|v| v.enum_vocabs.keys());
+            for declared in file.shapes.iter().map(|shape| &shape.name).chain(enums) {
+                let owner = declaration["shapeOrigins"][declared].as_str().unwrap_or(id);
+                let key = (Kind::Call, declared.clone());
+                let name = types
+                    .entry((owner.to_owned(), declared.clone()))
                     .or_insert_with(|| names[&key].clone());
                 names.insert(key, name.clone());
             }
@@ -769,6 +770,17 @@ impl Loader<'_, '_> {
                 .map(|scope| scope.expect("every unit is scoped"))
                 .collect(),
         ))
+    }
+}
+
+/// What `app.ts` cannot do with a name of a module's schema that only Contract can use.
+fn contract_only(m: &contract_syntax::ModuleDecl) -> Option<&'static str> {
+    if m.live {
+        Some("subscribe to a stream")
+    } else if m.kind == contract_syntax::ModuleKind::Source && m.request.starts_with("schema:") {
+        Some("read it")
+    } else {
+        None
     }
 }
 
@@ -839,14 +851,12 @@ impl Loader<'_, '_> {
                         // These declarations still identify the reached operation when
                         // admission reports its other refusals.
                         let error = if m.substitute.contains(r#""bytes":true"#) {
-                            name_error(
-                                "contract-module-bytes",
-                                format!(
-                                    "`{}` of `{}` carries bytes, which Contract has none of: call it in `app.ts` and send Contract what it needs",
-                                    m.declared, m.package
-                                ),
-                                n.span,
-                            )
+                            let name = format!("`{}` of `{}`", m.declared, m.package);
+                            let message = match contract_only(m) {
+                                Some(uses) => format!("{name} carries bytes, which Contract has none of, and `app.ts` cannot {uses}: change the provider to give Contract a type it can read, such as the path of a file with the bytes"),
+                                None => format!("{name} carries bytes, which Contract has none of: call it in `app.ts` and send Contract what it needs"),
+                            };
+                            name_error("contract-module-bytes", message, n.span)
                         } else {
                             name_error(
                                 "module-name-data-only",

@@ -20,8 +20,8 @@ pub fn read_first_file(app: &Path, platform: &str, contract: &str) -> String {
             "use measure from \"local/reader\"\n\ncomponent App:\n  mutation first as shape string\n",
         )
         .replace(
-            "    paths = e.files\n",
-            "    paths = e.files\n    let path = match e.files.at(0) { case some(p) => p, case none => \"\" }\n    if path != \"\":\n      send first = measure(path=path)\n",
+            "    paths = e.files.map(f => f.path)\n",
+            "    paths = e.files.map(f => f.path)\n    let path = match e.files.at(0) { case some(p) => p.path, case none => \"\" }\n    if path != \"\":\n      send first = measure(path=path)\n",
         )
         .replace(
             "      text log testId=\"log\"\n",

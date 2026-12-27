@@ -36,7 +36,8 @@ pub fn unlinked_pane_choice(plan: &Plan) -> Option<(&'static str, &'static str)>
     ))
 }
 
-/// Element size and visibility need the geometry observer (LLP 1258.003 D4).
+/// The size of an element, its visibility and a cut text need the geometry observer
+/// (LLP 1258.003 D4).
 pub fn unlinked_geometry(plan: &Plan) -> Option<(&'static str, &'static str)> {
     plan.handlers.iter().find_map(|h| match h.event {
         exact_plan::EventKind::Intersect => Some((
@@ -46,6 +47,10 @@ pub fn unlinked_geometry(plan: &Plan) -> Option<(&'static str, &'static str)> {
         exact_plan::EventKind::Resize => Some((
             "handlers.event.resize",
             "Build a standalone UIKit app for `resize`. For the size of the window alone, read `exactViewport()`.",
+        )),
+        exact_plan::EventKind::Truncationchange => Some((
+            "handlers.event.truncationchange",
+            "Build a standalone UIKit app for `truncationchange`, or always offer the full text.",
         )),
         _ => None,
     })
@@ -174,8 +179,15 @@ pub fn uses_any_prop(plan: &Plan, props: &[exact_schema::PropId]) -> bool {
         .any(|b| b.kind == BindingKind::Prop && props.iter().any(|&prop| prop as u16 == b.id))
 }
 
-/// A style or visibility binding selects controller preferences (LLP 1105).
+/// Style, visibility and gesture bindings select controller preferences (LLP 1105).
 pub fn system_bars(plan: &Plan) -> bool {
     use exact_schema::PropId;
-    uses_any_prop(plan, &[PropId::StatusBarStyle, PropId::SystemBarsHidden])
+    uses_any_prop(
+        plan,
+        &[
+            PropId::StatusBarStyle,
+            PropId::SystemBarsHidden,
+            PropId::DeferredGestureEdges,
+        ],
+    )
 }

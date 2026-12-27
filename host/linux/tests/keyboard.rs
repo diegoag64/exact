@@ -138,17 +138,121 @@ fn the_keyboards_text_keeps_the_fields_maxlength() {
     }
 }
 
-/// What was inserted is judged by the text the keyboard opened on, also when the app
-/// changes the field before the keyboard gives its text.
+/// The keyboard's text was made of the text it opened on, so a newer value of the app stays,
+/// also one that no frame has shown yet. The next text is typed.
 #[test]
-fn a_field_the_app_changes_under_the_keyboard_loses_none_of_the_text_it_opened_on() {
-    let (mut host, asked) = boot_page(&limited("abcdefgh"));
-    host.key(Key::Ok).unwrap();
-    host.wake(1000.0).unwrap();
-    assert_eq!(host.field_text(host.find("field").unwrap()), "");
-    put_away(&mut host, &asked, Some("abcdefg"));
-    assert_eq!(host.text("shown").as_deref(), Some("abcdefg"));
+fn a_late_text_leaves_a_newer_value_of_the_app() {
+    // The keyboard gives its text after the first change is shown, before it is shown, or
+    // when only a change before it is shown.
+    for (times, shown) in [
+        (vec![1000.0], true),
+        (vec![1000.0], false),
+        (vec![1000.0, 2000.0], false),
+    ] {
+        let (mut host, asked) = boot_page(LATE);
+        host.key(Key::Ok).unwrap();
+        for &time in &times {
+            host.wake(time).unwrap();
+        }
+        if shown {
+            host.frame().unwrap();
+        }
+        put_away(&mut host, &asked, Some("late"));
+        host.frame().unwrap();
+        let newest = format!("app {}", times.len());
+        assert_eq!(
+            host.text("shown"),
+            Some(newest.clone()),
+            "{times:?} {shown}"
+        );
+        assert_eq!(host.field_text(host.find("field").unwrap()), newest);
+        assert_eq!(host.text("inputs").as_deref(), Some("0"));
+        host.key(Key::Ok).unwrap();
+        put_away(&mut host, &asked, Some("current"));
+        assert_eq!(host.text("shown").as_deref(), Some("current"));
+        assert_eq!(host.text("inputs").as_deref(), Some("1"));
+    }
 }
+
+/// A page that changes with every frame always has a next frame waiting. It takes the text and
+/// opens the keyboard again.
+#[test]
+fn a_page_that_changes_with_every_frame_takes_the_text() {
+    let page = PAGE
+        .replace(
+            "  action clear\n    address = \"\"",
+            "  state ticks = 0\n  action tick\n    ticks = ticks + 1",
+        )
+        .replace("after(1000, clear)", "every(10, tick)")
+        .replace("${inputs}", "${ticks}");
+    let (mut host, asked) = boot_page(&page);
+    host.key(Key::Ok).unwrap();
+    let mut now = 0.;
+    let mut tick = |host: &mut Host| {
+        now += 10.;
+        host.wake(now).unwrap();
+    };
+    tick(&mut host);
+    let typed = asked.borrow_mut().typed.take().unwrap();
+    typed.give(Some("text".into()));
+    for _ in 0..4 {
+        tick(&mut host);
+        host.frame().unwrap();
+    }
+    assert_eq!(host.text("inputs").as_deref(), Some("5"));
+    assert_eq!(host.text("shown").as_deref(), Some("text"));
+    host.key(Key::Ok).unwrap();
+    assert_eq!(asked.borrow().titles.len(), 2);
+}
+
+/// A field that is mounted again under the same `id` and with the same text is another field.
+#[test]
+fn a_late_text_is_not_typed_into_a_field_that_is_gone_or_mounted_again() {
+    for times in [vec![3000.0], vec![3000.0, 4000.0]] {
+        let (mut host, asked) =
+            boot_page(&LATE.replace("after(1000, first)", "after(9000, first)"));
+        host.key(Key::Ok).unwrap();
+        for &time in &times {
+            host.wake(time).unwrap();
+            host.frame().unwrap();
+        }
+        assert_eq!(host.find("field").is_some(), times.len() == 2);
+        put_away(&mut host, &asked, Some("late"));
+        assert_eq!(host.text("shown").unwrap_or_default(), "");
+        assert_eq!(host.text("inputs").as_deref(), Some("0"));
+    }
+}
+
+/// The app changes the text twice, then removes the field and mounts it again.
+const LATE: &str = r#"component App
+  state address = ""
+  state inputs = 0
+  state open = true
+  action edit(v: string)
+    address = v
+    inputs = inputs + 1
+  action first
+    address = "app 1"
+  action second
+    if address != "":
+      address = "app 2"
+  action toggle
+    open = !open
+  task one mount
+    after(1000, first)
+  task two mount
+    after(2000, second)
+  task three mount
+    after(3000, toggle)
+  task four mount
+    after(4000, toggle)
+  view
+    column gap=4 padding=8
+      if open:
+        input value=address input=edit aria-label="Address" testId="field"
+      text address testId="shown"
+      text `${inputs}` testId="inputs"
+"#;
 
 /// [`PAGE`] with `value` in its field, and the field's `maxlength` 4.
 fn limited(value: &str) -> String {

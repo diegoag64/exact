@@ -127,4 +127,27 @@ fn seeded_a_small_picture_has_the_same_pixels_as_before() {
     let got = still(&photo, (10, 10)).unwrap();
     assert!(got.raster.rgba == before.rgba);
     assert_eq!((got.natural, got.more), ((300, 400), false));
+    // A camera appends its records, or a second picture with an end of its own.
+    for records in [b"a camera's own records".to_vec(), jpeg(8, 8)] {
+        let trailed = [&photo[..], &records].concat();
+        assert!(raster(&trailed).unwrap().rgba == before.rgba);
+        assert!(own_still(&trailed, (10, 10)).unwrap().raster.rgba == before.rgba);
+    }
+}
+
+#[test]
+fn seeded_the_end_of_a_thumbnail_is_not_the_end_of_the_photo() {
+    let _one = ONE.lock();
+    for (w, h) in [(400, 300), (4000, 3000)] {
+        let photo = previewed(&jpeg(w, h), &jpeg(16, 16));
+        assert!(still(&photo, (80, 60)).is_ok());
+        for cut in [photo.len() * 2 / 3, photo.len() - 2] {
+            let refused = still(&photo[..cut], (80, 60)).err();
+            assert_eq!(
+                refused.as_deref(),
+                Some("the JPEG is incomplete"),
+                "{w} {cut}"
+            );
+        }
+    }
 }

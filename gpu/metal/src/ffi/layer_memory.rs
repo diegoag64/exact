@@ -66,9 +66,11 @@ impl LayerMemory {
             return None;
         }
         let t = describe(d, 1)?;
-        t.setStorageMode(match device.hasUnifiedMemory() {
-            true => MTLStorageMode::Shared,
-            false => MTLStorageMode::Managed,
+        // Only a Mac has managed memory. The iOS simulator reports no unified one either.
+        let managed = cfg!(target_os = "macos") && !device.hasUnifiedMemory();
+        t.setStorageMode(match managed {
+            true => MTLStorageMode::Managed,
+            false => MTLStorageMode::Shared,
         });
         device.newTextureWithDescriptor_iosurface_plane(&t, &self.0, 0)
     }

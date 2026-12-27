@@ -1,8 +1,8 @@
 //! A drawing names what its other fields cannot hold.
 mod support;
-use exact_painted::read;
 #[cfg(exact_vectors)]
 use exact_painted::Figure;
+use exact_painted::{read, read_part, Drawing, Part, Read, APART};
 
 fn unread(element: &str) -> Vec<&'static str> {
     let page = support::source(&format!(
@@ -55,16 +55,9 @@ fn a_drawing_names_the_kinds_it_cannot_hold() {
 
 #[cfg(exact_native)]
 #[test]
-fn a_drawing_names_the_effects_it_cannot_hold() {
-    for (style, what) in [
-        ("box-shadow=\"0 1px 2px #000000\"", "a shadow"),
-        ("translate=\"4px 0\"", "a transform"),
-    ] {
-        assert_eq!(
-            unread(&format!("column width=20 height=20 {style}")),
-            [what]
-        );
-    }
+fn a_drawing_names_the_effect_it_cannot_hold() {
+    let moved = "column width=20 height=20 translate=\"4px 0\"";
+    assert_eq!(unread(moved), ["a transform"]);
 }
 
 #[cfg(exact_native)]
@@ -105,6 +98,36 @@ fn what_a_command_opens_is_a_layer_and_not_on_the_page() {
         assert_eq!(read.layers.len(), 1);
         assert!(read.accessibility_text().contains("OK"));
     }
+}
+
+/// A part has what is in its top and none of what moves or clips the top.
+#[test]
+fn each_part_of_a_page_is_read_apart_from_the_others() {
+    let page = support::source(
+        "component Page:\n  view:\n    column width=200 height=200:\n      text \"Under\"\n      column opacity=0.5 overflow=\"hidden\":\n        column:\n          text \"In\"\n      text \"Over\" position=\"relative\"\n",
+    );
+    let s = page.snapshot();
+    let whole = read(s).unwrap();
+    let of = |drawing: &Drawing| drawing.text.as_deref() == Some("In");
+    let top = s.parent(whole.display.iter().find(|it| of(it)).unwrap().node);
+    let faces = |read: &Read| {
+        let face = |d: &Drawing| d.unread.or(d.text.as_deref()).map(str::to_owned);
+        read.display.iter().filter_map(face).collect::<Vec<_>>()
+    };
+    let apart = [top.unwrap()];
+    let around = read_part(
+        s,
+        Part {
+            top: None,
+            apart: &apart,
+        },
+    )
+    .unwrap();
+    assert_eq!(faces(&around), ["Under", APART, "Over"]);
+    let part = read_part(s, Part { top, apart: &[] }).unwrap();
+    assert_eq!(faces(&part), ["In"]);
+    let text = part.display.iter().find(|it| of(it)).unwrap();
+    assert!(text.faded.is_none() && text.within.is_none());
 }
 
 #[test]

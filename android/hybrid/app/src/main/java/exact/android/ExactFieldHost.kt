@@ -236,6 +236,14 @@ internal class ExactFieldHost(
             if (selectionStart != start || selectionEnd != end) setSelection(start, end)
         }
 
+        /** Take the focus for the app. A caret that nobody has moved goes after the text, as on iOS. */
+        fun takeFocus(): Boolean {
+            val unmoved = !isFocused && selectionStart <= 0 && selectionEnd <= 0
+            if (!requestFocus()) return false
+            if (unmoved) setSelection(length())
+            return true
+        }
+
         fun postWithWindowFocus(task: Runnable) {
             if (!hasWindowFocus()) {
                 pendingWindowFocus = task
@@ -589,7 +597,7 @@ internal class ExactFieldHost(
             if (!current()) return@Runnable
             val focused = rootLayout.findFocus()
             if (focused !== edit && focused?.onCheckIsTextEditor() == true) return@Runnable
-            if (edit.requestFocus() && edit.showSoftInputOnFocus) {
+            if (edit.takeFocus() && edit.showSoftInputOnFocus) {
                 // Android establishes the input connection after the focus change.
                 edit.postWithWindowFocus {
                     if (current() && edit.isFocused && edit.showSoftInputOnFocus) {
@@ -1219,6 +1227,7 @@ internal class ExactFieldHost(
                 edit.showSoftInputOnFocus = false
             } else {
                 edit.keyListener = binding.defaultKeyListener
+                applyInputType(binding, hints)
                 edit.isCursorVisible = true
                 edit.showSoftInputOnFocus = ((hints ushr 3) and 0x7) != 1
             }

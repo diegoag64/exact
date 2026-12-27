@@ -28,6 +28,19 @@ final class SceneImageView: UIImageView {
   var displayedImage: UIImage? {
     didSet { refreshBitmap() }
   }
+  #if CANONICAL
+    /// The renderer resamples the whole picture, which `fit: none` in a large box keeps.
+    private static let whole: (fit: UInt32, box: CGSize) = (
+      4, CGSize(width: 1 << 16, height: 1 << 16)
+    )
+    /// What the renderer draws in place of this view, by the name that the scene gives it.
+    var canonicalPicture: (source: String, image: CGImage)? {
+      guard kind != 2, authoredTint == nil, let image = displayedImage,
+        image.renderingMode != .alwaysTemplate, let pixels = image.cgImage
+      else { return nil }
+      return (source, pixels)
+    }
+  #endif
   private func refreshBitmap() {
     lastBlurBounds = bounds.size
     var image = displayedImage
@@ -35,6 +48,9 @@ final class SceneImageView: UIImageView {
       image = blur.render(original, bounds.size, contentMode) ?? original
     }
     if kind == 1, authoredTint != nil { image = image?.withRenderingMode(.alwaysTemplate) }
+    #if CANONICAL
+      if canonicalPicture != nil { image = nil }
+    #endif
     if let backdrop { backdrop.1.image = image } else { super.image = image }
   }
   override func didMoveToWindow() {
@@ -83,6 +99,9 @@ final class SceneImageView: UIImageView {
     guard kind == 0, !lazyLoading, pixels != .zero, let url = URL(string: source),
       url.scheme == "https" || url.scheme == "http", url.host != nil
     else { return nil }
+    #if CANONICAL
+      let fit = Self.whole.fit
+    #endif
     return (url, pixels, fit, window?.screen.scale ?? UIScreen.main.scale)
   }
   private var loadPriority: ImagePriority = .visible
@@ -327,9 +346,13 @@ final class SceneImageView: UIImageView {
     deferredLazySize = deferLoad ? points : nil
     if deferLoad { return }
     let scale = window?.screen.scale ?? UIScreen.main.scale
-    let size = CGSize(
-      width: max(1, ceil((points.width > 0 ? points.width : 512) * scale)),
-      height: max(1, ceil((points.height > 0 ? points.height : 512) * scale)))
+    #if CANONICAL
+      let (fit, size) = (Self.whole.fit, Self.whole.box)
+    #else
+      let size = CGSize(
+        width: max(1, ceil((points.width > 0 ? points.width : 512) * scale)),
+        height: max(1, ceil((points.height > 0 ? points.height : 512) * scale)))
+    #endif
     guard changed || size != pixels else { return }
     if kind == 0 {
       notifyImageMountRequested(from: pixels, to: size, replacing: interest != nil)

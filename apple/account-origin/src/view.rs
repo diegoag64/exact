@@ -25,6 +25,16 @@ use std::{
 
 /// What a view reaches of its origin.
 pub(crate) trait Shown {
+    #[cfg(feature = "account-streams")]
+    fn connect(
+        &mut self,
+        mount: u64,
+        request: &streams::Request,
+        stop: std::rc::Weak<dyn Fn()>,
+        open: &mut dyn FnMut(Vec<(String, String)>),
+    ) -> Result<(), exact_auth_door::Unopened>;
+    #[cfg(feature = "account-streams")]
+    fn inside(&self) -> bool;
     fn engine_for(&mut self, mount: u64) -> Result<&mut ViewEngine, String>;
     /// Ask the host to pump.
     fn woke(&self);
@@ -35,6 +45,22 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: Shows> Shown
 {
     fn engine_for(&mut self, mount: u64) -> Result<&mut ViewEngine, String> {
         AccountOrigin::engine_for(self, mount)
+    }
+
+    #[cfg(feature = "account-streams")]
+    fn inside(&self) -> bool {
+        AccountOrigin::inside(self)
+    }
+
+    #[cfg(feature = "account-streams")]
+    fn connect(
+        &mut self,
+        mount: u64,
+        request: &streams::Request,
+        stop: std::rc::Weak<dyn Fn()>,
+        open: &mut dyn FnMut(Vec<(String, String)>),
+    ) -> Result<(), exact_auth_door::Unopened> {
+        self.connect_stream(mount, request, stop, open)
     }
 
     fn woke(&self) {
@@ -54,6 +80,8 @@ pub(crate) struct View {
     window: exact_apple_session::window::WindowIo,
     /// The host's clock reading where the engine's session clock reads zero.
     base: f64,
+    #[cfg(feature = "account-streams")]
+    streams: streams::Streams,
 }
 
 impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D> {
@@ -87,6 +115,8 @@ impl View {
             #[cfg(feature = "windows")]
             window: Default::default(),
             base: 0.,
+            #[cfg(feature = "account-streams")]
+            streams: Default::default(),
         };
         Box::into_raw(Box::new(view)).cast()
     }
@@ -171,6 +201,11 @@ macro_rules! entry {
         }
     };
 }
+
+#[cfg(feature = "account-streams")]
+pub(crate) mod streams;
+#[cfg(feature = "account-streams")]
+pub use streams::*;
 
 include!("../../src/origin_view.rs");
 

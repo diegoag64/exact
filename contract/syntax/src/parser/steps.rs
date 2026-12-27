@@ -180,16 +180,18 @@ impl Parser<'_> {
             let at = p.peek().span;
             let error = || SyntaxError {
                 id: "syntax-expected-step",
-                message: "`burst` takes only plain `tap`, `type` or `type … key` steps. Put waits and checks after the block.".into(),
+                message: "`burst` takes only plain `tap`, `type`, `type … key` and `emit` steps. Put waits and checks after the block.".into(),
                 span: at,
             };
-            if !p.at_ident("tap") && !p.at_ident("type") {
+            if !["tap", "type", "emit"].iter().any(|word| p.at_ident(word)) {
                 return Err(error());
             }
             let step = p.step()?;
             match &step {
                 Step::Tap { form: TapForm::Press, modifiers, .. } if modifiers.is_empty() => Ok(step),
-                Step::Type { .. } | Step::Key { phase: None, duration: None, .. } => Ok(step),
+                Step::Type { .. }
+                | Step::Key { phase: None, duration: None, .. }
+                | Step::Emit { refused: false, .. } => Ok(step),
                 _ => Err(error()),
             }
         })?;

@@ -6,6 +6,7 @@
 mod abs;
 mod entry;
 mod grower;
+mod height_readers;
 mod images;
 mod leaf_cross;
 mod line;
@@ -25,17 +26,18 @@ use abs::{place_simple_abs_children, solve_abs_only_flex};
 use entry::solve_simple_flex;
 pub(crate) use entry::try_answer_simple_flex;
 use exact_layout::*;
-use grower::{lay_out_grower, lays_out_once};
+use grower::{holds_zero_basis, lay_out_grower, lays_out_once, zero_is_content};
+use height_readers::{reads_incoming_percent, reads_main};
 use leaf_cross::{cut_leaf_baseline, measure_leaf_cross, share_baselines};
 use patch::{resolve_flex_child_container, try_patch_prev_flex};
 use record::record_flex_child_obs;
 use support::{
     block_has_only_abs_children, breaks_at_new_width, child_layout_space, content_minimum,
     fill_minimum, held_max_content_width, is_fit_content, leaf_widths, measure_item_leaf,
-    ratio_minimum, ratio_transfer, reads_incoming_percent, reads_main, root_container_is_simple,
-    row_item_content_width, sides_along, stands_at_its_size, validate_flex_children,
-    ContainerMetrics, OptU, PrebuiltGuard, SimpleBox, SimpleItem, SimpleLine, ALLOW_BLOCK,
-    ALLOW_GRID, ALLOW_LEAF, ALLOW_ORDER, MAX_INLINE_ITEMS, MAX_VEC_INLINE_ITEMS,
+    ratio_minimum, ratio_transfer, root_container_is_simple, row_item_content_width, sides_along,
+    stands_at_its_size, validate_flex_children, ContainerMetrics, OptU, PrebuiltGuard, SimpleBox,
+    SimpleItem, SimpleLine, ALLOW_BLOCK, ALLOW_GRID, ALLOW_LEAF, ALLOW_ORDER, MAX_INLINE_ITEMS,
+    MAX_VEC_INLINE_ITEMS,
 };
 
 #[inline(never)]
@@ -169,7 +171,9 @@ fn solve_simple_flex_items(
         it.grow = cs.flex_grow;
         it.shrink = cs.flex_shrink;
 
-        let explicit = if cs.flex_basis.is_auto() {
+        let explicit = if cs.flex_basis.is_auto()
+            || a == 1 && has_kids && single_line && zero_is_content(m, ch, cs, ctx, cold)
+        {
             None
         } else {
             resolve_length(cs.flex_basis, item_basis[a], calc)
@@ -318,7 +322,7 @@ fn solve_simple_flex_items(
                     && has_kids
                     && c_definite[1]
                     && cross_known.is_some()
-                    && lays_out_once(tree, kids, ch)
+                    && lays_out_once(ctx, cold, kids, ch)
                 {
                     it.set_obs_content_main(true);
                     grower = Some(n);
@@ -337,7 +341,7 @@ fn solve_simple_flex_items(
             && single_line
             && c_definite[1]
             && cross_known.is_some()
-            && lays_out_once(tree, kids, ch)
+            && lays_out_once(ctx, cold, kids, ch)
         {
             cold_path();
             it.set_obs_content_main(true);
@@ -724,6 +728,11 @@ fn solve_simple_flex_items(
                 line, items, capacity, m, space.env, ctx, cold, budget, depth,
             )?;
         }
+        // Items of a zero basis keep their content's height here, and nothing in them reads it.
+        debug_assert!(items[line.start..line.end].iter().all(|it| {
+            !holds_zero_basis(core::slice::from_ref(it), tree)
+                || it.target == it.base && !reads_incoming_percent(ctx, cold, it.node, 1, true)
+        }));
     }
 
     // Pass 3: Measure cross sizes per line (and build nested containers that weren't prebuilt).

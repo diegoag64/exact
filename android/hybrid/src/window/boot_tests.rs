@@ -251,6 +251,44 @@ component App:
     }
 }
 
+/// The page ends at the keyboard, or its bottom safe area does, and the app still learns its height.
+#[test]
+fn a_page_without_a_keyboard_policy_reads_the_height_of_the_keyboard() {
+    let plan = contract::compile(
+        r#"type Screen = { height: number, keyboardHeight: number }
+component App:
+  resource screen = exactViewport() as shape Screen
+  view:
+    text `${screen.height} and ${screen.keyboardHeight}`
+"#,
+    )
+    .unwrap()
+    .encode();
+    let window = Viewport {
+        width: 402.,
+        height: 874.,
+        font: 16.,
+    };
+    let bars = exact_engine_api::SafeAreaInsets {
+        top: 62.,
+        bottom: 34.,
+        ..Default::default()
+    };
+    for (safe, open, closed) in [(true, "484", "778"), (false, "874", "874")] {
+        let mut host = crate::Session::boot(&plan, 1, window, bars, crate::FixedMeasure).unwrap();
+        for (keyboard, height) in [(0., closed), (328., open), (0., closed)] {
+            let padding = host.resize_window(window, bars, keyboard, safe, 0);
+            assert_eq!(padding, Some(keyboard.max(34.)));
+            host.take_and_acknowledge_delta().unwrap();
+            let texts = host.snapshot().tables().sides.texts;
+            let shown = format!("{height} and {keyboard}");
+            assert!(texts.values().any(|(_, text)| *text == shown), "{texts:?}");
+            let edge = host.engine().viewport_sample().safe_area.bottom;
+            assert_eq!(edge, if safe { 0. } else { keyboard.max(34.) });
+        }
+    }
+}
+
 #[test]
 fn keyboard_policy_keeps_ime_separate_and_counts_safe_placement_once() {
     let window = Viewport {

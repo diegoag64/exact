@@ -59,6 +59,7 @@ path = "koma/main.rs"
 required-features = ["koma"]
 
 [features]
+surfaces = ["pointers", "display/app-surfaces", "exact-core-link/desktop"]
 koma = ["global-shortcuts", "screen-capture", "dep:exact-grants", "baked", "file-picker"]
 shell = [
     "display/clear-ground",

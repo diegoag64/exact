@@ -396,6 +396,9 @@ pub enum CoverageOutcome {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Receipt {
     app: String,
+    /// The platform whose files the claims are about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    platform: Option<String>,
     scope: Scope,
     execution: ExecutionOutcome,
     coverage: CoverageOutcome,
@@ -422,6 +425,11 @@ impl Receipt {
         properties: Vec<Claim<String>>,
     ) -> Result<Receipt, String> {
         Self::with_scope(app, Scope::Hostless, world, claims, properties, vec![])
+    }
+
+    /// The receipt of an app that ran as `platform` when it names one.
+    pub fn on(self, platform: Option<&str>) -> Receipt {
+        Receipt { platform: platform.map(str::to_owned), ..self }
     }
 
     /// Builds a fail-closed `LLP 1194` D2 receipt for any declared [`Scope`] (`LLP 1209.007` D1–D3).
@@ -468,6 +476,7 @@ impl Receipt {
         }
         Ok(Receipt {
             app,
+            platform: None,
             scope,
             execution,
             coverage,
@@ -702,7 +711,11 @@ impl<F: Display> Display for Claim<F> {
 
 impl Display for Receipt {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        writeln!(f, "verify {}: {}", self.app, self.verdict)?;
+        write!(f, "verify {}", self.app)?;
+        if let Some(platform) = &self.platform {
+            write!(f, " as {platform}")?;
+        }
+        writeln!(f, ": {}", self.verdict)?;
         writeln!(f, "world: {}", self.world.join("; "))?;
         for claim in &self.claims {
             writeln!(f, "{claim}")?;

@@ -6,7 +6,10 @@ use exact_module_schema::codegen::generate_swift6;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const ADAPTER: &str = include_str!("../swift/ExactNotifications.swift");
+const ADAPTER: &str = concat!(
+    include_str!("../swift/NotificationPath.swift"),
+    include_str!("../swift/ExactNotifications.swift")
+);
 
 const PROBE: &str = r#"
 import ExactModules
@@ -134,6 +137,13 @@ fn run_probe(adapter: &str, tag: &str) -> Result<(), String> {
     run_slice_probe("local", adapter, PROBE, tag)
 }
 
+pub(super) fn local_adapter(source: &str) -> String {
+    source.replace(
+        "import ExactAppModules",
+        "@MainActor class ExactModule { func destroy() {} }",
+    )
+}
+
 fn run_slice_probe(slice: &str, adapter: &str, probe: &str, tag: &str) -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let runtime = root.join("../../apple-runtime/ExactModules.swift");
@@ -142,7 +152,7 @@ fn run_slice_probe(slice: &str, adapter: &str, probe: &str, tag: &str) -> Result
     std::fs::create_dir_all(&tmp).unwrap();
     let stub = generate_swift6(&schema(), slice, "ExactModules").unwrap();
     std::fs::write(tmp.join("Stub.swift"), stub.content).unwrap();
-    std::fs::write(tmp.join("Adapter.swift"), adapter).unwrap();
+    std::fs::write(tmp.join("Adapter.swift"), local_adapter(adapter)).unwrap();
     std::fs::write(tmp.join("Probe.swift"), probe).unwrap();
     let result = run(
         &tmp,
@@ -338,10 +348,54 @@ fn tap_sources() -> String {
 #[ignore = "hourly: compiles ReminderTap.swift with swiftc"]
 fn a_reminder_opens_its_page_once_for_each_delivery() {
     let probe = include_str!("../tests/ReminderTapProbe.swift");
-    let sources = tap_sources();
+    let reminder = tap_sources();
+    let local = probe.replace("subscribes = true", "subscribes = false");
+    run_slice_probe("local", &reminder, &local, "reminder").unwrap();
+
+    let request = include_str!("../swift/PushRequest.swift");
+    let presentation = include_str!("../swift/PushPresentation.swift")
+        .replace("import ExactNotifications\nimport UIKit\n", "");
+    let sources = format!("{reminder}\n{request}\n{presentation}");
+    for routes in [true, false] {
+        let variant = probe
+            .replace(
+                "exactQuietPushWhenShown = true",
+                "exactQuietPushWhenShown = false",
+            )
+            .replace(
+                "exactPushRoutes = true",
+                &format!("exactPushRoutes = {routes}"),
+            );
+        run_slice_probe("local", &sources, &variant, "default").unwrap();
+        if routes {
+            let seeded = sources.replace("guard exactQuietPushWhenShown, let", "guard let");
+            let error = run_slice_probe("local", &seeded, &variant, "default-seed").unwrap_err();
+            assert!(error.contains("wrong default presentation"), "{error}");
+        }
+    }
     run_slice_probe("local", &sources, probe, "tap").unwrap();
 
     let seeds = [
+        (
+            "entry.route == fallback",
+            "entry.route != fallback",
+            "unknown route hidden",
+        ),
+        (
+            "return target == PushLocation(current)",
+            "return target.path == PushLocation(current)?.path",
+            "different query hidden",
+        ),
+        (
+            "UIApplication.shared.applicationState == .active,",
+            "",
+            "inactive app hid a push",
+        ),
+        (
+            "completion(quietPush(path) ? [] : show)",
+            "completion(quietPush(path) ? show : show)",
+            "encoding",
+        ),
         (
             "  UNUserNotificationCenter.current().delegate = app\n",
             "",
@@ -368,8 +422,8 @@ fn a_reminder_opens_its_page_once_for_each_delivery() {
             "the connection lost its tap",
         ),
         (
-            "actionIdentifier == UNNotificationDefaultActionIdentifier,\n",
-            "",
+            "guard actionIdentifier == UNNotificationDefaultActionIdentifier,\n",
+            "guard ",
             "another action opened a page",
         ),
         (
@@ -383,8 +437,8 @@ fn a_reminder_opens_its_page_once_for_each_delivery() {
             "a foreign notification opened a page",
         ),
         (
-            "if response.exactReminderPath != nil,",
-            "if request.content.userInfo[\"exact.tapUrl\"] != nil,",
+            "|| response.exactReminderPath != nil,",
+            "|| request.content.userInfo[\"exact.tapUrl\"] != nil,",
             "`onTap` missed a response",
         ),
         (

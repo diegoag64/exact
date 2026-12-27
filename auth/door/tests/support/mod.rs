@@ -415,6 +415,7 @@ impl World {
                 scopes: Vec::new(),
                 callback_uri: String::new(),
                 access_secret: SECRET.into(),
+                token_request: None,
             };
         }
         AuthConfig {
@@ -426,6 +427,7 @@ impl World {
             scopes: vec!["openid".into(), "profile".into()],
             callback_uri: "com.exact.notebook:/oauth".into(),
             access_secret: SECRET.into(),
+            token_request: None,
         }
     }
 
@@ -830,11 +832,18 @@ impl Host<'_> {
         self.door.engine().expect("an engine is shown")
     }
 
+    /// The generation of a settled door. A host is idle only when this stayed the same through
+    /// a whole pass: a pump can end by opening an engine whose account call it did not answer.
+    pub fn quiet(&self) -> Option<u64> {
+        self.door.settled().then(|| self.door.generation())
+    }
+
     /// Pump until nothing waits on a writer and no work, call or sign-in step is left.
     pub fn settle(&mut self) {
         let deadline = Instant::now() + BOUND;
         loop {
             let seen = self.signal.count();
+            let before = self.quiet();
             self.door.pump();
             self.present();
             let stepped = self.run_sign_in();
@@ -851,7 +860,8 @@ impl Host<'_> {
                 }
             }
             // A wake since the first pump can stand for work that this turn took too early.
-            if idle && self.door.settled() && self.signal.count() == seen {
+            let quiet = before.is_some() && before == self.quiet();
+            if idle && quiet && self.signal.count() == seen {
                 return;
             }
             if !self.door.settled() {

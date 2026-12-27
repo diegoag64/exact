@@ -262,7 +262,16 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
         swift.push_str("@inline(__always) func drainEventStreams(_: SessionView) {}\n@inline(__always) func closeEventStreams(_: SessionView) {}\n");
     } else {
         let rows = &selected.archive_plan.event_streams;
-        exact_apple_tool::build::streams::register(prefix, rows, header, swift);
+        exact_apple_tool::build::streams::register(
+            if selected.account.is_some() {
+                "exact_account_view_"
+            } else {
+                prefix
+            },
+            rows,
+            header,
+            swift,
+        );
     }
     if selected.haptic_commands {
         let prefix = if selected.account.is_some() {

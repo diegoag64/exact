@@ -981,7 +981,7 @@ internal class ExactDialogHost(
         ).apply {
             isDarkMode = spec.panelDark ?: darkMode
             renderRootOverride = spec.node
-            if (PRESS_DETAIL || CONTEXT_MENUS || POINTER_EVENTS) pressViewport = hostCanvas()
+            if (PRESS_DETAIL || CONTEXT_MENUS || POINTER_EVENTS || PINCHES) pressViewport = hostCanvas()
             if (recreatedSameSheet) {
                 importAccessibilityLiveState(preserved!!.ownLiveState)
             } else {

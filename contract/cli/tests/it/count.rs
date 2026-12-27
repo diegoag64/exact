@@ -178,15 +178,21 @@ fn a_host_without_the_count_refuses_each_call_and_says_what_works() {
         "link href=\"/a\"\n  text \"A\"\n  Count(value=3)\nNavRow(title=\"B\")\nNavRow(title=\"C\")",
         "",
     ) + "component NavRow\n  props\n    title: string\n  view\n    link href=\"/b\"\n      text title\n      Count(value=4)\n";
-    for host in [None, Some("web"), Some("android")] {
+    for host in [
+        None,
+        Some("web"),
+        Some("android"),
+        Some("ios"),
+        Some("macos"),
+    ] {
         assert_eq!(refused(&source, host), [], "{host:?}");
     }
-    for host in ["ios", "macos", "linux", "windows"] {
+    for host in ["linux", "windows"] {
         let found = refused(&source, Some(host));
         assert_eq!(found.len(), 2, "{host}: {found:?}");
         for (at, message) in &found {
             assert!(at.starts_with("Count"), "{at}");
-            assert!(message.starts_with("`Count` works on web and Android."));
+            assert!(message.starts_with("`Count` works on the web, Android, iOS and macOS."));
         }
         // The row that the refusal names.
         let written = app(
@@ -243,7 +249,7 @@ fn by_platform(count: &str) -> String {
     let row = format!(
         "link href=\"/notes\" testId=\"notes\"
   text \"Notes\"
-  if page.platform == \"web\" || page.platform == \"android\"
+  if page.platform != \"linux\" && page.platform != \"windows\"
 {count}
   else
     if on
@@ -269,7 +275,7 @@ fn an_arm_for_the_platform_holds_the_count_where_it_works() {
             contract::PortCompiled::Ordinary(plan, _) => plan,
             _ => panic!("{host}: one program"),
         };
-        let counts = ["web", "android"].contains(&host);
+        let counts = ["web", "android", "ios", "macos"].contains(&host);
         let replaced = plan.strings.iter().any(|s| s == "three");
         assert_eq!(replaced, !counts, "{host}");
     }

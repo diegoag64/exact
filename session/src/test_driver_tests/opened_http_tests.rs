@@ -57,7 +57,8 @@ impl Opened {
     ) -> Json {
         let mut request = request(&self.app.0, target);
         request.flags = [("live", false), ("handle", false)].into();
-        request.args = [("body", None), ("status", None), ("failed", None)].into();
+        let declared: [&'static str; 4] = ["body", "status", "failed", "target"];
+        request.args = declared.map(|name| (name, None)).into();
         (request.args).extend(args.iter().map(|(k, v)| (*k, Some(v.clone()))));
         let outcome = verb(&request);
         assert!(

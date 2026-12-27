@@ -7,8 +7,9 @@ import Foundation
   import AudioToolbox
 #endif
 
-/// One operation of the engine's voice table (LLP 1096 D8). Times are milliseconds of device
-/// uptime. Values are gain, playback rate and pan, and a change holds NaN for one it leaves alone.
+/// One operation of the engine's voice table (LLP 1096 D8). Times are milliseconds on
+/// the session's clock, which counts the time asleep. Values are gain, playback rate and pan, and
+/// a change holds NaN for one it leaves alone.
 enum SoundOperation: Sendable {
   case play(id: UInt64, src: String, at: Double, values: SIMD3<Double>, looped: Bool = false)
   case change(id: UInt64, values: SIMD3<Double>, ramp: Double)
@@ -17,7 +18,9 @@ enum SoundOperation: Sendable {
 
 /// The clock and the output, which a test replaces to render without a device.
 struct SoundDevice: Sendable {
-  var now: @Sendable () -> Double = { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000 }
+  var now: @Sendable () -> Double = {
+    Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000
+  }
   /// Starts an engine whose voices are attached.
   var start: @Sendable (AVAudioEngine) throws -> Void = { try $0.start() }
   /// When a finished voice gives its unit back. Rendering without a device plays nothing back.
@@ -39,7 +42,11 @@ struct SoundDevice: Sendable {
   }
   /// When the slice that a node rendered last is heard.
   var heard: @Sendable (AVAudioTime) -> Double? = { time in
-    time.isHostTimeValid ? AVAudioTime.seconds(forHostTime: time.hostTime) * 1000 : nil
+    guard time.isHostTimeValid else { return nil }
+    // A host time does not count the time asleep.
+    let uptime = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1_000_000
+    let slept = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000 - uptime
+    return AVAudioTime.seconds(forHostTime: time.hostTime) * 1000 + slept
   }
 }
 

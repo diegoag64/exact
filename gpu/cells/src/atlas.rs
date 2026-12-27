@@ -75,6 +75,9 @@ impl Atlas {
             self.idle.insert((place.left, id));
         }
     }
+    pub(crate) fn full(&self) -> bool {
+        self.side == self.limit && self.free.is_empty() && self.idle.is_empty()
+    }
     /// Uploads a glyph that [`Self::find`] did not find, for one cell. None when cells of the
     /// grid show every place.
     pub(crate) fn insert(

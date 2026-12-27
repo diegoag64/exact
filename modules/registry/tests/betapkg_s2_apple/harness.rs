@@ -311,6 +311,32 @@ pub fn run_probe(
             source
         }
     });
+    if probe.name == "clipboard" {
+        // UIKit exposes no getter for localOnly. Record the options at setItems instead.
+        let swift = modules_root().join("packages/clipboard/swift");
+        let source = std::fs::read_to_string(swift.join("Write.swift")).unwrap();
+        let writer = out.join("Write.swift");
+        std::fs::write(
+            &writer,
+            mutated(
+                source,
+                &[
+                    ("UIApplication.shared.applicationState == .active", "false"),
+                    ("UIPasteboard.general.setItems", "self.setItems"),
+                ],
+            ),
+        )
+        .unwrap();
+        let schema = exact_pkg_clipboard::schema();
+        let link = crate::generate_swift6(&schema, "link", "ExactModules").unwrap();
+        let calls = out.join("Link.swift");
+        std::fs::write(&calls, link.content).unwrap();
+        files.extend([writer, calls]);
+        files.extend(
+            ["Address", "WriteText", "WriteHtml", "WriteUrl"]
+                .map(|name| swift.join(format!("{name}.swift"))),
+        );
+    }
     files.push(probes_dir().join("Checks.swift"));
     files.extend(probe.support.iter().map(|s| probes_dir().join(s)));
     files.push(probes_dir().join(probe.swift));
@@ -328,7 +354,7 @@ pub fn run_probe(
         path_str(&runtime),
     ]);
     args.push("-lExactModules".into());
-    if probe.name == "media-video" {
+    if matches!(probe.name, "media-video" | "notifications") {
         args.push("-lExactAppModules".into());
     }
     args.extend(include_args(probe.dir));

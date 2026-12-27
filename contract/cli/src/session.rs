@@ -251,12 +251,13 @@ impl CompileSession {
     }
 
     /// [`compile_path_mapped`](Self::compile_path_mapped) with the declaration sites that
-    /// verification reads.
+    /// verification reads. A test session for a target refuses what that one does.
     pub fn compile_path_for_verification(
         &mut self,
         path: &Path,
     ) -> Result<(Plan, SourceMap), CompileError> {
-        self.with_cx(|cx| crate::compile_path_for_verification_in(cx, path))
+        let compiled = self.with_cx(|cx| crate::compile_path_for_verification_in(cx, path))?;
+        self.supported(compiled)
     }
 
     /// Compile with the origin collection port and sites captured as `capture`.
@@ -282,7 +283,11 @@ impl CompileSession {
     /// Compile the Contract program at `path` with source provenance inside this session. A test
     /// session for a target also refuses what the target's host cannot run.
     pub fn compile_path_mapped(&mut self, path: &Path) -> Result<(Plan, SourceMap), CompileError> {
-        let (plan, map) = self.with_cx(|cx| crate::compile_path_mapped_in(cx, path))?;
+        let compiled = self.with_cx(|cx| crate::compile_path_mapped_in(cx, path))?;
+        self.supported(compiled)
+    }
+
+    fn supported(&self, (plan, map): (Plan, SourceMap)) -> Result<(Plan, SourceMap), CompileError> {
         if let Some(target) = self.target.as_deref().filter(|_| self.authored_test) {
             map.check_host_support(target, &plan)
                 .map_err(crate::first)?;

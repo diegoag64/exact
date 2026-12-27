@@ -31,6 +31,9 @@ func bindLinkDestination(_ host: SessionView, _ view: UIView) {
 
 @MainActor private func finishCopyPreview(_: some UIView) {}
 @MainActor private func fileItem(_: some UIView, _: UIDropSession) -> LocalLinkTransfer? { nil }
+@MainActor private func acceptsFiles(
+  _: some UIView, _: UIDropSession, _: DropPath, _: Snapshot
+) -> Bool { false }
 @MainActor private func importFiles(
   _: some UIView, _: UIDropSession, _: LocalLinkTransfer, _: DropPath, _: Snapshot
 ) {}
@@ -52,7 +55,7 @@ extension SessionView: UIDropInteractionDelegate {
     _ interaction: UIDropInteraction, _ session: UIDropSession, _ item: LocalLinkTransfer,
     _ scene: Snapshot, drops: Bool = false
   ) -> DropPath {
-    if session.localDragSession != nil,
+    if localItem(session) != nil,
       let path = tabDropPath(self, item, session, scene, drops: drops)
     {
       return path
@@ -78,6 +81,9 @@ extension SessionView: UIDropInteractionDelegate {
       }
       if view === root { break }
       hit = view.superview
+    }
+    if item.type == "Files" && !acceptsFiles(self, session, path, scene) {
+      return DropPath(hitRoot: true)
     }
     return path
   }

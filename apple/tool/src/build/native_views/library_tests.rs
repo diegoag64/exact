@@ -181,9 +181,12 @@ fn library_with_streams(app: &Path, name: &str, provider: &str, streams: bool) -
     let declaration = "type Default = { id: string, note: string? }
 type From = { id: string }
 type Page = { title: string, rows: Default[], best: From? }
+type Strip = { rows: bytes[], mask: bytes? }
+type Photo = { pixels: bytes, strips: Strip[] }
 module:
   async read(label: string) -> string
   read page(title: string) -> Page
+  async reverse(photo: bytes) -> Photo
 ";
     let manifest = format!(
         r#"{{"app":{{"name":"Meter","id":"org.example.meter"}},"packages":["local/{name}"]}}"#
@@ -228,7 +231,7 @@ fn an_unsupported_declaration_points_to_a_swift_provider_of_the_host() {
 }
 
 const PROVIDER: &str = r#"
-use super::api::{Context, Default, Operations, Page, PageArgs, ReadArgs};
+use super::api::{Context, Default, Operations, Page, PageArgs, Photo, ReadArgs, ReverseArgs, Strip};
 
 #[derive(Default)]
 pub struct Provider;
@@ -256,6 +259,17 @@ impl Operations for Provider {
         };
         let rows = vec![row("a", None), row("b", Some("new"))];
         Ok(Page { title: args.title, rows, best: None })
+    }
+
+    fn reverse(&mut self, _: &Context, args: ReverseArgs) -> Result<Photo, String> {
+        let mut pixels = args.photo;
+        pixels.reverse();
+        let rows = vec![vec![], pixels.iter().copied().take(2).collect()];
+        let strips = vec![
+            Strip { rows, mask: None },
+            Strip { rows: vec![], mask: Some(vec![]) },
+        ];
+        Ok(Photo { pixels, strips })
     }
 }
 "#;
@@ -367,6 +381,10 @@ int main(void) {
   call(exact_module_LocalSecond_call, second, "read", "{\"label\":\"b\"}");
   call(exact_module_LocalSecond_call, second, "read", "{\"label\":\"panic\"}");
   call(exact_module_LocalFirst_call, first, "page", "{\"title\":\"c\"}");
+  call(exact_module_LocalFirst_call, first, "reverse", "{\"photo\":\"AAH/\"}");
+  call(exact_module_LocalFirst_call, first, "reverse", "{\"photo\":\"\"}");
+  // Another base64 form of one zero byte.
+  call(exact_module_LocalFirst_call, first, "reverse", "{\"photo\":\"AB==\"}");
   call(exact_module_LocalFirst_call, first, "read", "{\"label\":\"panic\"}");
   exact_module_LocalFirst_close(first);
   exact_module_LocalSecond_close(second);
@@ -526,6 +544,9 @@ int objc(void) {
 0 "second: b from a file"
 1 provider panicked
 0 {"best":null,"rows":[{"id":"a","note":null},{"id":"b","note":"new"}],"title":"c"}
+0 {"pixels":"/wEA","strips":[{"mask":null,"rows":["","/wE="]},{"mask":"","rows":[]}]}
+0 {"pixels":"","strips":[{"mask":null,"rows":["",""]},{"mask":"","rows":[]}]}
+1 invalid module field
 1 provider panicked
 5 6"#
     );
@@ -631,6 +652,14 @@ extension ExactSDKHost: ModuleServiceLifetime {}
     let page = try await invoke(1, "page", ["title": "news"])
     precondition(String(decoding: page, as: UTF8.self) ==
       #"{"best":null,"rows":[{"id":"a","note":null},{"id":"b","note":"new"}],"title":"news"}"#)
+    struct Strip: Decodable { let rows: [Data]; let mask: Data? }
+    struct Photo: Decodable { let pixels: Data; let strips: [Strip] }
+    let all = Data(0...255)
+    let reversed = try JSONDecoder().decode(
+      Photo.self, from: await invoke(1, "reverse", ["photo": all.base64EncodedString()]))
+    precondition(reversed.pixels == Data(all.reversed()) && reversed.strips.count == 2)
+    precondition(reversed.strips[0].rows == [Data(), Data([255, 254])])
+    precondition(reversed.strips[0].mask == nil && reversed.strips[1].mask == Data())
     let folder = try await call(2, "folder")
     #if os(macOS)
       let place = "org.example.meter/modules/module-class"

@@ -105,7 +105,7 @@ To receive each choice, bind `change=receive` to an `input type="file"` and decl
 
 For a file drop, bind `drop=receive` to the target and declare `action receive(e: DragEvent)`. The dropped files go to `pickFiles` as chosen files do. The action receives the returned records in `e.files`. If the action takes no event, or `dropAccept` names only `text/plain` or `text/uri-list`, it needs no picker.
 
-For pasted files and pictures, bind `paste=pasted` to a `textarea`, a text `input` or an element with `tabindex`, and declare `action pasted(e: ClipboardEvent)`. The files go to `pickFiles` as dropped files do, and their paths arrive in `e.files`. An action that reads only `e.text` or `e.html` needs no picker.
+For pasted files and pictures, bind `paste=pasted` to a `textarea`, a text `input` or an element with `tabindex`, and declare `action pasted(e: ClipboardEvent)`. The files go to `pickFiles` as dropped files do, and their `Picked` records arrive in `e.files`. Use `e.files.map(f => f.path)` for just the paths. An action that reads only `e.text` or `e.html` needs no picker.
 
 While the promise from `pickFiles` is pending, the action has not run. It never runs if its element leaves the page or the login changes first.
 
@@ -340,6 +340,18 @@ On iOS and Android, the system can suspend an app in the background and close it
 
 On Android, when the app returns to the foreground or the default network becomes available, Exact starts a pending retry immediately. The time to connect still depends on the network and server. If the attempt fails, the next delay follows the same growing schedule.
 
+On iOS and macOS, an app with [an account partition](../docs/site/pages/sign-in.md#keep-records-per-account) can use the same source headers for server-sent events, NDJSON and a WebSocket handshake as for a fetch. For example, if `auth.secret` is `auth.access_token`, declare the header on the source and gate the resource on the account.
+
+```contract
+source updates() -> string:
+  url "https://api.example.org/updates"
+  header "Authorization" "Bearer {secret:auth.access_token}"
+```
+
+Inside the component, use `resource event = updates() when account.state == "signed-in" as shape string else empty()`. Name `event` in `event_streams`. Each connection waits for a confirmed login. If a fetch refreshes the token during a reconnect delay, the next connection uses the new token. A stream cannot refresh an expired token itself. Signing out closes the connection and discards any queued messages from that login.
+
+For a credential scoped to an HTTP origin, `wss` uses the grant for `https` and `ws` uses the grant for `http` at the same host and port. The socket still needs its own `net.websocket` grant.
+
 On Linux and Windows, a stream follows no redirect and sends no cookies. Its source can set literal headers and headers from arguments, but no `{secret:NAME}` except in a Linux app with an account. A Linux app with a stream cannot also have sample rows, a collection without an account, Rust packages or queries, live activities, build facts, signed updates, server regions or a game. A Windows app with a stream cannot have sample rows.
 
 In a Linux app whose collection has an [account partition](../docs/site/pages/sign-in.md#keep-records-per-account), use server-sent events or NDJSON over HTTP. Linux account apps cannot open WebSocket streams. An HTTP stream can send the sign-in credential that `auth.secret` names, as in `header "Authorization" "Bearer {secret:auth.access_token}"`. The URL of such a stream must be at `auth.issuer`. Open it with `when account.state == "signed-in"`. When the person signs out or another account signs in, the connection closes, and the next account opens its own. A stream does not refresh an expired credential by itself. It opens again with the new one after another request has refreshed it, if `reconnect` is on.
@@ -400,7 +412,7 @@ In this example, each line has a number and the server can start from any of the
 
 `stop`, a change to `run` and leaving the page close the connection.
 
-The token is an argument, because `event_streams` takes no `auth` block on iOS and macOS, and a `{secret:…}` header needs one there. Do not write a real token in the source, which a site publishes.
+The example takes a token argument. Keep real tokens out of published source. In an iOS or macOS account app, use the secret header shown above.
 
 ## Preview a selected Markdown document
 

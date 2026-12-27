@@ -29,6 +29,7 @@
 //! - Each start leaks its catalog (a few hundred bytes), because `Start`'s schema is `'static`.
 
 use super::*;
+use crate::startup::SuiteBuild;
 use exact_collection_api::Descriptor;
 use exact_collection_door::{CollectionReply, CollectionWork, Collections};
 use exact_engine_api::{
@@ -330,15 +331,23 @@ pub(super) type PrepareLink = fn(
 ) -> Result<PreparedCollection, String>;
 
 pub(super) type ProcessLink =
-    fn(&Begun, &Path, PreparedCollection, AppCarriers) -> Result<Live, String>;
+    fn(&Begun, &Path, PreparedCollection, AppCarriers, SuiteBuild) -> Result<Live, String>;
 
 pub(super) fn start(
     begun: &Begun,
     app: &Path,
     prepared: PreparedCollection,
     carriers: AppCarriers,
+    build: SuiteBuild,
 ) -> Result<Live, String> {
-    collection(begun, app, prepared, carriers, std::convert::identity)
+    collection(
+        begun,
+        app,
+        prepared,
+        carriers,
+        build,
+        std::convert::identity,
+    )
 }
 
 /// [`start`], the writer behind `door`.
@@ -365,6 +374,7 @@ pub(crate) fn start_with<D: Door + 'static>(
 /// Each fork owns its writer and directory until the engine has closed the store.
 pub fn verification_collection(
     app: &Path,
+    platform: Option<&'static str>,
     offline_images: bool,
 ) -> Result<impl Carries + Resolved + Provenance, String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -372,7 +382,7 @@ pub fn verification_collection(
     let mut prepared = PreparedCollection::compile_in(
         app,
         Some(dir.path().join("data")),
-        CompileMode::Verification,
+        CompileMode::verification(platform),
         None,
     )?;
     prepared.authored = true;
@@ -387,6 +397,7 @@ fn collection<D: Door + 'static>(
     app: &Path,
     prepared: PreparedCollection,
     carriers: AppCarriers,
+    build: SuiteBuild,
     door: impl FnOnce(Worker<CollectionCapability>) -> D,
 ) -> Result<Live, String> {
     let carrier = if !prepared.has_app_sources() {
@@ -394,8 +405,15 @@ fn collection<D: Door + 'static>(
     } else if let Some(module) = carriers.module {
         Some(module(app, prepared.compiled.plan.plan())?)
     } else {
-        let starts = (carriers.process)(app)?;
-        Some(carried::Hostless::new(Ok(starts), CarrierStarts::default()))
+        let (plan, map) = (prepared.plan(), &prepared.compiled.map);
+        let (faults, tell) = (begun.test_faults.as_ref(), begun.tell.clone());
+        match build.carrier(app, plan, map, faults, begun.compile_mode, tell)? {
+            Some(inline) => Some(inline),
+            None => {
+                let starts = (carriers.process)(app)?;
+                Some(carried::Hostless::new(Ok(starts), CarrierStarts::default()))
+            }
+        }
     };
     let engine = launch_prepared(
         begun.tell.clone(),

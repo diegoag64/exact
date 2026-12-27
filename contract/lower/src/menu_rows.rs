@@ -256,7 +256,11 @@ impl HintIds {
 
 /// An interest target must exist whenever its invoker does. Each arm and
 /// keyed row has its own set of ids, even in a shared component body.
-pub(crate) fn interest(view: &[Node], ids: &mut HintIds) -> Result<Option<Span>, LowerError> {
+pub(crate) fn interest(
+    view: &[Node],
+    ids: &mut HintIds,
+    android: bool,
+) -> Result<Option<Span>, LowerError> {
     if !Node::walk(view)
         .any(|n| matches!(n, Node::Element { attrs, .. } if has(attrs, "interestfor")))
     {
@@ -296,8 +300,8 @@ pub(crate) fn interest(view: &[Node], ids: &mut HintIds) -> Result<Option<Span>,
                 };
                 targets
                     .entry((instance, id))
-                    .and_modify(|unique| *unique = false)
-                    .or_insert(hint);
+                    .and_modify(|unique| *unique = None)
+                    .or_insert(hint.then_some(node));
             }
             for attr in attrs {
                 if names_ids(&attr.name) {
@@ -322,9 +326,10 @@ pub(crate) fn interest(view: &[Node], ids: &mut HintIds) -> Result<Option<Span>,
                 }
                 _ => None,
             };
-            if !matches!(tag.as_str(), "button" | "link")
-                || name.and_then(|id| targets.get(&(instance, id))) != Some(&true)
-            {
+            let Some(target) = name
+                .filter(|_| matches!(tag.as_str(), "button" | "link"))
+                .and_then(|id| targets.get(&(instance, id)).copied().flatten())
+            else {
                 let name = name.unwrap_or("tip");
                 return crate::err(
                     "lower-attr-value",
@@ -333,6 +338,23 @@ pub(crate) fn interest(view: &[Node], ids: &mut HintIds) -> Result<Option<Span>,
                     ),
                     attr.span,
                 );
+            };
+            if android {
+                for child in Node::walk(std::slice::from_ref(target)) {
+                    if let Node::Element {
+                        tag, attrs, span, ..
+                    } = child
+                    {
+                        let text = matches!(tag.as_str(), "text" | "p" | "strong" | "em" | "time");
+                        if !(text || matches!(tag.as_str(), "view" | "box" | "column" | "row"))
+                            || ["press", "href", "tabindex", "contextmenu", "contextPopover"]
+                                .iter()
+                                .any(|key| has(attrs, key))
+                        {
+                            return crate::err("lower-attr-value", "Android hints show text only. Put text in the popover that `interestfor` names.", *span);
+                        }
+                    }
+                }
             }
             first.get_or_insert(attr.span);
             if let Some(name) = name.filter(|id| ids.repeated(id)) {

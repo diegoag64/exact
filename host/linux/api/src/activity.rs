@@ -194,18 +194,19 @@ fn admit_drawing(
             .iter()
             .any(|r| owner.str(r.source) == "exactDelivery")
             || exact_core_plan::any_command(owner, |name, args| {
-                !matches!(
-                    (name, args),
-                    ("reload" | "deliveryActivate" | "deliveryCheck", 0) | ("setScheme", 1)
-                )
+                !super::recolours(name, args)
+                    && !matches!(
+                        (name, args),
+                        ("reload" | "deliveryActivate" | "deliveryCheck", 0)
+                    )
             })
         {
-            return Err("Read exactDelivery() and use only reload(), setScheme(mode), deliveryCheck() and deliveryActivate() for a live drawing.".into());
+            return Err("Read exactDelivery() and use only reload(), setScheme(scheme), setMode(axis, value), deliveryCheck() and deliveryActivate() for a live drawing.".into());
         }
     } else if exact_core_plan::any_command(owner, |name, args| {
-        !matches!((name, args), ("reload", 0) | ("setScheme", 1))
+        !super::recolours(name, args) && (name, args) != ("reload", 0)
     }) {
-        return Err("the GTK drawing session supports only reload() and setScheme(mode)".into());
+        return Err("In a Linux app with a drawing, use only reload(), setScheme(scheme) and setMode(axis, value).".into());
     }
     Ok(())
 }
@@ -844,9 +845,9 @@ fn admit(
     if !p.modules.is_empty()
         || !p.fetches.is_empty()
         || !p.surfaces.is_empty()
-        || exact_core_plan::any_command(p, |_, _| true)
+        || exact_core_plan::any_command(p, |name, args| !super::recolours(name, args))
     {
-        return Err("Linux local activities cannot be combined with other services".into());
+        return Err("A Linux app with live activities has no modules, requests, canvases or commands besides setScheme(scheme) and setMode(axis, value). Remove the others from its Linux entry.".into());
     }
     Ok(())
 }

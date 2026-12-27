@@ -188,7 +188,10 @@ fn a_reminder_that_opens_a_page_needs_a_standalone_build() {
     let app = TempDir::new().unwrap();
     let route = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../modules/packages/notifications/tests/route");
-    fs::copy(route.join("app.json"), app.path().join("app.json")).unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(route.join("app.json")).unwrap()).unwrap();
+    manifest["quiet_push_when_shown"] = false.into();
+    fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
     let source = fs::read_to_string(route.join("app.contract")).unwrap();
     let plain = source.replace(r#", tapUrl=path("batch", id)"#, "");
     assert_ne!(source, plain);
@@ -443,5 +446,39 @@ fn seeded_the_webs_app_sources_needs_no_native_binary() {
                 "{sdk:?}"
             );
         }
+    }
+}
+
+#[test]
+fn push_registration_needs_a_standalone_build() {
+    let app = TempDir::new().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/notifications/tests/push-route");
+    fs::copy(
+        fixture.join("app.contract"),
+        app.path().join("app.contract"),
+    )
+    .unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.join("app.json")).unwrap()).unwrap();
+    manifest
+        .as_object_mut()
+        .unwrap()
+        .remove("quiet_push_when_shown")
+        .unwrap();
+    fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    for sdk in [SdkTarget::Device, SdkTarget::Simulator] {
+        let plan = classify_template(app.path(), sdk, &HostPackManifest::default_for(sdk));
+        assert!(
+            !plan.stampable
+                && !plan.module_link
+                && plan
+                    .native_reasons
+                    .iter()
+                    .any(|r| r.kind == "push_unsupported" && r.detail.contains("subscribePush")),
+            "{sdk:?} link={} {:?}",
+            plan.module_link,
+            plan.native_reasons
+        );
     }
 }

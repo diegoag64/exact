@@ -14,6 +14,7 @@ web-links = []
 kept-window = []
 full-screen = []
 pointer-events = []
+intersections = []
 # A host outside `exact_native` that draws the system's colour well.
 color-wells = []
 frame-moves = []

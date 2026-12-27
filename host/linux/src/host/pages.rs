@@ -1,28 +1,12 @@
 //! The documents of each `iframe`, for a window that shows them in web views (LLP 1271.009).
-pub use super::asks::Ask;
+pub use super::asks::{Ask, Told};
 use super::Host;
 use crate::{keys::parse_chord, Calls, Http, Rect};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use exact_core_plan::{node_bindings, vocab::PropId, BindingKey, FRAME_EVENTS};
-use exact_plan::{EventKind, NodesId};
+use exact_plan::NodesId;
 use exact_scene::{Kind, Target};
 use std::{collections::HashMap, sync::Arc};
-
-/// What a page of the web did, for the action of the `event`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Told {
-    pub event: EventKind,
-    pub url: String,
-    pub title: String,
-    pub back: bool,
-    pub forward: bool,
-    pub loading: bool,
-    /// The link that the person follows.
-    pub destination: String,
-    /// The name of the error, and what a person can read of it.
-    pub error: &'static str,
-    pub message: String,
-}
 
 /// The page moved the focus to an `iframe`, and its document gets the keyboard.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -255,17 +239,7 @@ impl<
     /// A web page did something that the app can listen to.
     pub fn page_told(&mut self, page: &Page, told: &Told) -> Result<(), String> {
         let from = (page.session, page.target, page.declaration, &*page.source);
-        let state = [told.back, told.forward, told.loading];
-        let Told {
-            url,
-            destination,
-            title,
-            error,
-            message,
-            ..
-        } = told;
-        let texts = [url, destination, title, *error, message];
-        self.engine.webview_told(from, told.event, state, texts)?;
+        told.report(&mut self.engine, from)?;
         self.settle()
     }
 

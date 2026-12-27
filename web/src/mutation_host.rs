@@ -679,6 +679,11 @@ pub(super) fn route_turn(
     let blur = plan.facts.route_blur.get();
     let paint = pick(blur, "function routePaint(){patch(r,prepared);}");
     let hold = crate::output::hold_pages(plan);
+    let commit = if plan.facts.leaving.get().any {
+        format!("holdGone(()=>{{{commit}}});")
+    } else {
+        commit.into()
+    };
     let kept = crate::web_persist::has_persisted_slots(plan) || crate::routes::refusable_tabs(plan);
     if blur && (!local || !plan.timers.is_empty() || kept) {
         // Only the enclosing turn can release requests, timers and stored values.

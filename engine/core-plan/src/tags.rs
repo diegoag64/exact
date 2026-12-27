@@ -229,7 +229,7 @@ pub fn fixed_boundary(p: &Plan, n: &NodesRow) -> bool {
     node_bindings(p, n).any(|b| {
         if b.is_style(StyleId::Transition) {
             return crate::code::result_has(p, b.expr, |s| {
-                exact_motion::Transitions::parse(s).is_ok_and(|t| fixed_transition(&t))
+                crate::presentation::transitions(s).is_some_and(|t| fixed_transition(&t))
             });
         }
         if b.is_prop(PropId::NavigationPresentation) {

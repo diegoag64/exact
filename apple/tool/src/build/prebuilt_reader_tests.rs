@@ -352,6 +352,31 @@ fn unrelated_apps_share_only_the_files_that_every_app_links() {
 }
 
 #[test]
+fn only_segmented_controls_link_repeat_taps() {
+    let tests = root().join("apple/tool/tests");
+    for (source, radio, title) in [
+        (root().join("apps/hello/app.contract"), false, false),
+        (tests.join("accessibility/radio.contract"), true, false),
+        (
+            tests.join("navigation/title_segments.contract"),
+            false,
+            true,
+        ),
+    ] {
+        let build = BuildAction::LinkOwn(Own::Core);
+        let linked = Linked::of(build, Options::release(false), &source, &Included::new()).unwrap();
+        for (file, selected) in [
+            ("controls/RadioSegments", radio),
+            ("title/TitleSegments", title),
+            ("controls/RepeatTap", radio || title),
+        ] {
+            let name = format!("apple/{file}.swift");
+            assert_eq!(linked.names.contains(&name), selected, "{source:?} {name}");
+        }
+    }
+}
+
+#[test]
 fn tab_menu_readers_follow_the_presentation_and_action() {
     let app = tempfile::tempdir().unwrap();
     let source = app.path().join("app.contract");

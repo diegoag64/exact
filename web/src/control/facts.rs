@@ -193,7 +193,7 @@ impl Hooks {
         if self.many {
             [
                 "const active=document.activeElement,pending=[];let last;",
-                "{const item=[n,p];if(n===active)last=item;else pending.push(item);}",
+                "{if(n===active)last=[n,p];else pending.push([n,p]);}",
                 "if(last)pending.push(last);",
             ]
         } else {

@@ -62,8 +62,4 @@ impl Workers {
             to(key, pixels);
         }
     }
-
-    pub fn is_busy(&self) -> bool {
-        !self.asked.is_empty()
-    }
 }

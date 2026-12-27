@@ -45,11 +45,14 @@ unsafe fn bytes<'a>(at: *const u8, count: usize) -> &'a [u8] {
     unsafe { slice::from_raw_parts(at, count) }
 }
 
+unsafe fn given(layer: *mut c_void) -> Option<Retained<CALayer>> {
+    // SAFETY: The header says that this is a CALayer or null.
+    unsafe { Retained::retain(layer.cast::<CALayer>()) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn exact_canonical_open(layer: *mut c_void) -> *mut c_void {
-    // SAFETY: The header says that this is a CALayer.
-    let root = unsafe { Retained::retain(layer.cast::<CALayer>()) };
-    match View::open(root.expect("a layer to draw in")) {
+    match View::open(unsafe { given(layer) }.expect("a layer to draw in")) {
         Ok(view) => Box::into_raw(Box::new(view)).cast(),
         Err(why) => {
             eprintln!("The canonical renderer cannot draw here: {why}");
@@ -118,8 +121,35 @@ pub unsafe extern "C" fn exact_canonical_scroll(view: *mut c_void, node: u32, x:
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn exact_canonical_carry(
+    view: *mut c_void,
+    node: u32,
+    layer: *mut c_void,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+) {
+    let wider = [left, top, right, bottom];
+    unsafe { held(view).carry(node, given(layer), wider) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn exact_canonical_part(view: *mut c_void, top: u32, layer: *mut c_void) {
+    if let Err(why) = unsafe { held(view).part(top, given(layer)) } {
+        eprintln!("The canonical renderer cannot draw here: {why}");
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn exact_canonical_place(view: *mut c_void, top: u32, x: f32, y: f32) {
+    unsafe { held(view) }.place(top, [x, y]);
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn exact_canonical_refresh(
     view: *mut c_void,
+    part: u32,
     width: u32,
     height: u32,
     scale: f32,
@@ -130,6 +160,7 @@ pub unsafe extern "C" fn exact_canonical_refresh(
         return false;
     }
     let scheme = if dark { Scheme::Dark } else { Scheme::Light };
-    let [red, green, blue, _] = ground.to_be_bytes();
-    unsafe { held(view) }.refresh(Size { width, height }, scale, scheme, [red, green, blue])
+    let [red, green, blue, alpha] = ground.to_be_bytes();
+    let ground = (alpha == 255).then_some([red, green, blue]);
+    unsafe { held(view) }.refresh(part, Size { width, height }, scale, scheme, ground)
 }

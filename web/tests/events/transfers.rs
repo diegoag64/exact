@@ -243,7 +243,7 @@ fn event_payloads_of_a_paste_need_a_picker_only_for_files() {
     assert!(html.contains("addEventListener('beforepaste'") && !html.contains("beforecopy"));
     assert!(!html.contains("html.length"));
     assert!(!html.contains("filePaste("));
-    let (_temp, result) = build_source(&source("textarea", "e.files.join(\",\")"));
+    let (_temp, result) = build_source(&source("textarea", "e.files.map(f => f.path).join(\",\")"));
     assert!(
         result
             .findings

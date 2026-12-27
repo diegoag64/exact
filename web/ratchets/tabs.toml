@@ -9,9 +9,11 @@
 # Back finds the focused element of a page that was left before its router loaded (LLP 1172.007.000).
 # A page whose view cannot be fetched opens its document or goes back (LLP 1172.007.000).
 # The shared script sends the reads of a view while the script of that view loads (LLP 1172.007.001).
+# A selection over the text that a write replaces becomes a caret, so the next key erases nothing (LLP 1172.011.000).
+# Moves between screens keep the last scroll, a draft and the focus (LLP 1172.007.000).
 [tabs]
 document = { raw = 3648, brotli = 852 }
 loader = { raw = 690, brotli = 328 }
-runtime = { raw = 32523, brotli = 9366 }
+runtime = { raw = 32747, brotli = 9443 }
 home = { raw = 14261, brotli = 4843 }
 deferred = { raw = 13655, brotli = 4492 }

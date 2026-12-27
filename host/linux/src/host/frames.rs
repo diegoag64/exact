@@ -27,7 +27,7 @@ use crate::frame::{Frame as Picture, Grid};
 pub use crate::{Held, Rect};
 use exact_engine_api::{Engine as _, Verdict};
 pub use exact_plan::{Plan, Value};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -144,6 +144,7 @@ pub struct Frames<C: Calls = (), H: Http = ()> {
     opened: Instant,
     spare: Vec<u32>,
     damage: Option<Rect>,
+    links: Rc<RefCell<Vec<String>>>,
 }
 
 impl Frames {
@@ -193,6 +194,9 @@ impl<C: Calls, H: Http> Frames<C, H> {
         let mut host = Host::start_measured(app, start, calls, http, layout, links, platform)?;
         told?;
         host.clear_ground();
+        let links = Rc::<RefCell<Vec<String>>>::default();
+        let pressed = links.clone();
+        host.on_browse(move |address| pressed.borrow_mut().push(address.into()));
         host.set_dark(around.dark);
         host.settle()?;
         let clock = Rc::new(Cell::new(0.));
@@ -207,6 +211,7 @@ impl<C: Calls, H: Http> Frames<C, H> {
             opened: Instant::now(),
             spare: Vec::new(),
             damage: None,
+            links,
         };
         if let Some(motion) = &mut frames.motion {
             motion.still(around.reduced_motion);
@@ -289,6 +294,13 @@ impl<C: Calls, H: Http> Frames<C, H> {
     pub fn key(&mut self, name: &str, held: Held) -> Result<(), String> {
         self.host.stroke(name, held, false)?;
         self.paint()
+    }
+
+    /// Take the addresses of the links to other sites that were pressed since the last call,
+    /// in order, for the program to open. A link to one of the app's routes goes there in the
+    /// frame. An address begins with `http:`, `https:`, `mailto:` or `tel:`.
+    pub fn take_links(&mut self) -> Vec<String> {
+        self.links.take()
     }
 
     /// Go to one of the app's routes.

@@ -69,19 +69,26 @@ pub fn validate_plan(file: &File, expanded: &Expanded, plan: &Plan) -> PlanValid
     validate_plan_with_mode(file, expanded, plan, true)
 }
 
-/// [`validate_plan`] for a plan compiled without a host.
+/// [`validate_plan`] for a plan compiled without a host, as `target` when it names a platform.
 pub fn validate_hostless_plan(
     file: &File,
     expanded: &Expanded,
     plan: &Plan,
+    target: Option<&str>,
 ) -> PlanValidationReport {
-    validate(
-        file,
-        expanded,
-        plan,
-        true,
-        contract_lower::HOSTLESS_KEYBOARD,
-    )
+    let platform = match target.filter(|target| *target != "web") {
+        Some(target) => Platform::Target(target),
+        None => Platform::Argument(contract_lower::HOSTLESS_KEYBOARD),
+    };
+    validate(file, expanded, plan, true, platform)
+}
+
+/// The platform that lowering passes to a call that takes one.
+#[derive(Clone, Copy)]
+enum Platform<'a> {
+    Argument(&'a str),
+    /// Lowering also writes the label of a literal shortcut into the plan.
+    Target(&'a str),
 }
 
 struct PlanIdx<'a> {
@@ -92,12 +99,11 @@ struct PlanIdx<'a> {
     resources: BTreeMap<String, u32>,
     mutations: BTreeMap<String, u32>,
     format: Option<u32>,
-    /// The platform that lowering passes to a call that takes one.
-    platform: &'a str,
+    platform: Platform<'a>,
 }
 
 impl<'f> PlanIdx<'f> {
-    fn new(file: &'f File, plan: &'f Plan, platform: &'f str) -> Self {
+    fn new(file: &'f File, plan: &'f Plan, platform: Platform<'f>) -> Self {
         fn index<'a>(names: impl Iterator<Item = &'a str>) -> BTreeMap<String, u32> {
             names.map(str::to_owned).zip(0..).collect()
         }
@@ -120,7 +126,7 @@ pub fn validate_plan_with_mode(
     plan: &Plan,
     hash_cons: bool,
 ) -> PlanValidationReport {
-    let platform = exact_plan::page::HOST_PLATFORM;
+    let platform = Platform::Argument(exact_plan::page::HOST_PLATFORM);
     validate(file, expanded, plan, hash_cons, platform)
 }
 
@@ -129,7 +135,7 @@ fn validate(
     expanded: &Expanded,
     plan: &Plan,
     hash_cons: bool,
-    platform: &str,
+    platform: Platform<'_>,
 ) -> PlanValidationReport {
     let (root, empty) = (&expanded.root, BTreeSet::new());
     let px = PlanIdx::new(file, plan, platform);
@@ -482,6 +488,12 @@ fn eval_ast_expr(arena: &mut DagArena, ctx: &AstCtx<'_>, expr: &Expr) -> Result<
             let f = Stdlib::from_name(name)
                 .filter(|_| !ctx.px.fns.contains(name.as_str()))
                 .ok_or_else(|| format!("call `{name}` outside Stage 2"))?;
+            if let (Stdlib::FormatShortcut, [Expr::Str(chord, _)], Platform::Target(target)) =
+                (f, args.as_slice(), ctx.px.platform)
+            {
+                let label = exact_stdlib::shortcut::label(chord, target);
+                return Ok(arena.mk(DagNode::Str(label)));
+            }
             let mut vs = eval_ast_list(arena, ctx, args)?;
             for &d in f.omitted(args.len()) {
                 vs.push(arena.mk(match d {
@@ -493,7 +505,8 @@ fn eval_ast_expr(arena: &mut DagArena, ctx: &AstCtx<'_>, expr: &Expr) -> Result<
                 return Err(format!("call `{name}` outside Stage 2"));
             }
             if f.platform() {
-                vs.push(arena.mk(DagNode::Str(ctx.px.platform.into())));
+                let (Platform::Argument(name) | Platform::Target(name)) = ctx.px.platform;
+                vs.push(arena.mk(DagNode::Str(name.into())));
             }
             if f.localized() {
                 vs.push(arena.mk(match ctx.px.format {

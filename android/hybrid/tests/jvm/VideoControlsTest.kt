@@ -437,7 +437,7 @@ object VideoControlsTest {
     }
 
     private fun testOffscreenRetirementPreservesAndReconcilesUserOverrides() {
-        val store = ExactVideoHost.VideoPositionStore()
+        val store = VideoPositionStore()
         // Auto-playing muted video where user paused and unmuted via controls before scrolling offscreen.
         store.save(
             nodeId = 7,
@@ -503,7 +503,7 @@ object VideoControlsTest {
 
         // A single update hides the view and changes playback. The binding is
         // retired before it sees the new flags. The next update brings it back.
-        fun retire(flags: Int): ExactVideoHost.SavedPlaybackPosition {
+        fun retire(flags: Int): SavedPlaybackPosition {
             val current = ExactVideoHost.VideoSpec(flags or 16, 0, "clip.mp4")
             store.save(
                 7, 2, current.src, true, 12_500, false, controls = true,

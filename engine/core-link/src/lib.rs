@@ -334,6 +334,15 @@ fn link_product<const EMIT: bool>(
     let session =
         reach == Reach::Expressions || exact_core_plan::needs_session(p, used, base_links.opcodes);
     let mut out = native::body_links(p, session, any)?;
+    if any || p.fetches.iter().any(|row| !p.str(row.body).is_empty()) {
+        out.push_str(exact_plan::code_links::REQUEST_BODIES);
+    }
+    if any || exact_core_plan::needs_live_time(has) {
+        out.push_str(exact_plan::code_links::LIVE_TIME);
+    }
+    if any || exact_core_plan::needs_transitions(has) {
+        out.push_str(exact_plan::code_links::TRANSITIONS);
+    }
     if any || has("style.grid_template_rows") {
         out.push_str(exact_plan::code_links::GRID_ROWS);
     }
@@ -421,6 +430,7 @@ fn link_product<const EMIT: bool>(
         return Ok((out, false, 0));
     }
     let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
+    let grid = grid || any || terminal_surface;
     let sheet_headers =
         host == AdmissionHost::UIKit && exact_core_plan::native_tables::needs_sheet_headers(p);
     let flex = flex || sheet_headers;

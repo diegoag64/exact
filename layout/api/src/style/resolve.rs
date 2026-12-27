@@ -190,6 +190,28 @@ impl BoxStyle {
             && !self.needs_general_sizing()
     }
 
+    /// Whether a block of this style is as large as the box around it, and nothing else is set
+    /// that a block in a block reads.
+    pub(crate) fn is_wrapper(&self) -> bool {
+        self.size[1] == LengthValue::Percent(1.)
+            && matches!(self.size[0], LengthValue::Auto | LengthValue::Percent(1.))
+            && *self
+                == Self {
+                    display: Display::Block,
+                    box_sizing: self.box_sizing,
+                    size: self.size,
+                    flex_direction: self.flex_direction,
+                    flex_wrap: self.flex_wrap,
+                    flex_grow: self.flex_grow,
+                    flex_shrink: self.flex_shrink,
+                    flex_basis: self.flex_basis,
+                    justify_content: self.justify_content,
+                    align_items: self.align_items,
+                    align_self: self.align_self,
+                    ..Default::default()
+                }
+    }
+
     /// The yes answers of `is_simple_flex` and `is_plain_item` that one short look at a style
     /// proves, for `SubtreeHints::node_flags`. Every style write pays for it.
     #[inline]

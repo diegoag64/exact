@@ -278,7 +278,7 @@ final class CanvasHandoffTest extends CanvasDragTest {
         openFirst();
         var step = MotionEvent.obtain(1L, time, ACTION_SCROLL, 80, 120, 0);
         step.sidewaysWheelForTest = 1;
-        expect(canvas.scrollByWheel$main(step, false) && second.getScrollX() > 0, "the wheel moves the second row");
+        expect(CanvasScrollKt.scrollByWheel(canvas, step, false) && second.getScrollX() > 0, "the wheel moves the second row");
         scrollFrame(false);
         said("a wheel on another row", shut);
         canvas.stopScroll$main(true, false);
@@ -508,7 +508,7 @@ final class CanvasHandoffTest extends CanvasDragTest {
         list.setChildren(new int[]{5});
         scene.getNodes().put(5, row);
         var batch = ByteBuffer.allocate(24).putInt(5).putInt(1).putInt(0).putInt(0).putInt(1).putInt(0);
-        canvas.revealRows$main(batch.flip(), true, null);
+        CanvasScrollKt.revealRows(canvas, batch.flip(), true, null);
         var frame = canvas.frameForTest;
         expect(frame != null && list.getScrollY() == 65, "missing sheet glide");
         row.setY(254);
@@ -828,7 +828,7 @@ final class CanvasHandoffTest extends CanvasDragTest {
     private void wheel(float up) {
         var step = MotionEvent.obtain(1L, time, ACTION_SCROLL, 80, 300, 0);
         step.wheelForTest = up;
-        expect(canvas.scrollByWheel$main(step, false), "wheel step");
+        expect(CanvasScrollKt.scrollByWheel(canvas, step, false), "wheel step");
     }
 
     // A reveal animates in the new document, without the pending correction.
@@ -848,7 +848,7 @@ final class CanvasHandoffTest extends CanvasDragTest {
         list.setChildren(new int[]{5});
         scene.getNodes().put(5, row);
         var batch = ByteBuffer.allocate(24).putInt(5).putInt(1).putInt(0).putInt(0).putInt(1).putInt(0);
-        canvas.revealRows$main(batch.flip(), true, null);
+        CanvasScrollKt.revealRows(canvas, batch.flip(), true, null);
         scrollFrame(true);
         expect(list.getScrollY() == 130, "the correction bounded a reveal");
         scrollFrame(false);

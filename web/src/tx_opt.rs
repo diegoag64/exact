@@ -466,16 +466,22 @@ fn split_scope(session: &str) -> Result<(&str, &str), String> {
 
 /// Drop the undeclared query of the address as a page with a deferred router opens
 /// (LLP 1172.007 E10). Such a page declares none, and its codec arrives with the first link.
-/// In an app with tab contexts, the reserved names stay for that codec to check. An address that
-/// keeps its whole query is not replaced: `replaceState` clears the entry's Navigation API state,
-/// which holds its visits, focus and scroll.
+/// The reserved names stay, and `CHECK_ADDRESS` loads the codec to check them. Without tab
+/// contexts it refuses each one, so an address with one keeps its whole query. That test reads the
+/// serialized query, in which a value holds no `&` or `=`. An address that keeps its query is not
+/// replaced: `replaceState` clears the entry's Navigation API state, which holds its visits,
+/// focus and scroll.
 pub(crate) fn open_address(plan: &Plan) -> &'static str {
     choose(
         crate::routes::tab_contexts(plan),
         r"(q=>q!==location.search&&history.replaceState(history.state,'',location.pathname+q+location.hash))(location.search.slice(1).split('&').filter(p=>/^_(context$|outlet\.)/.test([...new URLSearchParams(p).keys()][0])).map((p,i)=>(i?'&':'?')+p).join(''));",
-        "location.search&&history.replaceState(history.state,'',location.pathname+location.hash);",
+        r"location.search&&(/(^|&)_(context=|outlet\.)/.test(new URLSearchParams(location.search))||history.replaceState(history.state,'',location.pathname+location.hash));",
     )
 }
+
+/// After `open_address`, only a reserved name leaves a query. Load the codec at once and refuse an
+/// invalid one, as a page that starts with its router does.
+const CHECK_ADDRESS: &str = "if(location.search)loadNav().then(m=>m.check(),console.error);";
 
 /// Declare `iu`, the address that a sleeping page opened at. A page with a deferred router reads
 /// it as `open_address` leaves it.
@@ -487,8 +493,7 @@ pub(crate) fn door_address(plan: &Plan, deferred: bool) -> String {
         let open = open_address(plan).trim_end_matches(';');
         format!("iu=({open},{READ});")
     } else {
-        "{pathname:iu,search:qs,hash:hs}=location;qs&&history.replaceState(history.state,'',iu+hs);"
-            .into()
+        r"{pathname:p,search:qs,hash:hs}=location,iu=/(^|&)_(context=|outlet\.)/.test(new URLSearchParams(qs))?p+qs:(qs&&history.replaceState(history.state,'',p+hs),p);".into()
     }
 }
 
@@ -670,7 +675,7 @@ const a=event.sourceElement?.closest('a');if(a?.matches('{native}'))return;\
 const url=new URL(event.destination.url);if(url.origin!==location.origin)return;{external}\
 {leave}event.intercept({{focusReset:'manual',scroll:{scroll},handler:()=>regionRunLink(event,url,a)}});\
 }});\
-navigation.addEventListener('currententrychange',regionEntryChange);{resume}"
+navigation.addEventListener('currententrychange',regionEntryChange);{resume}{CHECK_ADDRESS}"
     ))
 }
 
@@ -733,9 +738,16 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
     )?
     .to_owned();
     take(&["function stamp("], "stamp")?;
-    let stamp_part = take(
+    let mut stamp_part = take(
         &["try{const d=routeURL(", "try{\n  const d=routeURL("],
         "boot try",
+    )?
+    .to_owned();
+    // The page opened before the codec, so Back or a link can bring another spelling of this
+    // address. The new spelling keeps its part.
+    stamp_part.patch(
+        "published?url:url+location.hash",
+        "url+(routeURL(routeAddress(),true).url===url?location.hash:'')",
     )?;
     take(&["function routeFocus("], "routeFocus")?;
     // The tail owns focus, scroll, commit, pop, entrychange and pageshow.
@@ -759,8 +771,8 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
     // an entry without a router too, sometimes at the same address. The page's own entry is the
     // first one of this document.
     tail_part.patch(
-        "txFrom=current().router,",
-        "txFrom=current().router??(txRaw===launch.stack.at(-1)[2]&&navigation.entries().find(e=>e.sameDocument)===historyEntry()?launch:void 0),",
+        "txFrom=current().router;",
+        "txFrom=current().router??(txRaw===launch.stack.at(-1)[2]&&navigation.entries().find(e=>e.sameDocument)===historyEntry()?launch:void 0);",
     )?;
 
     // Adoption skips the children of a kept block. Their markup can omit keys
@@ -849,7 +861,8 @@ let node=routeNode(record.focus"
     Ok(format!(
         "(()=>{{const launch=nav;{codec_part}{private_rules}{local_decls}{move_part}{write_record_part}{stamp_part}{tail_part}{href_code}\
 routeMove=_routeMove;routeHref=_routeHref;routeCommitFn=_routeCommit;\
-return {{async handleLink(event,url,owner,seq){{let destination;try{{destination=routeURL(url.pathname+url.search).url;}}catch(error){{event.preventDefault?.();routeInput(url.pathname+url.search,owner);return;}}const target=routeURL(destination).row.name;await regionLoad(target);event.signal.throwIfAborted();if(seq!==regionNavSeq)return;routeInput(destination,owner);}},onEntryChange}};}})()"
+return {{async handleLink(event,url,owner,seq){{let destination;try{{destination=routeURL(url.pathname+url.search).url;}}catch(error){{event.preventDefault?.();routeInput(url.pathname+url.search,owner);return;}}const target=routeURL(destination).row.name;await regionLoad(target);event.signal.throwIfAborted();if(seq!==regionNavSeq)return;routeInput(destination,owner);}},onEntryChange,\
+check(){{if(routeTop()[2]===routeAddress())try{{routeURL(routeAddress(),true);}}catch(refusal){{r.textContent=JSON.stringify(refusal);}}}}}};}})()"
     ))
 }
 

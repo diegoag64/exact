@@ -1193,6 +1193,7 @@ impl SimpleTree {
             | (u8::from(only_width_reads_basis) * SubtreeHints::NODE_ONLY_WIDTH_READS_BASIS)
             | (u8::from(matches!(s.display, Display::Flex | Display::InlineFlex))
                 * SubtreeHints::NODE_NO_OWN_BLOCK_OFFER)
+            | (u8::from(s.is_wrapper()) * SubtreeHints::NODE_WRAPPER)
             | s.cold_flex_flags()
     }
 

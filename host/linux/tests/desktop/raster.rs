@@ -773,6 +773,20 @@ fn seeded_opening_paints_only_checked_fixed_images_at_unit_scale() {
     }
 }
 
+#[test]
+fn seeded_a_window_reads_an_extension_in_any_case() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("assets")).unwrap();
+    let svg = r##"<svg viewBox="0 0 8 8"><path d="M0 0H8V8Z" fill="#f00"/></svg>"##;
+    std::fs::write(dir.path().join("assets/Logo.SVG"), svg).unwrap();
+    let plan = "component App:\n  view:\n    image \"assets/Logo.SVG\"\n";
+    let app = api::describe(dir.path(), &contract::compile(plan).unwrap(), false).unwrap();
+    let mut cache = Cache::new(app.images, mpsc::channel().0);
+    cache.start(&(), "assets/Logo.SVG", (8, 8), &mut None);
+    let state = &cache.current["assets/Logo.SVG"];
+    assert!(matches!(state, State::Ready(Asset::Illustration(..))));
+}
+
 #[cfg(feature = "commands")]
 #[test]
 fn seeded_collection_files_ignore_retired_decodes_even_for_reused_handles() {
@@ -934,6 +948,10 @@ fn seeded_checked_pngs_expand_opaque_pixels_in_window_order() {
         assert!(images.take_initial(path).is_none());
     }
 }
+
+#[cfg(feature = "providers")]
+#[path = "saved.rs"]
+mod saved;
 
 #[cfg(all(feature = "reads", feature = "wayland-desktop"))]
 #[path = "../photos/large.rs"]

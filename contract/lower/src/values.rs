@@ -229,24 +229,26 @@ pub(crate) fn scheme_colours(rows: &[StyleId]) -> bool {
     })
 }
 
+/// Whether `e` reads the system's scheme.
+pub(crate) fn reads_scheme(e: &Expr) -> bool {
+    match e {
+        Expr::Member(_, field, _) if field == "prefersColorScheme" => true,
+        Expr::Member(inner, _, _) | Expr::Unary(_, inner, _) | Expr::Some(inner, _) => {
+            reads_scheme(inner)
+        }
+        Expr::Binary(_, l, r, _) => reads_scheme(l) || reads_scheme(r),
+        Expr::Ternary(c, y, n, _) => reads_scheme(c) || reads_scheme(y) || reads_scheme(n),
+        Expr::Call(_, args, _) => args.iter().any(reads_scheme),
+        _ => false,
+    }
+}
+
 /// A colour chosen by branching on the system's scheme (LLP 1069.000 D1,
 /// amending LLP 1034 D3): refused, naming the `light-dark()` pair that
 /// does the same as a host repaint instead of a recommit on every
 /// appearance change — and that follows the app's own `setScheme`, which
 /// `prefersColorScheme` does not.
 pub(crate) fn scheme_colour(a: &Attr, rows: &[StyleId]) -> Result<(), LowerError> {
-    fn reads_scheme(e: &Expr) -> bool {
-        match e {
-            Expr::Member(_, field, _) if field == "prefersColorScheme" => true,
-            Expr::Member(inner, _, _) | Expr::Unary(_, inner, _) | Expr::Some(inner, _) => {
-                reads_scheme(inner)
-            }
-            Expr::Binary(_, l, r, _) => reads_scheme(l) || reads_scheme(r),
-            Expr::Ternary(c, y, n, _) => reads_scheme(c) || reads_scheme(y) || reads_scheme(n),
-            Expr::Call(_, args, _) => args.iter().any(reads_scheme),
-            _ => false,
-        }
-    }
     let Expr::Ternary(cond, yes, no, span) = style_input(&a.value) else {
         return Ok(());
     };
@@ -692,7 +694,7 @@ fn style_value(
             }
             if rows.contains(&StyleId::FlexBasis)
                 && matches!(
-                    v.trim(),
+                    v.trim().to_ascii_lowercase().as_str(),
                     "content" | "min-content" | "max-content" | "fit-content"
                 )
             {

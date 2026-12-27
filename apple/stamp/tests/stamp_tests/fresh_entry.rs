@@ -85,3 +85,78 @@ fn a_stamped_app_starts_at_its_start_url_if_it_has_routes() {
         assert_eq!(starts, !routes.is_empty(), "{plist}");
     }
 }
+
+#[test]
+fn stamped_drag_files_need_the_same_read_grant_as_linked_files() {
+    use exact_module_schema::closure::SurfaceEntry;
+    let app = TempDir::new().unwrap();
+    let pack = TempDir::new().unwrap();
+    let out = TempDir::new().unwrap();
+    let sdk = SdkTarget::Simulator;
+    let mut host = build_host_pack(pack.path(), sdk, COMMIT_A, "interim");
+    host.hosts[0].surface_set.entries.insert(SurfaceEntry {
+        package_id: "runtime/ibex3".into(),
+        provider: "ios".into(),
+        slice: "default".into(),
+        symbol_kind: "view".into(),
+        symbol_name: "runtime".into(),
+        view_commands: vec![],
+        target_schema_digest: "0".repeat(64),
+    });
+    fs::write(
+        pack.path().join(HOST_MANIFEST_REL_PATH),
+        serde_json::to_vec(&host).unwrap(),
+    )
+    .unwrap();
+    write_hello_app(
+        app.path(),
+        serde_json::json!({"app":{"id":"com.example.mail","name":"Mail"}}),
+    );
+    fs::write(
+        app.path().join("app.contract"),
+        r#"component App:
+  view:
+    link href="/" draggable=true dataTransfer=DataTransfer(files=["app:/data/mail/a"], names=["A"]):
+      text "Drag"
+"#,
+    )
+    .unwrap();
+    let req = StampRequest {
+        app_dir: app.path(),
+        host_pack_dir: pack.path(),
+        out_dir: out.path(),
+        sdk,
+        host_target: Target::LinuxX64,
+        host_env: HostEnvironment::default(),
+        expected_commit: Some(COMMIT_A),
+        allow_unpinned_host_pack: false,
+        bundle_id_override: None,
+        version_override: None,
+        build_number_override: None,
+        part_pin: None,
+    };
+
+    let entry = app.path().join("app.ts");
+    fs::write(&entry, r#"export const grants = "fs.read app:/data/mail";"#).unwrap();
+    let linked = TempDir::new().unwrap();
+    let (plan, map) = contract::compile_path_mapped(&app.path().join("app.contract")).unwrap();
+    let stage = || exact_apple_stamp::drag_files::stage_drag_reads(linked.path(), &plan, &map);
+    stage().unwrap();
+    let bundle = stamp(&req, |_| {}).unwrap().bundle_path;
+    for dir in [linked.path(), bundle.as_path()] {
+        assert_eq!(
+            fs::read_to_string(dir.join("ExactDragReads.json")).unwrap(),
+            r#"["app:/data/mail"]"#
+        );
+    }
+    fs::write(
+        entry,
+        r#"export const grants = "fs.read app:/data/mailbox";"#,
+    )
+    .unwrap();
+    assert!(stage().unwrap_err().contains("fs.read app:/data"));
+    assert!(stamp(&req, |_| {})
+        .unwrap_err()
+        .to_string()
+        .contains("fs.read app:/data"));
+}

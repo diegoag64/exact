@@ -751,6 +751,7 @@ fn simulator_extensions_link_the_declared_keychain_groups() {
     let app = Entitlements::new(&manifest, id, SdkTarget::Simulator, true, false, false);
     let opts = publication::plist_options(id, "Sample", false, false, vec![], &manifest).unwrap();
     let inputs = swift_link::SwiftLinkInputs {
+        canonical: None,
         share_code: None,
         shared_host: false,
         app: "sample",

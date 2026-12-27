@@ -15,7 +15,14 @@ use std::path::Path;
 
 /// Check the complete AppKit presentation, including uses outside the candidate subtree.
 pub fn select_scroll_views(plan: &mut Plan, map: &contract::SourceMap) {
-    let inspect = macos_checker(map.compiled_app_root(), Some(map), false, false, false);
+    let inspect = macos_checker(
+        map.compiled_app_root(),
+        Some(map),
+        false,
+        false,
+        false,
+        false,
+    );
     map.select_native_scroll_views(plan, "macos", inspect);
 }
 
@@ -137,6 +144,7 @@ pub(super) fn plan_refusals(
     plan: &Plan,
     app_dir: &Path,
     is_origin: bool,
+    account: bool,
 ) -> (Vec<MacosAdmissionRefusal>, bool) {
     use exact_apple_tool::admit::{
         date_time_picker_supported, inactive_site, last_prop, unkept_step, DATE_TIME_REPAIR,
@@ -368,7 +376,9 @@ pub(super) fn plan_refusals(
     }
     // A manifest that does not read is no fault of a stream: the build refuses it by itself.
     let streams = contract::Manifest::read(app_dir).ok();
-    let streams = streams.and_then(|m| m.native_streams(plan, !is_origin, true).err());
+    let streams = streams.and_then(|m| {
+        exact_apple_tool::build::streams::rows(&m, plan, !is_origin, account, true).err()
+    });
     out.extend(streams.map(|message| keyed("event_streams", message)));
     if is_origin {
         out.extend(check_list_placement(plan, false).err());
@@ -440,7 +450,19 @@ pub fn check_macos_plan(
     is_origin: bool,
     check_links: bool,
 ) -> AdmissionResult {
-    macos_checker(app_dir, map, is_origin, true, false)(plan, check_links)
+    check_macos_product(plan, app_dir, map, is_origin, false, check_links)
+}
+
+/// The account selection comes from the collection before it becomes a plain plan.
+pub fn check_macos_product(
+    plan: &Plan,
+    app_dir: &Path,
+    map: Option<&contract::SourceMap>,
+    is_origin: bool,
+    account: bool,
+    check_links: bool,
+) -> AdmissionResult {
+    macos_checker(app_dir, map, is_origin, account, true, false)(plan, check_links)
 }
 
 /// Check what a build presents, without opening the files of `host.macos.resources`.
@@ -449,9 +471,10 @@ pub(crate) fn check_build_plan(
     app_dir: &Path,
     map: &contract::SourceMap,
     is_origin: bool,
+    account: bool,
     release: bool,
 ) -> AdmissionResult {
-    macos_checker(app_dir, Some(map), is_origin, false, release)(plan, true)
+    macos_checker(app_dir, Some(map), is_origin, account, false, release)(plan, true)
 }
 
 // Scroll selection changes only node kinds. Reuse the manifest and preflight
@@ -460,6 +483,7 @@ fn macos_checker<'a>(
     app_dir: &'a Path,
     map: Option<&'a contract::SourceMap>,
     is_origin: bool,
+    account: bool,
     read_resources: bool,
     release: bool,
 ) -> impl Fn(&Plan, bool) -> AdmissionResult + 'a {
@@ -496,7 +520,7 @@ fn macos_checker<'a>(
                 if config.store {
                     crate::calls::store_package(app_dir, config, false).map_err(general)?;
                 }
-                Ok(plan_refusals(plan, app_dir, is_origin))
+                Ok(plan_refusals(plan, app_dir, is_origin, account))
             })
             .clone()?;
         if check_links && !is_origin {

@@ -66,7 +66,34 @@ fn shown(cell: &str) -> String {
     assert_eq!(rows[1], [cell]);
     assert_eq!(plain_cell(rows[1][0]), text);
     assert_eq!(spoken(&pieces_cell(rows[1][0], &Atoms::default())), text);
+    let styled = style_cell(rows[1][0], &Atoms::default());
+    assert_eq!(hide(rows[1][0], &styled.hidden), text);
+    assert!(styled.replaced.is_empty());
+    let kinds: Vec<_> = styled.paragraphs.iter().map(|p| &p.kind).collect();
+    assert_eq!(kinds, [&ParagraphKind::Body]);
     text
+}
+
+#[test]
+fn a_cell_holds_no_block_syntax() {
+    for (cell, text) in [
+        ("# h", "# h"),
+        ("- x", "- x"),
+        ("> q", "> q"),
+        ("1. x", "1. x"),
+        ("- [ ] x", "- [ ] x"),
+        ("---", "---"),
+        ("~~~", "~~~"),
+        ("# **h** `c`", "# h c"),
+        ("- *x* [y](z)", "- x y"),
+        (r"> \* a\|b", "> * a|b"),
+        ("", ""),
+    ] {
+        assert_eq!(shown(cell), text, "{cell}");
+    }
+    let runs = pieces_cell("# **h**", &Atoms::default());
+    let looks: Vec<_> = runs.iter().map(|p| (&*p.text, p.weight, p.scale)).collect();
+    assert_eq!(looks, [("# ", 0, 1.0), ("h", 700, 1.0)]);
 }
 
 // Each expected text is what GitHub's renderer shows (GFM §4.10, example 200).

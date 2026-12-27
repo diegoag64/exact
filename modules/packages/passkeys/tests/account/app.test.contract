@@ -19,13 +19,32 @@ test "A passkey signs in and derives a value":
   expect text "session" == "Kay"
   expect tree has "derives"
 
+test "Immediate sign-in is a preference on one request":
+  answer call "get" with { "status": "missing", "failure": { "code": "android.credentials.GetCredentialException.TYPE_NO_CREDENTIAL" }, "credential": null, "prf": null, "message": null }
+  clock settle
+  tap "immediate"
+  clock settle
+  expect sent get.0.preferImmediatelyAvailableCredentials == true
+  expect text "signed" == "missing"
+  expect text "code" == "android.credentials.GetCredentialException.TYPE_NO_CREDENTIAL"
+  expect fetch "https://example.org/session" method POST times == 0
+
 test "Closing the sheet is an answer":
-  answer call "get" with { "status": "cancelled", "credential": null, "prf": null, "message": null }
+  answer call "get" with { "status": "cancelled", "failure": { "code": "1001" }, "credential": null, "prf": null, "message": null }
   clock settle
   tap "get"
   expect text "signed" == "cancelled"
+  expect text "code" == "1001"
   expect text "session" == ""
   expect tree missing "error"
+
+test "An interrupted request can be retried":
+  answer call "get" with { "status": "interrupted", "failure": { "code": "android.credentials.GetCredentialException.TYPE_INTERRUPTED" }, "credential": null, "prf": null, "message": null }
+  clock settle
+  tap "get"
+  expect text "signed" == "interrupted"
+  expect text "code" == "android.credentials.GetCredentialException.TYPE_INTERRUPTED"
+  expect fetch "https://example.org/session" method POST times == 0
 
 test "A failed request reaches the screen":
   fail call "create" as error "invalidArgument" times 1

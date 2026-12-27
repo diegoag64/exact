@@ -475,6 +475,14 @@ fn build_staged(
             include_str!("stream-decoder.mjs"),
         )?;
     }
+    // The file exports of a page can use its store, which no native bundle holds.
+    if req.entry_file == "app.ts"
+        && WEB_EXPORTS
+            .iter()
+            .any(|name| check::export_offset(&source, name).is_some())
+    {
+        types.to_mut().push_str(include_str!("web-storage.d.ts"));
+    }
     let http = if publication == native::Publication::Actor {
         concat!(
             include_str!("exact-http-types.d.ts"),
@@ -741,8 +749,11 @@ fn checked_metafile(stage: &Path) -> Result<Metafile, BuildError> {
     Ok(meta)
 }
 
-/// The exports of `app.ts` that a browser page calls for its files. No other host does.
+/// The exports of `app.ts` that a browser page calls for its files. No other host does, so a
+/// native bundle leaves them out unless Contract declares them.
 const WEB_EXPORTS: [&str; 3] = ["pickFiles", "saveFile", "shareFiles"];
+
+const NATIVE_ENTRY: &str = "__exact_entry.mjs";
 
 /// The virtual capability whose import stays in the bundle for ibex to bind.
 pub const HTTP_CAPABILITY: &str = "exact:http";
@@ -751,13 +762,14 @@ fn run_bundler(
     tools: &Tools,
     snapshot: &snapshot::Snapshot,
     req: &BuildRequest<'_>,
+    entry: &str,
     public_env: &PublicEnv,
     output: &ToolOutput<'_>,
 ) -> Result<(Metafile, Output), BuildError> {
     let stage = snapshot.path();
     let out = output(
         Command::new(&tools.bundler)
-            .arg(format!("./{}", req.entry_file))
+            .arg(format!("./{entry}"))
             .args([
                 "--bundle",
                 "--minify-syntax",
@@ -841,20 +853,51 @@ fn bundle(
     confined: bool,
 ) -> Result<BuiltBundle, BuildError> {
     let stage = snapshot.path();
-    let (mut meta, mut out) = run_bundler(tools, snapshot, req, public_env, output)?;
+    let run = |entry| run_bundler(tools, snapshot, req, entry, public_env, output);
+    let (mut meta, mut out) = run(req.entry_file)?;
+    // An entry point retains all its exports, so another one names those that stay.
+    let reexport = |names: &[String]| {
+        let names: Vec<_> = names
+            .iter()
+            .map(|name| serde_json::json!(name).to_string())
+            .collect();
+        let names = names.join(",");
+        fs::write(
+            stage.join(NATIVE_ENTRY),
+            format!("export {{ {names} }} from './app.ts'"),
+        )
+    };
+    let mut entry = req.entry_file;
+    let mut kept = out.exports.clone();
+    kept.retain(|name| {
+        req.entry_file != "app.ts"
+            || !WEB_EXPORTS.contains(&name.as_str())
+            || req.expected_sources.contains(name)
+    });
+    if kept.len() < out.exports.len() {
+        entry = NATIVE_ENTRY;
+        reexport(&kept)?;
+        (meta, out) = run(entry)?;
+    }
     let mut local = local::enabled(stage);
     // The checker visits imports inside type-only dependencies too. Only
     // keep the native pump if a binding made it into the executable graph.
     if local && !out.inputs.keys().any(|p| local::binding(p)) {
-        let entry = snapshot::input(stage, req.entry_file)?;
-        let source = fs::read_to_string(&entry)?;
-        let app = source
+        let app = snapshot::input(stage, req.entry_file)?;
+        let source = fs::read_to_string(&app)?;
+        let source = source
             .strip_suffix(local::REEXPORT)
             .ok_or_else(|| bundle_error("missing staged native re-export"))?;
-        fs::write(entry, app)?;
-        (meta, out) = run_bundler(tools, snapshot, req, public_env, output)?;
+        fs::write(app, source)?;
+        if entry == NATIVE_ENTRY {
+            kept.retain(|name| name != local::PUMP);
+            reexport(&kept)?;
+        }
+        (meta, out) = run(entry)?;
         local = false;
     }
+    meta.inputs.remove(NATIVE_ENTRY);
+    out.inputs.remove(NATIVE_ENTRY);
     let mut expected: BTreeSet<_> = req.expected_sources.iter().collect();
     let pump = local::PUMP.to_owned();
     if local {
@@ -881,23 +924,18 @@ fn bundle(
             ),
         ));
     }
-    let undeclared = actual.difference(&expected).map(|name| name.as_str());
-    let (web, other): (Vec<_>, Vec<_>) =
-        undeclared.partition(|name| req.entry_file == "app.ts" && WEB_EXPORTS.contains(name));
-    for (names, hint) in [
-        (other, match req.entry_file {
+    let undeclared: Vec<_> = actual.difference(&expected).map(|n| n.as_str()).collect();
+    if !undeclared.is_empty() {
+        let hint = match req.entry_file {
             "app.ts" => "remove `export` from internal helpers not declared as a Contract `resource`, or declare matching `resource` calls in app.contract",
             _ => "export only the declared functions",
-        }),
-        (web, "only the web calls these by name, so only a web build can have them"),
-    ] {
-        if names.is_empty() {
-            continue;
-        }
+        };
         let source = fs::read_to_string(snapshot::input(stage, req.entry_file)?)?;
-        let places = names.iter().map(|name| check::export_position(&source, Some(name)));
+        let places = undeclared
+            .iter()
+            .map(|name| check::export_position(&source, Some(name)));
         let places: Vec<_> = places.collect();
-        let listed = names.iter().zip(&places);
+        let listed = undeclared.iter().zip(&places);
         let listed = listed.map(|(name, (line, _))| format!("{name} ({}:{line})", req.entry_file));
         let mut refusal = BuildError::new(
             "contract-ts-exports",

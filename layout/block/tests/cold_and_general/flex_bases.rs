@@ -39,6 +39,35 @@ fn a_percentage_minimum_height_is_not_an_items_base() {
     );
 }
 
+/// The margin leaves a column as tall as its content 80px to share out, in halves from bases of
+/// zero. From bases of `content`, the items would be 55px and 25px tall. The numbers are Chromium's
+/// and Firefox's.
+#[test]
+fn items_share_the_room_that_a_negative_margin_leaves_from_a_basis_of_zero() {
+    let growing = |margin: f32, height: f32| {
+        let mut s = style(Display::Flex);
+        s.flex_direction = FlexDirection::Column;
+        (s.flex_grow, s.flex_basis) = (1., px(0.));
+        s.margin[0] = px(margin);
+        let mut content = style(Display::Block);
+        content.size[1] = px(height);
+        content.flex_shrink = 0.;
+        node(s, vec![node(content, vec![])])
+    };
+    let mut column = style(Display::Flex);
+    column.flex_direction = FlexDirection::Column;
+    assert_boxes(
+        node(column, vec![growing(-80., 40.), growing(0., 10.)]),
+        &[
+            [0., 0., 320., 0.],
+            [0., -80., 320., 40.],
+            [0., 0., 320., 40.],
+            [0., -40., 320., 40.],
+            [0., 0., 320., 10.],
+        ],
+    );
+}
+
 /// The inner item is as low as its padding, whatever its negative margin takes from its content, and
 /// the outer one as tall as both items in it: 30px and 4px. The numbers are Chromium's and Firefox's.
 #[test]

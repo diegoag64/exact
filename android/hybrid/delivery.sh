@@ -63,6 +63,14 @@ delivery_assets() {
         "$stage/delivery.facts" "$nv_stage/src"
 }
 
+strip_library() {
+    if [ -x "$strip_bin" ]; then
+        "$strip_bin" --strip-all -o "$stage/lib/arm64-v8a/libexact_$1.so" "$stage/unstripped/libexact_$1.so"
+    else
+        cp "$stage/unstripped/libexact_$1.so" "$stage/lib/arm64-v8a/libexact_$1.so"
+    fi
+}
+
 # Builds `libexact_$1.so`, which exports the native methods of the class $2. It holds no part of a
 # plan, so it is the same for every app.
 host_library() {
@@ -92,11 +100,7 @@ host_library() {
             --target aarch64-linux-android --message-format=json-render-diagnostics "$@"
     )
     unset RUSTC_BOOTSTRAP
-    if [ -x "$strip_bin" ]; then
-        "$strip_bin" --strip-all -o "$stage/lib/arm64-v8a/libexact_$library.so" "$stage/unstripped/libexact_$library.so"
-    else
-        cp "$stage/unstripped/libexact_$library.so" "$stage/lib/arm64-v8a/libexact_$library.so"
-    fi
+    strip_library "$library"
 }
 
 delivery_library() {

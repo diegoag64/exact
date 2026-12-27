@@ -733,3 +733,22 @@ mod field_unit_tests {
         assert_eq!(exact_scene::flag::FIELDCHANGE, 1 << 11);
     }
 }
+
+#[cfg(exact_native)]
+impl crate::Session {
+    pub(crate) fn placeholder(&self, id: u32) -> &str {
+        // A button uses the field's slot. Keep the delimiter to distinguish its value
+        // from a date picker's placeholder without copying the text.
+        #[cfg(exact_access_options)]
+        if let Some((_, row)) = self.snapshot.row::<exact_scene::AdvisoryTitle>(id) {
+            if let Some((at, _)) = row.match_indices('\u{1}').nth(2) {
+                if at + 1 < row.len() {
+                    return &row[at..];
+                }
+            }
+        }
+        self.snapshot
+            .row::<exact_scene::FieldHints>(id)
+            .map_or("", |(_, hint)| hint)
+    }
+}

@@ -33,7 +33,7 @@ This app passes `exact check` on the web, iOS, macOS, Android and Linux.
 | --- | --- | --- |
 | `frame(id)` | The element's box as the person sees it, with scrolling and transforms applied | All five |
 | `measure("id")` | The element's height. See [Natural height](#natural-height). The `id` must be a literal. | All five |
-| `rangeFrame(id, start, end)` | The box around some of a text field's characters | Web, iOS and macOS |
+| `rangeFrame(id, start, end)` | The box around some of a text field's characters | Web, iOS, macOS and Linux |
 | `querySelectorAll(selector)` | The `id`s of the elements that carry a word you declared | Web |
 | `langOf(id)` | The language of the text there. See [the language of a section](contract.md#the-language-of-a-section) | All five |
 | `scrollMetrics(id)` | Where a scroller is and how much it holds. See [Is there more below?](#is-there-more-below) | Web, iOS and macOS |
@@ -138,7 +138,7 @@ It passes on all five hosts. The panel is an ordinary element, so a press outsid
 
 ## Put a toolbar over selected text
 
-`selectionchange` reports the selection, and `rangeFrame` says where it is. This works on the web, iOS and macOS:
+`selectionchange` reports the selection, and `rangeFrame` says where it is. This works on the web, iOS and macOS. Linux has `rangeFrame` but no `selectionchange`, so call it from another action there:
 
 ```contract
 component App:
@@ -169,6 +169,7 @@ component App:
 - The offsets count UTF-16 units, as JavaScript does. Two equal offsets give the position of the caret.
 - Any range of the text works, also one that nobody selected and one in a word that an input method is still composing. A range over several lines gives the box around all of them.
 - A password field is `unavailable`, and so is a range past the end of the text.
+- On Linux, an offset inside an emoji is `unavailable`. So is a range in a read-only field with `markup="markdown"`, which shows the text without its marks. While an input method is composing, a range that reaches past the caret is `unavailable`, and in an `input` so is one with right-to-left letters in or before it, or with no letters up to its end. A Linux window that shows a `collection` refuses `rangeFrame`.
 
 ## Find elements by a word
 

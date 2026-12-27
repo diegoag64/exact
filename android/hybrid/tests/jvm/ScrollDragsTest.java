@@ -170,7 +170,7 @@ final class ScrollDragsTest {
         var wheel = listening();
         var step = MotionEvent.obtain(1L, 20, ACTION_SCROLL, 80, 300, 0);
         step.wheelForTest = -1;
-        if (!wheel.canvas.scrollByWheel$main(step, false)) throw new AssertionError("wheel step");
+        if (!CanvasScrollKt.scrollByWheel(wheel.canvas, step, false)) throw new AssertionError("wheel step");
         if (wheel.list.getScrollY() == 0) throw new AssertionError("the wheel moved nothing");
         wheel.canvas.getWheelEnd$main().run();
         wheel.expect("rest");

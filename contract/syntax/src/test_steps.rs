@@ -216,7 +216,7 @@ steps! {
 pub enum Step {
     /// Inputs committed in order before the test lets replies land.
     Burst {
-        /// Plain taps, edits and key presses.
+        /// Plain taps, edits, key presses and events of native views.
         steps: Vec<Step>,
         /// The block's opening line.
         span: Span,

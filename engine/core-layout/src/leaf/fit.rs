@@ -261,6 +261,12 @@ impl MeasureLeaf for FittingLeaf {
     fn baseline_stays_in_box(&self) -> bool {
         self.own.drawn.baseline_stays_in_box()
     }
+    #[cfg(any(not(exact_core_product), exact_geometry_observers))]
+    fn cuts_text(&self, room: [LayoutUnit; 2], ellipsis: bool) -> Result<bool, LeafFailure> {
+        let shrunk = self.shrunk(room.map(LayoutUnit::raw))?;
+        let text = shrunk.as_deref().unwrap_or(&self.own);
+        text.drawn.cuts_text(room, ellipsis)
+    }
     fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
         let asked = &self.own.drawn.base.asked;
         // The solver decides the height from the width alone. The settled box has both.
@@ -284,16 +290,8 @@ impl MeasureLeaf for FittingLeaf {
 pub(crate) fn settled(driver: &CoreLayoutDriver, meta: &NodeMeta) -> Option<[i32; 2]> {
     meta.style.text_fit()?;
     let key = meta.key?;
-    let fragment = driver.job.accepted_fragment(key)?;
-    let [width, height] = driver.job.arena().with(fragment, |f| {
-        let (p, b) = (&f.padding, &f.border);
-        [
-            f.size.width - p.left - p.right - b.left - b.right,
-            f.size.height - p.top - p.bottom - b.top - b.bottom,
-        ]
-        .map(|side| side.max(LayoutUnit::ZERO))
-    });
     let leaf = driver.job.tree().measured_leaf(key)?;
+    let [width, height] = driver.content_room(key)?;
     // The leaf keeps the text it measured in this box.
     driver.asked.shrunk.set([0; 2]);
     driver.asked.height.set(Some(height.raw()));

@@ -13,14 +13,43 @@ const FIRST: u32 = 1 << 20;
 /// How many textures wait to be drawn into again.
 const IDLE: usize = 3;
 
-/// The layers that show one layer of the page: `body` in `round` in `clip`.
+/// The layers that show one layer of the page: `body` in `round` in `clip`, which is `beside` one
+/// of the host's or in the root.
 struct Panel {
     clip: Retained<CALayer>,
     round: Retained<CALayer>,
     body: Retained<CALayer>,
+    beside: Option<Beside>,
     at: Option<([i32; 2], [i32; 4], Option<Shape>)>,
     tiles: HashMap<[i32; 2], (Retained<CALayer>, Tile)>,
 }
+
+/// A layer of a view of the host's, by which the page's own are placed.
+#[derive(Clone, PartialEq)]
+enum Beside {
+    /// Below all that a scroller's view holds, and moved with it.
+    In(Retained<CALayer>),
+    /// Over a view that is in the same one as the root, or over a layer that is.
+    Over(Retained<CALayer>),
+}
+
+/// Whether a layer is after another in the layer that holds both.
+fn is_over(layer: &CALayer, under: &CALayer) -> bool {
+    let around = layer.superlayer();
+    if around.is_none() || around != under.superlayer() {
+        return false;
+    }
+    let layers = unsafe { around.and_then(|around| around.sublayers()) };
+    let mut layers = layers.iter().flatten();
+    // The first of the two is the one under.
+    layers
+        .find(|it| &**it == layer || &**it == under)
+        .as_deref()
+        == Some(under)
+}
+
+/// Below every layer of the host's.
+const BELOW: f64 = -((1 << 20) as f64);
 
 /// Shows a page's tiles in layers, and keeps the memory that they are drawn into.
 pub struct Host {
@@ -80,6 +109,10 @@ impl Host {
         }
     }
 
+    pub fn root(&self) -> Retained<CALayer> {
+        self.root.clone()
+    }
+
     /// Whether the GPU has not done all that it was given.
     pub fn is_drawing(&self) -> bool {
         !self.flying.is_empty()
@@ -95,12 +128,16 @@ impl Host {
     }
 
     /// Plans a refresh over `ground`, draws what it asks for and shows what is drawn.
-    /// Gives the plan, whose layers are those shown.
+    /// Gives the plan, whose layers are those shown. `carrier` gives the layer that a scroller's view
+    /// moves and clips its content with, if any, and where that content begins in the root, in points.
+    /// `parts` has the root of each of [`Page::apart`](exact_canonical::Page) that is shown.
     pub fn refresh(
         &mut self,
         tiles: &mut Tiles,
-        ground: [u8; 3],
+        ground: Option<[u8; 3]>,
         scrolled: impl Fn(u32) -> [i32; 2],
+        carrier: impl Fn(u32) -> Option<(Retained<CALayer>, [f64; 2])>,
+        parts: &[Option<Retained<CALayer>>],
     ) -> Plan {
         for reply in self.device.poll() {
             match reply.body {
@@ -151,13 +188,51 @@ impl Host {
             }
             tiles.reuse(frame);
         }
-        self.show(&plan.layers);
+        self.show(&plan.layers, carrier, parts);
         self.idle.extend(plan.free.iter().map(|view| view.index));
         self.trim();
         plan
     }
 
-    fn show(&mut self, layers: &[Layer]) {
+    /// The view beside the root that a layer of the host's is in.
+    fn sibling(&self, mut layer: Retained<CALayer>) -> Option<Retained<CALayer>> {
+        let around = self.root.superlayer()?;
+        loop {
+            let parent = layer.superlayer()?;
+            if parent == around {
+                return Some(layer);
+            }
+            layer = parent;
+        }
+    }
+
+    fn put(&self, panel: &mut Panel, beside: Option<Beside>) {
+        // The host reorders its views, which can bring one over a layer that was above it.
+        let stays = match &beside {
+            Some(Beside::Over(layer)) => is_over(&panel.clip, layer),
+            _ => panel.clip.superlayer().is_some(),
+        };
+        if panel.beside == beside && stays {
+            return;
+        }
+        match &beside {
+            None => self.root.addSublayer(&panel.clip),
+            Some(Beside::In(layer)) => layer.addSublayer(&panel.clip),
+            Some(Beside::Over(layer)) => {
+                if let Some(around) = layer.superlayer() {
+                    around.insertSublayer_above(&panel.clip, Some(layer));
+                }
+            }
+        }
+        (panel.beside, panel.at) = (beside, None);
+    }
+
+    fn show(
+        &mut self,
+        layers: &[Layer],
+        carrier: impl Fn(u32) -> Option<(Retained<CALayer>, [f64; 2])>,
+        parts: &[Option<Retained<CALayer>>],
+    ) {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         self.panels.retain(|key, panel| {
@@ -167,21 +242,49 @@ impl Host {
             }
             stays
         });
+        // The view that the next layer is over, and how many parts were before the layer before it.
+        let mut last: Option<Retained<CALayer>> = None;
+        let mut over = 0;
         for (order, page) in layers.iter().enumerate() {
             let mut panel = self.panels.remove(&page.key).unwrap_or_else(|| {
                 let (clip, round, body) = (layer(), layer(), layer());
-                clip.setMasksToBounds(true);
                 clip.addSublayer(&round);
                 round.addSublayer(&body);
-                self.root.addSublayer(&clip);
                 Panel {
                     clip,
                     round,
                     body,
+                    beside: None,
                     at: None,
                     tiles: HashMap::new(),
                 }
             });
+            if page.over != over {
+                over = page.over;
+                // A page that UIKit has not begun to push is in no window yet.
+                let mut views = parts[..over].iter().rev().flatten();
+                last = views.find_map(|root| self.sibling(root.clone())).or(last);
+            }
+            let carrier = carrier(page.key.node);
+            let (beside, z) = match (&carrier, &last) {
+                (Some((layer, _)), _) => (Some(Beside::In(layer.clone())), BELOW + order as f64),
+                (None, Some(view)) => (Some(Beside::Over(view.clone())), view.zPosition()),
+                (None, None) => (None, order as f64),
+            };
+            self.put(&mut panel, beside);
+            if carrier.is_none() && last.is_some() {
+                last = Some(panel.clip.clone());
+            }
+            panel.clip.setZPosition(z);
+            // The view clips what it moves.
+            let mut page = page.clone();
+            if let Some((layer, begins)) = carrier {
+                last = self.sibling(layer).or(last);
+                page.offset = [0, 0];
+                let [x, y] = begins.map(|edge| -(edge * self.scale).round() as i32);
+                (page.clip, page.round) = ([x, y, x, y], None);
+            }
+            panel.clip.setMasksToBounds(page.clip[0] < page.clip[2]);
             let at = Some((page.offset, page.clip, page.round));
             if panel.at != at {
                 let clip = page.clip;
@@ -207,11 +310,12 @@ impl Host {
                 panel
                     .round
                     .setMaskedCorners(round_ones.map(|(corner, _)| corner).collect());
-                let by = [0, 1].map(|i| f64::from(page.offset[i] - round[i]) / self.scale);
+                // A carried body has its place in `clip` already.
+                let from = if clip[0] < clip[2] { round } else { [0; 4] };
+                let by = [0, 1].map(|i| f64::from(page.offset[i] - from[i]) / self.scale);
                 panel.body.setPosition(CGPoint::new(by[0], by[1]));
                 panel.at = at;
             }
-            panel.clip.setZPosition(order as f64);
             panel.tiles.retain(|at, (layer, _)| {
                 let stays = page.tiles.iter().any(|tile| tile.at == *at);
                 if !stays {

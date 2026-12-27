@@ -131,6 +131,8 @@ pub struct FontSize {
     pub alignment: u8,
     /// Bit 0: field, bits 1..=3: white_space (0..=4), bit 4: text_overflow, bit 5: single-line editor, bit 6: Markdown, bit 7: AppKit field without the system's border.
     flags: u8,
+    /// The `text-transform` of a Markdown source, for its reader to apply.
+    transform: u8,
     /// A named style's leading times the size; `None` is normal.
     leading_bits: u32,
     pub face: crate::style_ir::TextFace,
@@ -154,8 +156,10 @@ impl FontSize {
     pub fn field(self) -> bool {
         self.flags & 1 != 0
     }
-    pub fn with_markdown(mut self, enabled: bool) -> Self {
-        self.flags = (self.flags & !64) | (u8::from(enabled) << 6);
+    /// The font of a Markdown source, whose reader applies `transform` to the words it shows.
+    pub fn with_markdown(mut self, transform: u8) -> Self {
+        self.flags |= 64;
+        self.transform = transform;
         self
     }
     pub fn is_markdown(self) -> bool {
@@ -397,6 +401,9 @@ pub(crate) struct LayoutRow {
     atoms: Option<alloc::rc::Rc<AtomSource>>,
     formatted_time: bool,
     reads_body: bool,
+    /// Flips when the scroll spacing of a snap port or area changes.
+    #[cfg(exact_native)]
+    respaced: bool,
     /// Zero until a step changes the box's paint, then 1 and 2 by turns.
     #[cfg(exact_dials)]
     dial: u8,
@@ -860,6 +867,8 @@ impl LayoutSeam {
             atoms: None,
             formatted_time: false,
             reads_body: false,
+            #[cfg(exact_native)]
+            respaced: false,
             #[cfg(exact_dials)]
             dial: 0,
             kind,
@@ -1107,6 +1116,8 @@ impl LayoutSeam {
                     style
                 }
             };
+            #[cfg(exact_native)]
+            let respaced = new.snap_respaced(&row.style.get());
             let (changes, was, relayout) = {
                 let old = row.style.get();
                 if new == &*old {
@@ -1136,7 +1147,12 @@ impl LayoutSeam {
             };
             drop(borrowed);
             let new = shared.map_or_else(|| self.shared(fresh.unwrap(), None, retained, j), Ok)?;
-            self.edit(id, j)?.style = new;
+            let row = self.edit(id, j)?;
+            row.style = new;
+            #[cfg(exact_native)]
+            {
+                row.respaced ^= respaced;
+            }
             #[cfg(exact_dials)]
             self.sync_dial(id, j)?;
             #[cfg(exact_text_fit)]

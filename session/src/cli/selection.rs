@@ -110,31 +110,57 @@ impl Subject {
         .map_err(|error| explained(ids::SESSION_REFUSED, error))
     }
 
-    pub fn source(&self, r: &Request) -> Result<Option<crate::authored::Sources>, Diagnostic> {
+    pub fn source(
+        &self,
+        r: &Request,
+        client: &Client,
+    ) -> Result<Option<crate::authored::Sources>, Diagnostic> {
         self.file
             .as_deref()
             .zip(self.selected.as_ref())
-            .map(|(file, selected)| snapshot(r, file, &selected.source_revision))
+            .map(|(file, selected)| snapshot(r, client, file, &selected.source_revision))
             .transpose()
     }
 
-    pub fn check_source(&self, r: &Request) -> Result<(), Diagnostic> {
-        self.source(r).map(|_| ())
+    pub fn check_source(&self, r: &Request, client: &Client) -> Result<(), Diagnostic> {
+        self.source(r, client).map(|_| ())
     }
 }
 
-/// The sources of the page this request asks its host about.
-pub(super) fn sources(r: &Request) -> Result<crate::authored::Sources, String> {
-    crate::authored::Sources::read(&r.cwd, crate::target_of(r.host))
+/// The platform whose files the page this request asks about is built from.
+fn platform(r: &Request, client: &Client) -> Result<Option<&'static str>, Diagnostic> {
+    match r.host {
+        Some(host) => Ok(crate::target_of(host)),
+        None => Ok((progress(client)?.platform).and_then(|name| crate::platform(&name))),
+    }
+}
+
+/// A compiler session that compiles the page as its host or the session's engine did.
+pub(super) fn compiler(
+    r: &Request,
+    client: &Client,
+) -> Result<contract::CompileSession, Diagnostic> {
+    let platform = platform(r, client)?;
+    Ok(match r.host {
+        Some(_) => contract::CompileSession::for_target(platform),
+        None => crate::test_driver::CompileMode::development(platform).compiler(),
+    })
+}
+
+/// The sources of the page this request asks about.
+pub(super) fn sources(r: &Request, client: &Client) -> Result<crate::authored::Sources, String> {
+    let platform = platform(r, client).map_err(|refusal| refusal.message)?;
+    crate::authored::Sources::read(&r.cwd, platform)
 }
 
 pub(super) fn snapshot(
     r: &Request,
+    client: &Client,
     file: &str,
     revision: &str,
 ) -> Result<crate::authored::Sources, Diagnostic> {
     let refused = |error| explained(ids::SESSION_REFUSED, error);
-    let sources = sources(r).map_err(refused)?;
+    let sources = sources(r, client).map_err(refused)?;
     sources.verify(revision, file).map_err(refused)?;
     Ok(sources)
 }

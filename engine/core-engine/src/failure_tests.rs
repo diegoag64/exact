@@ -75,6 +75,9 @@ pub(crate) fn test_host(viewport: Viewport) -> HostInputs {
                 widest = widest.max(n.min(wrap));
                 lines += n.max(1).div_ceil(wrap);
             }
+            if r.paragraph.line_clamp > 0 {
+                lines = lines.min(r.paragraph.line_clamp as usize);
+            }
             Metrics::new(
                 (advance * widest as f32).min(width),
                 size * lines as f32,

@@ -121,7 +121,7 @@ component App:
   action picked(files: Picked[]):
     log = "picked " + files.map(f => f.name).join(",")
   action pasted(e: ClipboardEvent):
-    log = "pasted " + e.files.join(",")
+    log = "pasted " + e.files.map(f => f.path).join(",")
   action dropped(e: DragEvent):
     log = "dropped " + e.files.map(f => f.name).join(",")
   view:
@@ -272,9 +272,12 @@ export function sourceCases({site, channel, backend, install, openTab, pressed, 
         await tab.getByTestId(id).evaluate((node, type) => {
           const data = new DataTransfer();
           for (const name of ['b.txt', 'a.txt']) data.items.add(new File(['x'], name));
-          node.dispatchEvent(type === 'paste'
-            ? new ClipboardEvent(type, {bubbles: true, cancelable: true, clipboardData: data})
-            : new DragEvent(type, {bubbles: true, cancelable: true, dataTransfer: data}));
+          const event = type === 'paste'
+            ? new ClipboardEvent(type, {bubbles: true, cancelable: true})
+            : new DragEvent(type, {bubbles: true, cancelable: true, dataTransfer: data});
+          // Firefox ignores clipboardData in the constructor.
+          if (type === 'paste') Object.defineProperty(event, 'clipboardData', {value: data});
+          node.dispatchEvent(event);
         }, type);
         await waiting();
         await answer();

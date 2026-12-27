@@ -541,7 +541,9 @@ final class MacDialogHost {
         snapshot.subtree([dialogId]), in: snapshot, notifyEngine: opening.kind == 3)
     }
 
-    let surface = presenter?.contentView ?? host
+    // A picture of a hidden window shows the page, which is not the whole window beside a sidebar.
+    let onPage = background && presenter === host.window
+    let surface = onPage ? host : presenter?.contentView ?? host
     if opening.kind == 3 {
       guard let content = host.views[dialogId] else { return }
       let popover = Popover(
@@ -843,6 +845,11 @@ private func backgroundCard(_ content: NSView, cardFrame: NSRect, popover: Bool 
   shadowHost.wantsLayer = true
   if let layer = shadowHost.layer {
     if popover { layer.zPosition = 9_998 }
+    // A window of its own would paint this behind the content.
+    content.effectiveAppearance.performAsCurrentDrawingAppearance {
+      layer.backgroundColor = NSColor.windowBackgroundColor.cgColor
+    }
+    layer.cornerRadius = radius
     (layer.shadowColor, layer.shadowOpacity) = (NSColor.black.cgColor, popover ? 0.22 : 0.28)
     (layer.shadowRadius, layer.shadowOffset) = (
       popover ? 12 : 18, CGSize(width: 0, height: popover ? -4 : -8)

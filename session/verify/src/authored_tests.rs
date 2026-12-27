@@ -11,7 +11,7 @@ fn expected(test: &TestDecl) -> Result<(&str, &str, Option<Body>), String> {
 /// The tests of the app in `root`, read against its plan.
 fn read(root: &std::path::Path) -> Vec<TestDecl> {
     let (plan, _) = contract::compile_path_for_verification(&root.join("app.contract")).unwrap();
-    super::read(root, &plan).unwrap()
+    super::read(root, None, &plan).unwrap()
 }
 
 #[test]

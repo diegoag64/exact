@@ -293,6 +293,20 @@ impl Desk {
             .await;
     }
 
+    /// Move the pointer off `button`. GTK drops a move that comes back within one frame.
+    async fn leave(&self, button: &Widget) {
+        self.input(&["mousemove", "--window", "%1", "2", "2"]).await;
+        self.left(button).await;
+    }
+
+    async fn left(&self, button: &Widget) {
+        let over = gtk4::StateFlags::PRELIGHT;
+        self.until("the pointer leaves", || {
+            !button.state_flags().contains(over)
+        })
+        .await;
+    }
+
     async fn hover(&self, widget: &Widget) {
         let bounds = widget.compute_bounds(&self.window).unwrap();
         let (dx, dy) = self.window.surface_transform();
@@ -312,10 +326,10 @@ fn on_a_window<F: std::future::Future<Output = ()> + 'static>(
     let done = Rc::new(Cell::new(false));
     let ended = done.clone();
     glib::spawn_future_local(async move {
+        let own = |w: &Window| w.is_mapped() && w.title().as_deref() == Some(&*title);
         let window = loop {
             let mut all = Window::list_toplevels().into_iter();
-            if let Some(w) = all.find_map(|w| w.downcast::<Window>().ok().filter(|w| w.is_mapped()))
-            {
+            if let Some(w) = all.find_map(|w| w.downcast::<Window>().ok().filter(own)) {
                 break w;
             }
             glib::timeout_future(Duration::from_millis(20)).await;
@@ -361,14 +375,14 @@ fn the_pointer_opens_a_whole_hint_and_leaving_closes_it() {
             .ancestor(gtk4::ScrolledWindow::static_type())
             .is_none());
         assert!(!popover.has_focus() && popover.focus_child().is_none());
-        desk.input(&["mousemove", "--window", "%1", "2", "2"]).await;
+        desk.leave(&one).await;
         desk.expect("leave", None).await;
         desk.hover(&one).await;
         desk.expect("again", Some("About One")).await;
         desk.input(&["click", "1"]).await;
         desk.expect("press", None).await;
         desk.shows("Presses 1").await;
-        desk.input(&["mousemove", "--window", "%1", "2", "2"]).await;
+        desk.leave(&one).await;
         desk.hover(&one).await;
         desk.expect("after a press", Some("About One")).await;
         desk.input(&["click", "5"]).await;
@@ -378,10 +392,61 @@ fn the_pointer_opens_a_whole_hint_and_leaving_closes_it() {
 
 #[gtk4::test]
 #[ignore = "requires an isolated X11 display with xdotool"]
+fn a_keyboard_hint_opens_in_a_window_under_a_resting_pointer() {
+    on_a_window([Some(50), None], |desk| async move {
+        desk.hover(&desk.button("One")).await;
+        desk.expect("hover", Some("About One")).await;
+    });
+    // The next window opens at the same place.
+    on_a_window([Some(50), Some(0)], |desk| async move {
+        let one = desk.button("One");
+        one.grab_focus();
+        desk.input(&["key", "Tab"]).await;
+        desk.expect("Tab", Some("About Two")).await;
+        // A pointer that moves asks for its hint again.
+        desk.leave(&one).await;
+        desk.hover(&one).await;
+        desk.expect("the pointer moves", Some("About One")).await;
+        // It can also come from outside of the window, in one move.
+        desk.input(&["mousemove", "1200", "1000"]).await;
+        desk.left(&one).await;
+        one.grab_focus();
+        desk.input(&["key", "Tab"]).await;
+        desk.expect("Tab again", Some("About Two")).await;
+        desk.hover(&one).await;
+        desk.expect("the pointer comes in", Some("About One")).await;
+    });
+    // Escape does not lose a pointer that has not moved. A press does.
+    for (then, moved) in [
+        (["key", "Escape"], Some("About One")),
+        (["click", "1"], None),
+    ] {
+        on_a_window([Some(50), Some(0)], move |desk| async move {
+            let one = desk.button("One");
+            one.grab_focus();
+            desk.input(&["key", "Tab"]).await;
+            desk.expect("Tab", Some("About Two")).await;
+            let over = gtk4::StateFlags::PRELIGHT;
+            desk.until("the late enter", || one.state_flags().contains(over))
+                .await;
+            desk.input(&then).await;
+            desk.expect(then[0], None).await;
+            desk.input(&["mousemove_relative", "3", "2"]).await;
+            glib::timeout_future(Duration::from_millis(200)).await;
+            desk.expect("a move over One", moved).await;
+            // The next window finds the pointer over its first button.
+            desk.hover(&one).await;
+        });
+    }
+}
+
+#[gtk4::test]
+#[ignore = "requires an isolated X11 display with xdotool"]
 fn the_keyboard_opens_a_hint_and_escape_closes_it() {
     on_a_window([None, Some(0)], |desk| async move {
         // A focus change without a key opens nothing.
         let one = desk.button("One");
+        desk.leave(&one).await;
         one.grab_focus();
         // Row two is partly hidden, so GTK scrolls it into view.
         desk.input(&["key", "Tab"]).await;

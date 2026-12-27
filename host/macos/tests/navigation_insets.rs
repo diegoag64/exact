@@ -280,6 +280,9 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
         include_str!("../../../apple/motion/LocalTransfer.swift"),
         include_str!("../../../apple/swift/LinkOffer.swift"),
         include_str!("../swift/DragLinks.swift"),
+        include_str!("../swift/LinkFiles.swift"),
+        include_str!("../../../apple/image-pipeline/ExactAppFiles.swift"),
+        include_str!("../../../apple/motion/SavedLinkFile.swift"),
         include_str!("../swift/SpringLinks.swift"),
         include_str!("SpringLinkProbe.swift"),
     ]);
@@ -1043,6 +1046,7 @@ fn finder_drop_copies_regular_files_for_the_live_receiver() {
     run_appkit(&[
         include_str!("../../../apple/motion/LocalTransfer.swift"),
         &imported,
+        include_str!("../../../apple/motion/FileDropFilter.swift"),
         include_str!("../swift/FinderDrop.swift"),
         include_str!("../../../apple/motion/LocalDrop.swift"),
         &copy,

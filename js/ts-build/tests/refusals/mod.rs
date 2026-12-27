@@ -341,8 +341,7 @@ export function read(): string {
   const count: number = \"1\";
   return words() + count + window.name;
 }
-export function pickFiles(): string { return window.name; }
-export function other(): string { return \"\"; }
+export function other(): string { return window.name; }
 ";
     let words = "export const words = (): string => new Function(\"return 1\")();\n";
     let error = beside_words(dir.path(), entry, words).err().unwrap();
@@ -351,16 +350,95 @@ export function other(): string { return \"\"; }
     let said = error.to_string();
     for reason in [
         "TS2322",
-        "pickFiles (app.ts:6)",
-        "other (app.ts:7)",
-        "only the web calls these by name",
+        "other (app.ts:6)",
         "`window` in app at app.ts:4:28",
-        "Also at app.ts:6:46",
+        "Also at app.ts:6:42",
         "`new Function` in app at words.ts:1:36",
     ] {
         assert!(said.contains(reason), "{reason}: {said}");
     }
     assert_eq!(said.matches("`window`").count(), 1, "{said}");
+}
+
+/// Only a page calls these exports, so a native bundle holds neither them nor what they use.
+#[test]
+fn a_native_bundle_leaves_out_the_file_exports_of_the_web() {
+    if resolve_tools_or_skip("a_native_bundle_leaves_out").is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let entry = r#"import { words } from "./words";
+const held = new Map<string, File>();
+export function pickFiles(files: File[]) {
+  return files.map(file => ({ path: URL.createObjectURL(file), name: file.name }));
+}
+export const saveFile = (path: string, name: string) => { document.title = name + held.get(path)?.size; };
+function share(paths: string[]) { return paths.map(path => held.get(path)); }
+export { share as shareFiles };
+export function read(): string { return words(); }
+"#;
+    let words = "export const words = (): string => \"Hi\";\n";
+    let built = |entry: &str| beside_words(dir.path(), entry, words);
+    let shared = built(entry).unwrap();
+    assert_eq!(shared.manifest.exports, ["read"]);
+    let modules = shared.manifest.modules.iter();
+    let mut modules: Vec<_> = modules.map(|module| &*module.path).collect();
+    modules.sort_unstable();
+    assert_eq!(modules, ["app.ts", "words.ts"]);
+    for web in ["createObjectURL", "document", "held", "share"] {
+        assert!(
+            !shared.bundle_mjs.contains(web),
+            "{web}: {}",
+            &*shared.bundle_mjs
+        );
+    }
+
+    let misspelled = entry.replace("const saveFile", "const saveFiles");
+    let error = built(&misspelled).err().unwrap();
+    assert_eq!(error.code(), "contract-ts-exports");
+    let said = error.to_string();
+    assert!(
+        said.contains("undeclared export(s): saveFiles (app.ts:6)"),
+        "{said}"
+    );
+    assert!(!said.contains("pickFiles"), "{said}");
+
+    // What a resource runs is still judged.
+    let called = entry.replace("return words()", r#"saveFile("a", "b"); return words()"#);
+    let said = built(&called).err().unwrap().to_string();
+    assert!(said.contains("`document` in app at app.ts:6:"), "{said}");
+}
+
+/// A native bundle pays nothing for a module or a store that only its web exports use.
+#[test]
+fn the_file_exports_of_the_web_can_use_modules_and_storage() {
+    if resolve_tools_or_skip("the_file_exports_of_the_web").is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let entry = r#"import { getCurrentPosition } from "@exact/location";
+import { words } from "./words";
+export async function saveFile(path: string, name: string) {
+  const at = await getCurrentPosition();
+  document.title = name + at.status + (await import.meta.storage.fs.readFile(path)).byteLength;
+}
+export function read(): string { return words(); }
+"#;
+    let words = "export const words = (): string => \"Hi\";\n";
+    let shared = beside_words(dir.path(), entry, words).unwrap();
+    assert_eq!(shared.manifest.exports, ["read"]);
+    assert!(
+        !shared.bundle_mjs.contains("invoke"),
+        "{}",
+        &*shared.bundle_mjs
+    );
+
+    let reads = entry.replace(
+        "read(): string { return words(); }",
+        "read(): string { return import.meta.storage.fs.directories.data; }",
+    );
+    let error = beside_words(dir.path(), &reads, words).err().unwrap();
+    assert!(error.to_string().contains("`import.meta`"), "{error}");
 }
 
 /// An import that both the checker and the bundler cannot resolve is named once.

@@ -4,7 +4,7 @@ import AppKit
 @MainActor final class FileDrag: NSObject, @preconcurrency NSDraggingInfo {
   var draggingDestinationWindow: NSWindow?
   var draggingSequenceNumber = 0
-  var draggingSource: Any? { nil }
+  var draggingSource: Any?
   var draggingSourceOperationMask = NSDragOperation.copy
   var draggingLocation = NSPoint(x: 10, y: 20)
   private let board = NSPasteboard.withUniqueName()

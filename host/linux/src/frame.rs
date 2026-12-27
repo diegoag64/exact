@@ -1,4 +1,5 @@
-//! A frame of whole pixels. With `smooth-pictures`, circular photos blend at the rim.
+//! A frame of whole pixels. With `smooth-pictures`, circular photos blend at the rim, and
+//! with `frames` every round corner does.
 
 use crate::font;
 
@@ -8,6 +9,7 @@ mod drawn;
 pub use drawn::Drawn;
 #[cfg(feature = "frames")]
 mod layer;
+mod rim;
 
 /// A rectangle of whole pixels. An empty one has no width or no height.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -529,7 +531,8 @@ impl Frame {
         if seen.is_empty() || rgba & 0xff == 0 {
             return;
         }
-        if rgba & 0xff == 255 && clip.round.is_none() && radii == [radii[0]; 4] {
+        let smooth = cfg!(feature = "frames") && radii != SQUARE;
+        if rgba & 0xff == 255 && clip.round.is_none() && radii == [radii[0]; 4] && !smooth {
             // Equal corners cut the same columns on both sides. Fit once.
             let corner = fitted(rect, radii)[0];
             let ink = opaque(rgba);
@@ -565,14 +568,52 @@ impl Frame {
         colours: [u32; 4],
         clip: Clip,
     ) {
+        self.bordered(rect, radii, 0, widths, colours, clip);
+    }
+
+    /// Fill `rect`'s rounded shape with `ground`, and paint its border over that.
+    pub(crate) fn bordered(
+        &mut self,
+        rect: Rect,
+        radii: Radii,
+        ground: u32,
+        widths: [i32; 4],
+        colours: [u32; 4],
+        clip: Clip,
+    ) {
+        // A smooth rim takes both at once, so that the ground does not show around the border.
+        #[cfg(not(feature = "frames"))]
+        self.fill(rect, radii, clip, ground);
         let (inner, inner_radii) = inner(rect, radii, widths);
         let [top, right, bottom, left] = colours;
         self.rows(&[(rect, radii)], clip, |x, y, row| {
+            #[cfg(feature = "frames")]
+            blend_row(row, ground);
             if y < inner.y {
                 blend_row(row, top);
             } else if y >= inner.y + inner.h {
                 blend_row(row, bottom);
             } else {
+                #[cfg(feature = "frames")]
+                if inner_radii != SQUARE {
+                    let shape = rim::Rim::new(&[(rect, fitted(rect, radii))], y);
+                    let hole = rim::Rim::new(&[(inner, inner_radii)], y);
+                    let (from, to) = hole.filled();
+                    // Where the inner curves cross, the row has no hole, and the sides meet halfway.
+                    let split = from.min(from.midpoint(to));
+                    let split = split.clamp(inner.x, inner.x + inner.w);
+                    for (x, pixel) in (x..).zip(row) {
+                        if !(from..to).contains(&x) {
+                            let mut inked = *pixel;
+                            blend(&mut inked, if x < split { left } else { right });
+                            // The rim blends later, so this is the border's share of the box alone.
+                            let whole = shape.share(x).max(1);
+                            let border = whole.saturating_sub(hole.share(x));
+                            rim::mix(pixel, inked, border * 255 / whole);
+                        }
+                    }
+                    return;
+                }
                 // A zero-width inset splits the row where the left border ends.
                 let (from, to) = span(inner, inner_radii, y);
                 let len = row.len() as i32;
@@ -623,11 +664,48 @@ impl Frame {
         }
         self.materialize();
         self.mark(clip.rect);
+        #[cfg(feature = "frames")]
+        {
+            let shapes = clip.round.iter().chain(mask);
+            let mut shapes: Vec<_> = shapes.map(|&(r, radii)| (r, fitted(r, radii))).collect();
+            if shapes.iter().any(|&(_, radii)| radii != SQUARE) {
+                shapes.push((clip.rect, SQUARE));
+                return self.smooth_rows(&shapes, clip.rect, paint);
+            }
+        }
         for y in clip.rect.y..clip.rect.y + clip.rect.h {
             let (from, to) = clip.masked(y, 0, self.width as i32, mask);
             if from < to {
                 let row = &mut self.pixels[y as usize * self.width as usize..];
                 paint(from, y, &mut row[from as usize..to as usize]);
+            }
+        }
+    }
+
+    /// Paint each row whole, then let what was there before show through at the rim.
+    #[cfg(feature = "frames")]
+    fn smooth_rows(&mut self, shapes: &Mask, area: Rect, paint: impl Fn(i32, i32, &mut [u32])) {
+        let mut under = Vec::new();
+        for y in area.y..area.y + area.h {
+            let rim = rim::Rim::new(shapes, y);
+            let ((from, to), (left, right)) = (rim.touched(), rim.filled());
+            if from == to {
+                continue;
+            }
+            let row = &mut self.pixels[y as usize * self.width as usize..];
+            let row = &mut row[from as usize..to as usize];
+            let edge = |x: &i32| !(left..right).contains(x);
+            under.clear();
+            under.extend(
+                (from..to)
+                    .filter(edge)
+                    .map(|x| (x, row[(x - from) as usize])),
+            );
+            paint(from, y, row);
+            for &(x, before) in &under {
+                let pixel = &mut row[(x - from) as usize];
+                let inked = std::mem::replace(pixel, before);
+                rim::mix(pixel, inked, rim.share(x));
             }
         }
     }

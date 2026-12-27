@@ -305,7 +305,9 @@ try MainActor.assumeIsolated {
   let first = try drops().map(contents)
   precondition(first == ["ROWS.CSV"])
   filter("x-exact/file")
+  drag.draggingSource = box
   release([b, a])
+  drag.draggingSource = nil
   let ordered = try drops().map(contents)
   precondition(ordered == ["b.txt", "a.txt"])
 

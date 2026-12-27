@@ -69,7 +69,7 @@ fn an_app_that_reads_no_page_ignores_the_lifecycle() {
 }
 
 #[test]
-fn a_visibility_task_runs_once_on_return_to_its_own_window() {
+fn a_visibility_task_runs_once_for_each_change_of_its_own_window() {
     let source = include_str!("fixtures/multi-window/app.contract")
         .replace(
             "component App",
@@ -114,8 +114,7 @@ component App
     assert!(first.next_deadline().is_none());
     assert!(first.set_window_visibility(false, true, 0));
     assert!(first.set_window_visibility(false, false, 0));
-    run_task(&mut first);
-    assert_eq!(state(&mut first, &mut shown), "2");
+    assert_eq!(state(&mut first, &mut shown), "3");
     assert!(first.next_deadline().is_none());
     assert!(second.next_deadline().is_none());
     assert!(second.take_and_acknowledge_delta().is_none());
@@ -127,6 +126,53 @@ fn run_task(session: &mut Session) {
         session.wake_deadline(arm.token, 0),
         exact_android::WakeOutcome::Ran
     );
+}
+
+/// A paused Activity runs no timer, so nothing here wakes a deadline.
+#[test]
+fn a_paused_app_hears_that_it_was_hidden_and_shown_in_order() {
+    let (mut session, mut mirror) = boot(
+        r#"type Page = { visibilityState: string, hasFocus: bool }
+component App:
+  resource page = exactPage() as shape Page
+  state heard = ""
+  state left = false
+  state beats = 0
+  task tick mount:
+    every(1000, beat)
+  task leaving when page.visibilityState == "hidden" key=page.visibilityState:
+    change(leave)
+  task returned when left && page.visibilityState == "visible" key=page.visibilityState:
+    change(comeBack)
+  task unfocused when !page.hasFocus key=page.hasFocus:
+    change(blurred)
+  action beat:
+    beats = beats + 1
+  action leave:
+    left = true
+    heard = `${heard} hidden`
+  action comeBack:
+    heard = `${heard} visible`
+  action blurred:
+    heard = `${heard} blur`
+  view:
+    text(`${beats}${heard}`, testId="state")
+"#,
+    );
+    session.set_test_clock_ms(10.);
+    assert!(session.set_window_visibility(true, false, 0));
+    for (focused, hidden, heard) in [
+        (false, false, "0 blur"),
+        (false, true, "0 blur hidden"),
+        (false, false, "0 blur hidden visible"),
+        (true, false, "0 blur hidden visible"),
+        (false, false, "0 blur hidden visible blur"),
+    ] {
+        assert!(session.set_window_visibility(focused, hidden, 0));
+        let shown = state(&mut session, &mut mirror);
+        assert_eq!(shown, heard, "focused {focused}, hidden {hidden}");
+        assert_eq!(session.next_deadline().unwrap().at_ms, 1000.);
+    }
 }
 
 #[test]

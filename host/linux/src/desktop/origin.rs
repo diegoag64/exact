@@ -99,12 +99,15 @@ fn run_presenter(
         .nth(1)
         .is_some_and(|arg| arg == "--verify")
     {
-        return Ok(());
+        return entry::check_surfaces(&app);
     }
     entry.admit(plan.plan())?;
     if dev && !app.dev {
         return Err("wrong Linux host or launch mode".into());
     }
+    let Some(entry) = entry.first(plan.plan(), dev)? else {
+        return Ok(());
+    };
     let catalogue = vector::decode(&app)?;
     let mut options = Options::collection(&app.id, commands, plan.plan(), dev);
     #[cfg(feature = "wayland-desktop")]
@@ -113,6 +116,10 @@ fn run_presenter(
     }
     options.entry = entry;
     options.hint_delays = app.hint_delays;
+    #[cfg(feature = "surfaces")]
+    {
+        options.surfaces = surface::App::new(&app);
+    }
     #[cfg(any(feature = "script", feature = "notifications"))]
     let calls = connect(&mut app);
     window(app.name.clone(), options, move |font, channels| {
@@ -299,6 +306,18 @@ struct Edit {
     changed: Option<String>,
 }
 
+/// What to show once the action of the same input has run.
+#[cfg(feature = "context-menus")]
+struct Asked {
+    /// The menu to open or close.
+    menu: Option<Binding>,
+    /// The node that has the action, and the first turn that can run it.
+    action: Option<(u32, u64)>,
+    /// The text under the pointer, if no menu is named for it. It hears whether it can open a
+    /// menu of its own.
+    text: Option<(u32, futures_channel::oneshot::Sender<bool>)>,
+}
+
 #[derive(Default)]
 pub(super) struct Display {
     identity: Option<ShownIdentity>,
@@ -315,10 +334,8 @@ pub(super) struct Display {
     companion: TerminalCompanion,
     nav: Navigation,
     menus: exact_core_engine::terminal_menus::Menus,
-    /// A menu to open or close once the action of the same input has run. The action
-    /// is the node that has it and the first turn that can run it.
     #[cfg(feature = "context-menus")]
-    asked: Option<(Binding, Option<(u32, u64)>)>,
+    asked: Option<Asked>,
     /// `None` when the plan places no status item.
     #[cfg(feature = "tray")]
     placed: Option<crate::host::status::Placed>,
@@ -326,6 +343,9 @@ pub(super) struct Display {
     pub(super) asks: std::collections::VecDeque<tray::Ask>,
     pub(super) fill: Option<bool>,
     pub(super) closes: bool,
+    /// The texts of `postMessage` from the turns up to the scene's revision.
+    #[cfg(feature = "surfaces")]
+    messages: Vec<exact_core_engine::SurfaceMessage>,
     presented: Option<Painted>,
     typed: HashMap<u32, String>,
     scroll: HashMap<u32, f32>,
@@ -368,6 +388,10 @@ impl Backend for Device {
     }
     fn take_close(&mut self) -> bool {
         std::mem::take(&mut self.view.closes)
+    }
+    #[cfg(feature = "surfaces")]
+    fn take_surface_messages(&mut self) -> Vec<exact_core_engine::SurfaceMessage> {
+        std::mem::take(&mut self.view.messages)
     }
     fn take_screen(&mut self) -> Option<bool> {
         self.view.fill.take()
@@ -699,6 +723,10 @@ impl Display {
                 }
                 self.dirty |= crate::host::Media::follow(&mut self.media, engine.engine())?;
             }
+            // A frame in flight can hold back the revision that shows a new canvas. Its messages
+            // stay in the engine until then.
+            #[cfg(feature = "surfaces")]
+            self.messages.extend(engine.take_surface_messages());
             let open = self.menus.hint.is_some();
             #[cfg(feature = "context-menus")]
             let open = open || !self.menus.stack.is_empty();
@@ -708,15 +736,23 @@ impl Display {
                 });
             }
             #[cfg(feature = "context-menus")]
-            if let Some((menu, action)) = self.asked.take() {
+            if let Some(Asked { menu, action, text }) = self.asked.take() {
                 let ran = action.is_none_or(|(node, from)| accepted(engine, node, from));
-                let covered = |n| self.nav.covered(&self.scene, n);
-                let next = self
-                    .companion
-                    .rebind(&self.scene, &menu, &self.menus.stack, covered);
-                let same = |next: &Binding| (next.opener, next.root) == (menu.opener, menu.root);
                 let shows = ran && !engine.take_prevented();
-                if let Some(menu) = next.filter(|next| shows && same(next)) {
+                if let Some((node, text)) = text {
+                    let reached = self.scene.item(node).is_some()
+                        && !self.nav.covered(&self.scene, node)
+                        && !self.nav.inert(&self.scene, &self.companion, node)
+                        && !self.companion.behind_dialog(&self.scene, node);
+                    let _ = text.send(shows && reached);
+                }
+                let next = menu.filter(|_| shows).and_then(|menu| {
+                    let covered = |n| self.nav.covered(&self.scene, n);
+                    let open = &self.menus.stack;
+                    let next = self.companion.rebind(&self.scene, &menu, open, covered);
+                    next.filter(|next| next.same_menu(&menu))
+                });
+                if let Some(menu) = next {
                     if menu.anchor.is_some() {
                         self.menus.dismiss(0);
                     }
@@ -873,7 +909,7 @@ impl Display {
                 return Ok(());
             }
             #[cfg(feature = "tray")]
-            Action::Status(node, generation) => {
+            Action::Status(_, node, generation) => {
                 let mut rows = self.placed.iter().flat_map(|placed| placed.icons());
                 if !rows.any(|row| row.takes(node, generation)) {
                     return Ok(());
@@ -885,6 +921,8 @@ impl Display {
                 reminders::open(engine, &url);
                 return Ok(());
             }
+            #[cfg(feature = "surfaces")]
+            Action::Drawn(event) => return event.apply(engine),
             Action::Back(_) => {
                 let core = engine.engine();
                 let modal = self.companion.open_modals.last();
@@ -919,6 +957,10 @@ impl Display {
             {
                 return self.field(engine, t, FieldAction::Hover(entered));
             }
+            Action::Intersect(t, seen) => {
+                let (inside, ratio) = (seen.inside, seen.ratio);
+                return self.field(engine, t, FieldAction::Intersect { inside, ratio });
+            }
             #[cfg(feature = "context-menus")]
             Action::Dismiss(_, _, depth) => {
                 self.menus.dismiss(depth);
@@ -926,7 +968,7 @@ impl Display {
                 return Ok(());
             }
             #[cfg(feature = "context-menus")]
-            Action::Context(t, anchor) => {
+            Action::Context(t, anchor, text) => {
                 let (action, owner) = self.companion.context_owners(&self.scene, t.node);
                 let _ = engine.take_prevented();
                 let menu = owner.and_then(|node| {
@@ -934,7 +976,11 @@ impl Display {
                     self.companion
                         .context_binding(&self.scene, node, anchor, covered)
                 });
-                self.asked = menu.map(|m| (m, action.map(|n| (n, engine.next_turn_index()))));
+                self.asked = Some(Asked {
+                    menu,
+                    action: action.map(|n| (n, engine.next_turn_index())),
+                    text: text.filter(|_| owner.is_none()).map(|text| (t.node, text)),
+                });
                 let Some(node) = action else { return Ok(()) };
                 let generation = self.scene.item(node).ok_or("Missing element")?;
                 let generation = generation.node.generation;
@@ -960,7 +1006,11 @@ impl Display {
                 let _ = engine.take_prevented();
                 let acts = self.companion.nodes[&t.node].has_press;
                 let turn = acts.then(|| (t.node, engine.next_turn_index()));
-                self.asked = menu.map(|m| (m, turn));
+                self.asked = Some(Asked {
+                    menu,
+                    action: turn,
+                    text: None,
+                });
                 if !acts {
                     return Ok(());
                 }
@@ -1080,6 +1130,17 @@ impl Display {
                     .flat_map(|p| &p.scrollers)
                     .any(|p| p.node == t.node) =>
             {
+                // GTK reports every pixel for an observer, including steps inside the buffer.
+                let core = engine.engine();
+                if core.posted_is_empty()
+                    && core
+                        .scroll_quiet_interval(t.node)
+                        .is_some_and(|(lo, hi)| (lo..hi).contains(&position.offset))
+                    && core.scroll_moves_observers(t.node)
+                    && engine.move_quiet_window(t.node, position.offset)
+                {
+                    return Ok(());
+                }
                 Event::Scroll {
                     node: t.node,
                     motion: ScrollMotion::Offset(position.offset),

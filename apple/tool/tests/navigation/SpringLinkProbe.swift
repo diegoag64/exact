@@ -270,6 +270,17 @@ final class RepeatingProvider: NSItemProvider, @unchecked Sendable {
   host.dropInteraction(destination, performDrop: missed)
   precondition(missing.item.ended, "missing receiver")
   scene.observeDrops = true
+  scene.dropBytes = Data("image/*,.CSV".utf8) as NSData
+  for items in [[documents[1], documents[2]], [documents[0]]] {
+    let wrong = external(items)
+    precondition(host.dropInteraction(destination, sessionDidUpdate: wrong).operation == .forbidden)
+    precondition(host.actions.isEmpty)
+  }
+  let csv = external([documents[1]])
+  precondition(host.dropInteraction(destination, sessionDidUpdate: csv).operation == .copy, "CSV")
+  host.dropInteraction(destination, sessionDidExit: csv)
+  host.actions.removeAll()
+  scene.dropBytes = Data(".epub, .json".utf8) as NSData
   precondition(host.dropInteraction(destination, canHandle: drop), "external EPUBs refused")
   precondition(host.dropInteraction(destination, sessionDidUpdate: drop).operation == .copy)
   let active = FileDrop.transfer(drop)!
@@ -308,6 +319,18 @@ final class RepeatingProvider: NSItemProvider, @unchecked Sendable {
 
   host.actions.removeAll()
   host.selection = nil
+  scene.dropBytes = Data("image/*,.CSV".utf8) as NSData
+  documents[2].itemProvider.suggestedName = "advertised.csv"
+  let disguised = external([documents[1], documents[2]])
+  let actual = FileDrop.transfer(disguised)!
+  precondition(host.dropInteraction(destination, sessionDidUpdate: disguised).operation == .copy)
+  host.dropInteraction(destination, performDrop: disguised)
+  wait(actual, cleaned: true)
+  documents[2].itemProvider.suggestedName = "books.json"
+  precondition(host.actions == [.localover, .localleave] && host.selection == nil)
+  precondition(!FileManager.default.fileExists(atPath: actual.directory.path))
+  host.actions.removeAll()
+  scene.dropBytes = Data("x-exact/file".utf8) as NSData
   let copying = external([drop.items[1]])
   let earlier = FileDrop.transfer(copying)!
   _ = host.dropInteraction(destination, sessionDidUpdate: copying)
@@ -418,6 +441,12 @@ final class RepeatingProvider: NSItemProvider, @unchecked Sendable {
   wait(partial)
   precondition(host.actions.isEmpty && host.selection == nil)
   precondition(!FileManager.default.fileExists(atPath: partial.directory.path))
+}
+
+func namedLinkFiles(_ paths: [String], _ names: [String], _ resources: URL?) -> [LinkPhoto]? {
+  guard let resources else { return nil }
+  let storage = ExactAppFiles(home: resources.path, mac: nil)
+  return LinkPhoto.collection(paths, names, resources, storage)
 }
 
 @main
@@ -805,6 +834,47 @@ enum Probe {
     precondition(album("assets%2F..%2Fother.jpg\n", "X\n") == nil)
     precondition(album("assets%2Fescape.jpg\n", "X\n") == nil)
     precondition(album("", "") == nil)
+    do {
+      let temp = folder.appendingPathComponent("tmp")
+      try! FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
+      let downloaded = temp.appendingPathComponent("a81f.pdf")
+      try! firstBytes.write(to: downloaded)
+      let data = folder.appendingPathComponent("Library/Application Support/data")
+      let mail = data.appendingPathComponent("mail")
+      let sibling = data.appendingPathComponent("mailbox")
+      for dir in [mail, sibling] {
+        try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try! firstBytes.write(to: dir.appendingPathComponent("a.pdf"))
+      }
+      let path = "app:/data/mail/a.pdf\n"
+      let name = "Report.pdf\n"
+      precondition(album(path, name) == nil)
+      try! JSONEncoder().encode(["app:/data/mail"]).write(
+        to: folder.appendingPathComponent("ExactDragReads.json"))
+      precondition(album(path, name)?.files == true)
+      try! FileManager.default.createSymbolicLink(
+        at: mail.appendingPathComponent("alias"), withDestinationURL: sibling)
+      for other in ["mailbox", "mail/../mailbox", "mail/alias"] {
+        precondition(album("app:/data/\(other)/a.pdf\n", name) == nil)
+      }
+      let fileItems = album("app:/tmp/a81f.pdf\n", "Report.pdf\n")!.dragItems()
+      try! FileManager.default.removeItem(at: downloaded)
+      let local = HeldDrop()
+      local.items = fileItems
+      precondition(FileDrop.transfer(local) != nil)
+      let provider = fileItems[0].itemProvider
+      precondition(provider.suggestedName == "Report.pdf")
+      var received: Data?
+      provider.loadFileRepresentation(forTypeIdentifier: UTType.pdf.identifier) { url, _ in
+        let data = url.flatMap { try? Data(contentsOf: $0) }
+        DispatchQueue.main.async { received = data }
+      }
+      let deadline = Date(timeIntervalSinceNow: 5)
+      while received == nil && Date() < deadline {
+        RunLoop.main.run(mode: .default, before: deadline)
+      }
+      precondition(received == firstBytes)
+    }
     let fileOffer = album(pair, titles)!
     precondition(fileOffer.files && fileOffer.photos.map(\.name) == ["山.jpg", "A%.png"])
     @MainActor func missing(_ title: String, _ body: String) -> LinkOffer? {

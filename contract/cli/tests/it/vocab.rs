@@ -493,6 +493,7 @@ fn contextual_attributes_are_refused_elsewhere() {
         ("historyswipe", "view", "historyswipe=done"),
         ("reachstart", "view", "reachstart=done"),
         ("reachend", "view", "reachend=done"),
+        ("truncationchange", "view", "truncationchange=cut"),
         ("scrollsnapchange", "view", "scrollsnapchange=done"),
         ("text-transform", "input", "text-transform=\"uppercase\""),
         ("selectionchange", "view", "selectionchange=done"),
@@ -583,7 +584,7 @@ fn contextual_attributes_are_refused_elsewhere() {
     assert_eq!(listed, tested, "every CONTEXTUAL entry needs a case");
     for (name, tag, attr) in cases.iter().chain([&("robots", "view", "robots=\"x\"")]) {
         let source =
-            format!("component App\n  action done\n    let x = 1\n  action got(data: string)\n    let y = data\n  view\n    {tag} {attr}\n");
+            format!("component App\n  action done\n    let x = 1\n  action got(data: string)\n    let y = data\n  action cut(truncated: bool)\n    let z = truncated\n  view\n    {tag} {attr}\n");
         let error = contract::compile(&source).unwrap_err();
         let id = if matches!(*name, "reachstart" | "reachend") {
             "lower-collection-edge"
@@ -596,6 +597,18 @@ fn contextual_attributes_are_refused_elsewhere() {
         };
         assert_eq!(error.id, id, "{tag} {attr}: {error}");
     }
+}
+
+#[test]
+fn an_inline_run_cannot_say_that_its_paragraph_is_cut() {
+    let source = |run: &str, paragraph: &str| {
+        format!("component App\n  action cut(truncated: bool)\n    let z = truncated\n  view\n    text line-clamp=2{paragraph}\n      text \"Row\"{run}\n")
+    };
+    let cut = " truncationchange=cut";
+    contract::compile(&source("", cut)).unwrap();
+    let error = contract::compile(&source(cut, "")).unwrap_err();
+    assert_eq!(error.id, "lower-attr-tag", "{error}");
+    assert!(error.to_string().contains("Put it on the paragraph"));
 }
 
 #[test]
@@ -1088,7 +1101,7 @@ fn transform_vocab_names_the_functions_and_the_individual_properties() {
             "at most 8 2D functions",
             "`skewX`",
             "translate=\"0px 25px\"",
-            "The web alone draws",
+            "The web and Linux alone draw",
         ] {
             assert!(note.contains(expected), "{expected}: {note}");
         }
@@ -1381,5 +1394,19 @@ fn an_image_stands_among_the_runs_of_a_paragraph_or_of_an_element_in_it() {
             compile(attributes, inside).is_err(),
             "{attributes} {inside}"
         );
+    }
+}
+
+#[test]
+fn gesture_edges_describe_the_ios_literal() {
+    let name = "-exact-defer-system-gestures";
+    let text = stdout(&vocab(&[name]));
+    let doc: Value = serde_json::from_str(&stdout(&vocab(&[name, "--json"]))).unwrap();
+    let attr = &doc["attribute"];
+    assert_eq!(attr["type"], "string literal");
+    assert!(attr["note"].as_str().unwrap().contains("iOS only"));
+    for word in ["top", "left", "bottom", "right", "none"] {
+        assert!(attr["accepts"].as_str().unwrap().contains(word));
+        assert!(text.contains(word), "{text}");
     }
 }

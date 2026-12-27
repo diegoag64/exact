@@ -49,7 +49,7 @@ pub const SLICES: &[Slice] = &[
         dir: "clipboard",
         slice: "core",
         schema: exact_pkg_clipboard::schema,
-        swift: &["swift/ExactClipboard.swift"],
+        swift: &["swift/ExactClipboard.swift", "swift/Sanitizer.swift"],
     },
     Slice {
         dir: "device",
@@ -103,7 +103,10 @@ pub const SLICES: &[Slice] = &[
         dir: "notifications",
         slice: "local",
         schema: exact_pkg_notifications::schema,
-        swift: &["swift/ExactNotifications.swift"],
+        swift: &[
+            "swift/ExactNotifications.swift",
+            "swift/NotificationPath.swift",
+        ],
     },
     Slice {
         dir: "oauth",

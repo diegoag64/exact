@@ -87,7 +87,7 @@ pub trait Service: Send {
 
 pub struct Package {
     pub(crate) schema: ModuleSchema,
-    open: Box<dyn FnOnce() -> Box<dyn Service> + Send>,
+    pub(crate) open: Box<dyn FnOnce() -> Box<dyn Service> + Send>,
 }
 
 impl Package {
@@ -163,6 +163,10 @@ fn arguments(names: &[String], args: &[Value]) -> Result<Fields, String> {
 fn argument(value: &Value) -> Result<Json, String> {
     Ok(match value {
         Value::Bool(b) => Json::Bool(*b),
+        // An `int` of the schema refuses a fraction, also `3.0`. A `number` takes both.
+        Value::Number(n) if n.fract() == 0. && n.abs() < (1u64 << 53) as f64 => {
+            Json::from(*n as i64)
+        }
         Value::Number(n) if n.is_finite() => Json::from(*n),
         Value::Option(value) => value.as_deref().map_or(Ok(Json::Null), argument)?,
         Value::List(items) => items.iter().map(argument).collect::<Result<_, _>>()?,
@@ -174,6 +178,9 @@ struct Job {
     key: u64,
     queued: bool,
     superseded: bool,
+    /// The number that the status item shows once the call has succeeded.
+    #[cfg(feature = "notifications")]
+    badge: Option<(u32, futures_channel::mpsc::UnboundedSender<u32>)>,
     context: Context,
     operation: String,
     arguments: Fields,
@@ -235,6 +242,8 @@ impl Session {
             key,
             queued,
             superseded: false,
+            #[cfg(feature = "notifications")]
+            badge: None,
             context: Context {
                 call,
                 data_dir: export.data_dir.clone(),
@@ -344,6 +353,12 @@ impl Worker {
                                 Err("provider panicked".into())
                             })
                         };
+                        #[cfg(feature = "notifications")]
+                        if let Some((count, badge)) = job.badge.filter(|_| reply.is_ok()) {
+                            if !job.superseded {
+                                let _ = badge.unbounded_send(count);
+                            }
+                        }
                         if *job.context.answers_later.get_mut() {
                             continue;
                         }
@@ -447,6 +462,8 @@ pub struct Services {
     gate: Arc<Gate>,
     #[cfg(feature = "notifications")]
     reminders: Vec<Job>,
+    #[cfg(feature = "notifications")]
+    badge: Option<futures_channel::mpsc::UnboundedSender<u32>>,
 }
 
 impl Services {
@@ -466,6 +483,14 @@ impl Services {
     #[cfg(feature = "providers")]
     pub(crate) fn commands_views(&self) -> bool {
         !self.methods.is_empty()
+    }
+
+    /// The numbers that the app puts on its icon, oldest first.
+    #[cfg(all(feature = "notifications", any(test, feature = "tray")))]
+    pub(crate) fn badges(&mut self) -> futures_channel::mpsc::UnboundedReceiver<u32> {
+        let (send, counts) = futures_channel::mpsc::unbounded();
+        self.badge = Some(send);
+        counts
     }
 
     /// Give the window what it presents. Without one, a presentation is refused.
@@ -509,8 +534,7 @@ impl Services {
             let data_dir = if schema.kind == exact_module_schema::ModuleKind::AppLocal {
                 let slug = exact_module_schema::local::slug(package)?;
                 app_dir.map(|dir| Arc::<Path>::from(dir.join("modules").join(slug)))
-            } else if package == NOTIFICATIONS && exact_module_schema::local::routed_reminders(plan)
-            {
+            } else if package == NOTIFICATIONS {
                 app_dir.map(Arc::from)
             } else {
                 None
@@ -552,7 +576,9 @@ impl Services {
                         operation: op.name.clone(),
                         access,
                         fields,
-                        present: op.affinity == ExecutionAffinity::Main,
+                        // The number on the icon needs the main thread only where the toolkit shows it.
+                        present: op.affinity == ExecutionAffinity::Main
+                            && *package != NOTIFICATIONS,
                         reads_clipboard: *package == clipboard::PACKAGE_ID,
                         result: Shape::from_plan(plan, result.ty)?,
                         stream: schema
@@ -626,6 +652,8 @@ impl Services {
             }),
             #[cfg(feature = "notifications")]
             reminders: Vec::new(),
+            #[cfg(feature = "notifications")]
+            badge: None,
         })
     }
 }
@@ -796,8 +824,9 @@ impl Calls for Services {
         if package == NOTIFICATIONS {
             // The portal may acknowledge a post before the desktop assigns it
             // an id. Send only the last valid post or cancellation per id this turn.
+            // The two calls for the number on the icon have no id, so the last one counts.
             for prior in &mut self.reminders {
-                if prior.arguments["id"] == job.arguments["id"] {
+                if prior.arguments.get("id") == job.arguments.get("id") {
                     prior.superseded = true;
                 }
             }
@@ -809,7 +838,9 @@ impl Calls for Services {
 
     #[cfg(feature = "notifications")]
     fn flush_reminders(&mut self) {
-        for job in self.reminders.drain(..) {
+        for mut job in self.reminders.drain(..) {
+            job.badge =
+                notifications::badge(&job.operation, &job.arguments).zip(self.badge.clone());
             self.gate.dispatch(NOTIFICATIONS, job);
         }
     }

@@ -5,6 +5,7 @@ use super::{libraries::Libraries, library, maps, scanner, webkit, write, Result}
 use exact_module_schema::{local, Target};
 use exact_pkg_clipboard as clipboard;
 use exact_pkg_notifications as notifications;
+use exact_pkg_passkeys as passkeys;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -37,6 +38,25 @@ fn pictures(plan: &exact_plan::Plan) -> Option<&str> {
     .filter(|_| local::sanitizes_clipboard(plan, clipboard::WRITE_PNG))
 }
 
+pub(super) fn credential_manager(
+    plan: &exact_plan::Plan,
+) -> Option<(&'static [(&'static str, &'static str)], &'static str)> {
+    let updates = plan.modules.iter().any(|row| {
+        local::provider_interface(plan.str(row.package)) == passkeys::PACKAGE_ID
+            && plan.str(row.declared) == passkeys::SIGNAL
+    });
+    if updates {
+        Some((&passkeys::ANDROID_PROJECT, passkeys::ANDROID_MANIFEST))
+    } else if local::immediate_passkeys(plan) {
+        Some((
+            &passkeys::ANDROID_IMMEDIATE_PROJECT,
+            passkeys::ANDROID_IMMEDIATE_MANIFEST,
+        ))
+    } else {
+        None
+    }
+}
+
 /// The packages in the release record: those that link libraries or declare a component.
 pub(crate) fn recorded(plan: &exact_plan::Plan) -> BTreeSet<&str> {
     let mut ids = library::app_modules(plan);
@@ -44,6 +64,7 @@ pub(crate) fn recorded(plan: &exact_plan::Plan) -> BTreeSet<&str> {
     ids.extend(pictures(plan).map(local::provider_interface));
     ids.extend(webkit::used(plan).then_some(webkit::ID));
     ids.extend(scanner::used(plan).then_some(scanner::ID));
+    ids.extend(credential_manager(plan).map(|_| passkeys::PACKAGE_ID));
     ids.extend(maps::used(plan).then_some(maps::ID));
     ids
 }
@@ -70,7 +91,7 @@ pub(super) fn release(app: &Path, plan: &exact_plan::Plan) -> Result<Option<loca
                 &settings,
             ]
             .into_iter()
-            .chain(notifications::ANDROID_PUSH_PROJECT.map(|(_, text)| text))
+            .chain(project(plan).map(|(_, text)| text))
             {
                 hash.update(Sha256::digest(text));
             }
@@ -90,6 +111,20 @@ pub(super) fn release(app: &Path, plan: &exact_plan::Plan) -> Result<Option<loca
         }
         let digest = format!("{:x}", hash.finalize());
         linked.push((schema, [(clipboard::PACKAGE_ID.into(), digest)].into()));
+    }
+    if let Some((project, manifest)) = credential_manager(plan) {
+        let id = format!("local/{}", passkeys::PACKAGE_ID);
+        let schema = local::passkeys_provider(plan, &id, passkeys::schema())?;
+        let mut hash = Sha256::new();
+        hash.update(Sha256::digest(manifest));
+        for (_, source) in project {
+            hash.update(Sha256::digest(source));
+        }
+        for source in super::passkey_sources(&schema)?.values() {
+            hash.update(Sha256::digest(source));
+        }
+        let digest = format!("{:x}", hash.finalize());
+        linked.push((schema, [(passkeys::PACKAGE_ID.into(), digest)].into()));
     }
     if webkit::used(plan) {
         linked.push(webkit::record());
@@ -154,12 +189,25 @@ pub(super) fn sources(dir: &Path, channels: &str, events: bool) -> Result<()> {
     )
 }
 
+fn project(plan: &exact_plan::Plan) -> [(&'static str, &'static str); 4] {
+    if credential_manager(plan).is_some() {
+        notifications::ANDROID_PUSH_WITH_CREDENTIALS
+    } else {
+        notifications::ANDROID_PUSH_PROJECT
+    }
+}
+
 /// Resolve Firebase from the package's locked project and link it.
-pub(super) fn link(libraries: &mut Libraries, dir: &Path, min_sdk: u32) -> Result<()> {
+pub(super) fn link(
+    libraries: &mut Libraries,
+    plan: &exact_plan::Plan,
+    dir: &Path,
+    min_sdk: u32,
+) -> Result<()> {
     libraries
         .link_package(
             notifications::PACKAGE_ID,
-            &notifications::ANDROID_PUSH_PROJECT,
+            &project(plan),
             notifications::ANDROID_PUSH_MANIFEST,
             Some(notifications::ANDROID_PUSH_NATIVE),
             dir,

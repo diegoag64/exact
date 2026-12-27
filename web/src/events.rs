@@ -44,6 +44,7 @@ pub(crate) enum Attachment {
     EveryPointer,
     Frame,
     Resize,
+    Truncation,
     Edge,
     Intersection,
     Navigation,
@@ -104,6 +105,7 @@ const TRANSFORM_RELEASE_ARGS: &[&str] = &[
 ];
 const TRANSFORM_GEOMETRY_ARGS: &[&str] =
     &["e.detail[0]", "e.detail[1]", "e.detail[2]", "e.detail[3]"];
+const PINCH_ARGS: &[&str] = &["e.detail[0]", "e.detail[1]", "e.detail[2]"];
 const PAN_RELEASE_ARGS: &[&str] = &["e.detail[0]", "e.detail[1]", "e.detail.slice(2,5)"];
 const MEDIA_TIME_ARGS: &[&str] = &["Number.isFinite(e.target?.currentTime)?e.target.currentTime:0"];
 const MEDIA_DURATION_ARGS: &[&str] = &["Number.isFinite(e.target?.duration)?e.target.duration:0"];
@@ -171,6 +173,8 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Volumechange => Disposition::Lowered(Lowered { dom: "volumechange", inline: false, carried: Carried::None, attachment: Attachment::Media }),
         E::Error => Disposition::Lowered(Lowered { dom: "error", inline: false, carried: Carried::Fixed(MEDIA_ERROR_ARGS), attachment: Attachment::Media }),
         E::Canplay => Disposition::Lowered(Lowered { dom: "canplay", inline: false, carried: Carried::None, attachment: Attachment::Media }),
+        E::Pinch => Disposition::Lowered(Lowered { dom: "pinch", inline: false, carried: Carried::Fixed(PINCH_ARGS), attachment: Attachment::Gesture }),
+        E::Pinchrelease => Disposition::Lowered(Lowered { dom: "pinchrelease", inline: false, carried: Carried::Fixed(PINCH_ARGS), attachment: Attachment::Gesture }),
         E::Pancancel => Disposition::Lowered(Lowered { dom: "pancancel", inline: false, carried: Carried::None, attachment: Attachment::LayoutPan }),
         E::Pan => Disposition::Lowered(Lowered { dom: "pan", inline: false, carried: Carried::Fixed(&["e.detail[0]", "e.detail[1]"]), attachment: Attachment::LayoutPan }),
         E::Select => Disposition::Lowered(Lowered { dom: "select", inline: false, carried: Carried::Selection, attachment: Attachment::Listener }),
@@ -196,6 +200,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Previoustrack => Disposition::Refused("previoustrack needs its own web delivery mechanism"),
         E::Nexttrack => Disposition::Refused("nexttrack needs its own web delivery mechanism"),
         E::Stop => Disposition::Refused("stop needs its own web delivery mechanism"),
+        E::Truncationchange => Disposition::Lowered(Lowered { dom: "truncationchange", inline: false, carried: Carried::Fixed(&["e.truncated"]), attachment: Attachment::Truncation }),
         E::Fullscreenchange => Disposition::Lowered(Lowered { dom: "fullscreenchange", inline: false, carried: Carried::Fixed(&["e.target.getRootNode().fullscreenElement===e.target"]), attachment: Attachment::Listener }),
         E::Keyup => Disposition::Lowered(Lowered { dom: "keyup", inline: false, carried: Carried::Key, attachment: Attachment::Listener }),
         E::Keycapture => Disposition::Lowered(Lowered { dom: "keydown", inline: false, carried: Carried::Key, attachment: Attachment::Capture }),
@@ -229,8 +234,8 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Compositionstart => Disposition::Lowered(Lowered { dom: "compositionstart", inline: false, carried: Carried::Composition, attachment: Attachment::Listener }),
         E::Compositionend => Disposition::Lowered(Lowered { dom: "compositionend", inline: false, carried: Carried::Composition, attachment: Attachment::Listener }),
         E::Accessibilityfocuschange => Disposition::Refused("The web does not expose screen reader focus to a page. Remove `accessibilityfocuschange` and keep the controls on screen."),
-        E::Scrolldragstart => Disposition::Refused("The web does not send `scrolldragstart`. Use `scroll` and `scrollend` here: they run while the content moves and once it has come to rest. Only Android and a standalone iOS app report the start of a drag."),
-        E::Scrolldragend => Disposition::Refused("The web does not send `scrolldragend`. Use `scrollend` here: it runs once the content has come to rest, momentum included. Only Android reports that a finger let go or lost the touch."),
+        E::Scrolldragstart => Disposition::Refused("The web does not send `scrolldragstart`. Use `scroll` for movement and `scrollend` when it stops. Only Android, standalone iOS apps and macOS report the start of a drag."),
+        E::Scrolldragend => Disposition::Refused("The web does not send `scrolldragend`. Use `scrollend` when movement stops, including momentum. Only Android and standalone iOS apps report release or cancellation."),
         E::Detentrelease => Disposition::Lowered(Lowered { dom: "detentrelease", inline: false, carried: Carried::Fixed(&["e.target", "e.velocity"]), attachment: Attachment::Gesture }),
         E::Longpress => Disposition::Lowered(Lowered { dom: "longpress", inline: false, carried: Carried::None, attachment: Attachment::Gesture }),
     }
@@ -533,8 +538,8 @@ pub(crate) fn arguments(
         Carried::ImageError => &["'error'"],
         Carried::Drag(tokens) if tokens.text => DROP_TEXT_ARGS,
         Carried::Drag(_) => DRAG_ARGS,
-        Carried::Paste(false) => &["[e.text,e.picked.map(f=>f.path)]"],
-        Carried::Paste(true) => &["[e.text,e.picked.map(f=>f.path),e.html]"],
+        Carried::Paste(false) => &[concat!("[e.text,", picked!(), "]")],
+        Carried::Paste(true) => &[concat!("[e.text,", picked!(), ",e.html]")],
         Carried::Scroll if window && count == 3 => &[
             "e.target.scrollLeft",
             "e.target.scrollTop",
@@ -613,6 +618,7 @@ pub(crate) fn extended_events(
         EventKind::Fullscreenchange,
         EventKind::Wheel,
         EventKind::Resize,
+        EventKind::Truncationchange,
         EventKind::Intersect,
         EventKind::Pointerdown,
         EventKind::Pointermove,
@@ -679,7 +685,7 @@ pub(crate) fn runtime_for_plan(
             hover_record: hover_record(plan),
             paste_html: exact_core_plan::paste_html_required(plan),
             early_media: early,
-            page_events: crate::page_scroll::events(plan),
+            page_events: crate::page_scroll::events(plan, false, false),
             settle_cancelled_input: plan.router.is_none(),
             ..RowHooks::plain()
         },
@@ -720,6 +726,10 @@ fn runtime_for(
     removal.push_if(kinds.contains(&EventKind::Wheel), include_str!("wheel.js"));
     let resize = kinds.contains(&EventKind::Resize);
     removal.push_if(resize, include_str!("resize.js"));
+    let truncation = kinds.contains(&EventKind::Truncationchange);
+    if truncation {
+        removal.push_str(&compact_script(include_str!("truncation.js")));
+    }
     let intersect = kinds.contains(&EventKind::Intersect);
     if intersect {
         let intersect = include_str!("intersect.js");
@@ -787,6 +797,7 @@ fn runtime_for(
             _ => "",
         };
         let unobserve = pick(resize, "retireResize(node);");
+        let uncut = pick(truncation, "retireCut(node);");
         let unseen = pick(intersect, "retireIntersection(node);");
         let unlisten = if window { "node._offWindow?.();" } else { "" };
         let clear_end = pick(
@@ -797,7 +808,7 @@ fn runtime_for(
             ownership && picture_lifecycle(kinds),
             "if(node.localName==='video')node._pictureOwner=retireOwner();",
         );
-        removal.push_str(&format!("function retireEvents(node){{node._retired=true;{clear_end}{picture}{focus}{release}{pointer}{unobserve}{unseen}{unlisten}for(const child of node.children??node._slots.values())retireEvents(child);}}"));
+        removal.push_str(&format!("function retireEvents(node){{node._retired=true;{clear_end}{picture}{focus}{release}{pointer}{unobserve}{uncut}{unseen}{unlisten}for(const child of node.children??node._slots.values())retireEvents(child);}}"));
     }
     if attachments.is_empty() {
         return removal;
@@ -1035,6 +1046,10 @@ fn runtime_for(
         resize,
         "if(row.event[1]==='Resize'){observeElement(n,run);return;}",
     );
+    out.push_if(
+        truncation,
+        "if(row.event[1]==='Truncation'){observeCut(n,run);return;}",
+    );
     if kinds.contains(&EventKind::Close) {
         out.push_str("if(row.event[0]==='close'){");
         if hooks.bound_dialog {
@@ -1044,9 +1059,9 @@ fn runtime_for(
         }
         out.push_str("return;}");
     }
-    if !hooks.page_events.is_empty() {
-        removal.push_str(&hooks.page_events);
-        out.push_str("if((row.event[0]==='scroll'||row.event[0]==='scrollend')&&n.hasAttribute('data-exact-scroll-document'))attachPage(n,row.event[0],run);");
+    if let Some((script, taken)) = &hooks.page_events {
+        removal.push_str(script);
+        out.push_str(&format!("if((row.event[0]==='scroll'||row.event[0]==='scrollend')&&({taken}))attachPage(n,row.event[0],run);"));
     }
     // A row that left the page hears that it closed, so its script takes the action itself.
     out.push_if(
@@ -1055,7 +1070,9 @@ fn runtime_for(
     );
     if kinds.contains(&EventKind::Scrollend) {
         // Deliver the last coalesced scroll offset before the end event.
-        out.push_str("if(row.event[0]==='scrollend'){n.addEventListener('scrollend',e=>requestAnimationFrame(()=>run(e)));return;}");
+        out.push_str("if(row.event[0]==='scrollend'){n.addEventListener('scrollend',e=>{requestAnimationFrame(()=>run(e))");
+        out.push_if(hooks.after_scroll, ";viewportAfterScroll()");
+        out.push_str("});return;}");
     }
     if kinds.contains(&EventKind::Scrollsnapchange) {
         removal.push_str(&compact_script(include_str!("snap-change.js")));
@@ -1183,7 +1200,14 @@ fn runtime_for(
         removal.push_str(&hooks.inert.guard(&drag));
         out.push_str("if(row.event[1]==='HeightDrag'){if(n.dataset.exactGesture!==undefined){n.$heightrelease=(h,v)=>run({stopPropagation(){},height:h,velocity:v});return;}attachHeightDrag(n,run);return;}");
     }
-    out.push_if(has(Attachment::Gesture) || has(Attachment::Reorder), "if(row.event[1]==='Gesture'){const k=row.event[0];const h=(...a)=>run({stopPropagation(){},detail:a,target:a[0],velocity:a[1],height:a[0]});if(k==='swiperight')n.$swipe=h;else if(k==='swipeleft')n.$swipeleft=h;else if(k==='detentrelease')n.$detentrelease=h;else if(k==='transformrelease')n.$trelease=h;else if(k==='transformgeometry')n.$tgeometry=h;else if(k==='dblclick')n.$dblclick=h;else if(k==='longpress')n.$longpress=h;else if(k==='heightrelease')n.$heightrelease=h;return;}if(row.event[1]==='Reorder'){n.$reorderdrop=(item,before,ev)=>run({stopPropagation(){},item,before,from:ev?.from??'',to:ev?.to??''});return;}");
+    let gestures = has(Attachment::Gesture) || has(Attachment::Reorder);
+    out.push_if(gestures, "if(row.event[1]==='Gesture'){const k=row.event[0];const h=(...a)=>run({stopPropagation(){},detail:a,target:a[0],velocity:a[1],height:a[0]});if(k==='swiperight')n.$swipe=h;else if(k==='swipeleft')n.$swipeleft=h;else if(k==='detentrelease')n.$detentrelease=h;else if(k==='transformrelease')n.$trelease=h;else if(k==='transformgeometry')n.$tgeometry=h;else if(k==='dblclick')n.$dblclick=h;else if(k==='longpress')n.$longpress=h;else if(k==='heightrelease')n.$heightrelease=h;");
+    let pinches = kinds.contains(&EventKind::Pinch) || kinds.contains(&EventKind::Pinchrelease);
+    out.push_if(
+        pinches,
+        "else if(k==='pinch'||k==='pinchrelease')n['$'+k]=h;",
+    );
+    out.push_if(gestures, "return;}if(row.event[1]==='Reorder'){n.$reorderdrop=(item,before,ev)=>run({stopPropagation(){},item,before,from:ev?.from??'',to:ev?.to??''});return;}");
     if hooks.root_capture && has(Attachment::Capture) {
         // Rows can attach before insertion. Check the current children at dispatch
         // so a removed row never leaves a listener on the document.

@@ -106,6 +106,57 @@ component App:
 
 #[cfg(feature = "surfaces")]
 #[test]
+fn seeded_an_app_draws_beside_its_collection() {
+    use exact_linux_api::{encode, origin};
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let source = r#"type Note = { id: string }
+type Seen = { level: number }
+collection notes: Note key id origin:
+  order (id)
+component App:
+  state said = ""
+  resource level = exactSurface("meter") as shape Seen
+  action heard(text: string):
+    said = text
+  action ask:
+    postMessage("level", "meter")
+  view:
+    column:
+      canvas surface=meter(1) width=100 height=40 message=heard error=heard
+      button "Ask" press=ask
+      list virtualized=true height=200 estimated-item-height=48:
+        for note in notes:
+          text note.id height=48
+"#;
+    let entry = root.join("app.contract");
+    let describe = |source: &str, more: &str| {
+        fs::write(&entry, source).unwrap();
+        let app = format!(r#"{{"app":{{"id":"org.example.meter","name":"Meter"}}{more}}}"#);
+        fs::write(root.join("app.json"), app).unwrap();
+        let compiled = contract::compile_path_collection_mapped(&entry).unwrap();
+        origin::describe(root, compiled.envelope, false)
+    };
+    let refused = describe(source, "").unwrap_err();
+    assert!(
+        refused.contains("under \"surfaces\" in app.json"),
+        "{refused}"
+    );
+    let refused = describe(source, r#","surfaces":{"log":"meter::Log"}"#).unwrap_err();
+    assert!(refused.contains("\"meter\" has no drawer"), "{refused}");
+    let canvas = "      canvas surface=meter(1) width=100 height=40 message=heard error=heard\n";
+    let without = source
+        .replace(canvas, "")
+        .replace("postMessage(\"level\", \"meter\")", "said = \"\"");
+    let refused = describe(&without, METER).unwrap_err();
+    assert!(refused.contains("has no canvas"), "{refused}");
+    let (app, plan) = describe(source, METER).unwrap();
+    let (read, _) = origin::decode(&encode(&app, &plan).unwrap()).unwrap();
+    assert!(read.surfaces.unwrap().names.contains("meter"));
+}
+
+#[cfg(feature = "surfaces")]
+#[test]
 fn seeded_a_canvas_takes_the_scrolls_that_a_surface_can_leave() {
     let root = tempfile::tempdir().unwrap();
     let canvas = "canvas surface=meter width=100 height=40 touch-action=";

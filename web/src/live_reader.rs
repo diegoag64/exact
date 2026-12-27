@@ -58,12 +58,20 @@ pub extern "C" fn parse(
             #[cfg(read)]
             let style = |text| exact_markdown::style_with(text, None, &atoms);
             #[cfg(not(read))]
+            let atoms = exact_markdown::Atoms::default();
+            #[cfg(not(read))]
             let style = |text| exact_markdown::style(text, None);
+            #[cfg(editor)]
+            let style = |text| {
+                if cell {
+                    exact_markdown::style_cell(text, &atoms)
+                } else {
+                    style(text)
+                }
+            };
             if (cfg!(mapped) || mode == 0) && text.contains('[') && !style(text).links.is_empty() {
                 return std::ptr::null();
             }
-            #[cfg(not(read))]
-            let atoms = exact_markdown::Atoms::default();
             #[cfg(editor)]
             let pieces = if cell {
                 exact_markdown::pieces_cell(text, &atoms)

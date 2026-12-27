@@ -1269,3 +1269,65 @@ fn a_library_without_the_small_window_refuses_an_app_that_opens_one() {
         .expect("the app needs --cfg exact_video_picture");
     assert!(error.contains("exact_video_picture"), "{error}");
 }
+
+#[cfg(exact_video)]
+fn boot_part() -> Result<exact_android::Session, String> {
+    let source = r#"component App
+  state from = 1.5
+  action next
+    from = 3
+  view
+    column width="100%" height="100%"
+      video "assets/film.mp4" startTime=from endTime=4 timeupdate=ignore width=320 height=180
+      video "assets/whole.mp4" width=320 height=180
+      button "Next" press=next testId="next"
+  action ignore(time: number)
+    from = from
+"#;
+    exact_android::Session::boot(
+        &contract::compile(source).unwrap().encode(),
+        1,
+        exact_engine_api::Viewport {
+            width: 390.0,
+            height: 844.0,
+            font: 16.0,
+        },
+        exact_engine_api::SafeAreaInsets::default(),
+        exact_android::FixedMeasure,
+    )
+}
+
+#[cfg(all(exact_native, exact_video, exact_video_part))]
+#[test]
+fn a_video_sends_the_times_of_its_part_after_its_source() {
+    let part = |from: f64| {
+        format!(
+            "assets/film.mp4\0{:016x}\0{:016x}",
+            from.to_bits(),
+            4f64.to_bits()
+        )
+    };
+    let mut session = boot_part().unwrap();
+    let mut mirror = wire::Mirror::default();
+    let first = mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let rows = first.video.unwrap().upserts;
+    assert_eq!(rows[0].src, part(1.5));
+    // Bit 10 names the part. The clock of `timeupdate` has a bit of its own.
+    assert_eq!(rows[0].flags >> 10, 3);
+    assert_eq!(rows[1].src, "assets/whole.mp4");
+    assert_eq!(rows[1].flags >> 10, 0);
+    let next = mirror.by_test_id("next").unwrap();
+    let generation = mirror.nodes[&next].generation;
+    assert!(session.press(mirror.revision, next, generation, 10));
+    let second = mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let rows = second.video.unwrap().upserts;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].src, part(3.0));
+}
+
+#[cfg(all(exact_native, exact_video, not(exact_video_part)))]
+#[test]
+fn a_library_without_parts_refuses_an_app_that_plays_one() {
+    let error = boot_part().err().expect("the app needs its own library");
+    assert!(error.contains("exact_video_part"), "{error}");
+}

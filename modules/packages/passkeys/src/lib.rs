@@ -4,6 +4,43 @@
 pub use exact_module_schema::local::passkeys::*;
 use exact_module_schema::*;
 
+pub const ANDROID_IMMEDIATE: &str = include_str!("../android/Immediate.kt");
+pub const ANDROID_STANDARD: &str = include_str!("../android/Standard.kt");
+pub const ANDROID_IMMEDIATE_MANIFEST: &str =
+    include_str!("../android/immediate/AndroidManifest.xml");
+pub const ANDROID_DETAILS: &str = include_str!("../android/Details.kt");
+pub const ANDROID_MANIFEST: &str = include_str!("../android/signal/AndroidManifest.xml");
+pub const ANDROID_PROJECT: [(&str, &str); 4] = [
+    (
+        "build.gradle",
+        include_str!("../android/signal/build.gradle"),
+    ),
+    (
+        "settings.gradle",
+        include_str!("../android/signal/settings.gradle"),
+    ),
+    (
+        "gradle.lockfile",
+        include_str!("../android/signal/gradle.lockfile"),
+    ),
+    (
+        "gradle/verification-metadata.xml",
+        include_str!("../android/signal/gradle/verification-metadata.xml"),
+    ),
+];
+pub const ANDROID_IMMEDIATE_PROJECT: [(&str, &str); 4] = [
+    ANDROID_PROJECT[0],
+    (
+        "settings.gradle",
+        include_str!("../android/immediate/settings.gradle"),
+    ),
+    (
+        "gradle.lockfile",
+        include_str!("../android/immediate/gradle.lockfile"),
+    ),
+    ANDROID_PROJECT[3],
+];
+pub const ANDROID_SUPPORT: &str = include_str!("../android/Support.kt");
 pub const ANDROID_SOURCE: &str = include_str!("../android/Passkeys.kt");
 pub const ANDROID_CAPABILITIES: &str = include_str!("../android/Capabilities.kt");
 pub const ANDROID_REQUEST: &str = include_str!("../android/Request.kt");
@@ -69,6 +106,18 @@ fn operation(name: &str, result: TypeRef, options: Option<&str>, doc: &str) -> O
 }
 
 pub fn schema() -> ModuleSchema {
+    let mut get = operation(
+        GET,
+        named("PasskeyResult"),
+        Some("The server's PublicKeyCredentialRequestOptionsJSON."),
+        "Sign the server's challenge with a passkey.",
+    );
+    get.args.push(field(
+        IMMEDIATE,
+        TypeRef::Bool,
+        true,
+        "Prefer credentials available on this device without remote discovery.",
+    ));
     let mut probe = operation(
         PROBE,
         named("PasskeyCapabilities"),
@@ -82,48 +131,76 @@ pub fn schema() -> ModuleSchema {
         true,
         "The server's request options for silent preparation on Android.",
     ));
-    let mut contributions = Vec::new();
-    let mut probes = Vec::new();
-    let targets: Vec<_> = Target::ALL
-        .into_iter()
-        .map(|target| {
-            let adapter: Option<(_, &[&str])> = match target {
-                Target::Ios | Target::Macos => Some((
-                    "ASAuthorizationController",
-                    &["swift/Module.swift", "swift/Passkeys.swift", "swift/PasskeyOptions.swift"],
-                )),
-                Target::Web => Some(("navigator.credentials", &["web/passkeys.mjs"])),
-                Target::Android => Some(("CredentialManager", &["android/Request.kt", "android/Passkeys.kt"])),
-                Target::Linux | Target::Windows | Target::Tvos => None,
-            };
-            if let Some((_, paths)) = adapter {
-                let probe_paths: &[&str] = match target {
-                    Target::Ios | Target::Macos => &["swift/Module.swift", "swift/Capabilities.swift"],
-                    Target::Android => &["android/Request.kt", "android/Capabilities.kt"],
-                    _ => paths,
-                };
-                probes.push(BundleContribution::AdapterSources {
-                    target, paths: probe_paths.iter().map(|path| (*path).into()).collect(),
-                });
-                contributions.push(BundleContribution::AdapterSources {
-                    target,
-                    paths: paths.iter().map(|path| (*path).into()).collect(),
-                });
-            }
-            TargetSupport {
-                target,
-                supported: adapter.is_some(),
-                min_os: None,
-                refusal_reason: adapter.is_none().then(|| {
-                    "Passkeys run on iOS, macOS, Android and the web. Offer another way to sign in here."
-                        .into()
-                }),
-                binding: adapter.map(|(binding, _)| binding.into()),
-                predicates: vec![],
-                receipt_class: ReceiptClass::Attended,
-            }
-        })
-        .collect();
+    let mut signal = operation(
+        SIGNAL,
+        named("PasskeyUpdate"),
+        None,
+        "Tell credential managers the current name of a signed-in account.",
+    );
+    signal.slice = DETAILS.into();
+    signal.args = vec![
+        field(
+            "displayName",
+            text(1024),
+            true,
+            "Display name on Android and the web. Omit on Apple systems.",
+        ),
+        field("name", text(1024), false, "Current login name."),
+        field("rpId", text(253), false, "Relying party domain."),
+        field(
+            "userId",
+            text(86),
+            false,
+            "The registered user handle in unpadded base64url.",
+        ),
+    ];
+    let mut supported = operation(
+        SUPPORTED,
+        TypeRef::Bool,
+        None,
+        "Whether this app and system can use passkeys. Asks the person nothing.",
+    );
+    supported.slice = SUPPORT.into();
+    let targets: Vec<_> = Target::ALL.into_iter().map(|target| {
+        let binding = match target {
+            Target::Ios | Target::Macos => Some("ASAuthorizationController"),
+            Target::Web => Some("navigator.credentials"),
+            Target::Android => Some("CredentialManager"),
+            Target::Linux | Target::Windows | Target::Tvos => None,
+        };
+        TargetSupport {
+            target,
+            supported: binding.is_some(),
+            min_os: None,
+            refusal_reason: binding.is_none().then(|| {
+                "Passkeys run on iOS, macOS, Android and the web. Offer another way to sign in here.".into()
+            }),
+            binding: binding.map(Into::into),
+            predicates: vec![],
+            receipt_class: ReceiptClass::Attended,
+        }
+    }).collect();
+    let slice = |name: &str, apple: &[&str], android: &[&str], doc: &str| {
+        let sources = |target, paths: &[&str]| BundleContribution::AdapterSources {
+            target,
+            paths: paths.iter().map(|path| (*path).into()).collect(),
+        };
+        SliceDecl {
+            name: name.into(),
+            link_unit: format!("exact_pkg_passkeys_{name}"),
+            shared_rust_core: None,
+            host_services: vec![],
+            grants: vec![GrantSpec::Capability { name: GRANT.into() }],
+            contributions: vec![
+                sources(Target::Ios, apple),
+                sources(Target::Macos, apple),
+                sources(Target::Android, android),
+                sources(Target::Web, &["web/passkeys.mjs"]),
+            ],
+            required_config_keys: vec![],
+            doc: doc.into(),
+        }
+    };
     // Only an Apple app names its domain. A page has one, and the domain names an Android app.
     let provider = |name: &str, served: &[Target], settings| ProviderDecl {
         name: name.into(),
@@ -140,6 +217,16 @@ pub fn schema() -> ModuleSchema {
         allowed_profiles: vec![],
         coordinators: vec![],
         shapes: vec![
+            ShapeDecl {
+                name: "PasskeyUpdate".into(),
+                fields: vec![field(
+                    "status",
+                    named("PasskeyUpdateStatus"),
+                    false,
+                    "Whether the system accepted the signal.",
+                )],
+                doc: "A submitted signal does not confirm a change at any provider.".into(),
+            },
             ShapeDecl {
                 name: "PasskeyCapabilities".into(),
                 fields: vec![
@@ -171,6 +258,16 @@ pub fn schema() -> ModuleSchema {
                 doc: "An absent fact is unknown.".into(),
             },
             ShapeDecl {
+                name: "PasskeyFailure".into(),
+                fields: vec![field(
+                    "code",
+                    text(160),
+                    false,
+                    "The platform's exception type, decimal code or error name.",
+                )],
+                doc: "A platform code without account or credential data.".into(),
+            },
+            ShapeDecl {
                 name: "PasskeyResult".into(),
                 fields: vec![
                     field(
@@ -195,8 +292,9 @@ pub fn schema() -> ModuleSchema {
                         "message",
                         text(4096),
                         true,
-                        "The system's reason when `status` is `refused`.",
+                        "Reserved for compatibility. Platform messages can contain account details.",
                     ),
+                    field("failure", named("PasskeyFailure",), true, "The platform code when it is safe to report.",),
                 ],
                 doc: "The answer to one request.".into(),
             },
@@ -225,41 +323,61 @@ pub fn schema() -> ModuleSchema {
                 doc: "Values only this passkey can derive.".into(),
             },
         ],
-        enums: vec![EnumDecl {
-            name: "PasskeyStatus".into(),
-            members: [
-                "completed",
-                "cancelled",
-                "missing",
-                "exists",
-                "unsupported",
-                "refused",
-            ]
-            .map(Into::into)
-            .to_vec(),
-            doc: "How a request ended.".into(),
-        }],
+        enums: vec![
+            EnumDecl {
+                name: "PasskeyUpdateStatus".into(),
+                members: ["submitted", "unknown", "refused"].map(Into::into).to_vec(),
+                doc: "Submitted to the system, unavailable or refused.".into(),
+            },
+            EnumDecl {
+                name: "PasskeyStatus".into(),
+                members: [
+                    "completed",
+                    "cancelled",
+                    "missing",
+                    "interrupted",
+                    "unknown",
+                    "exists",
+                    "unsupported",
+                    "refused",
+                ]
+                .map(Into::into)
+                .to_vec(),
+                doc: "How a request ended.".into(),
+            },
+        ],
         slices: vec![
-            SliceDecl {
-                name: CAPABILITIES.into(),
-                link_unit: "exact_pkg_passkeys_capabilities".into(),
-                shared_rust_core: None,
-                host_services: vec![],
-                grants: vec![GrantSpec::Capability { name: GRANT.into() }],
-                contributions: probes,
-                required_config_keys: vec![],
-                doc: "Check capabilities without a sheet.".into(),
-            },
-            SliceDecl {
-                name: CORE.into(),
-                link_unit: "exact_pkg_passkeys_core".into(),
-                shared_rust_core: None,
-                host_services: vec![],
-                grants: vec![GrantSpec::Capability { name: GRANT.into() }],
-                contributions,
-                required_config_keys: vec![],
-                doc: "Register and sign in with the system's sheet.".into(),
-            },
+            slice(
+                DETAILS,
+                &["swift/Module.swift", "swift/Base64URL.swift", "swift/Details.swift"],
+                &["android/Details.kt"],
+                "Report the current account names.",
+            ),
+            slice(
+                CAPABILITIES,
+                &["swift/Module.swift", "swift/Capabilities.swift"],
+                &["android/Request.kt", "android/Capabilities.kt"],
+                "Check capabilities without a sheet.",
+            ),
+            slice(
+                SUPPORT,
+                &["swift/Module.swift", "swift/Association.swift", "swift/Support.swift"],
+                &["android/Request.kt", "android/Support.kt"],
+                "Check support without opening a sheet.",
+            ),
+            slice(
+                CORE,
+                &[
+                    "swift/Module.swift",
+                    "swift/Association.swift",
+                    "swift/Base64URL.swift",
+                    "swift/Passkeys.swift",
+                    "swift/PasskeyOptions.swift",
+                    "swift/Immediate.swift",
+                ],
+                &["android/Request.kt", "android/Passkeys.kt", "android/Immediate.kt"],
+                "Register and sign in with the system's sheet.",
+            ),
         ],
         providers: vec![
             provider("default", &[Target::Ios, Target::Macos], vec![RP_ID.into()]),
@@ -273,19 +391,10 @@ pub fn schema() -> ModuleSchema {
                 Some("The server's PublicKeyCredentialCreationOptionsJSON."),
                 "Register a passkey for an account.",
             ),
-            operation(
-                GET,
-                named("PasskeyResult"),
-                Some("The server's PublicKeyCredentialRequestOptionsJSON."),
-                "Sign the server's challenge with a passkey.",
-            ),
-            operation(
-                SUPPORTED,
-                TypeRef::Bool,
-                None,
-                "Whether this app and system can use passkeys. Asks the person nothing.",
-            ),
+            get,
+            supported,
             probe,
+            signal,
         ],
         published_values: vec![],
         streams: vec![],

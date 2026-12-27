@@ -426,7 +426,7 @@ fn intersect_help_and_paging_guide_match_native_admission() {
     let guide = entries[2]["recipe"]["text"].as_str().unwrap();
     for help in [note, guide] {
         for term in [
-            "The web, macOS and standalone iOS apps deliver `intersect`",
+            "The web, macOS, Linux and standalone iOS apps deliver `intersect`",
             "iOS",
             "`reachend=`",
             "`list virtualized=true`",

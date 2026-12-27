@@ -44,7 +44,7 @@ component App
   view
     main width="100%" height="100%"
       for e in stack(nav) key=e.id
-        column navigationKey=`${{e.id}}` width="100%" height=180 testId="owner"
+        column navigationKey=`${{e.id}}` width="100%" height="100%" testId="owner"
           scroll {size} testId="list" {padding}
             {body}
 "#
@@ -511,8 +511,7 @@ fn check_late_binding(plan: Plan) {
     );
 }
 
-// AppKit has no `scroll-snap-stop`.
-#[cfg(all(exact_native, not(exact_host_appkit)))]
+#[cfg(exact_native)]
 #[test]
 fn snap_stop_changes_without_moving_the_area() {
     let plan = compile(
@@ -1005,6 +1004,29 @@ component App
             (expected, expected),
             "{root:?} child {child}"
         );
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn gesture_edges_reach_the_scene_as_mask_plus_one() {
+    for (edges, mask) in [
+        ("top", 1),
+        ("left", 2),
+        ("bottom", 4),
+        ("right", 8),
+        ("left right", 10),
+        ("none", 0),
+    ] {
+        let source = format!(
+            "component App:\n  view:\n    column -exact-defer-system-gestures=\"{edges}\"\n"
+        );
+        let plan = compile(&source);
+        let mut engine = CoreEngine::new(&plan, 1, host(sample_at(390., 844.).viewport())).unwrap();
+        engine.open("/").unwrap();
+        let revision = engine.take_revision().unwrap().unwrap();
+        assert_eq!(revision.system_bars.len(), 1, "{edges}");
+        assert_eq!(revision.system_bars[0].deferred_edges, mask + 1, "{edges}");
     }
 }
 

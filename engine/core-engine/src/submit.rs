@@ -1116,7 +1116,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             #[cfg(all(exact_native, exact_geometry_observers))]
             Event::Native {
                 target,
-                kind: exact_scene::NativeEvent::Resize | exact_scene::NativeEvent::Intersect,
+                kind: NativeEvent::Resize | NativeEvent::Intersect | NativeEvent::Truncation,
                 ..
             } => (revision == target.revision && generation == target.generation)
                 .then_some(*input)

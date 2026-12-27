@@ -33,6 +33,12 @@ fn seeded_entry_requires_a_single_local_path() {
 }
 
 #[test]
+fn seeded_the_protocol_names_context_menus_if_the_build_has_them() {
+    let named = protocol(api::Provider::Commands).contains(api::CONTEXT);
+    assert_eq!(named, cfg!(feature = "context-menus"));
+}
+
+#[test]
 fn seeded_entry_checks_the_router_before_opening_the_first_frame() {
     let source = r#"routes nav:
   home "/":

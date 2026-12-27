@@ -194,3 +194,80 @@ fn a_test_id_from_a_component_or_a_row_selects_its_own_view() {
         "the source has it; it is not on screen at this step",
     );
 }
+
+const RACE: &str = r#"use Reading, handwriting-pad from "local/handwriting"
+type Item = { id: number }
+source save() -> Item:
+  url "https://fixture.example/save"
+  method "POST"
+component App:
+  mutation saved as shape Item then finish
+  state log = ""
+  action start:
+    log = `${log}start;`
+    send saved = save()
+  action finish:
+    log = `${log}saved;`
+  action ink(count: number):
+    log = `${log}ink ${count};`
+  action edit(text: string):
+    log = `${log}edit ${text};`
+  view:
+    column:
+      button "Save" press=start testId="save"
+      handwriting-pad(request=1, strokes=ink, width=300, height=200, testId="pad")
+      input aria-label="Note" input=edit testId="note"
+"#;
+
+#[test]
+fn a_burst_sends_a_view_event_between_two_inputs_before_a_reply() {
+    let answer = "  answer fetch \"https://fixture.example/save\" with 200 {\"id\":1}\n";
+    let inputs = "tap \"save\"\nemit \"pad\" strokes with 2\ntype \"note\" \"A\"\n";
+    let steps = |indent: &str| {
+        let lines = inputs.lines().map(|line| format!("{indent}{line}\n"));
+        lines.collect::<String>()
+    };
+    let race = |_: String| RACE.to_owned();
+    let expect = |log: &str| format!("  expect state log == \"{log}\"\n");
+    passes(drawn(
+        race,
+        &format!(
+            "{answer}{}{}",
+            steps("  "),
+            expect("start;saved;ink 2;edit A;")
+        ),
+    ));
+    passes(drawn(
+        race,
+        &format!(
+            "{answer}  burst\n{}{}",
+            steps("    "),
+            expect("start;ink 2;edit A;saved;")
+        ),
+    ));
+}
+
+#[test]
+fn a_burst_names_the_line_of_an_event_that_the_app_cannot_take() {
+    let burst = |emit: &str| format!("  burst\n    tap \"a\"\n    {emit}\n    tap \"b\"\n");
+    let same = |source: String| source;
+    let malformed = drawn(same, &burst("emit \"pad\" strokes with \"2\""));
+    assert!(malformed.result["tests"].is_null(), "{malformed:?}");
+    fails(malformed, "4:5: `strokes` on \"pad\" cannot take \"2\"");
+    let disabled =
+        |source: String| source.replace("handwriting-pad(", "handwriting-pad(disabled=true, ");
+    let closed = |source: String| source.replace("state open = true", "state open = false");
+    for (outcome, why) in [
+        (
+            drawn(disabled, &burst("emit \"pad\" strokes with 2")),
+            "disabled or inert",
+        ),
+        (
+            drawn(closed, &burst("emit \"pad\" strokes with 2")),
+            "found no view \"pad\"",
+        ),
+    ] {
+        assert_eq!(outcome.findings[0].range.as_ref().unwrap().line, 4);
+        fails(outcome, why);
+    }
+}

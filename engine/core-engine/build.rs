@@ -27,6 +27,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_access_sets)");
     println!("cargo:rustc-check-cfg=cfg(exact_inline_atoms)");
     println!("cargo:rustc-check-cfg=cfg(exact_atom_press)");
+    println!("cargo:rustc-check-cfg=cfg(exact_pinch)");
     println!("cargo:rustc-check-cfg=cfg(exact_positions)");
     println!("cargo:rustc-check-cfg=cfg(exact_later_rows)");
     println!("cargo:rustc-check-cfg=cfg(exact_layout_pan)");
@@ -44,6 +45,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_popovers)");
     println!("cargo:rustc-check-cfg=cfg(exact_selection_events)");
     println!("cargo:rustc-check-cfg=cfg(exact_access_focus)");
+    println!("cargo:rustc-check-cfg=cfg(exact_file_error)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_file_drops)");
     println!("cargo:rustc-check-cfg=cfg(exact_paste)");
     println!("cargo:rustc-check-cfg=cfg(exact_paste_html)");
@@ -138,8 +140,10 @@ fn main() {
     {
         println!("cargo:rustc-cfg=exact_markdown_runs");
     }
+    let uikit = enabled("NATIVE") && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios");
     if !product || enabled("CORE_DYNAMIC") {
-        if env::var_os("EXACT_ORIGIN_CODE").is_none() {
+        // UIKit selects the reader in the app archive or the reloadable host.
+        if !uikit && env::var_os("EXACT_ORIGIN_CODE").is_none() {
             println!("cargo:rustc-cfg=exact_layout_pan");
         }
         println!("cargo:rustc-cfg=exact_invokers");
@@ -149,7 +153,6 @@ fn main() {
     }
     // Origin cannot receive copies of pasted or dropped files.
     println!("cargo:rerun-if-env-changed=EXACT_ORIGIN_CODE");
-    let uikit = enabled("NATIVE") && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios");
     println!("cargo:rustc-check-cfg=cfg(exact_route_flights)");
     if (uikit && enabled("SHARED_ELEMENTS"))
         || (!product && !enabled("ANDROID_CANVAS") && !enabled("HOST_APPKIT"))
@@ -184,6 +187,7 @@ fn main() {
             println!("cargo:rustc-cfg=exact_selection_events");
             println!("cargo:rustc-cfg=exact_scroll_drags");
             println!("cargo:rustc-cfg=exact_snap_changes");
+            println!("cargo:rustc-cfg=exact_pinch");
         }
     }
     let dynamic_canvas = general && enabled("ANDROID_CANVAS");

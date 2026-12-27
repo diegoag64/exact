@@ -168,7 +168,7 @@ export async function countLetters(text: string): Promise<number> {
   return text.length;
 }
 "#;
-    for option in ["sensitive: true", "expiresIn: 60000"] {
+    for option in ["sensitive: true", "expiresIn: 60000", "localOnly: true"] {
         with_source(dir.path(), &copy.replace("OPTION", option), |req| {
             let error = build_with_hoisted_packages(&req).unwrap_err().to_string();
             assert!(error.contains("TS2353"), "{error}");

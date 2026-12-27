@@ -47,6 +47,23 @@ fn only_an_app_that_declares_motion_has_its_nodes_read_for_it() {
 }
 
 #[test]
+fn a_transform_on_a_shape_alone_reads_no_node_for_motion() {
+    let shape = "svg width=20 height=20 viewBox=\"0 0 20 20\":\n      rect width=8 height=8 transform=\"skewX(5)\"";
+    let boxed = "column transform=\"skewX(5deg)\":\n      text \"Card\"";
+    for (view, reads) in [(shape, false), (boxed, true)] {
+        let source = format!("component App:\n  view:\n    {view}\n");
+        let plan = contract::compile(&source).unwrap();
+        let links = Links {
+            native: Some(&NativeTables::GTK),
+            ..exact_core_link::dynamic_window(StyleColumn::Neutral, true)
+        };
+        let engine = open_display(plan, links, 360., 200.);
+        assert!(engine.admitted.used().contains_key("style.transform"));
+        assert_eq!(engine.view.moves, reads, "{view}");
+    }
+}
+
+#[test]
 fn both_displays_publish_busy_state_tab_order_and_menu_action_independently() {
     let plan = contract::compile(
         r#"component App:

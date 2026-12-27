@@ -15,10 +15,11 @@ use exact_kernel_style::{PropId, StyleCodec, StyleId};
 /// A prop's literal value grammar, shared by its refusal and `contract vocab`.
 pub fn accepts(prop: PropId) -> Option<&'static str> {
     match prop {
+        PropId::DeferredGestureEdges => Some(r#""none" or a space-separated list of distinct physical edges (top, left, bottom, right)"#),
         PropId::AudiovisualBackgroundPlaybackPolicy => Some(r#""automatic", "pauses" or "continuesIfPossible""#),
         PropId::LiftInset => Some("inset(<px>) with an optional round <px> radius"),
         PropId::LiftBackground => Some("auto, transparent, or an Exact background or grouped background role"),
-        PropId::DropAccept => Some("one literal x-exact/<name> with a drop action, or a list of file types on macOS and the web"),
+        PropId::DropAccept => Some("one literal x-exact/<name> with a drop action, or a list of file types on iOS, macOS and the web"),
         PropId::TextReservation => Some(r#"a list of strings, as in ["Hide", "Reveal character"]"#),
         PropId::DropReject => Some("a list of local item ids excluded by dropAccept"),
         PropId::NavigationDetent => Some("auto alone on an iOS popover for the system sheet heights, or space-separated large, medium, finite positive point heights, or percentages of the sheet's maximum height above 0% and at most 100%; fit-content alone or as fit-content large; otherwise ascending, point heights and percentages (or medium) not mixed, large last"),
@@ -31,6 +32,9 @@ pub fn accepts(prop: PropId) -> Option<&'static str> {
 /// Host support shared by the text and JSON vocabulary entries.
 pub fn host_note(name: &str) -> Option<&'static str> {
     match name {
+        "-exact-defer-system-gestures" => Some(
+            "iOS only. The active controller asks the system to defer gestures on these edges. Use `none` to cancel an ancestor's request.",
+        ),
         "-exact-type-select" => Some(
             "On a macOS workspace table's selection button, `-exact-type-select=w.reading` supplies the string AppKit matches when typing. The cell text and accessible name stay unchanged. An empty or omitted reading uses column text.",
         ),
@@ -50,7 +54,7 @@ pub fn host_note(name: &str) -> Option<&'static str> {
             r#"`border-radius="-exact-concentric"` gives a corner the radius of the box around it less the distance between the two edges, so both arcs have one centre. The nearest box with a round corner counts, also the card of a grouped list. `border-radius="max(6px, -exact-concentric)"` sets a least radius. iOS, macOS, Android, Linux and Windows support it. On the web and in the terminal, write the difference, such as `border-radius=16` in a card with `border-radius=24 padding=8`. `env(-exact-display-corner-radius, 0px)` is the corner radius of the display on Android 12 and later, alone or in `calc()` and `max()`. iOS refuses it, and elsewhere the fallback applies."#,
         ),
         "intersect" | "intersect-margin" => Some(
-            "The web, macOS and standalone iOS apps deliver `intersect`. Use it on any element. For paging, use a keyed marker as in `contract vocab responsive-columns`. It reports once on mount, then on every entry and exit at threshold 0, relative to the nearest scroller or the viewport. An element that only touches the edge counts as visible, with ratio 0; a margin such as \"0px -1px\" excludes it. The optional final IntersectionObserverEntry has isIntersecting (bool) and intersectionRatio (number). `intersect-margin` sets rootMargin with one to four literal px or % lengths and defaults to 0px. For paging without per-row visibility, put `reachend=` on a `list virtualized=true` with one direct keyed `for`. Use `scroll=` for offsets.",
+            "The web, macOS, Linux and standalone iOS apps deliver `intersect`. Use it on any element. For paging, use a keyed marker as in `contract vocab responsive-columns`. It reports once on mount, then on every entry and exit at threshold 0, relative to the nearest scroller or the viewport. An element that only touches the edge counts as visible, with ratio 0; a margin such as \"0px -1px\" excludes it. The optional final IntersectionObserverEntry has isIntersecting (bool) and intersectionRatio (number). `intersect-margin` sets rootMargin with one to four literal px or % lengths and defaults to 0px. For paging without per-row visibility, put `reachend=` on a `list virtualized=true` with one direct keyed `for`. Use `scroll=` for offsets.",
         ),
         "-exact-accessibility-activation-point" => Some(
             "Where a double tap and hold of VoiceOver on iOS starts in this element, in the form of `transform-origin`: `-exact-accessibility-activation-point=\"80% 50%\"`. Without it, the touch starts in the middle.",
@@ -155,7 +159,7 @@ pub const COMPILE_ATTRS: &[CompileAttr] = &[
     CompileAttr {
         name: crate::dataset::PAN_START,
         accepts: r#""auto", or a side (left, right, top, bottom, inline-start, inline-end) and a positive length in px such as "inline-start 20px"; a literal or a choice between literals"#,
-        only: "an element with `pan` and no `gesture` on web",
+        only: "an element with `pan` and no `gesture` on web, iOS, macOS or Android",
         note: "The pan starts only if the finger or mouse lands inside the element's box, within that distance of that side. A drag that starts elsewhere calls none of its handlers and is left to a `pan` around the element. A pan that has started continues anywhere. With auto, the default, it can start at any point.",
     },
     CompileAttr {
@@ -172,9 +176,9 @@ pub const COMPILE_ATTRS: &[CompileAttr] = &[
     },
     CompileAttr {
         name: "gesture",
-        accepts: r#"a literal string of clauses separated by `;`, such as `gesture="tap(taps=2)"`: `swipe(...)`, `detents(...)`, `height-drag(...)`, `photo-transform(...)`, `tap(...)`, `long-press(...)` and `pan`, joined by `simultaneous(i, j)`, `exclusive(i, j)`, `sequence(i, j)` or `require-failure(i, j)`"#,
+        accepts: r#"a literal string of clauses separated by `;`, such as `gesture="tap(taps=2)"`: `swipe(...)`, `detents(...)`, `height-drag(...)`, `photo-transform(...)`, `tap(...)`, `long-press(...)`, `pan` and `pinch(...)`, joined by `simultaneous(i, j)`, `exclusive(i, j)`, `sequence(i, j)` or `require-failure(i, j)`"#,
         only: "an element of the view",
-        note: "Moves the element under the finger. Handlers on the same element take the release: `swipeleft` and `swiperight`, `detentrelease`, `heightrelease`, `transformrelease`, `dblclick` for `tap(taps=2)`, and `longpress`. iOS needs a standalone build, Linux takes a few literal shapes, and macOS runs only `swipe(...)`. More: https://exact.expo.dev/docs/learn/motion#gestures",
+        note: "Moves the element under the finger. Handlers on the same element take the release: `swipeleft` and `swiperight`, `detentrelease`, `heightrelease`, `transformrelease`, `dblclick` for `tap(taps=2)`, `longpress`, and `pinch` and `pinchrelease` for `pinch(...)`. iOS needs a standalone build, Linux takes a few literal shapes, and macOS runs only `swipe(...)`. More: https://exact.expo.dev/docs/learn/motion#gestures",
     },
     CompileAttr {
         name: "label",
@@ -242,6 +246,7 @@ pub const CONTEXTUAL: &[(&str, &str)] = &[
         "`list virtualized=true` with one direct `for`",
     ),
     ("reachend", "`list virtualized=true` with one direct `for`"),
+    ("truncationchange", "`text` or `p`"),
     ("scrollsnapchange", "a `scroll` or `list` with `scroll-snap-type`"),
     ("text-transform", "any tag but `input` and `textarea`"),
     (
@@ -306,12 +311,12 @@ pub const CONTEXTUAL: &[(&str, &str)] = &[
 
 /// The compiler and target emitters share the collection-edge refusal.
 pub fn collection_edge_refusal(event: &str) -> String {
-    format!("`{event}` belongs to a virtualized list. Write `list virtualized=true` with one direct keyed `for`. Only a non-empty collection reports edges. A plain list lays out all its children and has no collection window. For a plain feed or masonry on the web or macOS, place an `intersect=` marker after the columns as in `contract vocab responsive-columns`.\nview intersect=loadMore intersect-margin=\"0px 0px 800px 0px\"\n  height=1")
+    format!("`{event}` belongs to a virtualized list. Write `list virtualized=true` with one direct keyed `for`. Only a non-empty collection reports edges. A plain list lays out all its children and has no collection window. For a plain feed or masonry on the web, macOS or Linux, place an `intersect=` marker after the columns as in `contract vocab responsive-columns`.\nview intersect=loadMore intersect-margin=\"0px 0px 800px 0px\"\n  height=1")
 }
 
 /// What `transform` is on a box (LLP 1055.000 D5), printed by `contract
 /// vocab` and, with a clause naming the value's own fault, as the refusal.
-pub const BOX_TRANSFORM_REFUSAL: &str = "`transform` on a box is `none` or CSS's list of at most 8 2D functions, applied after the box's `translate`, `rotate` and `scale`: `translate`, `translateX`, `translateY`, `scale`, `scaleX`, `scaleY`, `rotate`, `skew`, `skewX`, `skewY` and `matrix`, in any order, as a literal or a choice between literals. Lengths take `px`, angles `deg`, `rad`, `grad` or `turn`, and commas separate arguments. A list of `translate`, `rotate` and `scale`, each at most once and in that order, is those properties (`transform=\"translate(0px, 25px)\"` is `translate=\"0px 25px\"`) and draws on every host. In `keyframes` it plays as those properties where nothing else transforms the box. The web alone draws any other list, and a list that `transition` animates as `transform`";
+pub const BOX_TRANSFORM_REFUSAL: &str = "`transform` on a box is `none` or CSS's list of at most 8 2D functions, applied after the box's `translate`, `rotate` and `scale`: `translate`, `translateX`, `translateY`, `scale`, `scaleX`, `scaleY`, `rotate`, `skew`, `skewX`, `skewY` and `matrix`, in any order, as a literal or a choice between literals. Lengths take `px`, angles `deg`, `rad`, `grad` or `turn`, and commas separate arguments. A list of `translate`, `rotate` and `scale`, each at most once and in that order, is those properties (`transform=\"translate(0px, 25px)\"` is `translate=\"0px 25px\"`) and draws on every host. In `keyframes` it plays as those properties where nothing else transforms the box. The web and Linux alone draw any other list, and a list that `transition` animates as `transform`";
 
 /// Shared by the tag and attribute lookups (LLP 1115.000 D15).
 macro_rules! button_default {

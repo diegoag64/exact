@@ -639,7 +639,7 @@ pub fn eval_ops<'a>(
             Some(LengthValue::Calc(intern_calc(if signed {
                 expr
             } else {
-                at_least_zero(expr)?
+                expr.at_least_zero()
             })))
         }
         MathOp::Viewport(axis, n) => clamp_px(vp_basis(axis, env.viewport) * n / 100.0, signed),
@@ -724,11 +724,6 @@ fn zero_percent(px: f32) -> CalcValue {
     .into()
 }
 
-fn at_least_zero(value: CalcValue) -> Option<CalcValue> {
-    let zero = CalcValue::Linear(CalcExpression::default());
-    CalcValue::compare(CalcFunction::Max, vec![zero, value]).ok()
-}
-
 // Evaluate all terms before narrowing a length or clamping a size.
 fn expression(
     ops: &[MathOp],
@@ -761,7 +756,7 @@ fn expression(
     } else if signed {
         calc
     } else {
-        at_least_zero(calc)?
+        calc.at_least_zero()
     };
     Some(LengthValue::Calc(intern_calc(val)))
 }

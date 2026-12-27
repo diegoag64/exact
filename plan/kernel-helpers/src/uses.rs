@@ -488,6 +488,8 @@ pub fn uses(plan: &Plan) -> Uses {
             | EventKind::Swipeleft
             | EventKind::Pancancel
             | EventKind::Panrelease
+            | EventKind::Pinch
+            | EventKind::Pinchrelease
             | EventKind::Detentrelease
             | EventKind::Longpress => uses = uses.with(Capability::Motion),
             EventKind::Heightrelease

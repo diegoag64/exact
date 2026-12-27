@@ -2,7 +2,46 @@
 //! (`LLP 1212.001` D1/D2, `LLP 1212.002` D3).
 
 use super::super::*;
+use contract_syntax::RouteGuardDecl;
 use std::collections::BTreeSet;
+
+/// The route that a guard redirects to, and the guard.
+pub(super) type Edge<'a> = (usize, &'a RouteGuardDecl);
+
+/// The last redirect of a cycle in which every guard can refuse at once. Two opposite guards
+/// cannot, unless they read the router `slot`, which each redirect changes.
+pub(super) fn cycle(
+    file: &File,
+    slot: &str,
+    edges: &[Vec<Edge<'_>>],
+) -> Option<(usize, usize, Span)> {
+    let steady = |g: &RouteGuardDecl| {
+        !contract_syntax::inline::routes::names_read(file, &g.condition).contains(slot)
+    };
+    (0..edges.len()).find_map(|start| {
+        // Each path that leaves `start`: its pages, and the guards that refused on it.
+        let mut paths = vec![(vec![start], Vec::<&RouteGuardDecl>::new())];
+        while let Some((pages, refused)) = paths.pop() {
+            let from = pages[pages.len() - 1];
+            for &(to, guard) in &edges[from] {
+                let opposite = |g: &&RouteGuardDecl| {
+                    contract_syntax::same::complements(&g.condition, &guard.condition)
+                };
+                if refused.iter().any(opposite) && steady(guard) {
+                    continue;
+                }
+                if to == start {
+                    return Some((from, to, guard.span));
+                }
+                if !pages.contains(&to) {
+                    let path = [&pages[..], &[to]].concat();
+                    paths.push((path, [&refused[..], &[guard]].concat()));
+                }
+            }
+        }
+        None
+    })
+}
 
 /// Type-check every route guard expression in the root-only environment and
 /// enforce `route-guard-resource-shape` (`LLP 1212.001` D1/D2).

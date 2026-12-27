@@ -645,6 +645,9 @@ impl<T: LayoutTree> LayoutJob<T> {
         }
         let mut left = self.writes.len();
         let applied = self.apply_writes(&mut left);
+        if let Some(tree) = self.tree.mutations() {
+            tree.turn_page(node, space.page(), self.state.accepted.is_some());
+        }
         self.state.serial = self
             .state
             .serial

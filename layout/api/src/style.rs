@@ -710,12 +710,13 @@ impl BoxStyle {
         calc.box_scans.set(calc.box_scans.get() + 1);
         let mut deps = self.resolved_deps;
         self.visit_lengths(|axis, l| read_maybe_dep(&mut deps, calc, axis, l));
-        // An inline percentage or stretch in vertical writing can read the
-        // initial containing block even when no block percentage is present.
-        deps.viewport += u32::from(self.writing.mode.is_vertical() && deps.reads_basis(0, false));
+        if self.establishes_columns() {
+            read_maybe_dep(&mut deps, calc, 0, self.column_style().gap);
+        }
         // The height around a vertical box is the room for its lines, and what the percentages of
-        // its inline size are of.
+        // its inline size are of. Without one it is the page's.
         if self.writing.mode.is_vertical() {
+            deps.viewport += 1;
             deps.percentage[1] += 1 + deps.percentage[0];
             deps.calc[1] += deps.calc[0];
         }
@@ -940,6 +941,16 @@ impl NodeInfo<'_> {
         kept || self.style.is_simple_flex()
     }
 
+    /// Whether the box is a block as large as the one around it that only holds one child.
+    #[inline(always)]
+    pub fn is_wrapper(&self) -> bool {
+        self.hints.node_flags & SubtreeHints::NODE_WRAPPER != 0
+            && self.children.len() == 1
+            && !self.has_text
+            && self.deps.viewport == 0
+            && self.deps.nan_lengths == 0
+    }
+
     #[inline(always)]
     fn keeps_plain_item(&self) -> bool {
         let kept = self.hints.node_flags & SubtreeHints::NODE_PLAIN_ITEM != 0;
@@ -980,6 +991,11 @@ pub trait LayoutTree {
         Self: Sized;
     fn children(&self, node: NodeKey) -> &[NodeKey];
     fn parent(&self, node: NodeKey) -> Option<NodeKey>;
+    /// The height of the page `node` is in: what its root was offered. None where the page is
+    /// as high as its content.
+    fn page_height(&self, _node: NodeKey) -> Option<LayoutUnit> {
+        None
+    }
     fn style(&self, node: NodeKey) -> &BoxStyle;
     fn has_measured_leaf(&self, node: NodeKey) -> bool;
     fn text_style(&self, node: NodeKey) -> &TextStyle;
@@ -1204,6 +1220,8 @@ pub struct SimpleTree {
     trim_cursor: u32,
     pub(crate) removed: Option<Vec<NodeKey>>,
     turn: Epoch,
+    /// The height of each root's page.
+    pages: crate::no_std_collections::HashMap<NodeKey, Option<LayoutUnit>>,
     natural_gen: u64,
     text_identity: core::cell::OnceCell<TextSourceId>,
     pub calc: CalcTable,

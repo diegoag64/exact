@@ -25,6 +25,12 @@ An explicit false requests visibility. UIKit decides whether to honor a
 request. The declaration leaves navigation bars, tab bars and scroll indicator
 insets under their existing owners.
 
+On iOS, `-exact-defer-system-gestures="bottom"` asks UIKit to let a stroke
+start at the bottom edge. The literal names distinct physical edges
+(`top`, `left`, `bottom`, `right`) separated by spaces. `none` cancels an
+ancestor's request. UIKit decides when a repeated swipe invokes Home.
+The preference leaves the home indicator and status bar alone.
+
 ## 2. Controller scope
 
 The window and each presented navigation stack hold separate preferences.
@@ -36,7 +42,7 @@ Inspect the retained declarations and their view ancestors at the end of
 each scene application. Check again in the navigation controller's
 `didShow` callback because UIKit can attach the revealed page after the
 revision that popped the detail page. Skip missing placements, hidden branches and branches
-with zero opacity. Resolve style and visibility separately. A descendant
+with zero opacity. Resolve style, visibility and the set of deferred edges separately. A descendant
 wins over its ancestor. Between branches, compare layer depth at the split,
 then scene order. Removing the winner reveals the next preference. Without
 one, use the controller's normal behavior.
@@ -48,8 +54,8 @@ no extra layout pass in the engine.
 
 ## 3. Scope and checks
 
-The Apple build selects the controller source for a plan with a style
-or visibility declaration and for a reloadable host with native hints.
+The Apple build selects the controller source for a plan with a style,
+visibility or gesture declaration and for a reloadable host with native hints.
 An animation alone does not select the source. Both development templates
 advertise the linked controller preferences as `system_bars` (LLP 1242 D2).
 Check that withholding that capability still admits animation alone, scroll
@@ -59,6 +65,9 @@ The linked app uses controller-based status bar appearance. The manifest's
 fixed `host.ios.statusBarHidden` option opts out of controller control on
 systems that honor it. Other hosts do not consume these UIKit preferences.
 
+Run `cargo test -p exact-apple-tool --test navigation_phase fullscreen_defers -- --ignored`
+to check the bottom edge on a full-screen controller and the unchanged
+presenter before, during and after the presentation.
 Run `cargo test -p exact-apple-tool --lib status_bar_declarations` to check
 link selection with and without a declaration. Run
 `cargo test -p exact-apple-tool --test navigation_phase system_bars_follow -- --ignored`

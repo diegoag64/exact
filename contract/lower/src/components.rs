@@ -24,6 +24,8 @@ pub(crate) use crate::components_admit::{prepare_with_expanded_tier, Prepared};
 pub(crate) struct ContextKey {
     pub(crate) popover_child: bool,
     pub(crate) a11y_merged: bool,
+    /// The `with style` rows around the call ([`crate::components_styles`]), 0 for none.
+    pub(crate) style: u32,
 }
 
 /// A helper can put the same call under a popover and an ordinary parent.
@@ -41,7 +43,10 @@ impl ContextKey {
     }
 
     pub(crate) fn def_name(self, base: &str) -> String {
-        format!("{base}{}", self.suffix())
+        match self.style {
+            0 => format!("{base}{}", self.suffix()),
+            style => format!("{base}{}$style{style}", self.suffix()),
+        }
     }
 }
 
@@ -100,6 +105,7 @@ impl<'a> Mappings<'a> {
 pub(crate) struct Compiled<'a> {
     pub(crate) defs: BTreeMap<(String, ContextKey), CompiledDef<'a>>,
     pub(crate) site_contexts: SiteContexts,
+    pub(crate) styled: crate::components_styles::Styled<'a>,
     /// Known answers of [`Lowerer::fill_parents`].
     pub(crate) fill_parents: BTreeMap<(String, Parents), Parents>,
     pub(crate) active_component: usize,
@@ -134,19 +140,9 @@ fn expr_reads<'a>(value: &'a Expr, names: &mut BTreeSet<&'a str>, bound: &mut Ve
     }
 }
 
-/// Whether `c` gives `name`, the router's name, a meaning of its own.
-pub(crate) fn declares(c: &Component, name: &str) -> bool {
-    let bindings = c.states.iter().chain(&c.derives).map(|b| &b.name);
-    (component_inputs(c).map(|p| &p.name).chain(bindings))
-        .chain(c.resources.iter().map(|r| &r.name))
-        .chain(c.mutations.iter().map(|m| &m.name))
-        .chain(c.actions.iter().map(|a| &a.name))
-        .any(|declared| declared == name)
-}
-
 /// Whether the view or a derive of `c` reads `name` from outside `c`.
 pub(crate) fn reads_outer(c: &Component, name: &str) -> bool {
-    if declares(c, name) {
+    if c.declares(name) {
         return false;
     }
     let mut names = BTreeSet::new();
@@ -157,16 +153,29 @@ pub(crate) fn reads_outer(c: &Component, name: &str) -> bool {
     names.contains(name)
 }
 
-/// Whether `expr` reads a name of `c` that its caller may lack: one of its resources, or the
-/// router `router` of a component that a route names.
-pub(crate) fn reads_own_name(c: &Component, router: Option<&str>, expr: &Expr) -> bool {
-    if c.resources.is_empty() && router.is_none() {
+/// Whether `expr` reads a resource of `c`, which its caller lacks.
+pub(crate) fn reads_own_resource(c: &Component, expr: &Expr) -> bool {
+    if c.resources.is_empty() {
         return false;
     }
     let mut names = BTreeSet::new();
     expr_reads(expr, &mut names, &mut Vec::new());
-    router.is_some_and(|name| names.contains(name))
-        || c.resources.iter().any(|r| names.contains(r.name.as_str()))
+    c.resources.iter().any(|r| names.contains(r.name.as_str()))
+}
+
+/// The page's router by the name that no component can declare, and by its own if `plain`.
+pub(crate) fn router_names(name: &str, at: Ref, plain: bool) -> Vec<(String, Ref, Ty)> {
+    let page = contract_syntax::inline::page_router(name);
+    let names = [Some(page), plain.then(|| name.to_owned())];
+    let router = |name| (name, at, Ty::Record("Router".into()));
+    names.into_iter().flatten().map(router).collect()
+}
+
+/// The router's name in `types`, if the component `c` reads the page's router by it.
+pub(crate) fn router_read<'t>(types: &'t contract_types::Types, c: &Component) -> Option<&'t str> {
+    let routed = types.shapes.reads_router(&c.name);
+    let router = types.shapes.route_slot.as_deref().filter(|_| routed)?;
+    (!c.declares(router)).then_some(router)
 }
 
 /// Match the prop indices assigned by `component_scope`.
@@ -280,6 +289,7 @@ impl<'a> Lowerer<'a> {
         defs: &BTreeMap<(String, ContextKey), ()>,
         site_contexts: &SiteContexts,
         body_instances: &BTreeMap<String, Vec<contract_syntax::Instance>>,
+        owners: &[contract_syntax::Owner],
     ) -> Result<(), LowerError> {
         let unit = self.b.constant(&Value::Unit);
         self.components.site_contexts = site_contexts.clone();
@@ -291,6 +301,8 @@ impl<'a> Lowerer<'a> {
             .collect();
         let grouped =
             crate::components_frames::grouped_calls(self.root, &comp_by_name, self.cx.native_scene);
+        let styled = self.styled_defs(&comp_by_name, defs, owners);
+        let defs = styled.as_ref().unwrap_or(defs);
         let mut roots = BTreeMap::new();
         for (name, context) in defs.keys() {
             let Some(&(ci, c)) = comp_by_name.get(name.as_str()) else {
@@ -491,7 +503,7 @@ impl<'a> Lowerer<'a> {
         let flags = (self.menu_parent, self.button_context);
         // Each call can put the body in a different element.
         let flex = self.parent_horizontal_flex.take();
-        let lowered = self.lower_bodies(&root.resources);
+        let lowered = self.lower_bodies(&root.slots, &root.resources);
         (self.menu_parent, self.button_context) = flags;
         self.parent_horizontal_flex = flex;
         self.components.active_def = None;
@@ -499,7 +511,11 @@ impl<'a> Lowerer<'a> {
         lowered
     }
 
-    fn lower_bodies(&mut self, root_resources: &[ResourcesId]) -> Result<(), LowerError> {
+    fn lower_bodies(
+        &mut self,
+        root_slots: &[SlotsId],
+        root_resources: &[ResourcesId],
+    ) -> Result<(), LowerError> {
         let unit = self.b.constant(&Value::Unit);
         let mut child_templates = None;
         for def in self.components.defs.values().cloned().collect::<Vec<_>>() {
@@ -560,16 +576,17 @@ impl<'a> Lowerer<'a> {
                 scope.push(frame);
             }
             // The router is the root's too. A component that a route names can read it, and so
-            // can a copy of one in this body.
+            // can a copy of one in this body, which reads it apart from a name of the body's own.
             if let (Some(name), Some(router)) =
                 (&self.types.shapes.route_slot, self.b.plan().router)
             {
-                if !declares(c, name) {
-                    let bound = contract_types::Ref::Slot(tables.slots.len() as u32);
-                    tables.slots.push(router);
-                    scope.push(vec![(name.clone(), bound, Ty::Record("Router".into()))]);
-                }
+                let bound = contract_types::Ref::Slot(tables.slots.len() as u32);
+                tables.slots.push(router);
+                scope.push(router_names(name, bound, !c.declares(name)));
             }
+            let around = self.rows_around(def.context);
+            self.bind_page_states(&around, root_slots, &mut tables.slots, &mut scope);
+            self.inherited_styles = vec![around];
             self.swap_mappings(&mut tables);
             self.derives = vec![DerivesId(0); c.derives.len()];
             for &di in &def.derives {
@@ -635,9 +652,11 @@ impl<'a> Lowerer<'a> {
                     let mut templates = BTreeMap::new();
                     for ((name, _), child) in &self.components.defs {
                         if !child.framed && !templates.contains_key(name) {
-                            if let Ok(template) =
-                                crate::a11y_merge::component_template(self.file, child.component)
-                            {
+                            if let Ok(template) = crate::a11y_merge::component_template(
+                                self.file,
+                                child.component,
+                                router_read(self.types, child.component),
+                            ) {
                                 templates.insert(name.clone(), template);
                             }
                         }
@@ -708,11 +727,13 @@ impl<'a> Lowerer<'a> {
         let popover = self
             .menu_parent
             .is_some_and(crate::menu_rows::Parent::popover);
+        let style = self.style_here();
         let Some(def) = self
             .components
             .site_contexts
             .get(&(name.to_owned(), span, popover))
-            .and_then(|&context| self.components.defs.get(&(name.to_owned(), context)))
+            .map(|&context| ContextKey { style, ..context })
+            .and_then(|context| self.components.defs.get(&(name.to_owned(), context)))
         else {
             return err(
                 "lower-uninlined-use",
@@ -727,6 +748,7 @@ impl<'a> Lowerer<'a> {
             def.props.clone(),
             def.action_props.clone(),
         );
+        self.check_style_inputs(name, crate::components_styles::named(args), scope)?;
         let mut codes = Vec::new();
         for (prop, _) in component_inputs(component)
             .zip(&props)
@@ -817,6 +839,8 @@ impl<'a> Lowerer<'a> {
             // The element around `children` in the body lays the fill out, not the caller's.
             let outer_flex = self.parent_horizontal_flex.take();
             self.fills.push((fill_arm, (parent, arm)));
+            let rows = self.rows_of_children(name, args);
+            self.inherited_styles.push(rows);
             self.nodes_ordered(
                 children,
                 None,
@@ -826,6 +850,7 @@ impl<'a> Lowerer<'a> {
                 locals,
                 parent_tag,
             );
+            self.inherited_styles.pop();
             self.fills.pop();
             self.parents = outer;
             self.parent_horizontal_flex = outer_flex;

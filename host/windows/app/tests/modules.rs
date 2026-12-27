@@ -19,6 +19,27 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/meter")
 }
 
+#[cfg(feature = "surfaces")]
+#[test]
+fn the_surface_examples_open_in_a_linked_program_without_native_modules() {
+    for name in ["surface-meter", "surface-terminal"] {
+        let dir = contract::root::checkout().join("apps").join(name);
+        let compiled = contract::CompileSession::new()
+            .compile_path_ported_for_target(&dir.join("app.contract"), "windows")
+            .unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) = compiled else {
+            panic!("the surface examples have no collection")
+        };
+        let mut app = describe(&dir, false).unwrap();
+        app.providers = Some(BUILT.into());
+        let runner = admit(&plan, &app).unwrap();
+        let bytes = encode(&app, &plan, &Art::default()).unwrap();
+        let providers = link(BUILT, || Ok(Vec::new()), |_| None);
+        let (_, plan, _) = check_linked(&bytes, runner, providers).unwrap();
+        assert_eq!(plan.surfaces.len(), 1);
+    }
+}
+
 fn package(change: fn(&mut App)) -> (Vec<u8>, Runner) {
     let compiled = contract::CompileSession::new()
         .compile_path_ported_for_target(&root().join("app.contract"), "windows")

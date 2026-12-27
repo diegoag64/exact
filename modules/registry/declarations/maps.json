@@ -556,7 +556,7 @@
           }
         },
         {
-          "doc": "Positions to draw on the web.",
+          "doc": "Positions to draw.",
           "name": "users",
           "optional": true,
           "type": {

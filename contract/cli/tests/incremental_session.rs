@@ -1218,6 +1218,62 @@ fn a_platform_import_answers_to_the_named_slots() {
 }
 
 #[test]
+fn a_platform_import_accepts_every_value_that_the_named_file_does() {
+    let tmp = shop("platform-bounds");
+    let root = tmp.path().canonicalize().unwrap();
+    let app = "use Meter from \"./meter.contract\" by platform\ncomponent App\n  view\n    Meter(name=\"Tea\", level=8)\n";
+    fs::write(root.join("app.contract"), app).unwrap();
+    let write = |file: &str, (name, level): (&str, &str)| {
+        let meter = format!("component Meter(name: string{name}, level: number{level})\n  view\n    text `${{name}} ${{level}}`\n");
+        fs::write(root.join(file), meter).unwrap();
+    };
+    let filled = " where !isEmpty";
+    let ten = " where 0..10";
+    for (shared, ios, refused) in [
+        ((filled, ten), (filled, " where 0..10.0"), None),
+        ((filled, ten), ("", " where 0..20"), None),
+        ((filled, ten), ("", ""), None),
+        (
+            ("", ten),
+            ("", " where 0..5"),
+            Some((23, "`level` as `number where 0..5`")),
+        ),
+        (
+            ("", ten),
+            ("", " where 1..10"),
+            Some((23, "`level` as `number where 1..10`")),
+        ),
+        (
+            ("", ""),
+            ("", ten),
+            Some((23, "`level` as `number where 0..10`")),
+        ),
+        (
+            ("", ""),
+            (filled, ""),
+            Some((11, "`name` as `string where !isEmpty`")),
+        ),
+    ] {
+        write("meter.contract", shared);
+        write("meter.ios.contract", ios);
+        links_entry(&mut CompileSession::new(), &root, Some("web")).unwrap();
+        let checked = links_entry(&mut CompileSession::new(), &root, Some("ios"));
+        let Some((col, want)) = refused else {
+            checked.unwrap();
+            continue;
+        };
+        let errors = checked.unwrap_err();
+        assert_eq!(errors[0].id, "contract-use-interface", "{errors:?}");
+        assert!(errors[0].message.contains(want), "{errors:?}");
+        assert_eq!(
+            (errors[0].span.line, errors[0].span.col),
+            (4, col),
+            "{want}"
+        );
+    }
+}
+
+#[test]
 fn a_related_file_is_shown_within_the_workspace_read_limit() {
     let tmp = shop("platform-related-limit");
     let root = tmp.path().canonicalize().unwrap();

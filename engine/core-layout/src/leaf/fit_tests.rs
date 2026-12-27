@@ -233,8 +233,8 @@ fn lines(r: &TextRequest<'_>) -> [f32; 3] {
     [width as f32 * em, shown as f32 * r.size, r.size]
 }
 
-/// The size of `text` and the height of its box, and how often the host measured.
-fn wrapped(text: &str, box_size: [i32; 2], style: &[(P, StyleValue)]) -> ([i32; 2], u32) {
+/// Font size, box height, layout measurement count and whether any words were cut.
+fn wrapped(text: &str, box_size: [i32; 2], style: &[(P, StyleValue)]) -> ([i32; 2], u32, bool) {
     let measured = Rc::new(Cell::new(0));
     let count = measured.clone();
     let mut session = SessionInputs {
@@ -265,7 +265,10 @@ fn wrapped(text: &str, box_size: [i32; 2], style: &[(P, StyleValue)]) -> ([i32; 
         })
         .unwrap();
     let output = session.layout_output(label).unwrap();
-    ([output.font_size, output.rect.height], measured.get())
+    let drawn = [output.font_size, output.rect.height];
+    let calls = measured.get();
+    let cut = session.layout_driver().unwrap().cuts_text(label);
+    (drawn, calls, cut)
 }
 
 #[test]
@@ -305,8 +308,19 @@ fn a_text_that_wraps_shrinks_to_its_lines_its_height_and_its_longest_word() {
             40 * 64,
         ),
     ] {
-        let (drawn, measured) = wrapped(text, room, &style);
+        let (drawn, measured, _) = wrapped(text, room, &style);
         assert_eq!(drawn, [size, height], "{name}");
         assert!(measured <= 60, "{name}: {measured} measurements");
+    }
+}
+
+#[test]
+fn truncation_uses_the_size_after_shrinking() {
+    let clamp = [(P::LINE_CLAMP, StyleValue::Integer(2))];
+    let text = "aaaa bbbb cccc dddd";
+    for (width, expected) in [(80, false), (40, true)] {
+        let ([size, _], _, cut) = wrapped(text, [width, 0], &clamp);
+        assert!(size < 20 * 64);
+        assert_eq!(cut, expected, "width {width}");
     }
 }

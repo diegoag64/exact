@@ -131,6 +131,7 @@ fn config(idp: &TestIdp) -> AuthConfig {
         scopes: vec!["offline_access".into()],
         callback_uri: "notes://login/callback".into(),
         access_secret: ACCESS.into(),
+        token_request: None,
     }
 }
 

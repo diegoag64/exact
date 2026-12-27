@@ -31,7 +31,7 @@ internal fun ExactFieldHost.applyFieldCommand(id: Int, blur: Boolean) {
     val generation = binding.generation
     // A shown dialog has a view root before its first traversal attaches the editor.
     if (node == null || node.inert || node.isCovered || node.isDisabled ||
-        node.isReadonlyField || !edit.isShown || !edit.requestFocus()
+        !edit.isShown || !edit.takeFocus()
     ) return
     val command = ++focusCommand
     savedFocusByScope.remove(scene.enclosingEntryVisit(id))

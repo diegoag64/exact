@@ -463,6 +463,7 @@ fn loaded_scroll_policies_require_a_capable_template() {
                 ("", r#"status-bar-animation="fade""#),
                 (bars, r#"status-bar-style="auto""#),
                 (bars, "system-bars-hidden=false"),
+                (bars, r#"-exact-defer-system-gestures="bottom""#),
                 (scroll, r#"-exact-scroll-content-inset="12px 0 -3px""#),
                 (scroll, r#"-exact-scroll-inset-adjustment="never""#),
                 (scroll, r#"-exact-scroll-indicator-adjustment="none""#),
@@ -1456,6 +1457,7 @@ fn seeded_shared_hosts_require_a_standalone_link_for_geometry_events() {
             ("", false),
             ("intersect=seen", true),
             ("resize=sized", true),
+            ("truncationchange=clipped", true),
         ] {
             let source = format!(
                 r#"component App:
@@ -1464,9 +1466,10 @@ fn seeded_shared_hosts_require_a_standalone_link_for_geometry_events() {
     visible = e.isIntersecting
   action sized(width: number, height: number):
     visible = width > 0
+  action clipped(truncated: bool):
+    visible = !truncated
   view:
-    column height=40 {binding}:
-      text "Row"
+    text "Row" height=40 {binding}
 "#
             );
             fs::write(app.path().join("app.contract"), source).unwrap();

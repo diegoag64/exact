@@ -158,15 +158,18 @@ impl<
             return Ok(());
         }
         if meta.is_some_and(|m| m.popover.is_some()) {
-            let Some(binding) = self.menu_binding(node) else {
+            let Some(mut binding) = self.menu_binding(node) else {
                 return Ok(());
             };
             if meta.is_some_and(|m| m.has_press) {
                 self.prevented = false;
                 self.post_press(event)?;
-                if self.prevented || self.menu_binding(node).as_ref() != Some(&binding) {
+                // The action can rename the button. It can also replace the button or the menu.
+                let next = self.menu_binding(node).filter(|n| n.same_menu(&binding));
+                let Some(next) = next.filter(|_| !self.prevented) else {
                     return Ok(());
-                }
+                };
+                binding = next;
             }
             self.menus.activate(binding);
             self.project_panes();
@@ -507,6 +510,8 @@ impl<
         let before = self.painted_focus();
         self.focus = match target {
             Some(node) if flags(node) & flag::DISABLED != 0 => return,
+            #[cfg(feature = "app-surfaces")]
+            Some(node) if self.kind(node) == Some(exact_scene::Kind::Canvas) => Some(node),
             Some(node) if flags(node) & takes != 0 || self.text_action(node) => Some(node),
             _ => None,
         };

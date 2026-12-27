@@ -51,6 +51,8 @@ pub struct Detail {
     pub skipped_action: bool,
     /// Each write's value before the turn, in the turn's order; none at launch.
     pub old: Vec<Option<String>>,
+    /// The action that wrote each state last in the turn.
+    pub writers: BTreeMap<String, exact_plan::ActionsId>,
     /// The cause of a refused turn or a dropped command in an accepted turn.
     pub refusal: Option<String>,
 }
@@ -167,6 +169,7 @@ pub struct Compiled {
     plan: exact_core_plan::PlanRef,
     portable: Admissions,
     native: Admissions,
+    left_out: std::cell::OnceCell<String>,
     dev: DevState,
     map: Arc<SourceMap>,
 }
@@ -231,7 +234,14 @@ impl Compiled {
 
     /// Both hostless models refused the plan before either engine booted.
     pub fn verification_refused(&self) -> bool {
-        self.preview_refused() && self.native[0].get().is_some_and(Result::is_err)
+        self.preview_refused()
+            && self.native[0].get().is_some_and(Result::is_err)
+            && self.left_out().is_none()
+    }
+
+    /// The commands that verification leaves out, because neither hostless model runs them all.
+    pub fn left_out(&self) -> Option<&str> {
+        self.left_out.get().map(String::as_str)
     }
 
     /// An app compiled elsewhere: `plan` with the source `map` and its capture mode,
@@ -258,6 +268,7 @@ impl Compiled {
             plan: plan.into(),
             portable: Default::default(),
             native: Default::default(),
+            left_out: Default::default(),
             dev,
         }
     }
@@ -283,6 +294,8 @@ pub(super) struct DevState {
     declarations: Arc<Declarations>,
     files: Vec<PathBuf>,
     details: BTreeMap<u64, Detail>,
+    /// The writers of the turn that is not recorded yet.
+    writers: BTreeMap<String, exact_plan::ActionsId>,
     pub(super) viewport: Viewport,
     /// Held only by an authored test engine whose plan binds a scroll offset.
     scroll_requests: Option<authored_scroll::Requests>,
@@ -313,6 +326,7 @@ impl DevState {
             declarations: Arc::default(),
             files: Vec::new(),
             details: BTreeMap::new(),
+            writers: BTreeMap::new(),
             viewport,
             scroll_requests: None,
             list_error: None,
@@ -365,7 +379,16 @@ impl DevState {
 
 impl InspectionState {
     pub(super) fn locate_write(&mut self, mut write: Write, pc: Option<u64>) -> Write {
-        write.source = pc.and_then(|key| self.dev.as_mut()?.source(1, key));
+        if let Some(dev) = self.dev.as_mut() {
+            write.source = pc.and_then(|key| dev.source(1, key));
+            match pc {
+                Some(key) => {
+                    let action = exact_plan::ActionsId((key >> 32) as u32);
+                    dev.writers.insert(write.slot.clone(), action);
+                }
+                None => drop(dev.writers.remove(&write.slot)),
+            }
+        }
         write
     }
 }
@@ -633,13 +656,18 @@ impl CoreEngine {
                     links(StyleColumn::Ios, UIKIT),
                 ];
                 let mut engine = uikit(false);
-                if test && engine.is_err() {
+                if !test && engine.is_err() && app.left_out().is_none() {
+                    if let Some(commands) = app.refused_commands(strict[0], "web") {
+                        app.left_out.get_or_init(|| commands);
+                    }
+                }
+                if engine.is_err() && (test || app.left_out().is_some()) {
                     engine = start(StyleColumn::Web, tables, &app.portable, true);
                     if let Err(why) = engine {
                         web = why;
                         engine = uikit(true);
                     }
-                    if let Ok(engine) = &engine {
+                    if let (true, Ok(engine)) = (test, &engine) {
                         let ios = engine.admitted.links().style_column == Some(StyleColumn::Ios);
                         let host = if ios { "ios" } else { "web" };
                         unlaid = app.unlaid(strict[usize::from(ios)], host);
@@ -687,7 +715,8 @@ impl CoreEngine {
                 // The authored menu driver owns popovers, even without a UIKit presenter.
                 engine.view.sites.dialogs = false;
             }
-            if plan.handlers.iter().any(|h| h.event == EventKind::Resize) {
+            let measured = [EventKind::Resize, EventKind::Truncationchange];
+            if plan.handlers.iter().any(|h| measured.contains(&h.event)) {
                 dev.sizes = Some(Box::default());
             }
         }
@@ -995,12 +1024,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 None => action.message(&self.plan),
             },
         });
-        let detail = Detail {
-            old: vec![None; turn.writes.len()],
-            refusal,
-            ..Detail::default()
-        };
         if let Some(dev) = &mut self.inspect.dev {
+            let detail = Detail {
+                old: vec![None; turn.writes.len()],
+                writers: core::mem::take(&mut dev.writers),
+                refusal,
+                ..Detail::default()
+            };
             dev.details.insert(turn.index, detail);
         }
     }
@@ -1290,18 +1320,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         name: String,
         value: String,
     ) -> Result<Answered, Verdict> {
-        let mut session = match self.hostless() {
-            true => contract::CompileSession::for_target(None),
-            false => contract::CompileSession::new(),
-        };
+        let mut session = self
+            .source_map()
+            .map_or_else(contract::CompileSession::new, SourceMap::compiler);
         self.replay_design_token(&mut session, &name, &value)
             .map(Answered::Texts)
     }
 
-    /// Whether the app was compiled for a session that has neither a host nor a target.
-    fn hostless(&self) -> bool {
-        let map = self.inspect.dev.as_ref().and_then(|dev| dev.map.as_ref());
-        map.is_some_and(|map| map.hostless())
+    fn source_map(&self) -> Option<&SourceMap> {
+        self.inspect.dev.as_ref()?.map.as_deref()
     }
 
     /// Replay a design token edit against an explicit [`contract::CompileSession`] (for
@@ -1315,8 +1342,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let dev = self.inspect.dev.as_ref().ok_or(Verdict::AppRefused)?;
         let entry = dev.directory.join("app.contract");
         let verification = dev.locations.uses.is_none();
+        let map = self.source_map();
         // A hostless plan names the web, but was not compiled for it.
-        let target = self.plan.page_platform().filter(|_| !self.hostless());
+        let page = self.plan.page_platform();
+        let page = page.filter(|_| !map.is_some_and(SourceMap::hostless));
+        // A plan that does not read its page names no platform.
+        let target = map.and_then(SourceMap::tested).or(page);
         let target = target.map(str::to_owned);
         session
             .edit_design_token_for_target(
@@ -1350,6 +1381,35 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let Some(session) = self.session.as_ref() else {
             return Ok(false);
         };
+        session.failure_read_target(&self.shown_slots(visible), resource, mutation)
+    }
+
+    /// Whether a visible node would show something else with `before` in those root states.
+    pub fn shows_change_from(
+        &self,
+        visible: &[u32],
+        before: &[(exact_plan::SlotsId, exact_plan::Value)],
+    ) -> Result<bool, String> {
+        let Some(session) = self.session.as_ref() else {
+            return Ok(false);
+        };
+        session.shows_change_from(&self.shown_slots(visible), before)
+    }
+
+    /// Whether the last send of `mutation` failed.
+    pub fn mutation_failed(&self, mutation: usize) -> bool {
+        (self.session.as_ref()).is_some_and(|session| session.mutation_failed(mutation))
+    }
+
+    /// A root state's value.
+    pub fn root_state(&self, id: exact_plan::SlotsId) -> Option<exact_plan::Value> {
+        self.session.as_ref()?.slot(id).cloned()
+    }
+
+    fn shown_slots(&self, visible: &[u32]) -> Vec<exact_core::SlotId> {
+        let Some(session) = self.session.as_ref() else {
+            return Vec::new();
+        };
         let reader = session.reader();
         let mut slots: Vec<_> = visible
             .iter()
@@ -1367,7 +1427,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .filter_map(|&node| numbers.resolve(&reader, node))
                 .collect();
         }
-        session.failure_read_target(&slots, resource, mutation)
+        slots
     }
 
     /// Test-only helper for W1 seeded stamp-relation mutation: clears the acknowledged stamp.

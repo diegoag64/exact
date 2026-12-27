@@ -45,7 +45,6 @@ pub(super) fn try_answer_cold_block_intrinsic(
         || info.has_text
         || info.has_leaf
         || info.deps.nan_lengths != 0
-        || info.deps.viewport != 0
         || tree.text_style(node).properties.is_some()
     {
         return None;
@@ -106,7 +105,6 @@ pub(super) fn try_answer_cold_block_intrinsic(
             || cs.leaf_sizing.is_replaced() && !cs.has_given_sizes()
             || cinfo.has_text
             || cinfo.deps.nan_lengths != 0
-            || cinfo.deps.viewport != 0
         {
             return None;
         }

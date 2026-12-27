@@ -213,8 +213,8 @@ row_hooks! {
     window_reach: bool = false,
     window_measured_reach: (bool, bool) = (false, false),
     window_scroll: bool = false,
-    /// Hears the document for a page that the window scrolls.
-    page_events: String = String::new(),
+    /// Hears the document for what the window scrolls, and which elements that is.
+    page_events: Option<(String, String)> = None,
     after_scroll: bool = false,
     window_margin: (bool, Option<crate::events::reach::EdgeMargin>) = (false, None),
     contained_reach: bool = true,

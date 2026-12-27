@@ -176,12 +176,14 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             switch_control: mask & 32 != 0,
             grouped_rows: mask & 64 != 0,
             key_routes: mask & 16 != 0,
+            pointer_events: mask & 256 != 0,
             context_events: mask & 4096 != 0,
             shortcuts: false,
             button_hints: false,
             access_options: false,
             access_focus: false,
             press_detail: mask & 2048 != 0,
+            layout_pan: mask & 4096 != 0,
             apple_backdrop: false,
             modal_panels: false,
             popover_side: false,
@@ -272,10 +274,18 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
         );
         assert_eq!(flags.contains("exact_key_routes"), selected.key_routes);
         assert_eq!(
+            flags.contains("exact_pointer_events"),
+            selected.pointer_events
+        );
+        assert_eq!(
             flags.contains("exact_context_events"),
             selected.context_events
         );
         assert_eq!(flags.contains("exact_press_detail"), selected.press_detail);
+        assert_eq!(
+            flags.contains("exact_layout_pan"),
+            selected.layout_pan || selected.development
+        );
         assert_eq!(flags.contains("exact_localized"), selected.localized);
         assert_eq!(flags.contains("exact_wall_clock"), selected.wall_clock);
         assert_eq!(flags.contains("exact_page"), selected.page);
@@ -362,6 +372,7 @@ fn resident_rust_flags_match_the_uikit_host() {
         let recipe = Recipe::new(kind);
         for development in [false, true] {
             let flags = recipe.rust_flags(development, None);
+            assert!(flags.contains("exact_layout_pan"));
             assert_eq!(flags.contains("exact_mac_file_drops"), !kind.draws());
             assert!(flags.contains("exact_apple_markdown"));
             assert!(flags.contains("exact_apple_backdrop"));
@@ -410,7 +421,8 @@ fn a_development_archive_covers_reads_in_the_embedded_plan_or_an_update() {
     assert!(SessionArchive::for_plan(&plan, false, development_app)
         .is_some_and(|archive| archive.development));
     let staged = contract::compile(&DELIVERY.replace("production", "staged")).unwrap();
-    assert!(SessionArchive::for_plan(&staged, false, development_app).is_none());
+    assert!(SessionArchive::for_plan(&staged, false, development_app)
+        .is_some_and(|archive| archive.layout_pan));
     std::fs::write(dir.path().join("delivery.json"), "{}").unwrap();
     assert!(SessionArchive::for_plan(&staged, false, development_app)
         .is_some_and(|archive| archive.development));
@@ -681,7 +693,7 @@ fn share_handler_has_its_own_archive_and_device_size_flags() {
 }
 
 #[test]
-fn a_context_click_links_only_what_the_app_reads() {
+fn pointer_and_context_handlers_link_only_what_the_app_reads() {
     use crate::build::{swift_hooks::SwiftHooks, swift_link::context_sources};
     let link = "link \"Item\" href=\"/\" contextmenu=run contextPopover=\"menu\"\n      column id=\"menu\" popover=\"auto\" role=\"menu\":\n        button \"Save\" press=save";
     for (event, view, expected) in [
@@ -691,6 +703,7 @@ fn a_context_click_links_only_what_the_app_reads() {
             &["ContextClick"][..],
         ),
         ("", link, &[]),
+        ("", "box pointercancel=run", &["PointerInput"]),
         ("", "text \"Some text\"", &[]),
         (
             "e: PointerEvent",
@@ -713,17 +726,23 @@ fn a_context_click_links_only_what_the_app_reads() {
         ))
         .unwrap();
         let events = crate::selection::context_events(&plan);
+        let pointer_events = exact_core_plan::pointer_events(&plan);
         let archive = SessionArchive::for_plan(&plan, false, None);
         assert_eq!(
             archive.is_some_and(|archive| archive.context_events),
             events
         );
+        assert_eq!(
+            archive.is_some_and(|archive| archive.pointer_events),
+            pointer_events
+        );
         let hooks = SwiftHooks {
+            pointer_events,
             context_events: events,
             ..Default::default()
         };
         let mut sources = Vec::new();
-        assert_eq!(hooks.needs_native_hints(&plan), events);
+        assert_eq!(hooks.needs_native_hints(&plan), events || pointer_events);
         context_sources(&mut sources, &hooks, plan.names_character(), false);
         let names: Vec<_> = sources
             .iter()

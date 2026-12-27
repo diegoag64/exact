@@ -3,7 +3,7 @@ use crate::{
     picture::{Fit, RasterKey},
 };
 use exact_canonical_text::{Face, GlyphKey, crossing, line_through};
-use exact_painted::{Clip, Clipper, Drawing, Figure};
+use exact_painted::{APART, Clip, Clipper, Drawing, Figure};
 use exact_scene::{
     Paint,
     exgl::{ExglDocument, ExglRun},
@@ -122,6 +122,9 @@ pub struct Page {
     pub groups: Vec<Group>,
     /// Each after the one it is in, and otherwise in paint order.
     pub fades: Vec<Fade>,
+    /// How many items are before each part of the page that a view of its own shows, and the node
+    /// of that part. The items after it are over that view.
+    pub apart: Vec<(usize, u32)>,
 }
 
 /// Items that are put together before an opacity applies to them.
@@ -428,6 +431,7 @@ pub fn lower(
     }
     let mut out = Vec::new();
     let mut fades: Vec<Fade> = vec![];
+    let mut apart = vec![];
     // The translucent nodes around what is drawn now, the outermost first, each with its fade.
     let mut open: Vec<(u32, usize)> = vec![];
     for drawing in list {
@@ -469,6 +473,13 @@ pub fn lower(
             });
         }
         if around.iter().any(|faded| opacity(faded.opacity) == 0) {
+            continue;
+        }
+        if *unread == Some(APART) {
+            // What fades together is put together in one place.
+            if open.is_empty() {
+                apart.push((out.len(), *node));
+            }
             continue;
         }
         let refuse = |what: &str| {
@@ -537,6 +548,7 @@ pub fn lower(
         items: out,
         groups,
         fades,
+        apart,
     })
 }
 

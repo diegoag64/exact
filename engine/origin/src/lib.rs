@@ -270,7 +270,7 @@ impl Collecting {
 
     /// The streams that the host reads, as [`CoreEngine::declare_event_streams`] takes them.
     /// Call before the first request of the session goes out.
-    #[cfg(feature = "event-streams")]
+    #[cfg(all(feature = "event-streams", not(exact_event_streams)))]
     pub fn declare_event_streams(&mut self, rows: &str) {
         self.engine.declare_event_streams(rows);
     }

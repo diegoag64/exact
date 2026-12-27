@@ -123,6 +123,9 @@ component App:
   derive edge = match page.chrome { case some(c) => c.verticalBarEdge ?? "", case none => "" }
   derive beside = edge == "leading" || edge == "trailing"
   derive intervals = ["1 minute", "10 minutes", "1 day", "4 days"]
+  state grade = 0
+  action rate(value: number):
+    grade = value
   view:
     main navigationKey=`${top(nav).id}` width="100%" height="100%":
       for e in stack(nav) key=e.id:
@@ -133,11 +136,15 @@ component App:
               column position="absolute" inset=0 -exact-safe-area-ignore="container" pointer-events="none":
                 view pointer-events="auto" position="absolute" top=bar.top right=bar.right bottom=bar.bottom left=bar.left display="flex" flex-direction=(beside ? "column" : "row"):
                   for delay, i in intervals key=delay:
-                    button `${i + 1}` aria-label=`Grade ${i + 1}, review in ${delay}` flex=1
+                    button `${i + 1}` aria-label=`Grade ${i + 1}, review in ${delay}`
+                      press=rate(i + 1)
+                      flex=1
             none:
               row position="absolute" right=0 bottom=0 left=0:
                 for delay, i in intervals key=delay:
-                  button `${i + 1}` aria-label=`Grade ${i + 1}, review in ${delay}` flex=1
+                  button `${i + 1}` aria-label=`Grade ${i + 1}, review in ${delay}`
+                    press=rate(i + 1)
+                    flex=1
 ```
 
 For rows that keep the page's own side margins while the bar moves, see

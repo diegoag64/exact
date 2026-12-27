@@ -53,12 +53,12 @@ function blurSource(events = '') {
     '      button "Drop" testId="drop" press=drop retainFocus=true\n' + readLog;
 }
 
-function editorSource(kind, hold, {text = 'abcdef', events = '', siblings = 8, parent = column} = {}) {
+function editorSource(kind, hold, {text = 'abcdef', replacement = 'abcXYZdef', events = '', siblings = 8, parent = column} = {}) {
   return app + withEvents(events) +
     `  state draft = ${JSON.stringify(text)}\n  state rows = ${JSON.stringify(Array.from({length:siblings}, (_, i) => String(i)))}\n` +
     '  action write(v: string):\n    draft = v\n    events = events + "input;"\n' +
     '  action press:\n    events = events + "press;"\n' +
-    '  action rewrite:\n    draft = "abcXYZdef"\n    events = events + "rewrite;"\n' +
+    `  action rewrite:\n    draft = ${JSON.stringify(replacement)}\n    events = events + "rewrite;"\n` +
     parent + `      ${kind} id="entry" aria-label="Draft" value=draft input=write ${focusEvents}\n` +
     `      button "Toolbar" testId="toolbar" press=press${hold ? ' retainFocus=true' : ''}\n` +
     `      button "Rewrite" testId="rewrite" press=rewrite${hold ? ' retainFocus=true' : ''}\n` + readLog +

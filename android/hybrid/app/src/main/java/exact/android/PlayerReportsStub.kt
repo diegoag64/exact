@@ -20,5 +20,5 @@ internal fun PlayerReports.refuses(node: Int) {}
 internal fun PlayerReports.loads(node: Int, length: Int) {}
 internal fun PlayerReports.moves(node: Int, to: Int, back: Boolean = false) {}
 internal fun PlayerReports.arrives(node: Int) {}
-internal fun PlayerReports.ends(node: Int) {}
+internal fun PlayerReports.ends(node: Int, at: Int = 0, goesOn: Boolean = false) {}
 internal fun PlayerReports.fails(node: Int) {}

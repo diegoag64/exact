@@ -7,6 +7,10 @@ component App:
   action message:
     writeText(text="replaced by the HTML")
     send copied = writeHtml(html="<b>Tea</b> at four<script>x</script>", text="*Tea* at four")
+  action note:
+    writeText(text="Tea at four", localOnly=true)
+  action styled:
+    send copied = writeHtml(html="<b>Tea</b> at six", text="*Tea* at six", localOnly=true)
   action derived:
     send copied = writeHtml(html="<b>Tea</b> at five")
   action address:
@@ -16,6 +20,8 @@ component App:
   view:
     column padding=40 gap=16:
       button "Copy a message" press=message testId="message"
+      button "Copy the note" press=note testId="note"
+      button "Copy a styled message" press=styled testId="styled"
       button "Copy its text" press=derived testId="derived"
       button "Copy a link" press=address testId="address"
       button "Copy an address" press=bare testId="bare"

@@ -206,6 +206,10 @@ pub(crate) struct StyleTarget<'a> {
     pub call: Option<&'a SourceIdentity>,
     /// The target whose files the edited page is built from.
     pub platform: Option<&'a str>,
+    /// Makes the compiler session that builds the page for `platform`.
+    pub compiler: fn(Option<&str>) -> contract::CompileSession,
+    /// The edited page replays edits to `app.contract` alone.
+    pub entry_only: bool,
 }
 
 impl<'a> StyleTarget<'a> {
@@ -222,6 +226,8 @@ impl<'a> StyleTarget<'a> {
             component: selected.and_then(|site| site.component),
             call: selected.and_then(|site| site.call.as_ref()),
             platform: None,
+            compiler: contract::CompileSession::for_target,
+            entry_only: true,
         }
     }
 }
@@ -776,14 +782,13 @@ pub(crate) fn check_target<'a>(
     value: impl Into<StyleChange<&'a str>>,
     host: Option<&str>,
 ) -> Result<Edit, Refusal> {
-    let platform = target.platform;
+    let (platform, compiler, entry_only) = (target.platform, target.compiler, target.entry_only);
     let edit = locate_in_with(app, target, property, value, &[], None, host)?;
-    // The portable preview replays edits to the entry alone.
-    if platform.is_none() {
+    if entry_only {
         edit.entry_only()?;
     }
     compile(&edit, "compile edit preflight", |entry, texts| {
-        let mut session = contract::CompileSession::for_target(platform);
+        let mut session = compiler(platform);
         session.set_contract_overlays(texts);
         session.compile_path(entry)
     })
@@ -855,6 +860,8 @@ fn locate_in_with<'a>(
         component,
         call,
         platform,
+        compiler,
+        entry_only: _,
     } = selection;
     let value = value.into();
     let app = app
@@ -905,7 +912,7 @@ fn locate_in_with<'a>(
             .expect("an authored source has a public name")
     };
     let compile_before = || {
-        let mut session = contract::CompileSession::for_target(platform);
+        let mut session = compiler(platform);
         for (path, (text, _)) in &files {
             session.set_contract_overlay(path.clone(), *text);
         }

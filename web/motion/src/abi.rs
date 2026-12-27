@@ -308,6 +308,11 @@ pub extern "C" fn m_gp_tap_positions(len: u32) -> *mut f64 {
     input_buffer(len as usize, 3 * codec::MAX_F64_IN)
 }
 
+/// Marks the module that reports a pinch, so that no other app links it.
+#[cfg(feature = "pinch")]
+#[no_mangle]
+pub extern "C" fn m_gp_pinch() {}
+
 fn input_buffer(n: usize, limit: usize) -> *mut f64 {
     if n > limit {
         return core::ptr::null_mut();

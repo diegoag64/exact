@@ -63,6 +63,7 @@ const SPECS: &[BetaPackageSpec] = &[
         ],
         swift: &[
             "swift/ExactClipboard.swift",
+            "swift/Sanitizer.swift",
             "swift/include/exact_clipboard.h",
             "swift/include/module.modulemap",
         ],

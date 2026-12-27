@@ -28,6 +28,12 @@ pub fn web_page(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     sources.any(|b| binding_closed_values(plan, &b, secure).is_some())
 }
 
+/// Whether an `iframe` names an HTML file of the app, which a package then has to hold.
+pub fn names_file(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
+    let source = setting(plan, node, PropId::Src).flatten();
+    source.is_some_and(|src| !html_data(src)) && !web_page(plan, node)
+}
+
 /// Whether an `iframe` of the app needs AndroidX WebKit: storage of its own, or messages from
 /// a web page.
 pub fn tabs(plan: &Plan) -> bool {

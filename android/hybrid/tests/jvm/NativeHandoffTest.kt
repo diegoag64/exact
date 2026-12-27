@@ -82,6 +82,25 @@ internal object NativeHandoffTest {
             check(drag(12f, 13f) == retained) { "A list waits for vertical slop" }
             check(drag(12f, 10f) == retained)
         }
+        with(Fixture(Context())) {
+            val down = MotionEvent.obtain(1L, 1L, MotionEvent.ACTION_DOWN, 10f, 10f, 0)
+            route.begin(down)
+            child.x = 80f
+            scene.revision++
+            check(!route.current()) { "Handoff lost the native view under DOWN" }
+            child.x = 0f
+            route.begin(down)
+            check(route.axes(40f, 0f) == HANDOFF_PAN)
+            route.cancel()
+            val hit = NativeHandoff::class.java.getDeclaredField("panHit").apply { isAccessible = true }
+            check(hit.get(route) == null) { "Cancelled handoff kept the contact" }
+            down.recycle()
+            val anywhere = pane.motion!!
+            val narrow = anywhere.copy(policy = (4f.toBits() shl 1) or 15)
+            pane.motion = narrow
+            check(drag(afterDown = { pane.motion = anywhere; scene.revision++ }) == retained)
+            check(drag(afterDown = { pane.motion = narrow; scene.revision++ }) == transferred)
+        }
         val scrolled = listOf("child:0", "canvas:0", "child:3", "canvas:2", "canvas:1")
         check(Fixture(Context()).drag(0f, -45f) == scrolled)
         // Identity transforms are omitted from the scene. Their presence alone must never
@@ -209,13 +228,15 @@ internal object NativeHandoffTest {
         }
         publish(1, true)
         publish(2, false)
-        route.begin()
+        val down = MotionEvent.obtain(1L, 1L, MotionEvent.ACTION_DOWN, 10f, 10f, 0)
+        route.begin(down)
         check(route.current())
         publish(2, true)
         check(route.current()) { "A theme snapshot replaced the native handoff path" }
         publish(3, true, renewed = 2)
         check(!route.current())
-        route.begin()
+        route.begin(down)
+        down.recycle()
         check(route.current())
         publish(4, true, removed = 3)
         check(!route.current())
@@ -603,8 +624,9 @@ internal object NativeHandoffTest {
                 pane.parentId = 3
                 pane.flags = pane.flags or FLAG_DIALOG_ROOT
                 canvas.renderRootOverride = pane.id
-                check(hasLayoutPan(scene, child.id, pane.id, 0f, 40f))
-                check(!hasLayoutPan(scene, child.id, pane.id, 0f, -40f)) { "Sheet stole the native list drag" }
+                val hit = hitTestScene(scene, pane.id, { null }, 10f, 10f, nativeViewsEnabled = true)
+                check(hit.choosePan(scene, pane.id, 0f, 40f) != null)
+                check(hit.choosePan(scene, pane.id, 0f, -40f) == null) { "Sheet stole the native list drag" }
             }
             child.kind = KIND_FIELD
             scene.scrollableIds.add(pane.id)
@@ -795,7 +817,7 @@ internal object NativeHandoffTest {
         }
         with(Fixture(Context())) {
             for (retire in listOf(false, true)) {
-                val hit = CanvasHitResult().apply { include(pane) }
+                val hit = CanvasHitResult().apply { include(pane, 10f, 20f, pane.shownHeight) }
                 val down = MotionEvent.obtain(1L, 1L, MotionEvent.ACTION_DOWN, 10f, 20f, 0)
                 hit.rememberPanDown(down)
                 val saved = checkNotNull(hit.panDown)
@@ -845,7 +867,10 @@ internal object NativeHandoffTest {
             check(id == f.pane.id)
             sent.add(kind to payload)
         }
-        val hit = CanvasHitResult().apply { include(f.child); include(f.pane) }
+        val hit = CanvasHitResult().apply {
+            include(f.child, 10f, 20f, f.child.shownHeight)
+            include(f.pane, 10f, 20f, f.pane.shownHeight)
+        }
         val down = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 110f, 220f, 0)
         val move = MotionEvent.obtain(0L, 30L, MotionEvent.ACTION_MOVE, 150f, 220f, 0)
         val up = MotionEvent.obtain(0L, 50L, MotionEvent.ACTION_UP, 150f, 220f, 0)

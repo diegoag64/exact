@@ -2,8 +2,31 @@
 use super::*;
 
 impl SwiftHooks {
+    pub(crate) fn select_event_fields(&mut self, plan: &exact_plan::Plan, reloadable: bool) {
+        let reads = |record, name| reloadable || plan.optional_fields(record).any(|f| f == name);
+        let caps = r#"getModifierState("CapsLock")"#;
+        self.press_detail = reloadable || plan.reads_mouse_record();
+        self.key_target = reads("KeyboardEvent", "target");
+        self.press_pointer = reads("MouseEvent", "pointerType");
+        self.key_caps = reads("KeyboardEvent", caps);
+        self.press_caps = reads("MouseEvent", caps);
+    }
+
     pub(super) fn emit_host_hooks(&self, out: &mut String) {
         gesture_hooks::emit_host_hooks(out, self);
+        if self.press_detail {
+            let _ = writeln!(out, "let sendsPressPointer = {}", self.press_pointer);
+            let _ = writeln!(out, "let sendsPressCaps = {}", self.press_caps);
+        }
+        if self.field_keys {
+            out.push_str(if self.key_target {
+                "struct HeldKeyFocus { let id: UInt32? }\n"
+            } else {
+                "struct HeldKeyFocus { init(id: UInt32?) {}\n  var id: UInt32? { nil } }\n"
+            });
+            let _ = writeln!(out, "let sendsKeyTarget = {}", self.key_target);
+            let _ = writeln!(out, "let sendsKeyCaps = {}", self.key_caps);
+        }
         if self.menu_commands {
             let _ = writeln!(
                 out,
@@ -303,7 +326,7 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
         }
         window_hooks::emit_owner_hooks(out, self);
         out.when(
-            self.ibex_carrier && !self.app_http,
+            (self.ibex_carrier || self.rust_queries) && !self.app_http,
             crate::build::APP_HTTP_STUB,
         );
         out.when(
@@ -325,7 +348,7 @@ func withTabHints(_ host: SessionView, _ scene: Snapshot, _ update: ((UInt32) ->
         );
         crate::build::native_views::calls::pump(
             self.app_modules,
-            self.ibex_carrier,
+            (self.ibex_carrier, self.rust_queries),
             self.native_views,
             self.hatches,
             out,

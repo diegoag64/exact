@@ -1103,6 +1103,14 @@ pub fn snap_changes(p: &Plan) -> bool {
     p.handlers.iter().any(|h| h.event == event) && crate::native_tables::uses_scroll_snap(p)
 }
 
+/// Whether an action hears a pinch.
+pub fn pinches(p: &Plan) -> bool {
+    use exact_plan::EventKind::{Pinch, Pinchrelease};
+    p.handlers
+        .iter()
+        .any(|h| matches!(h.event, Pinch | Pinchrelease))
+}
+
 /// Whether an `aria-keyshortcuts` can hold a string that `names` accepts. A computed one can be
 /// any string of the plan.
 pub fn names_shortcut(p: &Plan, names: impl Fn(&str) -> bool) -> bool {

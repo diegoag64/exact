@@ -14,6 +14,9 @@ pub fn run<const MOTION: bool>() -> Result<(), String> {
     let (mut app, plan) =
         bundle.decode(|data| api::script::decode_window::<MOTION>(data, provider))?;
     entry.admit(&plan)?;
+    let Some(entry) = entry.first(&plan, dev)? else {
+        return Ok(());
+    };
     let Some(api::Payload::Documents(binding, module)) = app.payload.take() else {
         return Err("Missing document binding".into());
     };

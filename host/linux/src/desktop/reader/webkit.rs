@@ -51,6 +51,14 @@ library! {
     webkit_web_view_load_uri(Obj, Text);
     webkit_web_view_load_html(Obj, Text, Text);
     webkit_web_view_get_uri(Obj) -> Text;
+    webkit_web_view_get_title(Obj) -> Text;
+    webkit_web_view_stop_loading(Obj);
+    webkit_web_view_can_go_back(Obj) -> gboolean;
+    webkit_web_view_can_go_forward(Obj) -> gboolean;
+    webkit_web_view_get_back_forward_list(Obj) -> Obj;
+    webkit_web_view_go_to_back_forward_list_item(Obj, Obj);
+    webkit_back_forward_list_get_nth_item(Obj, i32) -> Obj;
+    webkit_back_forward_list_item_get_uri(Obj) -> Text;
     webkit_web_view_reload(Obj);
     webkit_web_view_reload_bypass_cache(Obj);
     webkit_web_view_evaluate_javascript(Obj, Text, isize, Text, Text, Cancel, Ready, gpointer);
@@ -67,6 +75,7 @@ library! {
     webkit_user_content_filter_unref(gpointer);
     webkit_user_content_manager_new() -> Obj;
     webkit_user_content_manager_add_filter(Obj, gpointer);
+    webkit_user_content_manager_remove_all_filters(Obj);
     webkit_user_content_manager_add_script(Obj, gpointer);
     webkit_user_content_manager_register_script_message_handler(Obj, Text, Text) -> gboolean;
     webkit_user_content_manager_register_script_message_handler_with_reply(Obj, Text, Text) -> gboolean;
@@ -83,6 +92,8 @@ library! {
     webkit_navigation_action_is_redirect(gpointer) -> gboolean;
     webkit_navigation_action_get_request(gpointer) -> Obj;
     webkit_response_policy_decision_get_request(Obj) -> Obj;
+    webkit_response_policy_decision_get_response(Obj) -> Obj;
+    webkit_uri_response_get_status_code(Obj) -> u32;
     webkit_response_policy_decision_is_main_frame_main_resource(Obj) -> gboolean;
     webkit_response_policy_decision_is_mime_type_supported(Obj) -> gboolean;
     webkit_uri_request_get_uri(Obj) -> Text;
@@ -131,6 +142,7 @@ pub const NEW_WINDOW: i32 = 1;
 pub const RESPONSE: i32 = 2;
 
 /// `WebKitLoadEvent`
+pub const STARTED: i32 = 0;
 pub const COMMITTED: i32 = 2;
 pub const FINISHED: i32 = 3;
 
@@ -139,6 +151,8 @@ pub struct Step {
     pub address: String,
     pub gesture: bool,
     pub link: bool,
+    /// It goes through the history.
+    pub history: bool,
     pub redirect: bool,
     pub get: bool,
 }
@@ -148,6 +162,8 @@ pub struct Response {
     pub address: Option<String>,
     pub main: bool,
     pub supported: bool,
+    /// The HTTP status, or 0 without one.
+    pub status: u32,
 }
 
 pub fn number(value: &Value) -> i32 {
@@ -231,6 +247,44 @@ impl WebKit {
         unsafe { from_glib_none((self.webkit_web_view_get_uri)(raw(view))) }
     }
 
+    pub fn title(&self, view: &Widget) -> Option<String> {
+        unsafe { from_glib_none((self.webkit_web_view_get_title)(raw(view))) }
+    }
+
+    pub fn stop(&self, view: &Widget) {
+        unsafe { (self.webkit_web_view_stop_loading)(raw(view)) }
+    }
+
+    /// Whether the history has a page before and after this one.
+    pub fn ways(&self, view: &Widget) -> (bool, bool) {
+        let (back, forward) = (
+            self.webkit_web_view_can_go_back,
+            self.webkit_web_view_can_go_forward,
+        );
+        unsafe { (from_glib(back(raw(view))), from_glib(forward(raw(view)))) }
+    }
+
+    pub fn history(&self, view: &Widget) -> Object {
+        unsafe { from_glib_none((self.webkit_web_view_get_back_forward_list)(raw(view))) }
+    }
+
+    /// The page so many entries after this one, or before it, and its address.
+    pub fn entry(&self, view: &Widget, delta: i32) -> Option<(Object, String)> {
+        let history = self.history(view);
+        let nth = self.webkit_back_forward_list_get_nth_item;
+        let address = self.webkit_back_forward_list_item_get_uri;
+        unsafe {
+            let entry: Option<Object> = from_glib_none(nth(raw(&history), delta));
+            let entry = entry?;
+            let address: Option<String> = from_glib_none(address(raw(&entry)));
+            Some((entry, address?))
+        }
+    }
+
+    pub fn traverse(&self, view: &Widget, entry: &Object) {
+        unsafe { (self.webkit_web_view_go_to_back_forward_list_item)(raw(view), raw(entry)) }
+    }
+
     /// The number that a script of the host gives.
     pub fn evaluate(
         &self,
@@ -268,8 +322,23 @@ impl WebKit {
         unsafe { from_glib_full((self.webkit_user_content_manager_new)()) }
     }
 
+    /// Lift every rule of a content manager.
+    pub fn release(&self, content: &Object) {
+        unsafe { (self.webkit_user_content_manager_remove_all_filters)(raw(content)) }
+    }
+
     /// Apply a list of blocking rules to what the pages of a content manager load.
     pub async fn restrict(&self, content: &Object, rules: Bytes) -> Option<()> {
+        self.restrict_if(content, rules, || true).await
+    }
+
+    /// Apply the rules if they are still wanted once they are compiled.
+    pub async fn restrict_if(
+        &self,
+        content: &Object,
+        rules: Bytes,
+        wanted: impl FnOnce() -> bool,
+    ) -> Option<()> {
         let folder = tempfile::tempdir().ok()?;
         let path = folder.path().to_str()?;
         let store: Object = unsafe {
@@ -299,7 +368,9 @@ impl WebKit {
         )
         .await?;
         unsafe {
-            (self.webkit_user_content_manager_add_filter)(raw(content), filter);
+            if wanted() {
+                (self.webkit_user_content_manager_add_filter)(raw(content), filter);
+            }
             (self.webkit_user_content_filter_unref)(filter);
         }
         Some(())
@@ -401,6 +472,8 @@ impl WebKit {
 
     unsafe fn read(&self, action: gpointer) -> Step {
         const LINK_CLICKED: i32 = 0;
+        const BACK_FORWARD: i32 = 2;
+        let kind = (self.webkit_navigation_action_get_navigation_type)(action);
         let request = (self.webkit_navigation_action_get_request)(action);
         let address: Option<String> = from_glib_none((self.webkit_uri_request_get_uri)(request));
         let method: Option<String> =
@@ -408,7 +481,8 @@ impl WebKit {
         Step {
             address: address.unwrap_or_default(),
             gesture: from_glib((self.webkit_navigation_action_is_user_gesture)(action)),
-            link: (self.webkit_navigation_action_get_navigation_type)(action) == LINK_CLICKED,
+            link: kind == LINK_CLICKED,
+            history: kind == BACK_FORWARD,
             redirect: from_glib((self.webkit_navigation_action_is_redirect)(action)),
             get: method.is_none_or(|method| method == "GET"),
         }
@@ -421,6 +495,10 @@ impl WebKit {
             let request = (self.webkit_response_policy_decision_get_request)(object);
             Response {
                 address: from_glib_none((self.webkit_uri_request_get_uri)(request)),
+                status: (self.webkit_uri_response_get_status_code)((self
+                    .webkit_response_policy_decision_get_response)(
+                    object
+                )),
                 main: from_glib((self
                     .webkit_response_policy_decision_is_main_frame_main_resource)(
                     object

@@ -698,6 +698,7 @@ native_readers! {
         "kept-window" => [kept_window],
         "full-screen" => [full_screen],
         "pointer-events" => [pointer_events],
+        "intersections" => [intersections],
         "frame-moves" => [frame_moves],
         "before-unload" => [before_unload],
         "gtk-live" => [live_delivery],
@@ -790,6 +791,8 @@ impl NativeTables {
             | "handlers.event.pointermove"
             | "handlers.event.pointerup"
             | "handlers.event.pointercancel" => self.pointer_events,
+            #[cfg(feature = "intersections")]
+            "handlers.event.intersect" => self.intersections,
             #[cfg(feature = "frame-moves")]
             "command.navigate"
             | "command.traverseHistory"
@@ -900,6 +903,13 @@ impl NativeTables {
     #[cfg(feature = "pointer-events")]
     pub const fn with_pointer_events(mut self) -> Self {
         self.pointer_events = true;
+        self
+    }
+
+    /// A portable presenter that tells an element when it enters or leaves its viewport.
+    #[cfg(feature = "intersections")]
+    pub const fn with_intersections(mut self) -> Self {
+        self.intersections = true;
         self
     }
 

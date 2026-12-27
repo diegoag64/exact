@@ -513,7 +513,9 @@ component App
     ack(&mut eng2, &r0);
     assert!(eng2.dispatch_terminal_key(None, None, "m").unwrap());
     let dlg = find_node(&mut eng2, "dlg");
-    assert!(eng2.dismiss_terminal_modal("confirm", Some(dlg)).unwrap());
+    assert!(eng2
+        .dismiss_terminal_modal("confirm", Some(dlg), true)
+        .unwrap());
     assert_eq!(
         eng2.url(),
         "/detail",
@@ -1333,6 +1335,7 @@ fn markdown_links_follow_the_displayed_words_and_the_current_destination() {
       button "Next" testId="advance" press=advance
       text (next ? "🌎 [map](https://example.org/2) and [key](http://example.org/)" : "🌎 [map](https://example.org/1) and [key](http://example.org/)") testId="guide" markup="markdown" user-select="text" data-markdown-links="true"
       text "&lt;b&gt; [Q&amp;A](https://example.org/?a&amp;b) [end](http://example.org/)" testId="references" markup="markdown" user-select="text" data-markdown-links="true"
+      text "<https://example.org/Ab> [Q&#38;a *b* é](https://example.org/Ab?a&amp;b)" testId="upper" text-transform="uppercase" markup="markdown" user-select="text" data-markdown-links="true"
       text "[map](https://example.org/)" testId="label" markup="markdown" data-markdown-links="true"
       text "[map](https://example.org/)" testId="plain" markup="markdown" user-select="text"
       text "[map](https://example.org/)" testId="toggle" markup="markdown" user-select="text" data-markdown-links=(next ? "false" : "true")
@@ -1349,9 +1352,10 @@ fn markdown_links_follow_the_displayed_words_and_the_current_destination() {
     let mut engine = CoreEngine::new(&plan, 1, inputs).unwrap();
     engine.open("/").unwrap();
     let mut snap = Snapshot::default();
-    let [guide, references, label, plain, toggle, other, advance] = [
+    let [guide, references, upper, label, plain, toggle, other, advance] = [
         "guide",
         "references",
+        "upper",
         "label",
         "plain",
         "toggle",
@@ -1386,6 +1390,14 @@ fn markdown_links_follow_the_displayed_words_and_the_current_destination() {
         assert_eq!(
             links(references).unwrap(),
             "4:3:https://example.org/?a&b\n8:3:http://example.org/\n"
+        );
+        // A transform changes the words and leaves each address as written.
+        let shown = snap.row::<exact_scene::Text>(upper).unwrap();
+        assert_eq!(shown.1, "HTTPS://EXAMPLE.ORG/AB Q&A B É");
+        assert_eq!(
+            links(upper).unwrap(),
+            "0:22:https://example.org/Ab\n23:4:https://example.org/Ab?a&b\n\
+             27:1:https://example.org/Ab?a&b\n28:2:https://example.org/Ab?a&b\n"
         );
         assert_eq!(links(toggle).is_some(), page == 1);
         for node in [label, plain, other] {

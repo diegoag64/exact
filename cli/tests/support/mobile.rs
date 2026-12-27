@@ -1323,17 +1323,48 @@ fn an_ios_update_with_another_widget_is_refused_by_its_name() {
 /// cannot tell that the publisher left it out.
 #[test]
 fn an_ios_update_lists_and_brings_the_drawings_of_its_plan() {
-    use exact_delivery::{IOS_VECTORS, VECTORS};
-    let baked = |above: &str| {
-        let source = format!(
+    let source = |above: &str| {
+        format!(
             "component App:\n  view:\n    column:\n{above}      svg width=24 height=24 viewBox=\"0 0 24 24\":\n        path d=\"M5 12h14\"\n"
-        );
-        let plan = contract::compile(&source).unwrap();
+        )
+    };
+    let baked = |above: &str| {
+        let plan = contract::compile(&source(above)).unwrap();
         let vectors = exact_vector::bake_uikit(&plan).unwrap();
         (plan.encode(), vectors)
     };
-    let (installed, old) = baked("");
-    let (plan, own) = baked("      text \"New\"\n");
+    let above = "      text \"New\"\n";
+    check_drawings("hello.plan", baked(""), baked(above));
+
+    // An app with a collection launches from the envelope around its plan.
+    let note = "type Note = {\n  id: string,\n  title: string,\n}\n";
+    let collection = |declared: &str, above: &str| {
+        let app = tempfile::tempdir().unwrap();
+        let manifest = r#"{"app":{"id":"dev.exact.notes","name":"Notes"}}"#;
+        std::fs::write(app.path().join("app.json"), manifest).unwrap();
+        let rows = "      list virtualized=true height=384 estimated-item-height=48:\n        for n in notes:\n          row height=48:\n            text n.title\n";
+        let entry = app.path().join("app.contract");
+        std::fs::write(&entry, format!("{note}{declared}{}{rows}", source(above))).unwrap();
+        let compiled = contract::compile_path_collection_mapped(&entry).unwrap();
+        let vectors = exact_vector::bake_uikit(compiled.plan.plan()).unwrap();
+        (compiled.envelope, vectors)
+    };
+    let origin = "collection notes: Note key id origin:\n  order (id)\n";
+    // One that a server fills page by page has another envelope.
+    let paged = "source fetched() -> Note[]:\n  url \"https://notes.example/items\"\n  next link\n  max-pages 25\ncollection notes: Note key id from fetched():\n  order (id)\n";
+    for declared in [origin, paged] {
+        let (old, new) = (collection(declared, ""), collection(declared, above));
+        check_drawings("origin.plan", old, new);
+    }
+}
+
+/// Checks updates of an app that keeps its plan in the file `name`, each with its drawings.
+fn check_drawings(
+    name: &str,
+    (installed, old): (Vec<u8>, Vec<u8>),
+    (plan, own): (Vec<u8>, Vec<u8>),
+) {
+    use exact_delivery::{IOS_VECTORS, VECTORS};
     let state = ("evolution.json", STATE);
     for (capable, plan, brought, refusal) in [
         (true, &plan, &own, None),
@@ -1350,8 +1381,8 @@ fn an_ios_update_lists_and_brings_the_drawings_of_its_plan() {
             boot["linked_capabilities"] = serde_json::json!(caps);
             bootstrap = boot.to_string().into_bytes();
         }
-        let next = [state, ("hello.plan", plan.as_slice()), (VECTORS, brought)];
-        let prior = [state, ("hello.plan", installed.as_slice()), (VECTORS, &old)];
+        let next = [state, (name, plan.as_slice()), (VECTORS, brought)];
+        let prior = [state, (name, installed.as_slice()), (VECTORS, &old)];
         let now = f.root.issued_at + 15;
         let pair = Pair::signed(&f, now, bootstrap, [(1, &prior), (2, &next)]);
         let mut files = pair.inputs();

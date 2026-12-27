@@ -556,7 +556,7 @@ pub(crate) fn grouped_calls<'a>(
 pub(crate) fn prune_nested_dag(
     file: &contract_syntax::File,
     keep: &mut BTreeSet<String>,
-    may_copy: &dyn Fn(&str, &str) -> bool,
+    copied: &BTreeSet<&str>,
 ) {
     let by_name: BTreeMap<&str, &Component> = file
         .components
@@ -564,7 +564,7 @@ pub(crate) fn prune_nested_dag(
         .skip(1)
         .map(|c| (c.name.as_str(), c))
         .collect();
-    let inlineable_pure_child = |holder: &str, name: &str| -> bool {
+    let inlineable_pure_child = |name: &str| -> bool {
         let Some(&c) = by_name.get(name) else {
             return false;
         };
@@ -582,7 +582,7 @@ pub(crate) fn prune_nested_dag(
             && c.anatomy.is_empty()
             && direct_use_targets(c).is_empty()
             && !has_children_slot(c)
-            && may_copy(holder, name)
+            && copied.contains(name)
     };
     // 1. Fixpoint: drop any component whose body contains a `Node::Use` that is neither in `keep`
     //    nor a self-contained stateless helper safe to inline into the def body.
@@ -604,7 +604,7 @@ pub(crate) fn prune_nested_dag(
                             .is_some_and(|child| !child.injects.is_empty());
                     }
                     has_children_slot(c)
-                        || !inlineable_pure_child(name, target)
+                        || !inlineable_pure_child(target)
                         || by_name.get(target.as_str()).is_some_and(|child| {
                             crate::components_svg_tint::has_inline_unproved_svg_tint(child, args)
                         })
@@ -679,7 +679,7 @@ pub(crate) fn prune_nested_dag(
             keep.remove(&name);
         }
         // Re-prune dependents of dropped nodes.
-        prune_nested_dag(file, keep, may_copy);
+        prune_nested_dag(file, keep, copied);
     }
 }
 

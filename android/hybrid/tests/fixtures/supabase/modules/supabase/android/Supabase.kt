@@ -15,6 +15,8 @@ internal fun json(text: String): Body {
     return Body("application/json", bytes.size.toLong()) { it.write(bytes) }
 }
 
+private const val LINK = "/auth/v1/token?grant_type=id_token"
+private class AlreadyLinked : IOException()
 private const val REPLY_LIMIT = 4 shl 20
 
 internal class Supabase(project: String, private val key: String) : Service {
@@ -31,9 +33,26 @@ internal class Supabase(project: String, private val key: String) : Service {
             val body = JSONObject().put("refresh_token", refresh)
             send("POST", "/auth/v1/token?grant_type=refresh_token", null, json(body.toString()))
         }
+        return tokens(response, started, if (refresh == null) true else null)
+    }
+
+    fun linkApple(access: String, idToken: String, nonce: String, started: Long): Tokens? {
+        require(idToken.isNotBlank() && nonce.isNotBlank())
+        val body = JSONObject().put("provider", "apple").put("id_token", idToken)
+            .put("nonce", nonce).put("link_identity", true)
+        return try {
+            val reply = send("POST", LINK, access, json(body.toString()), mapOf("X-Supabase-Api-Version" to "2024-01-01"))
+            tokens(reply, started, false)
+        } catch (_: AlreadyLinked) {
+            null
+        }
+    }
+
+    private fun tokens(response: String, started: Long, anonymous: Boolean?): Tokens {
         val reply = JSONObject(response)
         val user = reply.getJSONObject("user")
-        check(user.get("is_anonymous") == true)
+        val guest = user.get("is_anonymous") as Boolean
+        check(anonymous == null || guest == anonymous)
         val expires = if (reply.isNull("expires_at")) {
             val lifetime = reply.getLong("expires_in")
             require(lifetime > 0)
@@ -79,6 +98,10 @@ internal class Supabase(project: String, private val key: String) : Service {
                 connection.outputStream.use(body.writeTo)
             }
             val status = connection.responseCode
+            if (path == LINK && status == 422) {
+                val error = connection.errorStream?.use { JSONObject(text(it)) }
+                if (error?.get("code") == "identity_already_exists") throw AlreadyLinked()
+            }
             if (status !in 200..299) throw IOException("Supabase returned HTTP $status")
             return connection.inputStream.use(::text)
         } finally {

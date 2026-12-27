@@ -18,6 +18,7 @@ fn config(idp: &TestIdp) -> AuthConfig {
         scopes: vec!["notes".into(), "offline_access".into()],
         callback_uri: String::new(),
         access_secret: SECRET.into(),
+        token_request: None,
     }
 }
 
@@ -141,4 +142,167 @@ fn each_grant_refuses_the_other_ones_steps_and_settings() {
     assert_eq!(serde_json::from_str::<AuthConfig>(&record).unwrap(), code);
     let mut browser = AuthSessionController::new(code, &store, LoopbackHttpTransport).unwrap();
     assert!(refused(browser.begin_password_sign_in().unwrap_err()));
+}
+
+/// A service that takes JSON with its own header and field names signs in and refreshes, and a
+/// configuration without them still sends the standard form.
+#[test]
+fn a_service_receives_its_own_request_format_and_names_the_subject() {
+    let request = TokenRequest {
+        format: BodyFormat::Json,
+        headers: [("apikey".into(), "public-key".into())].into(),
+        username_field: Some("email".into()),
+        subject_field: Some("user.id".into()),
+    };
+    let idp = TestIdp::spawn(IdpConfig {
+        api_key: Some("public-key"),
+        ..Default::default()
+    })
+    .unwrap();
+    let with = |request: TokenRequest| AuthConfig {
+        token_request: Some(Box::new(request)),
+        ..config(&idp)
+    };
+    let sign_in = |config: AuthConfig, password: &str| {
+        let store = OAuthMemoryStore::new();
+        let transport = ServiceTransport::new(&config);
+        let mut session = AuthSessionController::new(config, &store, transport).unwrap();
+        let id = session.begin_password_sign_in().unwrap();
+        session.complete_password(id, &typed(password))?;
+        let first = session.read_secret_for_header(SECRET).unwrap().unwrap();
+        assert_eq!(session.refresh_access(), Ok(Refreshed::Committed));
+        assert_ne!(session.read_secret_for_header(SECRET), Ok(Some(first)));
+        Ok(session.snapshot().clone())
+    };
+    let account = sign_in(with(request.clone()), PASSWORD).unwrap();
+    assert_eq!(
+        (account.subject.as_str(), account.issuer.as_str()),
+        ("alice", idp.issuer())
+    );
+    let guessed = sign_in(with(request.clone()), "guess");
+    assert_eq!(guessed, Err(AuthError::InvalidCredentials));
+
+    // The service refuses a request that leaves out any one of its settings.
+    let refused = |request| sign_in(request, PASSWORD).unwrap_err();
+    assert_eq!(refused(config(&idp)), AuthError::TokenHttp(400));
+    for (change, error) in [
+        (
+            TokenRequest {
+                format: BodyFormat::Form,
+                ..request.clone()
+            },
+            AuthError::TokenHttp(400),
+        ),
+        (
+            TokenRequest {
+                headers: Default::default(),
+                ..request.clone()
+            },
+            AuthError::TokenHttp(400),
+        ),
+        (
+            TokenRequest {
+                username_field: None,
+                ..request.clone()
+            },
+            AuthError::TokenHttp(400),
+        ),
+        (
+            TokenRequest {
+                subject_field: None,
+                ..request.clone()
+            },
+            AuthError::InvalidTokenResponse,
+        ),
+    ] {
+        assert_eq!(refused(with(change)), error);
+    }
+
+    // An identifier may be a whole number. An answer that names another issuer is refused.
+    let answer = |body| {
+        idp.set_faults(FaultConfig {
+            token_status: Some("200 OK"),
+            token_body: Some(body),
+            ..Default::default()
+        });
+        let (config, store) = (with(request.clone()), OAuthMemoryStore::new());
+        let transport = ServiceTransport::new(&config);
+        let mut session = AuthSessionController::new(config, &store, transport)?;
+        let id = session.begin_password_sign_in()?;
+        session.complete_password(id, &typed(PASSWORD))?;
+        Ok(session.snapshot().subject.clone())
+    };
+    assert_eq!(
+        answer(r#"{"access_token":"a1","token_type":"bearer","user":{"id":42}}"#),
+        Ok("42".into())
+    );
+    assert_eq!(
+        answer(
+            r#"{"access_token":"a1","token_type":"bearer","iss":"https://other.example","user":{"id":"x"}}"#
+        ),
+        Err(AuthError::IssuerMismatch)
+    );
+
+    let standard = TestIdp::spawn(IdpConfig::default()).unwrap();
+    assert_eq!(
+        sign_in(config(&standard), PASSWORD).unwrap().subject,
+        "alice"
+    );
+}
+
+#[test]
+fn a_token_request_refuses_what_the_host_sets_itself() {
+    let idp = TestIdp::spawn(IdpConfig::default()).unwrap();
+    let read = |json: serde_json::Value| AuthConfig {
+        token_request: Some(serde_json::from_value(json).unwrap()),
+        ..config(&idp)
+    };
+    let json = |json| read(json).validate();
+    let allowed = serde_json::json!({
+        "headers": {"apikey": "k", "X-Client": "books 1"}, "subjectField": "user.id",
+    });
+    assert_eq!(json(allowed.clone()), Ok(()));
+    for (request, named) in [
+        (
+            serde_json::json!({"headers": {"Authorization": "k"}}),
+            "headers",
+        ),
+        (
+            serde_json::json!({"headers": {"content-type": "k"}}),
+            "headers",
+        ),
+        (
+            serde_json::json!({"headers": {"apikey": "a", "ApiKey": "b"}}),
+            "headers",
+        ),
+        (serde_json::json!({"headers": {"api key": "k"}}), "headers"),
+        (
+            serde_json::json!({"headers": {"apikey": "k\r\nx: y"}}),
+            "headers",
+        ),
+        (serde_json::json!({"headers": {"apikey": ""}}), "headers"),
+        (
+            serde_json::json!({"usernameField": "password"}),
+            "usernameField",
+        ),
+        (
+            serde_json::json!({"subjectField": "user..id"}),
+            "subjectField",
+        ),
+    ] {
+        let Err(AuthError::InvalidConfig(help)) = json(request.clone()) else {
+            panic!("{request} was accepted")
+        };
+        assert!(
+            help.contains(&format!("auth.tokenRequest.{named}")),
+            "{help}"
+        );
+    }
+    let code = AuthConfig {
+        grant: Grant::Code,
+        authorization_endpoint: format!("{}/oauth/authorize", idp.issuer()),
+        callback_uri: "notes://login/callback".into(),
+        ..read(allowed)
+    };
+    assert!(matches!(code.validate(), Err(AuthError::InvalidConfig(_))));
 }

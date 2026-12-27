@@ -109,6 +109,7 @@ extension SessionView {
     }
   }
   func presentationTier(_ n: ExactSceneNode, _ snapshot: Snapshot) -> SceneTier {
+    if pointerView(snapshot, n.node) { return .view }
     if contextView(self, n) || keySurfaceView(self, n) || sharesElement(self, n) { return .view }
     #if APPEARANCE && HOVER
       return n.flags & SceneFlag.nativeHover != 0 ? SceneTier.view : snapshot.tier(n)
@@ -176,7 +177,9 @@ extension SessionView {
         type = inlineTextType(self, n, type)
         type = textBoxType(self, id, type)
       #endif
-      if n.kind == SceneKind.text.rawValue { type = selectableParagraphType(self, id, type) }
+      #if !CANONICAL  // The glyph view selects by the glyphs that the renderer draws.
+        if n.kind == SceneKind.text.rawValue { type = selectableParagraphType(self, id, type) }
+      #endif
       type = foregroundTextType(self, id, type)
       if let held = views[id], Swift.type(of: held) != type || hatchBindingLost(self, id, held) {
         // Blur can switch label classes. Empty text can do so even at a fixed blur radius. So can
@@ -233,7 +236,9 @@ extension SessionView {
     controlFace(id)
     applyControlFace(self, id, n.kind)
     bindPressFeedback(self, id)
-    vectorFace(id)
+    #if !CANONICAL
+      vectorFace(id)
+    #endif
     hrefFace(id)
     gestureFace(id)
     imageFace(id)
@@ -464,6 +469,7 @@ extension SessionView {
   private func previousView<T>(_ view: UIView?, in _: T) -> UIView? { view }
 }
 /// `ContextClick` replaces this for an app that handles `contextmenu`.
+@inline(__always) private func pointerView<T>(_: T, _: UInt32) -> Bool { false }
 @inline(__always) private func contextView(_: some UIView, _: ExactSceneNode) -> Bool { false }
 // Opt-in multiline textarea hooks (`LLP 1245.000` S2, `P9`); concrete `Links.swift`
 // overloads outrank these only when the plan contains a `textarea`.

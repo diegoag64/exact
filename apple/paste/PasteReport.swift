@@ -39,7 +39,7 @@ final class PasteField: PasteFieldBase {
     guard let (host, node) = Self.target(input) else { return false }
     let ((text, items), html) = PasteHTML.read(.general, plain: plain, Self.contents)
     let files = PastedFiles(under: FileManager.default.temporaryDirectory)
-    let report = { @MainActor [weak host] (paths: [String]?) in
+    let report = { @MainActor [weak host] (paths: [PastedFile]?) in
       guard let paths else {
         UINotificationFeedbackGenerator().notificationOccurred(.error)
         return false
@@ -111,7 +111,7 @@ private final class PastedItem: @unchecked Sendable {
   private let loaded = DispatchSemaphore(value: 0)
   /// Held during the copy, so that a copy never outlives the wait for it.
   private let lock = NSLock()
-  private var path: Result<String, any Error>?
+  private var path: Result<PastedFile, any Error>?
   private var load: Progress?
 
   init(_ item: NSItemProvider, _ type: String, to files: PastedFiles, _ index: Int) {
@@ -134,7 +134,7 @@ private final class PastedItem: @unchecked Sendable {
   }
 
   /// The other app can fail to answer. Its paste then ends, and the next one goes on.
-  func wait(until deadline: DispatchTime) -> Result<String, any Error> {
+  func wait(until deadline: DispatchTime) -> Result<PastedFile, any Error> {
     let answered = loaded.wait(timeout: deadline) == .success
     if !answered { load?.cancel() }
     return lock.withLock {
@@ -147,7 +147,7 @@ private final class PastedItem: @unchecked Sendable {
 
 extension SessionView {
   fileprivate func post(
-    paste text: String, _ html: PasteHTML, files: [String], to field: ExactSceneNode
+    paste text: String, _ html: PasteHTML, files: [PastedFile], to field: ExactSceneNode
   ) -> Bool {
     guard let scene = snapshot, let node = scene.node(field.node),
       node.generation == field.generation, node.flags & SceneFlag.disabled == 0,
@@ -155,6 +155,6 @@ extension SessionView {
     else { return false }
     return nativeInput(
       target, .paste, request: html.request,
-      value: files.joined(separator: "\n") + "\0" + html.payload(text))
+      value: PastedFile.payload(files, html.payload(text)))
   }
 }

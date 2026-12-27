@@ -523,6 +523,8 @@ pub const POSITION_CHOICES: u32 = BOUND_STYLE;
 pub const TEXT_ROOT: u32 = 16;
 /// The hostless test driver supplies image failures. MOUNTED_STYLE uses this bit at runtime.
 pub const IMAGE_ERRORS: u32 = 32;
+/// Admission only. The runtime selects CARRIED independently.
+pub(crate) const SURFACE_ERRORS: u32 = 1;
 /// Admission only. The executable selection derives BORDERS independently.
 pub const ORIENTATIONLOCK: u32 = 64;
 /// A product whose plan executes compiled-once `component_defs`/`component_uses`.
@@ -599,9 +601,10 @@ pub(crate) const PROPERTY_SELECTION: u32 = {
         | WAKELOCK
         | TEXT_ROOT
         | IMAGE_ERRORS
+        | SURFACE_ERRORS
         | ORIENTATIONLOCK
         | TABS;
-    assert!(admission.count_ones() == 7);
+    assert!(admission.count_ones() == 8);
     assert!(mask & admission == 0);
     let executable =
         CARRIED | SCHEDULED | STATEFUL | STYLE_MASK | MOUNTED_STYLE | BORDERS | MUTATION_OWNERS;

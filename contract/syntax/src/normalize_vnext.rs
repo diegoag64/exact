@@ -897,7 +897,7 @@ fn normalize_component(
     // 2. Normalize view nodes (`style=[...]`, `list` `@section`s, `with style` validation, `Empty`).
     c.view = normalize_view_nodes(&c.view, styles)?;
 
-    desugar_binds(c, pairs)?;
+    desugar_binds(c, pairs, shapes)?;
 
     // 2b. Attach `chrome` `title`/`bar` on single-element route roots pre-inlining so dynamic
     //     references to props/state/resources get rewritten by `rewrite_component_outcomes` and

@@ -1,5 +1,22 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub simulator: bool,
+    pub development: bool,
+    pub reference: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Product {
+    pub bundle: PathBuf,
+    pub executable: PathBuf,
+    pub identifier: String,
+    pub executable_bytes: u64,
+    pub bundle_bytes: u64,
+    pub ledger: BTreeMap<String, u64>,
+}
+
 pub(super) fn is_dialog_fixture(source: &Path) -> bool {
     let fixtures = root().join("apple/tool/tests/dialog_access");
     [

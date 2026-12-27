@@ -120,8 +120,19 @@ pub(super) fn plan_needs(
     prior: &[u8],
     plan: &[u8],
 ) -> Result<(), String> {
-    let prior = exact_plan::Plan::decode(prior).ok();
-    exact_plan::Plan::decode(plan).map_or(Ok(()), |plan| {
+    use exact_plan::collection::{Admission, CollectionPlan};
+    let read = |bytes: &[u8]| {
+        let origin = || {
+            CollectionPlan::decode_with_paging(bytes, Admission::Open, |bytes, admission| {
+                let read = CollectionPlan::decode_extended;
+                CollectionPlan::decode_with_account(bytes, admission, read)
+            })
+        };
+        let plan = exact_plan::Plan::decode(bytes).ok();
+        plan.or_else(|| Some(origin().ok()?.into_plan()))
+    };
+    let prior = read(prior);
+    read(plan).map_or(Ok(()), |plan| {
         exact_apple_tool::build::delivery::check_ios_update(prior.as_ref(), &plan, manifest)
     })
 }

@@ -213,7 +213,7 @@ fn acceptance(seed: Option<Seed>) -> Vec<&'static str> {
         target: Some("/".into()),
         more: vec![],
         flags: [("handle", false), ("live", false)].into_iter().collect(),
-        args: Default::default(),
+        args: [("target", None)].into(),
         argv: vec![],
         cwd: blocking_app,
     });

@@ -698,7 +698,7 @@ component App
         column width=227 height=250
           column height=30
           for e in stack(nav) key=e.id
-            column navigationKey=`${e.id}` width="100%" height=180 testId="owner"
+            column navigationKey=`${e.id}` width="100%" flex="1 1 0px" min-height=0 testId="owner"
               scroll flex=1 testId="list"
                 text "A row whose text must wrap when its available width becomes narrower." testId="row"
                 column height=1200
@@ -718,7 +718,7 @@ component App
         sync_snapshot(&mut engine, &mut scene);
         let id = mounted(&mut engine, &scene, "owner");
         let flow = ["owner", "after", "row"].map(|id| node_frame(&mut engine, &scene, id));
-        assert_eq!(flow[0], (0., 30., 227., 180.));
+        assert_eq!(flow[0], (0., 30., 227., 210.));
         let mut report = OwnerSample {
             width: 466.,
             height: 678.,

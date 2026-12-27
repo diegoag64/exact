@@ -279,6 +279,48 @@ fn grouped_list_browser_products() {
                 text `Item ${s}.${i}`
 "#;
         emit(format!("window-{development}"), window.into());
+        let design = app.join("app.forma");
+        std::fs::write(
+            &design,
+            "forma notes
+
+axes
+  density = roomy | compact
+
+theme
+  noteGap = 50px
+    when density=compact: 10px
+  edge = 50px
+    when density=compact: 0px
+",
+        )
+        .unwrap();
+        let mut margins = String::from(
+            "component App:\n  state compact = true\n  view:\n    column width=400:\n",
+        );
+        for footer in [
+            "margin-bottom=50",
+            "margin-bottom=10",
+            r#"margin-bottom=50 display="none""#,
+            r#"margin-bottom="noteGap" -exact-mode="density=compact""#,
+            r#"margin-bottom="edge" -exact-mode=(compact ? "density=compact" : "density=roomy")"#,
+            r#"margin-bottom="calc(60px - 20%)""#,
+        ] {
+            for window in ["", " virtualized=true estimated-item-height=120"] {
+                margins.push_str(&format!(
+                    r#"      list listStyle="inset-grouped"{window} height=180:
+        for day in range(2) key=day:
+          section:
+            row min-height=98:
+              text "Day"
+            footer {footer}:
+              text "Note"
+"#
+                ));
+            }
+        }
+        emit(format!("footer-margin-{development}"), margins);
+        std::fs::remove_file(design).unwrap();
         for kind in ["whole", "window"] {
             // Only a virtualized list scrolls to a row by key.
             let (window, jump) = if kind == "window" {

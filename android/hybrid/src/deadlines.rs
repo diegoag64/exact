@@ -10,20 +10,36 @@ use crate::Session;
 use exact_engine_api::{ArmedDeadline, Deadlines, Engine, Verdict};
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::Duration;
 
-/// The session's milliseconds since launch. They go on while the Activity is paused, as
-/// `performance.now()` does in a background tab, so `epochAtZero + performanceNow()` stays
-/// the wall time. A test can set the time by hand.
+/// A clock that counts the time that the device sleeps, as `SystemClock.elapsedRealtime()` does.
+fn running() -> Duration {
+    #[cfg(target_os = "android")]
+    {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: the call writes `time`, and every Android kernel has this clock.
+        unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time) };
+        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+    }
+    #[cfg(not(target_os = "android"))]
+    std::time::UNIX_EPOCH.elapsed().unwrap_or_default()
+}
+
+/// The session's milliseconds since launch. They go on while the Activity is paused and while
+/// the device sleeps, so `epochAtZero + performanceNow()` stays the wall time. A test can set
+/// the time by hand.
 pub(crate) struct SessionClock {
-    origin: Instant,
+    origin: Duration,
     manual_ms: Cell<Option<f64>>,
 }
 
 impl SessionClock {
     pub(crate) fn new() -> Rc<Self> {
         Rc::new(Self {
-            origin: Instant::now(),
+            origin: running(),
             manual_ms: Cell::new(None),
         })
     }
@@ -31,7 +47,7 @@ impl SessionClock {
     pub(crate) fn now_ms(&self) -> f64 {
         self.manual_ms
             .get()
-            .unwrap_or_else(|| self.origin.elapsed().as_secs_f64() * 1000.0)
+            .unwrap_or_else(|| running().saturating_sub(self.origin).as_secs_f64() * 1000.0)
     }
 }
 
@@ -214,6 +230,19 @@ impl Session {
             WakeOutcome::Refused
         } else {
             WakeOutcome::Ignored
+        }
+    }
+
+    /// Fire what is due now, without the host's timer. A task can make another due, so the bound
+    /// ends only a chain that never settles.
+    #[cfg(any(exact_clock, not(exact_core_product)))]
+    pub(crate) fn run_due(&mut self, loader_now_ms: u64) {
+        for _ in 0..16 {
+            let due = self.next_deadline().filter(|due| due.delay_ms <= 0.0);
+            let Some(due) = due else { break };
+            if self.wake_deadline(due.token, loader_now_ms) != WakeOutcome::Ran {
+                break;
+            }
         }
     }
 

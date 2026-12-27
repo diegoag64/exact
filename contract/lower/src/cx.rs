@@ -49,8 +49,8 @@ pub struct LowerOptions {
     pub ios_target: bool,
     /// Admit web-only handlers during a web build or language check.
     pub web_target: bool,
-    /// Recheck named paths after expansion for opted-in web tables.
-    pub reserve_literals: bool,
+    /// The routes to check a named path against, if a path can open another one of them.
+    pub reserved_routes: Option<exact_route::Table>,
     /// Declared package views for this compilation, keyed by tag.
     pub declared_views: BTreeMap<String, DeclaredView>,
     /// Optional early-stop mode for design-server builds.
@@ -65,9 +65,9 @@ pub struct LowerOptions {
     pub capture_framing_census: bool,
     /// Record target selection and asset reads ([`LowerCapture::reads`]).
     pub record_reads: bool,
-    /// Components to expand inside a `canvas`, which takes the platform's look from a button in
-    /// them. Lowering adds to it when it compiles a page again.
-    pub in_canvas: std::collections::BTreeSet<String>,
+    /// Components to expand inside a `canvas` or a `button`, which takes the platform's look from
+    /// a button in them. Lowering adds to it when it compiles a page again.
+    pub in_box: std::collections::BTreeSet<String>,
 }
 
 /// Lowering outputs requested by design tools and live previews.
@@ -160,7 +160,7 @@ pub(crate) struct LowerCx {
     pub ios_target: bool,
     pub web_target: bool,
     pub native_scene: bool,
-    pub reserve_literals: bool,
+    pub reserved_routes: Option<exact_route::Table>,
     /// The alerts whose first text is their name on this target.
     pub titled_alerts: std::collections::BTreeSet<Span>,
     pub unnamed_calls: BTreeMap<Span, Vec<Span>>,
@@ -235,8 +235,8 @@ pub(crate) struct LowerCx {
     /// Components to expand, since a call changes the look of a button in them. Lowering
     /// stops when it finds one.
     pub apart: std::collections::BTreeSet<String>,
-    /// [`LowerOptions::in_canvas`]. Lowering stops when it finds another.
-    pub in_canvas: std::collections::BTreeSet<String>,
+    /// [`LowerOptions::in_box`]. Lowering stops when it finds another.
+    pub in_box: std::collections::BTreeSet<String>,
 }
 
 impl LowerCx {
@@ -249,7 +249,7 @@ impl LowerCx {
             android_target: options.android_target,
             ios_target: options.ios_target,
             web_target: options.web_target,
-            reserve_literals: options.reserve_literals,
+            reserved_routes: options.reserved_routes,
             icon_paths: options.observe_icon_paths.then(Vec::new),
             reads: options.record_reads.then(LowerReads::default),
             declared_views: options.declared_views,
@@ -257,7 +257,7 @@ impl LowerCx {
             keep_design_scan: options.keep_design_scan,
             design_scan: options.offered_design_scan,
             capture_framing_census: options.capture_framing_census,
-            in_canvas: options.in_canvas,
+            in_box: options.in_box,
             ..Self::default()
         }
     }

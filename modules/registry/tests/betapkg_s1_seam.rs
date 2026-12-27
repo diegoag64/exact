@@ -1,7 +1,7 @@
 //! The Apple adapters' seams, run in macOS executables:
 //!
 //! - the host and auth-session package receive browser results off the main queue;
-//! - `ExactClipboard.swift`'s `exactClipboardSanitize`, over the C ABI of the Rust sanitizer
+//! - `Sanitizer.swift`'s `exactClipboardSanitize`, over the C ABI of the Rust sanitizer
 //!   linked as a static library, answers every shared vector
 //!   (`modules/packages/clipboard/vectors/sanitize.json`) as the Rust sanitizer does
 //!   (LLP 1172.008.000 §3.7);
@@ -109,6 +109,13 @@ fn cases() -> Vec<String> {
         let (input, expected) = png_case(v);
         lines.push(format!("png {} {expected}", to_hex(&input)));
     }
+    let path = modules_root().join("packages/clipboard/vectors/link.json");
+    let links: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for v in &links {
+        let url = to_hex(v["url"].as_str().unwrap().as_bytes());
+        let answer = v["error"].as_str().map_or("=".into(), |e| format!("!{e}"));
+        lines.push(format!("link {url} {answer}"));
+    }
     lines
 }
 
@@ -165,11 +172,11 @@ fn runtime_for(out: &Path, sdk: &str, target: &str) -> PathBuf {
     lib
 }
 
-/// One adapter, its generated stub, the runtime module, a driver (`tests/<driver>`, built
+/// An adapter's files, its generated stub, the runtime module, a driver (`tests/<driver>`, built
 /// as `main.swift`) and `libraries`, linked into one macOS executable.
 struct Driver {
     package: &'static str,
-    adapter: &'static str,
+    adapter: &'static [&'static str],
     schema: fn() -> exact_module_schema::ModuleSchema,
     driver: &'static str,
 }
@@ -202,7 +209,7 @@ impl Driver {
         }
         command
             .arg(&stub_path)
-            .arg(swift.join(self.adapter))
+            .args(self.adapter.iter().map(|file| swift.join(file)))
             .arg(&main)
             .arg(runtime)
             .args(libraries)
@@ -215,14 +222,14 @@ impl Driver {
 
 const CLIPBOARD: Driver = Driver {
     package: "clipboard",
-    adapter: "ExactClipboard.swift",
+    adapter: &["ExactClipboard.swift", "Sanitizer.swift", "Address.swift"],
     schema: exact_pkg_clipboard::schema,
     driver: "betapkg_s1_clipboard.swift",
 };
 
 const KEYBOARD: Driver = Driver {
     package: "keyboard",
-    adapter: "ExactKeyboard.swift",
+    adapter: &["ExactKeyboard.swift"],
     schema: exact_pkg_keyboard::schema,
     driver: "betapkg_s1_keyboard.swift",
 };
@@ -259,7 +266,7 @@ fn authentication_distinguishes_rejected_callbacks() {
 fn swift_clipboard_seam_answers_every_shared_vector() {
     let driver = CLIPBOARD.build(&[rust_static_library()]);
     let lines = cases();
-    assert!(lines.len() >= 43, "only {} vectors", lines.len());
+    assert!(lines.len() >= 58, "only {} vectors", lines.len());
     let out = run_driver(&driver, &lines, "cases.txt");
     let stdout = String::from_utf8_lossy(&out.stdout);
     println!("{stdout}");
@@ -486,6 +493,11 @@ fn a_passkey_ceremony_answers_in_webauthn_json() {
         &[
             package.join("swift/Module.swift"),
             package.join("swift/Capabilities.swift"),
+            package.join("swift/Base64URL.swift"),
+            package.join("swift/Details.swift"),
+            package.join("swift/Support.swift"),
+            package.join("swift/Association.swift"),
+            package.join("swift/Immediate.swift"),
             package.join("swift/Passkeys.swift"),
             package.join("swift/PasskeyOptions.swift"),
             package.join("tests/Ceremonies.swift"),

@@ -444,11 +444,6 @@ fn the_compiler_diagnostic_page_is_current() {
         "without a read-only GraphQL query document",
         None,
     );
-    check_message(
-        "grant-device-missing",
-        "unless the app grants",
-        Some("answers only under one of"),
-    );
     check_message("grant-missing", "answers only under one of", None);
     check_message("snapshot-border", "`…`: use one border", None);
     assert!(

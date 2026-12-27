@@ -35,12 +35,10 @@ impl Handoff {
             return Err("Use a local release with ordinary controls, exactDelivery and optional viewport reads for live GTK delivery.".into());
         }
         if exact_core_plan::any_command(p, |name, n| {
-            !matches!(
-                (name, n),
-                ("deliveryCheck" | "deliveryActivate", 0) | ("setScheme", 1)
-            )
+            !crate::recolours(name, n)
+                && !matches!((name, n), ("deliveryCheck" | "deliveryActivate", 0))
         }) {
-            return Err("Use only deliveryCheck(), deliveryActivate() and setScheme(mode) in a live GTK release.".into());
+            return Err("Use only deliveryCheck(), deliveryActivate(), setScheme(scheme) and setMode(axis, value) in a live GTK release.".into());
         }
         let names = root_slots(p).map(|(name, _)| name).collect::<Vec<_>>();
         if self.slots.len() != names.len()

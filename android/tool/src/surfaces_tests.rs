@@ -355,3 +355,19 @@ fn a_surface_library_needs_the_base_view_in_the_dex() {
         "{why}"
     );
 }
+
+#[test]
+fn a_surface_needs_the_main_page() {
+    let plan = contract::compile(
+        "component App:\n  view:\n    dialog id=\"sheet\":\n      column:\n        canvas surface=meter(level=1) width=9 height=9\n",
+    )
+    .unwrap();
+    let sample = workspace().unwrap().join("apps/surface-meter");
+    let why = "Android cannot draw surface \"meter\" in a dialog or sheet. Move its canvas to the main page.";
+    assert_eq!(check_manifests(&plan, &sample, 33).unwrap_err(), why);
+    let out = tempfile::tempdir().unwrap();
+    assert_eq!(
+        stage_hybrid(&plan, &sample, out.path(), None).unwrap_err(),
+        why
+    );
+}

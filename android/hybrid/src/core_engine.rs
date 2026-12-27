@@ -149,12 +149,14 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         "Android video and audio handlers require --cfg exact_native --cfg exact_audio_reports"
     } else if !cfg!(exact_video_alpha) && native_tables::stacked_video(plan) {
         "alpha on a video requires --cfg exact_video_alpha"
+    } else if !cfg!(exact_video_part) && native_tables::video_parts(plan).next().is_some() {
+        "startTime and endTime require --cfg exact_video_part"
     } else if !cfg!(all(exact_canvas_images, exact_video_poster))
         && native_tables::video_poster(plan)
     {
         "poster requires --cfg exact_canvas_images --cfg exact_video_poster"
     } else if !cfg!(exact_media_seek) && exact_core_plan::uses_media_seek(plan) {
-        "fastSeek requires --cfg exact_media_seek"
+        "fastSeek and currentTime on an audio require --cfg exact_media_seek"
     } else if !cfg!(exact_video_picture) && native_tables::drives_picture(plan) {
         "picture in picture requires --cfg exact_video_picture"
     } else if !cfg!(exact_motion_transaction) && exact_core_plan::uses_motion_transaction(plan) {
@@ -221,6 +223,11 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
     {
         "aria-description requires --cfg exact_native --cfg exact_advisory"
     } else if cfg!(target_os = "android")
+        && !(native && cfg!(exact_interest))
+        && exact_core_plan::interest_hints(plan)
+    {
+        "interestfor requires --cfg exact_native --cfg exact_interest"
+    } else if cfg!(target_os = "android")
         && !(native && cfg!(exact_android_shortcuts))
         && exact_core_plan::key_shortcuts(plan)
     {
@@ -282,7 +289,7 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
     {
         "This action reads a field of its event that requires --cfg exact_native --cfg exact_event_facts"
     } else if !(native && cfg!(exact_geometry_observers)) && link::plan_uses_resize(plan) {
-        "Android resize requires --cfg exact_native --cfg exact_geometry_observers"
+        "Android resize and truncationchange require --cfg exact_native --cfg exact_geometry_observers"
     } else if !(native && cfg!(exact_field_sizing)) && link::plan_uses_growing_textarea(plan) {
         "Android field-sizing=\"content\" requires --cfg exact_native --cfg exact_field_sizing"
     } else if cfg!(target_os = "android")

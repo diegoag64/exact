@@ -1,4 +1,20 @@
 import Foundation
+import UniformTypeIdentifiers
+
+struct PastedFile: Sendable {
+  let path: String
+  let name: String
+  let type: String
+  let size: Int
+
+  static func payload(_ files: [Self], _ text: String) -> String {
+    var result = ""
+    for file in files {
+      result += "\(file.path)\0\(file.name)\0\(file.type)\0\(file.size)\0"
+    }
+    return result + "\0" + text
+  }
+}
 
 /// The copies of one paste. `app:/tmp/` names `root`.
 struct PastedFiles: Sendable {
@@ -8,11 +24,11 @@ struct PastedFiles: Sendable {
     directory = root.appendingPathComponent("picked").appendingPathComponent(UUID().uuidString)
   }
 
-  /// Returns the app path of the file that `write` makes. `name` gets the extension `ending`
+  /// Returns the metadata of the file that `write` makes. `name` gets the extension `ending`
   /// if it has another or none.
   func add(
     _ index: Int, _ name: String, ending: String = "", _ write: (URL) throws -> Void
-  ) throws -> String {
+  ) throws -> PastedFile {
     // An app path holds no escape, separator or line break.
     var name = (name as NSString).lastPathComponent
       .components(separatedBy: CharacterSet(charactersIn: "%\\").union(.newlines))
@@ -21,8 +37,17 @@ struct PastedFiles: Sendable {
     if !ending.isEmpty && (name as NSString).pathExtension != ending { name += ".\(ending)" }
     let folder = directory.appendingPathComponent(String(index))
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    try write(folder.appendingPathComponent(name))
-    return "app:/tmp/picked/\(directory.lastPathComponent)/\(index)/\(name)"
+    let url = folder.appendingPathComponent(name)
+    try write(url)
+    let values = try url.resourceValues(forKeys: [
+      .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentTypeKey,
+    ])
+    guard values.isRegularFile == true, values.isSymbolicLink != true,
+      let size = values.fileSize, (0..<(1 << 53)).contains(size)
+    else { throw CocoaError(.fileReadCorruptFile) }
+    return PastedFile(
+      path: "app:/tmp/picked/\(directory.lastPathComponent)/\(index)/\(name)", name: name,
+      type: values.contentType?.preferredMIMEType ?? "application/octet-stream", size: size)
   }
 }
 
@@ -31,11 +56,11 @@ struct PastedFiles: Sendable {
   private let queue = DispatchQueue(label: "exact.paste", qos: .userInitiated)
   private var waiting = 0
 
-  /// `copy` runs off the main thread. `report` gets its paths, or nil when a copy failed, and
+  /// `copy` runs off the main thread. `report` gets the records, or nil when a copy failed, and
   /// returns whether the app took them.
   func send(
-    _ files: PastedFiles? = nil, _ copy: @escaping @Sendable () throws -> [String] = { [] },
-    report: @escaping @MainActor ([String]?) -> Bool
+    _ files: PastedFiles? = nil, _ copy: @escaping @Sendable () throws -> [PastedFile] = { [] },
+    report: @escaping @MainActor ([PastedFile]?) -> Bool
   ) {
     if files == nil && waiting == 0 {
       _ = report([])
@@ -55,10 +80,11 @@ struct PastedFiles: Sendable {
 /// The session owns the copies before the event that names them, so the handler can pass them to
 /// a module. `post` returns whether the session took the event.
 @MainActor func hand(
-  _ paths: [String], of files: PastedFiles, to host: SessionView, post: () -> Bool
+  _ paths: [PastedFile], of files: PastedFiles, to host: SessionView, post: () -> Bool
 ) -> Bool {
   guard !paths.isEmpty else { return post() }
-  registerPickedFiles(host, files.directory, paths.map { ($0, ($0 as NSString).pathExtension) })
+  registerPickedFiles(
+    host, files.directory, paths.map { ($0.path, ($0.name as NSString).pathExtension) })
   if post() { return true }
   forgetPickedFiles(host, files.directory)
   return false

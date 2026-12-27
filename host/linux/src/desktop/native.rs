@@ -330,6 +330,10 @@ impl ObjectImpl for GroupData {}
 impl FixedImpl for GroupData {}
 // SAFETY: A group has no class structure of its own, so its subclass inherits only that of `Fixed`.
 unsafe impl IsSubclassable<fading::FadingData> for Group {}
+// SAFETY: As above.
+unsafe impl IsSubclassable<lined::RowData> for Group {}
+// SAFETY: As above.
+unsafe impl IsSubclassable<lined::FadingRowData> for Group {}
 impl WidgetImpl for GroupData {
     #[cfg(feature = "glass-trial")]
     fn snapshot(&self, frame: &gtk4::Snapshot) {
@@ -496,7 +500,10 @@ pub(super) mod content;
 mod fading;
 mod fields;
 mod hints;
+mod lined;
 mod pressable;
+#[cfg(feature = "commands")]
+pub(super) mod ranges;
 mod roles;
 mod rows;
 mod sets;
@@ -555,7 +562,8 @@ impl Native {
             && self.role == c.role
             && (!canvas && standalone_image(c)) == self.widget.is::<DrawingArea>()
             && self.parent == c.parent
-            && (c.fades && c.port.is_none()) == self.widget.is::<fading::Fading>()
+            && (c.fades && c.port.is_none()) == fading::fades(&self.widget)
+            && lined::fits(&self.widget, c.row.is_some())
             && (c.multiline || c.port.is_some()) == self.widget.is::<ScrolledWindow>()
             && (c.kind != Kind::Progress
                 || self.widget.is::<ProgressBar>() == (c.state & state::VALUED != 0))
@@ -734,8 +742,11 @@ impl Native {
                 gtk4::Image::from_icon_name(c.symbol.unwrap()).upcast()
             }
             _ => {
-                let button = if c.kind == Kind::Pressable && c.role == Role::Button && !c.group {
-                    revealed.map_or_else(|| mounts.button(), |w| w.downcast::<Button>().unwrap())
+                let button = if c.kind == Kind::Pressable
+                    && (c.row.is_some() || c.role == Role::Button && !c.group)
+                {
+                    let new = || mounts.button(c.row.is_some());
+                    revealed.map_or_else(new, |w| w.downcast::<Button>().unwrap())
                 } else {
                     Button::builder().has_frame(c.kind == Kind::Button).build()
                 };
@@ -851,6 +862,9 @@ impl Native {
     #[allow(deprecated)]
     pub fn apply(&mut self, c: &Control, ack: u64, sources: &mut raster::Sources) {
         let w = &self.widget;
+        if let Some(row) = c.row {
+            lined::set(w, row.line);
+        }
         if let (Some(mount), Some(handle)) = (&self.handle, &c.handle) {
             mount.displayed.set((handle.height, handle.deliveries));
         }

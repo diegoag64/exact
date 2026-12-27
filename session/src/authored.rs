@@ -39,11 +39,6 @@ impl File {
 }
 
 impl Sources {
-    /// The sources of the session's portable preview, which has no target.
-    pub(crate) fn preview(app: Option<&Path>) -> Option<Result<Self, String>> {
-        app.map(|app| Self::read(app, None))
-    }
-
     /// The sources a page for `target` reads. Without a target, each `by platform` import
     /// reads the file it names (LLP 1091).
     pub fn read(app: &Path, target: Option<&str>) -> Result<Self, String> {

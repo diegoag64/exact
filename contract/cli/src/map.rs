@@ -313,6 +313,20 @@ impl SourceMap {
         self.sources.hostless
     }
 
+    /// The platform that this program runs as without its host.
+    pub fn tested(&self) -> Option<&str> {
+        self.sources.tested.as_deref()
+    }
+
+    /// A compiler session that compiles the app for the same session or host.
+    pub fn compiler(&self) -> crate::CompileSession {
+        match self.tested() {
+            Some(target) => crate::CompileSession::for_test(Some(target)),
+            None if self.hostless() => crate::CompileSession::for_target(None),
+            None => crate::CompileSession::new(),
+        }
+    }
+
     /// Look up the declaration by the local name, independent of the import alias.
     pub fn local_view(
         &self,

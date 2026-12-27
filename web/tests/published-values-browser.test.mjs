@@ -1,5 +1,6 @@
 import {expect, test} from 'bun:test';
 import {join, resolve} from 'node:path';
+import {publishedPage, withBrowserApp} from './support/browser.mjs';
 import {importMap, policyOf} from './route-loading/publication-host.mjs';
 import {
   doubled, heading, press, publishedPages, requested, rows, sections, tabbed, text,
@@ -993,3 +994,38 @@ component App:
     expect(new URL(page.url()).hash).toBe('#details');
     expect(await page.locator('[role=list], [role=listitem]').count()).toBe(0);
   }, [], {'parts.contract': await Bun.file(resolve(import.meta.dir, parts)).text()});
+
+test('the dashboard keeps the week columns and their names when captions change', async () => {
+  const chart = resolve(import.meta.dir, parts, '../chart');
+  await withBrowserApp('chart', async (dir, browser) => {
+    const page = await publishedPage(chart, join(dir, 'site'), browser);
+    await page.setViewportSize({width: 1032, height: 600});
+    const columns = page.getByRole('group');
+    const captions = columns.locator('[aria-hidden=true]');
+    await captions.evaluateAll(nodes => nodes.forEach(node => node.style.font = '17px Arial'));
+    const check = async (name, value) => {
+      const column = page.getByRole('group', {name, exact: true});
+      expect((await column.boundingBox()).width).toBe(48);
+      const caption = column.locator('[aria-hidden=true]');
+      await page.waitForFunction(([node, text]) => node.innerText.trim() === text,
+        [await caption.elementHandle(), value]);
+      return (await caption.boundingBox()).height;
+    };
+    const english = 'Week 24, 12 lessons';
+    const height = await check(english, 'Week\n24');
+    expect(await check('Woche 24, 12 Lektionen', '24')).toBe(height);
+    await captions.first().evaluate(node => node.style.fontSize = '26px');
+    const large = await check(english, '24');
+    expect(large).toBeGreaterThan(height);
+    await captions.first().evaluate(node => node.style.width = '80px');
+    expect(await check(english, 'Week\n24')).toBe(large);
+    await captions.first().evaluate(node => node.style.width = '8px');
+    expect(await check(english, '24')).toBe(large);
+    const clipped = await captions.first().evaluate(node => {
+      const box = node.firstElementChild;
+      const visible = [...box.children].find(child => getComputedStyle(child).visibility === 'visible');
+      return [box.clientWidth, getComputedStyle(box).overflow, visible.offsetWidth > box.clientWidth];
+    });
+    expect(clipped).toEqual([8, 'hidden', true]);
+  });
+}, 20000);

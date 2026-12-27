@@ -9,7 +9,7 @@ component App:
   view:
     column:
       Photo()
-      button aria-label="Open":
+      button aria-label="Open" commandfor="settings" command="show-modal":
         Photo()
       dialog id="settings":
         h2 "Settings"

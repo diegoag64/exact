@@ -18,7 +18,7 @@ const SIM_TARGET: &str = "arm64-apple-ios17.0-simulator";
 struct AppleAdapter {
     dir: &'static str,
     slice: &'static str,
-    swift: &'static str,
+    swift: &'static [&'static str],
     schema: fn() -> ModuleSchema,
 }
 
@@ -26,25 +26,25 @@ const ADAPTERS: &[AppleAdapter] = &[
     AppleAdapter {
         dir: "device",
         slice: "core",
-        swift: "swift/ExactDevice.swift",
+        swift: &["swift/ExactDevice.swift"],
         schema: exact_pkg_device::schema,
     },
     AppleAdapter {
         dir: "clipboard",
         slice: "core",
-        swift: "swift/ExactClipboard.swift",
+        swift: &["swift/ExactClipboard.swift", "swift/Sanitizer.swift"],
         schema: exact_pkg_clipboard::schema,
     },
     AppleAdapter {
         dir: "keyboard",
         slice: "core",
-        swift: "swift/ExactKeyboard.swift",
+        swift: &["swift/ExactKeyboard.swift"],
         schema: exact_pkg_keyboard::schema,
     },
     AppleAdapter {
         dir: "local-server",
         slice: "loopback",
-        swift: "swift/ExactLocalServer.swift",
+        swift: &["swift/ExactLocalServer.swift"],
         schema: exact_pkg_local_server::schema,
     },
 ];
@@ -104,7 +104,6 @@ fn typecheck(adapter: &AppleAdapter, schema: &ModuleSchema, out: &Path) -> Resul
     let stub = pkg_out.join(Path::new(&generated.relative_path).file_name().unwrap());
     std::fs::write(&stub, generated.content).unwrap();
     let pkg_dir = modules_root().join("packages").join(adapter.dir);
-    let swift = pkg_dir.join(adapter.swift);
     let include = pkg_dir.join("swift/include");
     let mut args = vec![
         "-typecheck".to_string(),
@@ -120,10 +119,13 @@ fn typecheck(adapter: &AppleAdapter, schema: &ModuleSchema, out: &Path) -> Resul
     if include.is_dir() {
         args.extend(["-I".into(), include.to_str().unwrap().into()]);
     }
-    args.extend([
-        stub.to_str().unwrap().into(),
-        swift.to_str().unwrap().into(),
-    ]);
+    args.push(stub.to_str().unwrap().into());
+    args.extend(
+        adapter
+            .swift
+            .iter()
+            .map(|file| pkg_dir.join(file).to_str().unwrap().into()),
+    );
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     swiftc(&refs)
 }
@@ -173,8 +175,8 @@ fn swift_adapters_conform_to_generated_slice_protocols() {
     let mut failures = Vec::new();
     for adapter in ADAPTERS {
         match typecheck(adapter, &(adapter.schema)(), &out) {
-            Ok(()) => println!("{}: conforms", adapter.swift),
-            Err(e) => failures.push(format!("{}:\n{e}", adapter.swift)),
+            Ok(()) => println!("{}: conforms", adapter.swift[0]),
+            Err(e) => failures.push(format!("{}:\n{e}", adapter.swift[0])),
         }
     }
     println!("generated stubs: {}", out.display());
@@ -191,11 +193,11 @@ fn seeded_unimplemented_operation_fails_swift_conformance() {
     let mut accepted = Vec::new();
     for adapter in ADAPTERS {
         match typecheck(adapter, &with_unimplemented_operation(adapter), &out) {
-            Ok(()) => accepted.push(adapter.swift),
+            Ok(()) => accepted.push(adapter.swift[0]),
             Err(e) => assert!(
                 e.contains("does not conform") && e.contains("seededUnimplemented"),
                 "{} failed for another reason:\n{e}",
-                adapter.swift
+                adapter.swift[0]
             ),
         }
     }

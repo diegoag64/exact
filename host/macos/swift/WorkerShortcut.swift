@@ -96,7 +96,7 @@ struct AppShortcutInput {
     let ordered = Self.keyWindow(host) != nil
     if ordered && hold(event, host) { return true }
     next &+= 1
-    let payload = macKeyboardPayload(event, composing: composing)
+    let payload = macKeyboardPayload(host.macKeyFocus, target.node, event, composing: composing)
     guard postAppNativeEventWithRequest(session, target, 6, ordered ? next : 0, payload, snapshot)
     else { return false }
     if ordered {

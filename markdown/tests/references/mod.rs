@@ -128,8 +128,7 @@ fn a_figure_reads_the_references_of_its_address() {
         assert_eq!(Some(found), embed(url).as_ref());
     }
     assert_eq!(drawn(&format!("<{escaped}>")), url);
-    let alt = pieces(r"see ![Q&amp;A \&lt;](p.png)");
-    assert_eq!(spoken(&alt), r"see Q&A \&lt;");
+    assert_eq!(drawn(r"see ![Q&amp;A \&lt;](p.png)"), "see Q&A &lt;");
 }
 
 /// One link stays one run, so a host makes one link of it.
@@ -207,4 +206,66 @@ fn an_editor_shows_a_reference_and_keeps_an_address() {
     // The browser half of a service reply reads no references.
     let reply = reply_runs("**a** &lt;").unwrap();
     assert_eq!(reply[1].text, " &lt;");
+}
+
+/// The caption of `segment` as source and as text. An embed's bare URL has none.
+#[track_caller]
+fn captions(source: &str) -> (String, String) {
+    let parts = segments(source, 0);
+    let [part @ (Segment::Image { caption, .. }
+    | Segment::Video { caption, .. }
+    | Segment::Embed { caption, .. })] = &parts[..]
+    else {
+        panic!("one figure: {parts:?}");
+    };
+    (caption.to_string(), part.plain_caption())
+}
+
+#[test]
+fn a_caption_reads_its_escapes_and_references_once() {
+    let forms = |caption: &str| {
+        [
+            format!("![{caption}](c.png)"),
+            format!("![{caption}](c.mp4)"),
+            format!("[{caption}](https://youtu.be/abc)"),
+        ]
+    };
+    for (caption, text) in [
+        (r"a\*b", "a*b"),
+        ("Q&amp;A", "Q&A"),
+        // What was read starts no second escape, reference or emphasis.
+        ("&amp;lt;", "&lt;"),
+        (r"\&lt;", "&lt;"),
+        (r"\\&amp;", r"\&"),
+        (r"\\\*", r"\*"),
+        ("&#92;*", r"\*"),
+        ("&#42;a&#42; &#91;b&#93;", "*a* [b]"),
+        ("a&#10;b", "a b"),
+        // These stay as written.
+        (r"a\b &nosuch;", r"a\b &nosuch;"),
+        ("^1", "^1"),
+    ] {
+        for source in forms(caption) {
+            assert_eq!(captions(&source), (caption.into(), text.into()), "{source}");
+            assert_eq!(drawn(&source), text, "{source}");
+        }
+        assert_eq!(
+            drawn(&format!("see ![{caption}](c.png)")),
+            format!("see {text}")
+        );
+    }
+    // A space keeps the last backslash of a caption from the bracket.
+    for source in forms(r"a\ ") {
+        assert_eq!(captions(&source), (r"a\".into(), r"a\".into()), "{source}");
+    }
+    // An embed's caption is a link's label.
+    let styled = captions("[**Q&amp;A** `&lt;`](https://youtu.be/abc)");
+    assert_eq!(styled.1, "Q&A &lt;");
+    for source in ["![](c.png)", "https://youtu.be/abc", "**a**"] {
+        assert_eq!(segments(source, 0)[0].plain_caption(), "", "{source}");
+    }
+    // An escaped bracket ends no caption, so this is no image.
+    let source = r"![a\](c.png)";
+    assert_eq!(segments(source, 0), [Segment::Text(source)]);
+    assert_eq!(drawn(source), "![a](c.png)");
 }

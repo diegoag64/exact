@@ -287,6 +287,7 @@ extension FrameObserver {
         ]
       }
       var reading: [String: Any] = [
+        "gestureEdges": controller.preferredScreenEdgesDeferringSystemGestures.rawValue,
         "statusStyle": controller.preferredStatusBarStyle.rawValue,
         "barsHidden": controller.prefersStatusBarHidden,
         "milliseconds": (CACurrentMediaTime() - walkStart) * 1000,
@@ -299,6 +300,10 @@ extension FrameObserver {
         if let p = sheet.presentingViewController?.viewIfLoaded?.safeAreaInsets {
           reading["presenterInsets"] = [p.top, p.right, p.bottom, p.left]
         }
+        reading["presenterDetached"] = h.window == nil
+        reading["sheetDarkContent"] = sheet.preferredStatusBarStyle == .darkContent
+        reading["sheetEdges"] = sheet.preferredScreenEdgesDeferringSystemGestures.rawValue
+        reading["sheetHomeHidden"] = sheet.prefersHomeIndicatorAutoHidden
         reading["sheetBarsHidden"] = sheet.prefersStatusBarHidden
         if let stack = sheet as? UINavigationController,
           let page = stack.topViewController?.viewIfLoaded

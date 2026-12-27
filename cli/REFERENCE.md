@@ -1755,7 +1755,7 @@ Its result, when it passes:
 ```text
 exact open: Open a URL. Start a session if needed.
 
-Usage: exact open [host] <url> [--handle] [--live]
+Usage: exact open [host] <url> [--target <string>] [--handle] [--live]
 
 Web opens the development publication. The engine starts on demand.
 Later opens keep the clock.
@@ -1763,6 +1763,8 @@ Live checkpoints read "live". Switch clocks with exact close ios.
 
 Hosts: web, ios; or none, for the session's engine.
 Target: <url>, required. App URL, e.g. /notes/2.
+Arguments:
+  --target <string>  optional. Without a host, run as ios, macos, tvos, android, web, linux or windows.
 Flags:
   --handle  Read the handle with exact wait.
   --live    Use device time on iOS Simulator. Disables clock, edits and replay.
@@ -2588,6 +2590,10 @@ Its result, when it passes:
             "zero-defects",
             "failed"
           ]
+        },
+        "platform": {
+          "description": "The platform that --target names.",
+          "type": "string"
         },
         "properties": {
           "items": {
@@ -5001,7 +5007,7 @@ Its result, when it passes:
 ```text
 exact verify: Check hostless app facts and print a receipt.
 
-Usage: exact verify [folder] [--depth <integer>] [--states <integer>] [--merge <string>] [--handle]
+Usage: exact verify [folder] [--depth <integer>] [--states <integer>] [--merge <string>] [--target <string>] [--handle]
 
 Stops this app's previous walk and waits for a verdict.
 Checks errors, controls, reachability, URLs and reply order.
@@ -5015,6 +5021,7 @@ Arguments:
   --depth <integer>  optional. Max inputs after open (default 6).
   --states <integer>  optional. Max states (default 400).
   --merge <string>  optional. key (default), exact-state or path.
+  --target <string>  optional. Run as ios, macos, tvos, android, web, linux or windows.
 Flags:
   --handle  Return a handle now. Get the verdict with exact wait.
 Global flags: --json, --strict, --help.
@@ -5200,6 +5207,10 @@ Its result, when it passes:
             "zero-defects",
             "failed"
           ]
+        },
+        "platform": {
+          "description": "The platform that --target names.",
+          "type": "string"
         },
         "properties": {
           "items": {

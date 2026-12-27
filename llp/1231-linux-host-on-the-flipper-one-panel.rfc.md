@@ -19,7 +19,7 @@
 | `1231/shown` | A key reaches only what the presented frame shows (D2). | `cargo test -p exact-linux --test session a_button_not_yet_shown_takes_no_key` | holds |
 | `1231/acknowledged` | A revision is acknowledged when its frame is presented, and what changes before that arrives as one revision afterwards (D2). | `cargo test -p exact-linux --test session changes_made_while_a_frame_is_on_its_way_arrive_after_it` | holds |
 | `1231/headless` | An exported frame pairs CPU pixels with the requested revision’s accessibility tree even when the opening frame still awaits presentation (D2). | `cargo test -p exact-linux --features headless --test headless` | holds |
-| `1231/frames` | An app drawn into another program's picture keeps the alpha it declares, follows only the clock, the time of day, the colour scheme and the motion preference it is given, reports what changed, and shares no state with a second one (D2). | `cargo test -p exact-linux --features frames --test frames` | holds |
+| `1231/frames` | An app drawn into another program's picture keeps the alpha it declares, blends its round corners, hands over the links to other sites, follows only the clock, the time of day, the colour scheme and the motion preference it is given, reports what changed, and shares no state with a second one (D2). | `cargo test -p exact-linux --features frames --test frames` | holds |
 | `1231/frame-work` | A frame walks each node of the scene once, and one is due only when the session changed (D3, W10). | `cargo test -p exact-linux --test session a_frame_visits_each_node_once` | holds |
 | `1231/late-answer` | An app function's answer given later, from another thread, reaches the page, and one dropped without being given fails its call (D8). | `cargo test -p exact-linux --test answers` | holds |
 | `1231/keyboard` | On a keypad, Ok on a field asks the system's keyboard and types what it gives (D8). | `cargo test -p exact-linux --test keyboard` | holds |
@@ -94,6 +94,17 @@ These are the system interface's own rules, from its guide to writing an app (`d
     over a clear ground, with one rectangle around what changed since the
     caller last took it. The CPU draws it. Uploading it to a texture stays
     with the caller, so the host needs no device.
+    - A frame goes over a picture that it does not know, so a jagged corner
+      would show there. A row of a rounded shape is cut at sixteen heights,
+      and a pixel at the rim takes the mean of what is inside. The nearest
+      round clip above it takes part in the same cut. A border is painted over
+      its ground before the rim blends, or the ground would show around it.
+      Straight edges stay on whole pixels. The other presenters of this
+      painter keep whole pixels everywhere, since their display has few
+      greys or draws its own corners.
+    - A link to another site waits in a list until the caller takes it. The
+      caller has the window and the person's attention, so it decides
+      whether and where the address opens. A route opens in the frame.
     - `advance` moves the lent clock. It stops at each armed deadline on the
       way, runs the wake there and presents, so one long step and many short
       ones give the same bytes. Convert whole nanoseconds to milliseconds in

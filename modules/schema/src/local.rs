@@ -351,7 +351,7 @@ struct Workspace {
     bound: Option<PathBuf>,
 }
 
-/// The shapes a value of `ty` needs, with the entity of each `Id` that `shapes` declares.
+/// The named types a value of `ty` needs, with the entity of each `Id` that `shapes` declares.
 fn references<'a>(ty: &'a TypeRef, shapes: &[ShapeDecl], out: &mut Vec<&'a str>) {
     match ty {
         TypeRef::Named { name } => out.push(name),
@@ -362,11 +362,23 @@ fn references<'a>(ty: &'a TypeRef, shapes: &[ShapeDecl], out: &mut Vec<&'a str>)
     }
 }
 
-fn import_shapes(dst: &mut Interface, src: &Interface, name: &str) -> Result<(), String> {
+fn import_types(dst: &mut Interface, src: &Interface, name: &str) -> Result<(), String> {
     let mut todo = vec![name];
     let mut seen = BTreeSet::new();
     while let Some(n) = todo.pop() {
         if !seen.insert(n) {
+            continue;
+        }
+        let origin = src.origins.get(n).unwrap_or(&src.schema.package_id);
+        if let Some(declared) = src.schema.enums.iter().find(|e| e.name == n) {
+            if let Some(existing) = dst.schema.enums.iter().find(|e| e.name == n) {
+                if existing != declared || dst.origins.get(n) != Some(origin) {
+                    return Err(format!("ambiguous type {n}"));
+                }
+            } else {
+                dst.schema.enums.push(declared.clone());
+                dst.origins.insert(n.to_owned(), origin.clone());
+            }
             continue;
         }
         let shape = src
@@ -375,7 +387,6 @@ fn import_shapes(dst: &mut Interface, src: &Interface, name: &str) -> Result<(),
             .iter()
             .find(|s| s.name == n)
             .ok_or_else(|| format!("{} exports no type {n}", src.schema.package_id))?;
-        let origin = src.origins.get(n).unwrap_or(&src.schema.package_id);
         if let Some(existing) = dst.schema.shapes.iter().find(|s| s.name == n) {
             if existing != shape || dst.origins.get(n) != Some(origin) {
                 return Err(format!("ambiguous type {n}"));
@@ -476,7 +487,7 @@ impl Workspace {
                         n.name
                     ));
                 }
-                import_shapes(&mut unit, other, &n.name)
+                import_types(&mut unit, other, &n.name)
                     .map_err(|e| format!("{}: {e}", file.display()))?;
             }
         }
@@ -494,6 +505,7 @@ impl Workspace {
         unit.schema
             .validate()
             .map_err(|errors| format!("{}: {}", file.display(), errors[0]))?;
+        parse::named_defaults(&unit).map_err(|e| format!("{}: {e}", file.display()))?;
         self.stack.pop();
         self.cache.insert(id.into(), unit);
         Ok(())
@@ -729,7 +741,7 @@ impl ModuleSchema {
             "settings" => "Remove notificationSettings() or use iOS or macOS.",
             "dismiss" => "Remove cancelLocal() on the web. iOS, macOS, Android and Linux support it.",
             "badge" if row.target == Target::Android => "Android has no call that sets the number on an icon. A launcher counts the notifications.",
-            "badge" => "Use iOS, macOS or the web to set the number on an icon.",
+            "badge" => "Use iOS, macOS, Linux or the web to set the number on an icon.",
             "push" => "Use iOS, Android or the web for push registration.",
             "events" => "Remove pushEvents() or use Android or the web.",
             _ => return Some(reason),
@@ -742,8 +754,12 @@ impl ModuleSchema {
 pub const REMINDER_PATH: &str = "tapUrl";
 pub const REMINDER_TIMES: [&str; 2] = ["at", "daily"];
 
-/// The clipboard writes' options that only some hosts take. The compiler records their presence.
-pub const CLIPBOARD_OPTIONS: [&str; 2] = [clipboard::SENSITIVE, clipboard::EXPIRES_IN];
+/// The clipboard writes' options that only some hosts honor. The compiler records their presence.
+pub const CLIPBOARD_OPTIONS: [&str; 3] = [
+    clipboard::SENSITIVE,
+    clipboard::EXPIRES_IN,
+    clipboard::LOCAL_ONLY,
+];
 
 /// Whether only some hosts take this option of a package's calls, so that target admission needs
 /// its presence even when the app computes the value.
@@ -751,6 +767,7 @@ pub fn records_presence(package: &str, option: &str) -> bool {
     match package {
         clipboard::PACKAGE_ID => CLIPBOARD_OPTIONS.contains(&option),
         media::PACKAGE_ID => media::VIDEO_OPTIONS.contains(&option),
+        passkeys::PACKAGE_ID => option == passkeys::IMMEDIATE,
         NOTIFICATIONS => option == REMINDER_PATH || REMINDER_TIMES.contains(&option),
         _ => false,
     }
@@ -786,6 +803,13 @@ pub fn reminds_with(plan: &exact_plan::Plan, option: &str) -> bool {
 
 pub fn routed_reminders(plan: &exact_plan::Plan) -> bool {
     reminds_with(plan, REMINDER_PATH)
+}
+
+pub fn subscribes_to_push(plan: &exact_plan::Plan) -> bool {
+    plan.modules.iter().any(|m| {
+        provider_interface(plan.str(m.package)) == NOTIFICATIONS
+            && plan.str(m.declared) == SUBSCRIBE
+    })
 }
 
 pub const SCHEDULE: &str = "scheduleLocal";
@@ -849,11 +873,13 @@ pub fn standalone_apple_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = (
             {
                 Some((name, id))
             }
-            clipboard::PACKAGE_ID
-                if matches!(name, clipboard::READ_TEXT | clipboard::HAS_WEB_URL) =>
-            {
-                Some((name, id))
+            // The host writes a text without options in every product.
+            clipboard::PACKAGE_ID if name == clipboard::WRITE_TEXT => {
+                let passed = |option: &&str| passes(plan.str(m.substitute), option);
+                let option = CLIPBOARD_OPTIONS.iter().any(|option| passed(&option));
+                option.then_some(("writeText with an option", id))
             }
+            clipboard::PACKAGE_ID => Some((name, id)),
             _ => None,
         }
     })
@@ -935,14 +961,17 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
         (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::READ_TEXT) => {
             matches!(target, "ios" | "macos" | "android" | "linux")
         }
-        (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_TEXT | clipboard::WRITE_PNG) => {
-            target == "android"
+        (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_PNG) => target == "android",
+        (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_TEXT) => {
+            matches!(target, "ios" | "macos" | "android")
         }
         (clipboard::PACKAGE_ID, clipboard::CORE, clipboard::WRITE_HTML) => {
-            matches!(target, "android" | "linux")
+            matches!(target, "ios" | "macos" | "android" | "linux")
         }
         (clipboard::PACKAGE_ID, clipboard::LINK, clipboard::WRITE_URL)
-        | (clipboard::PACKAGE_ID, clipboard::KINDS, clipboard::CHANGES) => target == "linux",
+        | (clipboard::PACKAGE_ID, clipboard::KINDS, clipboard::CHANGES) => {
+            matches!(target, "ios" | "macos" | "linux")
+        }
         (clipboard::PACKAGE_ID, clipboard::DETECT, _) => matches!(target, "ios" | "macos"),
         (webview::PACKAGE_ID, webview::BROWSER, _) => target == "macos",
         (scanner::PACKAGE_ID, _, _) => matches!(target, "ios" | "android" | "web"),
@@ -959,7 +988,7 @@ pub fn links_call(package: &str, slice: &str, declared: &str, target: &str) -> b
         (NOTIFICATIONS, "events", PUSH_EVENTS) => target == "android",
         (NOTIFICATIONS, "settings", NOTIFICATION_SETTINGS) => matches!(target, "ios" | "macos"),
         (NOTIFICATIONS, slice, name) if slice == BADGE.0 && BADGE.1.contains(&name) => {
-            matches!(target, "ios" | "macos")
+            matches!(target, "ios" | "macos" | "linux")
         }
         _ => false,
     }
@@ -1027,6 +1056,22 @@ pub fn sanitizes_clipboard(plan: &exact_plan::Plan, call: &str) -> bool {
     })
 }
 
+/// The Swift files of `@exact/clipboard` that only some calls of a slice need, with those calls.
+const CLIPBOARD_FILES: [(&str, &[&str]); 5] = [
+    ("swift/ReadText.swift", &[clipboard::READ_TEXT]),
+    ("swift/Sanitizer.swift", &[clipboard::WRITE_HTML]),
+    (
+        "swift/Write.swift",
+        &[
+            clipboard::WRITE_TEXT,
+            clipboard::WRITE_HTML,
+            clipboard::WRITE_URL,
+        ],
+    ),
+    ("swift/WriteHtml.swift", &[clipboard::WRITE_HTML]),
+    ("swift/WriteText.swift", &[clipboard::WRITE_TEXT]),
+];
+
 /// Keeps only the calls of the plan. Each carries its own grant, because the calls of one slice
 /// need different ones.
 pub fn clipboard_provider(
@@ -1069,9 +1114,17 @@ pub fn clipboard_provider(
         include_bytes!("../../registry/declarations/clipboard.json"),
     )?;
     for slice in &mut schema.slices {
-        let calls = schema.operations.iter().filter(|op| op.slice == slice.name);
-        let grants: BTreeSet<_> = calls.flat_map(|op| op.grants.iter().cloned()).collect();
+        let calls = || schema.operations.iter().filter(|op| op.slice == slice.name);
+        let grants: BTreeSet<_> = calls().flat_map(|op| op.grants.iter().cloned()).collect();
         slice.grants = grants.into_iter().collect();
+        for part in &mut slice.contributions {
+            if let BundleContribution::AdapterSources { paths, .. } = part {
+                paths.retain(|path| {
+                    let only = CLIPBOARD_FILES.iter().find(|(file, _)| file == path);
+                    only.is_none_or(|(_, only)| calls().any(|op| only.contains(&op.name.as_str())))
+                });
+            }
+        }
     }
     // Each call reads or replaces the whole clipboard at once, so none waits for another. Android's
     // calls run on a pool, so its writes do.
@@ -1163,21 +1216,45 @@ pub fn location_provider(
     )
 }
 
+pub fn immediate_passkeys(plan: &exact_plan::Plan) -> bool {
+    plan.modules.iter().any(|row| {
+        provider_interface(plan.str(row.package)) == passkeys::PACKAGE_ID
+            && plan.str(row.declared) == passkeys::GET
+            && passes(plan.str(row.substitute), passkeys::IMMEDIATE)
+    })
+}
+
 pub fn passkeys_provider(
     plan: &exact_plan::Plan,
     id: &str,
     schema: ModuleSchema,
 ) -> Result<ModuleSchema, String> {
-    linked_slice(
+    let mut linked = linked_slice(
         plan,
         id,
         schema,
         &[
             (passkeys::CORE, passkeys::CALLS),
+            (passkeys::SUPPORT, &[passkeys::SUPPORTED]),
+            (passkeys::DETAILS, &[passkeys::SIGNAL]),
             (passkeys::CAPABILITIES, &[passkeys::PROBE]),
         ],
         include_bytes!("../../registry/declarations/passkeys.json"),
-    )
+    )?;
+    if !immediate_passkeys(plan) {
+        for part in linked.slices.iter_mut().flat_map(|s| &mut s.contributions) {
+            if let BundleContribution::AdapterSources { paths, .. } = part {
+                for path in paths {
+                    match path.as_str() {
+                        "swift/Immediate.swift" => *path = "swift/Standard.swift".into(),
+                        "android/Immediate.kt" => *path = "android/Standard.kt".into(),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    Ok(linked)
 }
 
 pub fn reminder_provider(
@@ -1192,6 +1269,7 @@ pub fn reminder_provider(
         &[
             ("local", &[SCHEDULE]),
             ("dismiss", &[CANCEL]),
+            BADGE,
             ("push", &[SUBSCRIBE, UNSUBSCRIBE]),
             ("events", &[PUSH_EVENTS]),
         ],

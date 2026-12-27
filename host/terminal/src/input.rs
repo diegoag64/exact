@@ -95,7 +95,7 @@ impl<
             if let Some(top_modal) = self.companion.open_modals.last().cloned() {
                 let dlg = self.find_by_id(&top_modal);
                 if dlg.is_some_and(|d| self.is_armed(d)) {
-                    self.engine.dismiss_terminal_modal(&top_modal, dlg)?;
+                    self.dismiss(&top_modal, dlg, true)?;
                     self.settle()?;
                 }
                 return Ok(if self.closed {

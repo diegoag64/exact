@@ -9,8 +9,8 @@ use crate::Span;
 use std::collections::BTreeSet;
 
 mod refused;
-pub use refused::asks_guards;
-use refused::{guards_around, names_read, not_refused};
+pub use refused::{asks_guards, names_read};
+use refused::{guards_around, not_refused};
 mod visits;
 use super::{Component, Owner, SyntaxError};
 pub(super) use visits::{
@@ -44,7 +44,8 @@ pub fn declared_router(file: &File) -> Option<&RoutesDecl> {
 pub fn is_stack_list(list: &Expr, slot: &str) -> bool {
     match list {
         Expr::Call(f, args, _) => {
-            f == "stack" && matches!(args.as_slice(), [Expr::Ident(name, _)] if name == slot)
+            let router = |name: &str| name == slot || name == super::page_router(slot);
+            f == "stack" && matches!(args.as_slice(), [Expr::Ident(name, _)] if router(name))
         }
         Expr::Member(_, field, _) => field == "stack",
         _ => false,

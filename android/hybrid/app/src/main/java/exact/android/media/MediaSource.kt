@@ -8,6 +8,34 @@ import exact.android.images.AppFiles
 import java.io.FileDescriptor
 import java.io.FileInputStream
 
+/**
+ * Follows the moves of one player. Android makes one at a time. Of the moves that come during it, Android
+ * makes only the last, if that goes elsewhere.
+ */
+internal class PlayerMoves {
+    /** Where the player is going and where the last move goes, or -1. */
+    private var goal = -1
+    private var last = -1
+    val underWay get() = goal >= 0
+    /** Starting before the last move arrives could play from the old position. */
+    var waitToStart = false
+
+    fun go(to: Int) {
+        last = to
+        if (goal < 0) goal = to
+    }
+
+    fun arrive() {
+        if (goal == last) last = -1
+        goal = last
+    }
+
+    fun clear() {
+        goal = -1
+        last = -1
+    }
+}
+
 /** Gives a new player its source. False means that it may not open this one. */
 internal fun MediaPlayer.open(
     context: Context, src: String, bundled: Boolean, types: String, address: (String) -> String,

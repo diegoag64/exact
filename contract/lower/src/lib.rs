@@ -47,6 +47,7 @@ pub use components_census::{ComponentCensus, FramingCensus, FramingStage};
 mod components_drawings;
 mod components_frames;
 mod components_inputs;
+mod components_styles;
 mod components_svg_tint;
 pub use collection::check_collection_port;
 mod color_profile;
@@ -730,7 +731,11 @@ fn lower_body<'a>(
         }
         l.resources.push(id);
     }
-    let interest = menu_rows::interest(&full_ex.root.view, &mut l.hint_ids)?;
+    let interest = menu_rows::interest(
+        &full_ex.root.view,
+        &mut l.hint_ids,
+        l.cx.shortcut_platform == Some("android"),
+    )?;
     let references = access_actions::check(&full_ex.root.view, &mut l.hint_ids)?;
     if let Some(sites) = &mut l.sites {
         sites.interest = interest;
@@ -810,7 +815,10 @@ fn lower_body<'a>(
         l.actions.push(id);
     }
     // Bodies.
-    let scope = types.component_scope(root, root_types);
+    let mut scope = types.component_scope(root, root_types);
+    if let Some(routes) = &file.routes {
+        scope.push(components::router_names(&routes.slot, Ref::Slot(0), false));
+    }
     l.sharing.root_scope = scope.clone();
     for (i, s) in root.states.iter().enumerate() {
         if ex.owners[i] == Owner::Root && !(i == 0 && file.routes.is_some()) {
@@ -1006,10 +1014,10 @@ fn lower_body<'a>(
     l.host_transforms = tags::host_transform_recipients(l, view);
     if let Some(prep) = compiled {
         let kept = l.expandable(prep, full_ex);
-        let (apart, in_canvas) = l.drawn_apart(prep, full_ex, &kept);
-        let boxed = !in_canvas.is_empty();
+        let (apart, in_box) = l.drawn_apart(prep, full_ex, &kept);
+        let boxed = !in_box.is_empty();
         l.cx.apart = apart;
-        l.cx.in_canvas.extend(in_canvas);
+        l.cx.in_box.extend(in_box);
         let labelled = l.labelled_apart(&kept, full_ex);
         l.cx.apart.extend(labelled);
         if boxed || !l.cx.apart.is_empty() {
@@ -1020,6 +1028,7 @@ fn lower_body<'a>(
             &prep.defs,
             &prep.site_contexts,
             &ex.body_instances,
+            &ex.owners,
         )?;
     }
     let view = l.scene_view(view);

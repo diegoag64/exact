@@ -164,9 +164,11 @@ fn file(error: &CompileError, source: &str, app: &Path) -> String {
     inner.unwrap_or(file).display().to_string()
 }
 
-/// Replace the list-step warnings of a check with one for each input.
+/// Replace the list-step warnings of a check with one for each input that an edit can bound.
+/// `exact verify` also names the limits of the analysis ([`Termination::limits`]).
 pub(crate) fn group(
     plan: &Plan,
+    file: &contract_syntax::File,
     map: (&Sites, &Sources),
     path: &Path,
     app: &Path,
@@ -179,14 +181,12 @@ pub(crate) fn group(
         warnings.retain(|w| bound(&w.error));
         let report = Termination {
             warnings,
+            outlet_visits: !contract_lower::walks_visits(file),
             ..Termination::default()
         };
         let (alone, grouped) = report.grouped(&path.to_string_lossy(), app);
-        out.extend(
-            alone
-                .into_iter()
-                .chain(grouped.into_iter().map(|(_, error)| error)),
-        );
+        let own = grouped.into_iter().filter(|(limit, _)| !limit);
+        out.extend(alone.into_iter().chain(own.map(|(_, error)| error)));
     }
 }
 
@@ -331,26 +331,28 @@ pub struct EntryTermination {
     pub report: Termination,
 }
 
-/// Check the running plan and the same auxiliary entries the manifest build admits.
-pub fn check_app_termination(plan: &Plan, app: &Path) -> AppTermination {
-    check_app(plan, app, true, CaptureSites::Verification)
+/// Check the running plan and the same auxiliary entries the manifest build admits. `target` is
+/// the platform that the plan runs as without its host.
+pub fn check_app_termination(plan: &Plan, app: &Path, target: Option<&str>) -> AppTermination {
+    check_app(plan, app, target, true, CaptureSites::Verification)
 }
 
 /// Seed the body coverage check with a pass that skips the render bindings.
 #[doc(hidden)]
 pub fn check_app_termination_omitting_bindings(plan: &Plan, app: &Path) -> AppTermination {
-    check_app(plan, app, false, CaptureSites::Verification)
+    check_app(plan, app, None, false, CaptureSites::Verification)
 }
 
 /// Seed an auxiliary entry compile that does not return a source map.
 #[doc(hidden)]
 pub fn check_app_termination_without_entry_maps(plan: &Plan, app: &Path) -> AppTermination {
-    check_app(plan, app, true, CaptureSites::None)
+    check_app(plan, app, None, true, CaptureSites::None)
 }
 
 fn check_app(
     plan: &Plan,
     app: &Path,
+    target: Option<&str>,
     render_bindings: bool,
     capture: CaptureSites,
 ) -> AppTermination {
@@ -358,6 +360,7 @@ fn check_app(
     let (report, unplaced) = check_plan(
         plan,
         &app.join(source),
+        target,
         Check::with_render_bindings(plan, render_bindings),
     );
     let mut entries = vec![EntryTermination {
@@ -413,14 +416,19 @@ fn check_app(
 
 /// Check the built plan once. The walked plan's source map is needed only to place warnings.
 pub fn check_termination(plan: &Plan, path: &Path) -> Result<Termination, String> {
-    let (report, unplaced) = check_plan(plan, path, Check::new(plan));
+    let (report, unplaced) = check_plan(plan, path, None, Check::new(plan));
     unplaced.map_or(Ok(report), Err)
 }
 
-fn check_plan(plan: &Plan, path: &Path, check: Check<'_>) -> (Termination, Option<String>) {
+fn check_plan(
+    plan: &Plan,
+    path: &Path,
+    target: Option<&str>,
+    check: Check<'_>,
+) -> (Termination, Option<String>) {
     let mut report = summarize(plan, &check);
     if check.has_warnings() {
-        let map = match source_map(path, plan) {
+        let map = match source_map(path, plan, target) {
             Ok(map) => map,
             Err(error) => return (report, Some(error)),
         };
@@ -474,10 +482,14 @@ fn warnings(check: Check<'_>, (sites, sources): (&Sites, &Sources)) -> Vec<Findi
     warnings
 }
 
-fn source_map(path: &Path, plan: &Plan) -> Result<SourceMap, String> {
+fn source_map(path: &Path, plan: &Plan, target: Option<&str>) -> Result<SourceMap, String> {
     let encoded = plan.encode();
     // The walked plan is the session's, which runs without a host, or that of a host's engine.
-    for mut session in [CompileSession::for_target(None), CompileSession::new()] {
+    let without_host = match target {
+        Some(_) => CompileSession::for_test(target),
+        None => CompileSession::for_target(None),
+    };
+    for mut session in [without_host, CompileSession::new()] {
         let (mapped, map) = session.compile_path_for_verification(path).map_err(|error| {
             format!(
                 "The mapped compile failed. Resolve the diagnostic and run exact verify again. {error}"

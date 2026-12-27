@@ -247,6 +247,18 @@ internal fun testGlyphBackgrounds() {
         )
         val line = ExglWire.DecodedLine(10f, 5.2f, 13f, 40f, 20f, listOf(glyphs))
         val doc = ExglWire.DecodedDocument(3, listOf(line), "A  B", false)
+        val docs = Tier2Host::class.java.getDeclaredField("nodeDocs").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (docs.get(scene.tier2) as MutableMap<Int, ExglWire.DecodedDocument>)[paragraph.id] = doc
+        val link = GlyphTextRenderer.selectionRects(doc, 0, 1).first()
+        paragraph.width = link.right
+        paragraph.height = link.bottom + 10f
+        for (side in listOf(1, 3)) {
+            paragraph.motion = CanvasMotion(0, 0, (2f.toBits() shl 1) or (side shl 6) or 4, 0f, 0f, 1f, null)
+            val hit = CanvasHitResult()
+            check(hit.pressInline(scene, paragraph, 0f, 0f, link.right - 1f, link.bottom - 1f, link.bottom))
+            check(hit.hasPan) { "Inline link missed band $side" }
+        }
         val second = GlyphTextRenderer.selectionRects(doc, 2, 4)
         requireHybridEquals(40f, second.first().left, "second link cannot claim the red space")
 

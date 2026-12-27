@@ -17,6 +17,8 @@ use program::{envelope, exact};
 
 #[path = "support/app_calls.rs"]
 mod app_calls;
+#[path = "cli/targets.rs"]
+mod targets;
 
 fn run(dir: &Path, words: &[&str]) -> Value {
     run_seeded(dir, words, None)

@@ -54,6 +54,7 @@ read_plan_features() {
         has_image_sizes:--has-image-sizes \
         has_images:--has-images \
         has_inline_controls:--has-inline-controls \
+        has_interest:--has-interest \
         has_invokers:--has-invokers \
         has_key_routes:--has-key-routes \
         has_key_shortcuts:--has-key-shortcuts \
@@ -62,6 +63,7 @@ read_plan_features() {
         has_layout_motion:--has-layout-motion \
         has_line_room:--has-line-room \
         has_link_role:--has-link-role \
+        has_pinch:--has-pinch \
         has_placement:--has-list-placement \
         has_list_reveals:--has-list-reveals \
         has_live_options:--has-live-options \
@@ -125,6 +127,7 @@ read_plan_features() {
         has_video:--has-video \
         has_video_alpha:--has-video-alpha \
         has_video_controls:--has-video-controls \
+        has_video_part:--has-video-part \
         has_video_picture:--has-video-picture \
         has_video_policy:--has-video-policy \
         has_video_poster:--has-video-poster \

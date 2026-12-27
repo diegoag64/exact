@@ -461,6 +461,35 @@ fn exceeds_share(cols: &[crate::tracks::Track], spanned: &[crate::tracks::Track]
     spanned.any(|col| exceeds_fr_share(width(col), col.weight(), widths, weights))
 }
 
+/// The most that an item across `spanned` can take of the flexible columns of automatic minimum
+/// before a share of it is wider than its column, and before one is as wide. The shares are as
+/// the flex factors (CSS Grid 2 §12.5).
+#[cold]
+fn held_by_factors(spanned: &[crate::tracks::Track]) -> [i64; 2] {
+    use crate::tracks::{Breadth, Track, ONE_FR};
+    let shares = || {
+        let flexible =
+            |col: &&Track| col.min == Breadth::Auto && matches!(col.max, Breadth::Flex(_));
+        spanned.iter().filter(flexible)
+    };
+    let count = shares().count() as i128;
+    let sum: i128 = shares().map(|col| col.weight()).sum();
+    // Factors that sum to less than 1 leave the rest to all columns alike.
+    let weight = |col: &Track| match sum < ONE_FR {
+        true => col.weight() * count + ONE_FR - sum,
+        false => col.weight(),
+    };
+    let total: i128 = shares().map(weight).sum();
+    [0, 1].map(|less| {
+        let most = |col: &Track| {
+            let width = i128::from(col.base.raw()) - less;
+            (weight(col) > 0).then(|| (width * total).div_euclid(weight(col)))
+        };
+        let most = shares().filter_map(most).min().unwrap_or(0);
+        i64::try_from(most).unwrap_or(i64::MAX / 2)
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check_auto_min_col(
     ctx: &StepContext<'_>,
@@ -476,9 +505,12 @@ pub(crate) fn check_auto_min_col(
 ) -> Option<()> {
     use crate::tracks::Breadth;
     let (mut k_auto, mut min_auto_w, mut non_auto_sum) = (0i64, i64::MAX, 0i64);
+    let (mut weight, mut alike) = (0, true);
     for col in &cols[c0..c1] {
         let w = i64::from(col.base.raw());
         if col.min == Breadth::Auto && matches!(col.max, Breadth::Flex(_)) {
+            alike &= k_auto == 0 || col.weight() == weight;
+            weight = col.weight();
             k_auto += 1;
             min_auto_w = min_auto_w.min(w);
         } else if let Breadth::Fixed(minimum) = col.min {
@@ -490,10 +522,15 @@ pub(crate) fn check_auto_min_col(
     }
     if k_auto > 0 {
         let span_gaps = i64::from(col_gap.raw()) * (c1 - c0 - 1) as i64;
-        let mut allowed = min_auto_w * k_auto + non_auto_sum + span_gaps - slack;
+        // The columns hold their shares of this, each also if it were a unit narrower.
+        let held = match alike {
+            true => [min_auto_w * k_auto, (min_auto_w - 1) * k_auto],
+            false => held_by_factors(&cols[c0..c1]),
+        };
+        let [mut allowed, narrower] = held.map(|held| held + non_auto_sum + span_gaps - slack);
         let mut minimum = minimum_contribution(ctx, ch, env, allowed, cold, budget)?;
-        if minimum > allowed - k_auto && exceeds_share(cols, &cols[c0..c1]) {
-            allowed -= k_auto;
+        if minimum > narrower && exceeds_share(cols, &cols[c0..c1]) {
+            allowed = narrower;
             minimum = minimum_contribution(ctx, ch, env, allowed, cold, budget)?;
         }
         if minimum > allowed {

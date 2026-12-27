@@ -160,9 +160,14 @@ object AtomsTest {
             }
         } as Spanned
         node.cachedLayout = StaticLayout.Builder.obtain(text, 0, node.text.length, LabelPaint(0), 500).build()
-        fun at(x: Float, y: Float) = CanvasHitResult().takeIf { it.pressAtom(node, 100f, 200f, x, y) }
+        fun at(x: Float, y: Float) = CanvasHitResult().takeIf { it.pressAtom(node, 100f, 200f, x, y, node.shownHeight) }
 
+        node.width = 65f
+        node.height = 15f
+        node.motion = CanvasMotion(0, 0, (2f.toBits() shl 1) or 68, 0f, 0f, 1f, null)
+        check(at(64f, 5f)?.hasPan == true)
         val hit = checkNotNull(at(26f, 5f)) { "a press on a pill" }
+        check(!hit.hasPan)
         same(SAM, hit.atom?.source, "the pill under the finger")
         same(listOf(125f, 200f, 40f, 15f), listOf(hit.pressableX, hit.pressableY, hit.pressableW, hit.pressableH), "its box")
         same(25f to 0f, hit.pressableBoxX to hit.pressableBoxY, "its place in the text")

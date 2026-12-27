@@ -554,8 +554,11 @@ component App:
     count = w + h
   action observe(e: IntersectionObserverEntry):
     count = e.intersectionRatio
+  action cut(truncated: bool):
+    count = 0
   view:
     column resize=measure intersect=observe:
+      text "Meaning" line-clamp=2 truncationchange=cut
       button id="anchor" press=show:
         text "Open"
       column id="options" popover="auto" toggle=changed:
@@ -586,6 +589,7 @@ component App:
         "handlers.event.toggle",
         "handlers.event.resize",
         "handlers.event.intersect",
+        "handlers.event.truncationchange",
     ];
     for key in apple_keys {
         assert_eq!(popover.used.get(key), Some(&1), "{key}");
@@ -672,7 +676,11 @@ component App:
         }
         let apple = matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit);
         if cfg!(any(not(exact_core_product), exact_vectors)) {
-            assert!(matches!(lookup("style.transform"), Some(Lower::Metadata)));
+            let drawn = matches!(lookup("style.transform"), Some(Lower::Paint(_)));
+            assert_eq!(
+                drawn,
+                host == AdmissionHost::Gtk && cfg!(not(exact_core_product))
+            );
         } else {
             expected.remove("style.transform");
             assert!(lookup("style.transform").is_none());
@@ -762,7 +770,7 @@ component App:
             }
         }
         let stop = "style.scroll_snap_stop";
-        if matches!(host, AdmissionHost::UIKit | AdmissionHost::AndroidCanvas) {
+        if apple || host == AdmissionHost::AndroidCanvas {
             assert_eq!(
                 lookup(stop),
                 Some(Lower::Style(StylePropId::SCROLL_SNAP_STOP))
@@ -806,8 +814,9 @@ component App:
         }
         for key in ["stdlib.rangeFrame", "stdlib.scrollMetrics"] {
             expected.remove(key);
-            assert_eq!(lookup(key).is_some(), apple, "{key}");
-            if apple {
+            let reads = apple || host == AdmissionHost::Gtk && key == "stdlib.rangeFrame";
+            assert_eq!(lookup(key).is_some(), reads, "{key}");
+            if reads {
                 expected.insert(key.into());
             }
         }
@@ -815,7 +824,12 @@ component App:
             let reads = |key: &str| match host {
                 AdmissionHost::UIKit => true,
                 AdmissionHost::AndroidCanvas => {
-                    matches!(key, "handlers.event.resize" | "handlers.event.toggle")
+                    matches!(
+                        key,
+                        "handlers.event.resize"
+                            | "handlers.event.toggle"
+                            | "handlers.event.truncationchange"
+                    )
                 }
                 _ => false,
             };
@@ -940,7 +954,10 @@ fn image_errors_require_a_provider_and_an_image_target() {
         let refused = inspect(&file).missing;
         assert_eq!(
             refused.contains_key("handlers.file-error"),
-            !matches!(host, AdmissionHost::Gtk | AdmissionHost::AppKit)
+            !matches!(
+                host,
+                AdmissionHost::Gtk | AdmissionHost::AppKit | AdmissionHost::UIKit
+            )
         );
         assert!(!refused.contains_key("handlers.error-target"));
         let draws = host != AdmissionHost::Portable;

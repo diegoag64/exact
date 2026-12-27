@@ -1,13 +1,10 @@
 //! A Markdown text's inline atoms (LLP 1045.000 D4, D6 to D8). Layout and paint read one
 //! table of faces. Each pill is one unbreakable item in its line.
-use super::{markdown, owned_text};
+use super::{markdown, markdown_pieces, owned_text, transform_pieces};
 use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
 use core::{cell::RefCell, fmt::Write};
 use exact_core::layout_seam::{AtomSource, MarkdownRuns};
-use exact_core::{
-    scene_delta::{Properties, TextNode},
-    style_ir::apply_text_transform,
-};
+use exact_core::scene_delta::{Properties, TextNode};
 use exact_core_plan::{AtomLength, AtomLink, AtomPaint, ColumnLink};
 #[cfg(exact_atom_press)]
 use exact_markdown::AtomRole;
@@ -35,7 +32,7 @@ impl Reader {
     /// source as written, so `text-transform` changes the pieces.
     fn pieces(&self, text: &str, transform: u8, source: &AtomSource) -> Vec<Piece> {
         if source.kinds.is_empty() || source.faces.is_empty() {
-            return exact_markdown::pieces(&apply_text_transform(text, transform));
+            return markdown_pieces(text, transform);
         }
         let mut held = self.held.borrow_mut();
         let atoms = match held.as_ref().filter(|(key, _)| key == source) {
@@ -47,21 +44,7 @@ impl Reader {
             }
         };
         let mut pieces = pieces_with(text, &atoms);
-        // A word can go on in the next piece, so each is read after the word before it. A pill
-        // is no part of the words beside it.
-        let mut word = String::new();
-        for piece in pieces.iter_mut().filter(|_| transform != 0) {
-            if piece.atom.is_some() {
-                word.clear();
-                piece.text = apply_text_transform(&piece.text, transform).into();
-                continue;
-            }
-            let start = apply_text_transform(&word, transform).len();
-            word.push_str(&piece.text);
-            piece.text = apply_text_transform(&word, transform)[start..].into();
-            let kept = word.rfind([' ', '\n']).unwrap_or(0);
-            word.drain(..kept);
-        }
+        transform_pieces(&mut pieces, transform);
         pieces
     }
 

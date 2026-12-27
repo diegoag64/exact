@@ -353,7 +353,7 @@ const REFERENCE: &Gated = &[
         "many",
         &[
             &["const active=document.activeElement,pending=[];let last;"],
-            &["if(n===active)last=item;else pending.push(item);"],
+            &["if(n===active)last=[n,p];else pending.push([n,p]);"],
             &["if(last)pending.push(last);"],
         ],
     ),
@@ -465,7 +465,7 @@ const ADMITTED: &[Site] = &[
     (MANY, "rows.push([n,p]);", |r| r.carrier == Line),
     (MANY, "rows.sort(([a],[b])=>(a===active)-(b===active))", |r| r.carrier == Line),
     (MANY, "const active=document.activeElement,pending=[];let last;", snapshot),
-    (MANY, "if(n===active)last=item;else pending.push(item);", snapshot),
+    (MANY, "if(n===active)last=[n,p];else pending.push([n,p]);", snapshot),
     (MANY, "if(last)pending.push(last);", snapshot),
 ];
 

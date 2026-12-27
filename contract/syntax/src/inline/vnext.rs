@@ -118,8 +118,9 @@ pub(super) fn inline_non_compiled_body_uses(
         }
         let body = c.clone();
         let root = std::mem::replace(&mut called.components[0], body);
+        let body = super::Root::Body(routes.as_ref().map(|r| r.slot.as_str()));
         let (sub_ex, mut sub_err) =
-            super::owned::expand_prepared(called, flags, Some(compiled), sites, false);
+            super::owned::expand_prepared(called, flags, Some(compiled), sites, body);
         called.components[0] = root;
         let c = &mut called.components[idx];
         if sub_err.is_empty()

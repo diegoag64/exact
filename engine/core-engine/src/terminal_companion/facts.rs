@@ -376,6 +376,29 @@ pub enum AudioEvent {
     DurationChange(f64),
 }
 
+/// The source of a Markdown text. A host reads it only when it draws the text.
+#[cfg(feature = "markdown-pieces")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkdownText {
+    source: String,
+    transform: u8,
+}
+
+#[cfg(feature = "markdown-pieces")]
+impl MarkdownText {
+    pub(super) fn new(row: &TextNode, style: &exact_core::style_ir::ComputedStyle) -> Self {
+        Self {
+            source: row.text.with_str(|text| text.into()),
+            transform: style.text_transform(),
+        }
+    }
+
+    /// The styled runs that the text shows.
+    pub fn pieces(&self) -> Vec<exact_markdown::Piece> {
+        carried::markdown_pieces(&self.source, self.transform)
+    }
+}
+
 /// Companion snapshot locked to a specific `exact_scene::Revision` sequence number.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TerminalCompanion {
@@ -391,6 +414,9 @@ pub struct TerminalCompanion {
     /// Requested speed for elements with an explicit playbackRate.
     #[cfg(feature = "desktop-audio")]
     pub audio_rate: BTreeMap<u32, f64>,
+    /// Each Markdown text. Its `Text` row holds the words it shows without their looks.
+    #[cfg(feature = "markdown-pieces")]
+    pub markdown: BTreeMap<u32, MarkdownText>,
     pub insets: BTreeMap<u32, [f32; 4]>,
     pub scopes: BTreeMap<u32, exact_core_plan::paint::ColourScope>,
 }

@@ -34,6 +34,10 @@ mod held;
 mod locale;
 mod modals;
 mod mount;
+#[cfg(not(exact_core_product))]
+mod owned;
+#[cfg(not(exact_core_product))]
+pub use owned::{OwnedState, RowKeys};
 #[cfg(any(not(exact_core_product), exact_reveal_results))]
 mod reveals;
 #[cfg(any(not(exact_core_product), exact_swipe_toggles))]

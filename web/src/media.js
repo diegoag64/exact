@@ -564,7 +564,7 @@ function mediaSync(el, props = {}/*media.listed{*/, again/*}else{*//*}media.list
 }
 
 function mediaSyncAll() {
-  for (const [el, st] of [...mediaStates]) el.isConnected ? mediaSyncPlayback(el, st) : mediaUnmount(el);
+  for (const [el, st] of [...mediaStates]) /*leaving{*/if (!isLeaving(el)) /*}else{*//*}leaving*/el.isConnected ? mediaSyncPlayback(el, st) : mediaUnmount(el);
 }
 
 /*modal{*/

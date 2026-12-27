@@ -874,6 +874,12 @@ impl<'a> ColdContext<'a> {
         self.has_caches() && self.state.caches.contains_key(&node)
     }
 
+    /// Before `node` is laid out again without `lookup_cached`: see `JobState::renew`.
+    #[inline]
+    pub fn renew(&mut self, tree: &dyn LayoutTree, node: NodeKey) {
+        self.state.renew(tree, node);
+    }
+
     /// Look up an already-cached `Layout` fragment for `node` in `space`,
     /// returning a retained `FragmentId` on hit (e.g. a boundary already revalidated in `TX`).
     #[inline]

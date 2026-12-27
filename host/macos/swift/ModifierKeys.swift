@@ -20,7 +20,8 @@ extension SessionView {
     if down, event.keyCode != 57 { heldKeys.press(event, target, self) }
     guard hearsPress || !down else { return }
     let editor = sender.firstResponder as? NSTextView
-    let value = macKeyboardPayload(event, composing: editor?.hasMarkedText() == true, up: !down)
+    let value = macKeyboardPayload(
+      macKeyFocus, target.node, event, composing: editor?.hasMarkedText() == true, up: !down)
     if postAppNativeEvent(session, target, 6, value, snapshot) { take() }
   }
 }

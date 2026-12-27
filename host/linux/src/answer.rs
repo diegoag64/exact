@@ -18,8 +18,8 @@ pub(crate) enum Mail {
     /// The stream that this call opened has values.
     #[cfg(any(test, feature = "services"))]
     Sent(u64, Arc<crate::providers::Line>),
-    /// What was typed for this field, or nothing if the keyboard was put away.
-    Typed(u32, Option<String>),
+    /// What was typed on the system's keyboard, or nothing if it was put away.
+    Typed(Option<String>),
 }
 
 impl Mail {
@@ -211,15 +211,13 @@ impl Drop for Answer {
 /// The text for one field from the system's keyboard. Give it once the keyboard is put
 /// away, from any thread. One dropped without a text is a keyboard put away with none.
 pub struct Typed {
-    field: u32,
     mailbox: Arc<Mailbox>,
     given: bool,
 }
 
 impl Typed {
-    pub(crate) fn into(field: u32, mailbox: Arc<Mailbox>) -> Self {
+    pub(crate) fn into(mailbox: Arc<Mailbox>) -> Self {
         Self {
-            field,
             mailbox,
             given: false,
         }
@@ -228,14 +226,14 @@ impl Typed {
     /// The text the person left in the keyboard, or `None` if they cancelled.
     pub fn give(mut self, text: Option<String>) {
         self.given = true;
-        self.mailbox.put(Mail::Typed(self.field, text));
+        self.mailbox.put(Mail::Typed(text));
     }
 }
 
 impl Drop for Typed {
     fn drop(&mut self) {
         if !self.given {
-            self.mailbox.put(Mail::Typed(self.field, None));
+            self.mailbox.put(Mail::Typed(None));
         }
     }
 }

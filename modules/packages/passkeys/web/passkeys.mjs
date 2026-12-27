@@ -7,9 +7,16 @@ const ENDINGS = {
   NotSupportedError: "unsupported",
   ConstraintError: "unsupported",
   SecurityError: "refused",
+  UnknownError: "unknown",
+  DataError: "unknown",
+  EncodingError: "unknown",
+  NetworkError: "unknown",
+  NotReadableError: "unknown",
+  OperationError: "unknown",
+  TimeoutError: "unknown",
 };
 const failure = (code, message) => Object.assign(Error(message), {code});
-const answer = (status, rest) => ({status, credential: null, prf: null, message: null, ...rest});
+const answer = (status, rest) => ({status, credential: null, prf: null, message: null, failure: null, ...rest});
 const base64url = bytes => bytes ? btoa(String.fromCharCode(...new Uint8Array(bytes)))
   .replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "") : null;
 
@@ -18,17 +25,22 @@ export function implementation({root}) {
   const doc = root.ownerDocument;
   const win = doc.defaultView;
   /*core{*/
-  const supported = () => Boolean(win.PublicKeyCredential?.parseCreationOptionsFromJSON);
   let open = null;
+  /*immediate{*/
+  // Waiting for this answer after a press could spend the activation that the request needs.
+  let immediate = false;
+  win.PublicKeyCredential?.getClientCapabilities?.().then(able => { immediate = able.immediateGet === true; }, () => {});
+  /*}else{*//*}immediate*/
 
-  async function ceremony(method, parse, {options}, signal) {
+  async function ceremony(method, parse, args, signal) {
+    const {options} = args;
     let wanted, publicKey;
     try {
       const json = JSON.parse(options);
       const prf = json.extensions?.prf;
       if (method === "create" && prf?.evalByCredential) throw Error();
       wanted = prf && (method === "create" || prf.eval || Object.keys(prf.evalByCredential ?? {}).length > 0);
-      if (supported()) publicKey = win.PublicKeyCredential[parse](json);
+      if (win.PublicKeyCredential?.parseCreationOptionsFromJSON) publicKey = win.PublicKeyCredential[parse](json);
     } catch {
       throw failure("invalidArgument", "Pass the text of the server's WebAuthn options.");
     }
@@ -41,14 +53,24 @@ export function implementation({root}) {
     let made;
     try {
       if (signal?.aborted) cancel();
-      made = await win.navigator.credentials[method]({publicKey, signal: mine.signal});
+      const request = {publicKey, signal: mine.signal};
+      /*immediate{*/
+      if (method === "get" && args.preferImmediatelyAvailableCredentials === true) {
+        // Unsupported dictionary members are silently ignored by browsers.
+        if (!immediate) return answer("unsupported");
+        request.uiMode = "immediate";
+      }
+      /*}else{*//*}immediate*/
+      if (mine.signal.aborted) throw Error("Cancelled");
+      made = await win.navigator.credentials[method](request);
     } catch (error) {
       if (mine.signal.aborted) throw Error("Cancelled");
-      // The browser found a value that parsed but means nothing, such as a wrong key of evalByCredential.
-      if (error.name === "SyntaxError" || error.name === "TypeError") throw failure("invalidArgument", error.message);
-      const status = ENDINGS[error.name];
-      if (!status) throw error;
-      return answer(status, {message: status === "refused" ? error.message : null});
+      const code = error?.name;
+      if (code === "SyntaxError" || code === "TypeError") {
+        throw failure("invalidArgument", "Check the WebAuthn options.");
+      }
+      if (typeof code !== "string" || !Object.hasOwn(ENDINGS, code)) return answer("unknown");
+      return answer(ENDINGS[code], {failure: {code}});
     } finally {
       signal?.removeEventListener("abort", cancel);
       open = null;
@@ -70,6 +92,18 @@ export function implementation({root}) {
 
   /*}else{*//*}core*/
   return {
+    /*details{*/
+    async signalCurrentUserDetails({rpId, userId, name, displayName}) {
+      const client = win.PublicKeyCredential;
+      if (!client?.signalCurrentUserDetails || displayName == null) return {status: "unknown"};
+      try {
+        await client.signalCurrentUserDetails({rpId, userId, name, displayName});
+        return {status: "submitted"};
+      } catch {
+        return {status: "refused"};
+      }
+    },
+    /*}else{*//*}details*/
     /*capabilities{*/
     async getClientCapabilities() {
       const client = win.PublicKeyCredential;
@@ -94,8 +128,10 @@ export function implementation({root}) {
       };
     },
     /*}else{*//*}capabilities*/
+    /*support{*/
+    isSupported: async () => Boolean(win.PublicKeyCredential?.parseCreationOptionsFromJSON),
+    /*}else{*//*}support*/
     /*core{*/
-    isSupported: async () => supported(),
     create: (args, signal) => ceremony("create", "parseCreationOptionsFromJSON", args, signal),
     get: (args, signal) => ceremony("get", "parseRequestOptionsFromJSON", args, signal),
     destroy: () => open?.abort(),

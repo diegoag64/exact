@@ -111,6 +111,41 @@ struct Scanning {
     camera.show(picture)
     check(values() == ["ticket 42", "ticket 43"], "a new camera did not report its codes")
 
+    try scanner.setProps(["active": "false"])
+    check(!camera.running, "the camera ran while the view was not active")
+    camera.tracksDirections = true
+    camera.calls = []
+    try scanner.setProps([:])
+    try await until("the scanner did not request directions") {
+      camera.directions != nil || camera.running
+    }
+    check(!camera.running, "the scanner started before the first direction map")
+    let change = camera.directions!
+    change(["back"], ["front"])
+    change(["other", "back"], ["front"])
+    check(camera.calls == ["start back"], "a matching camera restarted")
+    change(["front"], ["back"])
+    change(["front"], ["back"])
+    check(camera.calls == ["start back", "start front"], "the scanner did not switch once")
+    camera.report?("front", .started)
+    check(camera.calls.suffix(2) == ["mirror false", "follow front"], "the book was mirrored")
+    let late = Sighting(format: .qrCode, value: "late", box: .zero, corners: [])
+    camera.report?("back", .found([late]))
+    camera.show(picture)
+    check(values() == ["ticket 42", "ticket 43"], "the wrong input reported codes")
+    try scanner.setProps(["active": "false"])
+    change(["back"], ["front"])
+    check(!camera.running, "a late direction map restarted the camera")
+    camera.directions = nil
+    try scanner.setProps(["facing": "user"])
+    try await until("the user camera did not request directions") { camera.directions != nil }
+    camera.directions?(["front"], ["back"])
+    camera.report?("back", .started)
+    check(camera.calls.suffix(2) == ["mirror true", "follow back"], "the reader was not mirrored")
+    camera.directions?(["back"], [])
+    check(camera.calls.last == "mirror false", "the fallback camera stayed mirrored")
+    camera.tracksDirections = false
+
     for only in FacingMode.allCases {
       ScannerCamera.cameras = [only]
       for wanted in FacingMode.allCases {

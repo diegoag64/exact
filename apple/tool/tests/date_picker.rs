@@ -33,8 +33,10 @@ fn date_picker_release_links_only_for_date_inputs() {
   state count = 0
   action files(values: Picked[]):
     count = values.length
+  action failedImport(message: string):
+    count = 0
   view:
-    input type="file" multiple accept=".zip" change=files aria-label="Upload"
+    input type="file" multiple accept=".zip" change=files error=failedImport aria-label="Upload"
 "#,
     )
     .unwrap();
@@ -203,7 +205,9 @@ fn empty_day_is_unselected_until_chosen() {
     let main = dir.path().join("main.swift");
     fs::write(&main, include_str!("CalendarProbe.swift")).unwrap();
     let date = fs::read_to_string(apple.join("swift/DatePicker.swift")).unwrap();
-    let file = fs::read_to_string(apple.join("swift/FilePicker.swift")).unwrap();
+    let file = fs::read_to_string(apple.join("swift/FilePicker.swift"))
+        .unwrap()
+        .replace("UIAccessibility.post", "self.host!.post");
     let history = fs::read_to_string(apple.join("calendar/DateSuggestions.swift")).unwrap();
     // Both pickers of a time share one file here.
     let time = ["swift/TimePicker.swift", "swift/DateTimePicker.swift"]
@@ -230,6 +234,7 @@ fn empty_day_is_unselected_until_chosen() {
         "let input, let self, let host = self.host, self.deliver(input, files.payload)",
         "input != nil, let self, let host = self.host, self.deliver(request.input, files.payload)",
     );
+    let silent = file.replace("linksFileError()", "false");
     let recounted = file.replace(
         "controller.allowsMultipleSelection ||",
         "flags & 32 != 0 ||",
@@ -308,6 +313,7 @@ fn empty_day_is_unselected_until_chosen() {
         (&files, retained, "Removed input received cancel"),
         (&files, stale_cancel, "Stale cancel revision"),
         (&files, stale_import, "Stale import revision"),
+        (&files, silent, "Wrong file error delivery"),
         (
             &files,
             recounted,

@@ -39,6 +39,7 @@ mod pages;
 mod posed;
 #[cfg(feature = "slider")]
 mod slider;
+mod solid;
 #[cfg(feature = "toggles")]
 mod toggles;
 #[cfg(feature = "desktop-video")]
@@ -63,6 +64,7 @@ pub use posed::Pose;
 pub(crate) use slider::slider_track;
 #[cfg(feature = "slider")]
 pub use slider::Suggestions;
+use solid::{corners, solid};
 pub(crate) use words::field_value;
 #[cfg(test)]
 use words::wrapped_for_paint;
@@ -88,6 +90,11 @@ pub(crate) fn text_action(kind: Kind, meta: Option<&TerminalNodeMeta>) -> bool {
     cfg!(feature = "text-links")
         && matches!(kind, Kind::Text | Kind::Box)
         && meta.is_some_and(|m| m.has_press || m.href.is_some())
+}
+
+#[cfg(feature = "app-surfaces")]
+pub(crate) fn canvas_source(node: u32, generation: u32) -> String {
+    format!("\0canvas/{node}/{generation}")
 }
 
 /// A node that a key can reach, where the frame shows it.
@@ -902,6 +909,10 @@ fn node<'scene, const HARDWARE: bool>(
         }
     }
     let source = meta.and_then(|m| m.image_source.as_deref());
+    #[cfg(feature = "app-surfaces")]
+    let canvas = (kind == Kind::Canvas).then(|| canvas_source(id, record.generation));
+    #[cfg(feature = "app-surfaces")]
+    let source = canvas.as_deref().or(source);
     let picture = source.and_then(|key| view.pictures.get(key).filter(|_| alpha != 0));
     let mut background = 0;
     if let Some(p) = fill.filter(|_| !moving && !navigation.transparent(id)) {
@@ -1092,7 +1103,9 @@ fn node<'scene, const HARDWARE: bool>(
     }
     let reachable = flag::PRESSABLE | flag::EDITABLE | flag::FOCUSABLE;
     if out.rows.is_none()
-        && (flags & reachable != 0 || text_action(kind, meta))
+        && (flags & reachable != 0
+            || text_action(kind, meta)
+            || (cfg!(feature = "app-surfaces") && kind == Kind::Canvas))
         && !navigation.inert(snapshot, view.companion, id)
     {
         out.controls.push(target());
@@ -1367,42 +1380,6 @@ fn shows(paint: &Paint) -> bool {
         || [paint.top, paint.right, paint.bottom, paint.left] != [0.; 4]
 }
 
-fn corners(paint: &Paint) -> Radii {
-    [
-        (paint.top_left_x, paint.top_left_y),
-        (paint.top_right_x, paint.top_right_y),
-        (paint.bottom_right_x, paint.bottom_right_y),
-        (paint.bottom_left_x, paint.bottom_left_y),
-    ]
-    .map(|(rx, ry)| (pixel(rx), pixel(ry)))
-}
-
-fn solid(quads: &mut Vec<Quad>, rect: Rect, radii: Radii, clip: Clip, rgba: u32) -> bool {
-    let seen = rect.intersect(clip.rect);
-    if seen.is_empty() {
-        return true;
-    }
-    let square = radii == SQUARE;
-    // Keep doubled distances and their squared sum within signed 32 bits.
-    if rgba & 255 != 255
-        || clip.round.is_some()
-        || radii != [(radii[0].0, radii[0].0); 4]
-        || (!square && rect.w.max(rect.h) > MAX_EDGE)
-        || quads.len() >= MAX_QUADS
-    {
-        return false;
-    }
-    quads.push(Quad {
-        rect: if square { seen } else { rect },
-        clip: seen,
-        rgba,
-        glyph: None,
-        // All eight radii are equal. The shorter side bounds their diameter.
-        radius: radii[0].0.clamp(0, rect.w.min(rect.h) / 2) as u16,
-    });
-    true
-}
-
 fn caption<const HARDWARE: bool>(
     frame: &mut Frame,
     batch: &mut Option<&mut Vec<Quad>>,
@@ -1478,8 +1455,9 @@ fn boxed<const HARDWARE: bool>(
         }
         finish::<HARDWARE>(frame, batch, native);
     }
-    frame.fill(area, corners, clip, rgba);
-    if widths != [0; 4] {
+    if widths == [0; 4] {
+        frame.fill(area, corners, clip, rgba);
+    } else {
         let colours = [
             paint.top_light,
             paint.right_light,
@@ -1487,7 +1465,8 @@ fn boxed<const HARDWARE: bool>(
             paint.left_light,
         ]
         .map(|colour| faded(colour, alpha));
-        frame.border(area, corners, grid.widths(rect, widths), colours, clip);
+        let widths = grid.widths(rect, widths);
+        frame.bordered(area, corners, rgba, widths, colours, clip);
     }
 }
 

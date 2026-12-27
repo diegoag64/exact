@@ -93,6 +93,8 @@ pub(crate) enum TxnUndo {
         key: NodeKey,
         old_epoch: Epoch,
     },
+    /// The height of a root's page.
+    Page(NodeKey, Option<Option<LayoutUnit>>),
     Reparent(Box<ReparentUndo>),
     Remove(Box<RemoveUndo>),
     Observed {
@@ -850,6 +852,7 @@ impl LayoutJob {
         if style.display == Display::None {
             self.leaves_containing_blocks(key);
         }
+        let shown = self.tree.style(key).display == Display::None && style.display != Display::None;
         self.save_fields(key, true);
         let txn = &mut self.state.txn;
         let change = self.tree.set_shared_style_inner(
@@ -879,6 +882,10 @@ impl LayoutJob {
                     }
                 }
             }
+        }
+        // The page's height can have changed while the box was hidden.
+        if shown {
+            self.mark_page_readers(key);
         }
     }
 
@@ -1059,6 +1066,10 @@ impl LayoutJob {
                 self.state.txn.mark_dirty(op);
             }
         }
+        // The new page can have another height.
+        if old_parent != Some(parent) {
+            self.mark_page_readers(key);
+        }
     }
 
     /// Takes `key` out of the tree; its children stay as boxes without a parent once
@@ -1138,10 +1149,24 @@ impl LayoutJob {
 
     pub fn mark_dirty(&mut self, key: NodeKey) {
         finished!(self, "mark_dirty", "turn");
+        self.mark_dirty_unchecked(key);
+    }
+
+    /// `mark_dirty` in a revalidation too.
+    fn mark_dirty_unchecked(&mut self, key: NodeKey) {
         self.asking().apply_waiting();
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.child_changed(key);
         self.state.txn.mark_dirty(key);
+    }
+
+    /// Marks what reads the height of the page in `root`.
+    #[cold]
+    #[inline(never)]
+    fn mark_page_readers(&mut self, root: NodeKey) {
+        for node in self.tree.page_readers(root) {
+            self.mark_dirty_unchecked(node);
+        }
     }
 
     fn touch_local_with_undo(&mut self, key: NodeKey) {

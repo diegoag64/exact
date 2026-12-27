@@ -9,12 +9,13 @@ There are two forms, and an app uses one of them:
 | Rust runs | Once, before you build | Each time the app asks |
 | Arguments | Known when you build | Any value, such as a page number |
 | Web | Yes | No |
-| iOS | Yes, from a clone | No |
+| iOS | Yes, from a clone | Yes, from a clone |
 | Linux | Yes | Yes |
-| macOS and Android | No | No |
+| macOS | No | Yes, from a clone |
+| Android and Windows | No | No |
 | `exact test` | Yes | Yes |
 
-Android and iOS can pass `exact check` for data that nothing answers there, so build and run the app before you rely on it.
+Android and Windows need an `app.ts` export or a local module for these calls.
 
 On iOS, macOS, Android and Linux, a resource, a mutation or `app.ts` can call Rust, and the crates it uses, through [a module of the app](../../@main/modules/AUTHORING.md#write-a-provider-in-rust) (with [limits for `app.ts` on Linux](typescript.md#wait-for-a-promise)). On Windows, a resource or a mutation can do the same. On Linux, an app with such a module cannot also use fixed answers or live queries.
 
@@ -139,9 +140,17 @@ Commit `rust/answers.json`. Run the tool again after you change the crate, its n
 
 ## Live queries
 
-Live queries suit data that depends on what the person does. They run in `exact test`, in a session you open with `exact open`, and on Linux.
+Live queries suit data that depends on what the person does. They run in `exact test`, in a session you open with `exact open`, on Linux and in standalone macOS and iOS apps.
 
 On Linux the app can also have [canvases that its own Rust draws](../../@main/contract/reference/docs/recipes/gpu-module.md#build-for-linux).
+
+For [context menus](interactions.md#a-menu-on-selectable-text) on Linux, install the two presenters of such an app with the `context-menus` feature, from your Exact checkout:
+
+```sh
+cargo install --locked --profile linux --path host/linux --features query-clock,context-menus --bin exact-linux-queries --bin exact-linux-timed-queries
+```
+
+A row that a query returns opens its menu by a right click, the Menu key or Shift+F10. When a new answer removes the row, the menu closes and its commands no longer run.
 
 ```contract
 type Article = {
@@ -232,11 +241,15 @@ test "the next page brings new titles":
   expect text "article-3" == "A quieter harbor"
 ```
 
-`exact test` compiles the crate first, so the first run is slow. To build for Linux, point both crates at the same Linux SDK, as [Caltrain](caltrain.md#build-for-linux) does.
+`exact test` compiles the crate first, so the first run is slow. On a Mac with Xcode, use the CLI built from the same checkout as your crates. Run `exact build macos` or `exact build ios --sdk simulator`. For an iOS device, build with `exact build ios --sdk device --unsigned` and sign the bundle separately. Rebuild after editing Rust. Each window runs the queries on its own worker and keeps the same data source as the page changes.
+
+Use this path for resource queries in an app without a collection, a Canvas drawer in `data/`, signed updates or another app call provider. Leave out `app.ts`, `app.ibc` and `host.macos.store`. A prebuilt host cannot link the crate, so `exact dev ios` builds a standalone app from the checkout. You can use HTTP resources and mutations alongside live queries. A mutation cannot call the Rust data source.
+
+To build for Linux, point both crates at the same Linux SDK, as [Caltrain](caltrain.md#build-for-linux) does.
 
 ### Use other crates
 
-`data/` is an ordinary Cargo package in `exact test`, in `exact open`, in an iOS app that draws a canvas from it and in an app that you build for Linux. It can depend on any crate, take values and dependencies from your Cargo workspace, use your other crates by `path`, and have a `build.rs`.
+`data/` is an ordinary Cargo package in `exact test`, in `exact open`, in a standalone Apple app and in an app that you build for Linux. It can depend on any crate, take values and dependencies from your Cargo workspace, use your other crates by `path`, and have a `build.rs`.
 
 A crate that Exact does not use itself needs a lock of your own. After you add one, write the lock and commit it:
 
@@ -283,7 +296,7 @@ Exact looks in `data/src/lib.rs` for one line that starts with `impl DataSource 
 data-source = "feeds::Reader"
 ```
 
-For Linux, `logic/src/lib.rs` names the same type and makes it with `default()`:
+For live queries, `logic/src/lib.rs` names the same type and makes it with `default()`:
 
 ```rust
 exact_logic_abi::export!(reader_data::feeds::Reader, reader_data::feeds::Reader::default());
@@ -297,4 +310,4 @@ exact_logic_abi::export!(reader_data::feeds::Reader, reader_data::feeds::Reader:
 
 [Match the cases of a resource](contract.md#resources-and-mutations) shows how a view handles a failure.
 
-macOS answers data in Rust through another interface, a `store.rs` file that `host.macos.store` turns on. Use `app.ts` or [a module of the app](../../@main/modules/AUTHORING.md#write-a-provider-in-rust) on a Mac unless you need one.
+For a Mac app that needs local writes, `host.macos.store` selects a separate interface in `store.rs`.

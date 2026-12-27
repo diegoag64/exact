@@ -44,7 +44,7 @@ enum Action<'a> {
     Check(&'a Step),
     Input(Record, String),
     /// Input that the page's helper sends to the browser in several events.
-    Gesture(gestures::Gesture),
+    Gesture(gestures::Gesture<'a>),
     /// Whether the inputs that follow share one wait for replies, or have sent it all.
     Burst(bool),
     Text(&'a str, &'a str),
@@ -149,7 +149,7 @@ struct Row {
 type Error = (Span, String);
 
 /// The action of a step that sends input. `None` for any other step.
-fn input<'a>(step: &Step, root: &Path) -> Option<Result<Action<'a>, String>> {
+fn input<'a>(step: &'a Step, root: &Path) -> Option<Result<Action<'a>, String>> {
     let (record, name) = match step {
         Step::Tap {
             target,
@@ -181,6 +181,18 @@ fn input<'a>(step: &Step, root: &Path) -> Option<Result<Action<'a>, String>> {
         _ => return Some(gestures::read(step, root)?.map(Action::Gesture)),
     };
     Some(Ok(Action::Input(record, name)))
+}
+
+/// The refusal of a step that no browser test runs.
+fn unsupported(source: &str, step: &Step) -> Error {
+    let span = step.span();
+    let line = source.lines().nth(span.line as usize - 1);
+    let line = line.unwrap_or(step.kind()).trim();
+    let mut why = format!("web tests do not support `{line}`");
+    if matches!(step, Step::Emit { .. } | Step::ReleaseEmit { .. }) {
+        why.push_str(". Run this case with `exact test` without a host.");
+    }
+    (span, why)
 }
 
 /// Whether the page of a test can open with this preference.
@@ -247,7 +259,7 @@ fn preflight<'a>(
             Step::Burst { steps: inputs, .. } => {
                 steps.push((step.span(), Action::Burst(true)));
                 for step in inputs {
-                    let action = input(step, root).expect("a burst takes only input");
+                    let action = input(step, root).ok_or_else(|| unsupported(source, step))?;
                     steps.push((step.span(), action.map_err(|why| (step.span(), why))?));
                 }
                 Action::Burst(false)
@@ -277,15 +289,7 @@ fn preflight<'a>(
                         return Err((span, format!("`prefer {name} {value}` sets how the page opens. Move it to the launch lines, above the first input, check or other step of the test.")));
                     }
                 }
-                let line = source
-                    .lines()
-                    .nth(span.line as usize - 1)
-                    .unwrap_or(step.kind());
-                let mut why = format!("web tests do not support `{}`", line.trim());
-                if matches!(step, Step::Emit { .. } | Step::ReleaseEmit { .. }) {
-                    why.push_str(". Run this case with `exact test` without a host.");
-                }
-                return Err((span, why));
+                return Err(unsupported(source, step));
             }
         };
         steps.push((step.span(), action));
@@ -338,6 +342,8 @@ struct Requests {
     watch: Unarranged,
     /// A `burst` sends its inputs before any reply lands.
     burst: bool,
+    /// The checks of a drag that failed while the pointer was down.
+    missed: Vec<Error>,
 }
 
 impl Requests {
@@ -354,6 +360,7 @@ impl Requests {
             streams: Default::default(),
             watch: Default::default(),
             burst: false,
+            missed: Vec::new(),
         }
     }
 
@@ -446,10 +453,7 @@ impl Requests {
         (work, reply): Answered,
     ) -> Result<(), Problem> {
         // The page asks for its session even if the app reads no account.
-        let data = match &reply {
-            None => work.url != "exactAccount",
-            Some(reply) => !matches!(reply, Reply::Failed { .. }),
-        };
+        let data = reply.is_some() || work.url != "exactAccount";
         if data && self.faults.lock().before_data {
             self.held.push((work, reply));
             return Ok(());
@@ -990,6 +994,7 @@ pub(super) fn run(
                     true => requests.release(browser, &mut journal),
                     false => Ok(()),
                 });
+            result.failures.append(&mut requests.missed);
             if let Err(problem) = done {
                 let mismatch = matches!(problem, Problem::Failed(_));
                 problem.record(span, result);
@@ -1162,7 +1167,9 @@ impl<'a> Action<'a> {
                 }
                 _ => return Err(Incomplete(format!("missing browser receipt for {name}"))),
             },
-            Self::Gesture(gesture) => gesture.execute(browser, journal, requests, inputs)?,
+            Self::Gesture(gesture) => {
+                gesture.execute(browser, journal, requests, inputs, remembered)?
+            }
             Self::Burst(open) => requests.burst = open,
             Self::Tree(id, expected) => {
                 let Hosted::Has(present) = send(Record::Has(id.into()), "expect tree")? else {

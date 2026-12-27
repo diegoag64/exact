@@ -745,8 +745,8 @@
         "button-keeps-enabled-face"
       ],
       "infrastructure": false,
-      "find": "          if view.isUserInteractionEnabled != fieldOn { view.isUserInteractionEnabled = fieldOn }\n        }\n      #endif\n",
-      "replace": "          if view.isUserInteractionEnabled != fieldOn { view.isUserInteractionEnabled = fieldOn }\n        }\n      #endif\n      #if BUTTON\n        if seeded(\"button-dims-inert\"), let c = view as? UIButton { c.isEnabled = enabled }\n        if seeded(\"button-keeps-enabled-face\"), let c = view as? UIButton { c.isEnabled = true }\n      #endif\n"
+      "find": "        if control.isEnabled != showEnabled { control.isEnabled = showEnabled }\n      }\n",
+      "replace": "        if control.isEnabled != showEnabled { control.isEnabled = showEnabled }\n      }\n      #if BUTTON\n        if seeded(\"button-dims-inert\"), let c = view as? UIButton { c.isEnabled = enabled }\n        if seeded(\"button-keeps-enabled-face\"), let c = view as? UIButton { c.isEnabled = true }\n      #endif\n"
     },
     {
       "file": "../scroll/ScrollExtents.swift",

@@ -434,10 +434,14 @@ pub(crate) fn admit(
                 unsupplied_record.get_or_insert(name);
                 continue;
             }
+            let repair = exact_core_plan::lists::repair_for(&format!("resource.{source}"));
             let mut diagnostic = refusal(
                 STATIC,
                 format!("`{name}` reads `{source}`, which the web does not provide"),
-                format!("Remove the resource `{name}`"),
+                match repair {
+                    Some(repair) => format!("Remove the resource `{name}`. {repair}"),
+                    None => format!("Remove the resource `{name}`"),
+                },
             );
             diagnostic.range = provenance::declared(map, name, app).ok().flatten();
             census.record_refusal("plan:resource", diagnostic);

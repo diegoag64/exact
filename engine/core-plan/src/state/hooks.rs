@@ -934,27 +934,62 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             self.failed_resource(index).map(|(target, _)| target)
         } else {
             mutation
-                .filter(|&index| {
-                    DATA && index < p.mutations.len()
-                        && state
-                            .graph
-                            .slots
-                            .get(data::mutation_cell(state.mutation_start, index, true))
-                            .is_some_and(|s| matches!(s.value, Value::Option(Some(_))))
-                })
+                .filter(|&index| self.mutation_failed(index))
                 .map(FailureTarget::Mutation)
         };
         let Some(target) = target else {
             return Ok(false);
         };
         let changes = BTreeMap::new();
+        self.any_shown(slots, |ctx, uses, code| {
+            eval_reads_failure::<DATA>(p, state, &changes, ctx, uses, code, target)
+        })
+    }
+
+    /// Whether a visible node would show something else with `before` in those root states.
+    pub fn shows_change_from(
+        &self,
+        slots: &[SlotId],
+        before: &[(SlotsId, Value)],
+    ) -> Result<bool, String> {
+        let Some(state) = self.state.as_ref() else {
+            return Ok(false);
+        };
+        let changes = BTreeMap::new();
+        self.any_shown(slots, |ctx, uses, code| {
+            let value = |replaced| {
+                eval_replaced::<DATA>(&self.plan, state, &changes, ctx, uses, code, replaced)
+            };
+            Ok(match (value(&[])?, value(before)?) {
+                (Some(now), Some(then)) => now != then,
+                _ => false,
+            })
+        })
+    }
+
+    /// Whether the last send of `mutation` failed.
+    pub fn mutation_failed(&self, mutation: usize) -> bool {
+        self.state.as_ref().is_some_and(|state| {
+            let cell = data::mutation_cell(state.mutation_start, mutation, true);
+            DATA && mutation < self.plan.mutations.len()
+                && (state.graph.slots.get(cell))
+                    .is_some_and(|s| matches!(s.value, Value::Option(Some(_))))
+        })
+    }
+
+    /// Whether `accepts` holds for a binding of these nodes or for the subject of a region
+    /// around one. It gets the row's context and the component uses around the code.
+    fn any_shown(
+        &self,
+        slots: &[SlotId],
+        accepts: impl Fn(Option<&Context<Value>>, &[u32], exact_plan::Code) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        let p = &*self.plan;
         for &slot in slots {
             let Some((node_id, ctx)) = self.mounted_context(slot) else {
                 continue;
             };
-            let reads = |uses: &[u32], code| {
-                eval_reads_failure::<DATA>(p, state, &changes, ctx, uses, code, target)
-            };
+            let reads = |uses: &[u32], code| accepts(ctx, uses, code);
             let use_chain = self.component_use_chain(slot);
             let node = p.node(node_id);
             for b in node_bindings(p, &node) {
@@ -1201,7 +1236,9 @@ struct FailureObserver<'a, S: Scope> {
     plan: &'a Plan,
     inner: &'a mut S,
     use_chain: &'a [u32],
-    target: FailureTarget,
+    target: Option<FailureTarget>,
+    /// Root states read as these values instead of their own.
+    replaced: &'a [(SlotsId, Value)],
     hit: bool,
     depth: u8,
     remaining: u32,
@@ -1247,8 +1284,14 @@ impl<S: Scope> Scope for FailureObserver<'_, S> {
         self.inner.component_prop(plan, derive, pc, _depth)
     }
     exact_core_eval::forward_scope!(inner;
-        routes, clock, slot, executable, cut, param, index, bound, item,
+        routes, clock, executable, cut, param, index, bound, item,
     );
+    fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
+        match self.replaced.iter().find(|(slot, _)| *slot == id) {
+            Some((_, value)) => Ok(value.clone()),
+            None => self.inner.slot(id, pc),
+        }
+    }
     fn derive(&mut self, index: u32, pc: usize) -> Result<Value, Trap> {
         if self.depth == 64 {
             return Err(Trap::CallDepth { pc });
@@ -1267,7 +1310,7 @@ impl<S: Scope> Scope for FailureObserver<'_, S> {
         let evaluated = exact_core_eval::run(&steps, self.plan, self);
         self.depth -= 1;
         let val = evaluated?;
-        if !row.unsettled {
+        if !row.unsettled && self.replaced.is_empty() {
             return self.inner.derive(index, pc).or(Ok(val));
         }
         Ok(val)
@@ -1280,22 +1323,22 @@ impl<S: Scope> Scope for FailureObserver<'_, S> {
     ) -> Result<Value, Trap> {
         use exact_core_eval::ResourcePart::{Failed, FailedMore, FailureMore};
         self.hit |= match part {
-            Failed => self.target == FailureTarget::Head(index as usize),
-            FailedMore | FailureMore => self.target == FailureTarget::Tail(index as usize),
+            Failed => self.target == Some(FailureTarget::Head(index as usize)),
+            FailedMore | FailureMore => self.target == Some(FailureTarget::Tail(index as usize)),
             _ => false,
         };
         self.inner.resource(index, part, pc)
     }
     fn resource_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-        self.hit |= self.target == FailureTarget::Head(index);
+        self.hit |= self.target == Some(FailureTarget::Head(index));
         self.inner.resource_failure(index, pc)
     }
     fn mutation(&mut self, index: usize, failed: bool, pc: usize) -> Result<Value, Trap> {
-        self.hit |= failed && self.target == FailureTarget::Mutation(index);
+        self.hit |= failed && self.target == Some(FailureTarget::Mutation(index));
         self.inner.mutation(index, failed, pc)
     }
     fn mutation_failure(&mut self, index: usize, pc: usize) -> Result<Value, Trap> {
-        self.hit |= self.target == FailureTarget::Mutation(index);
+        self.hit |= self.target == Some(FailureTarget::Mutation(index));
         self.inner.mutation_failure(index, pc)
     }
 }
@@ -1309,8 +1352,47 @@ fn eval_reads_failure<const DATA: bool>(
     code: exact_plan::Code,
     target: FailureTarget,
 ) -> Result<bool, String> {
+    let read = observe::<DATA>(
+        plan,
+        state,
+        changes,
+        ctx,
+        use_chain,
+        code,
+        Some(target),
+        &[],
+    )?;
+    Ok(read.is_some_and(|(_, hit)| hit))
+}
+
+/// The value of `code` with `replaced` in those root states.
+fn eval_replaced<const DATA: bool>(
+    plan: &Plan,
+    state: &State,
+    changes: &BTreeMap<usize, Value>,
+    ctx: Option<&Context<Value>>,
+    use_chain: &[u32],
+    code: exact_plan::Code,
+    replaced: &[(SlotsId, Value)],
+) -> Result<Option<Value>, String> {
+    let read = observe::<DATA>(plan, state, changes, ctx, use_chain, code, None, replaced)?;
+    Ok(read.map(|(value, _)| value))
+}
+
+/// The value of `code` and whether it read `target`. `None` when it cannot run.
+#[allow(clippy::too_many_arguments)]
+fn observe<const DATA: bool>(
+    plan: &Plan,
+    state: &State,
+    changes: &BTreeMap<usize, Value>,
+    ctx: Option<&Context<Value>>,
+    use_chain: &[u32],
+    code: exact_plan::Code,
+    target: Option<FailureTarget>,
+    replaced: &[(SlotsId, Value)],
+) -> Result<Option<(Value, bool)>, String> {
     let Ok(steps) = exact_core_eval::lower(&plan.code_at(code)) else {
-        return Ok(false);
+        return Ok(None);
     };
     let mut image = Image::<DATA>::new(state, changes);
     if let Some(ctx) = ctx {
@@ -1321,15 +1403,16 @@ fn eval_reads_failure<const DATA: bool>(
         inner: &mut image,
         use_chain,
         target,
+        replaced,
         hit: false,
         depth: 0,
         remaining: 65_536,
     };
     match exact_core_eval::run(&steps, plan, &mut obs) {
-        Ok(_) => Ok(obs.hit),
+        Ok(value) => Ok(Some((value, obs.hit))),
         Err(Trap::CallDepth { .. } | Trap::IterationLimit { .. }) => {
             Err("a failure view exceeds the verifier's derive-read bound".into())
         }
-        Err(_) => Ok(false),
+        Err(_) => Ok(None),
     }
 }

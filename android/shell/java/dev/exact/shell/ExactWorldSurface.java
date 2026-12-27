@@ -71,7 +71,7 @@ public class ExactWorldSurface implements SurfaceHolder.Callback, InputManager.I
     private final Listener listener;
     private final InputManager inputs;
     final Object handleLock = new Object();
-    private final Map<SurfaceHolder, Long> holders = new IdentityHashMap<>();
+    private final Map<Object, Long> holders = new IdentityHashMap<>();
     private long nextHolder = 0;
     long handle = 0;
     private volatile boolean ready = false;
@@ -262,15 +262,29 @@ public class ExactWorldSurface implements SurfaceHolder.Callback, InputManager.I
     }
 
     @Override public void surfaceCreated(SurfaceHolder holder) {
+        windowCreated(holder, holder.getSurface());
+    }
+
+    final void canvasInsets(Insets none) {
+        synchronized (handleLock) {
+            if (handle != 0) nativeInsets(handle, none, none, none, none, density());
+        }
+    }
+
+    final void windowCreated(Object holder, Surface surface) {
         synchronized (handleLock) {
             if (handle == 0 || holders.containsKey(holder)) return;
             long token = ++nextHolder;
             holders.put(holder, token);
-            nativeSurfaceCreated(handle, token, holder.getSurface());
+            nativeSurfaceCreated(handle, token, surface);
         }
     }
 
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        windowChanged(holder, format, width, height);
+    }
+
+    final void windowChanged(Object holder, int format, int width, int height) {
         synchronized (handleLock) {
             Long token = holders.get(holder);
             try {
@@ -284,6 +298,10 @@ public class ExactWorldSurface implements SurfaceHolder.Callback, InputManager.I
     }
 
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        windowDestroyed(holder);
+    }
+
+    final void windowDestroyed(Object holder) {
         synchronized (handleLock) {
             Long token = holders.remove(holder);
             if (handle != 0 && token != null) {

@@ -6,8 +6,6 @@ use exact_engine_origin::Collecting;
 use exact_origin_state::time::{extending_launch, Launch, Place, WallTime};
 use exact_origin_state::MAX_CLOCK_MS;
 use local::utc_offset;
-#[cfg(any(test, not(feature = "timer")))]
-use std::time::Instant;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn wall_time(date: SystemTime, elapsed: f64) -> Result<WallTime, String> {
@@ -82,12 +80,12 @@ pub(super) fn open_wall(
     )?
 }
 
-/// The process's monotonic clock in milliseconds from now: the elapsed sampler of an origin
+/// The device's running clock in milliseconds from now: the elapsed sampler of an origin
 /// that schedules no timer.
 #[cfg(any(test, not(feature = "timer")))]
 pub(super) fn monotonic() -> impl FnMut() -> f64 + 'static {
-    let zero = Instant::now();
-    move || zero.elapsed().as_secs_f64() * 1_000.
+    let zero = exact_apple_session::running_ms();
+    move || exact_apple_session::running_ms() - zero
 }
 
 /// Read wall time bracketed by elapsed samples, retrying wide intervals to bound

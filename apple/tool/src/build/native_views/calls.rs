@@ -355,7 +355,13 @@ pub fn notice(development: bool) -> &'static str {
     }
 }
 
-pub(crate) fn pump(modules: bool, js: bool, views: bool, hatches: bool, out: &mut String) {
+pub(crate) fn pump(
+    modules: bool,
+    (js, queries): (bool, bool),
+    views: bool,
+    hatches: bool,
+    out: &mut String,
+) {
     if modules || views {
         out.push_str(super::NAVIGATION_ITEM_HOOK);
     }
@@ -371,6 +377,16 @@ pub(crate) fn pump(modules: bool, js: bool, views: bool, hatches: bool, out: &mu
         out.push_str(super::HATCH_HOOKS);
     }
 
+    if queries {
+        // Admission refuses module calls here, so no query waits for a module.
+        let first = if modules {
+            "view.pumpAppModules(); "
+        } else {
+            ""
+        };
+        out.push_str(&format!("@MainActor func pumpIbexCarrier(_ view: SessionView) -> Bool {{ {first}return pumpQueries(view) }}\n"));
+        return;
+    }
     match (modules,js) {
         (true,true) => out.push_str(r#"
 @MainActor func pumpIbexCarrier(_ view: SessionView) -> Bool {

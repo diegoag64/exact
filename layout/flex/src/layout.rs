@@ -275,7 +275,7 @@ impl Layout {
         children: BoxChildren,
         scratch: FlexScratch,
     ) -> Result<Self, UnitDiagnostic> {
-        let c = Container::new(s, &space, ctx.tree.calc_table())?;
+        let c = Container::new(s, &space, ctx.tree.calc_table())?.on_page(ctx.tree, node);
         let admission = Admission::new(node, s, &c, &space, ctx.tree.calc_table());
         let intrinsic_ratio = s.aspect_ratio.is_some()
             && c.inner[1].is_none()

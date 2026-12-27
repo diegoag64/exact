@@ -187,6 +187,7 @@ pub(crate) struct Motion {
     surface: bool,
     reorder: bool,
     tap_position: bool,
+    pinch: bool,
     photo_geometry: bool,
     photo_release: bool,
     percent_knee: bool,
@@ -457,6 +458,7 @@ impl Motion {
                         motion.tap_position = plan.takes_tap_position(&handler);
                     }
                     E::Pan | E::Panrelease => motion.pan = true,
+                    E::Pinch | E::Pinchrelease => motion.pinch = true,
                     E::Reorderdrop => motion.reorder = true,
                     E::Transformrelease => motion.photo_release = true,
                     E::Transformgeometry => {
@@ -525,6 +527,7 @@ impl Motion {
                     motion.reorder && crate::list_window::widgets(plan),
                 ),
                 ("tap", motion.tap_position),
+                ("pinch", motion.pinch),
                 // Inside a choice of `tiles`.
                 ("exits", motion.leaves_copies()),
                 ("tiles", tiles),
@@ -549,6 +552,15 @@ impl Motion {
         }
         census.motion = motion;
         Ok(())
+    }
+
+    /// The feature of the program engine that this app needs beyond the default module.
+    fn module_part(&self) -> Option<&'static str> {
+        if self.pinch {
+            Some("pinch")
+        } else {
+            self.tap_position.then_some("tap-position")
+        }
     }
 
     pub(crate) fn enabled(&self) -> bool {
@@ -682,11 +694,20 @@ fn read_module(path: &Path, motion: &Motion) -> Result<Vec<u8>, String> {
         .validate_all(&bytes)
         .map_err(|error| format!("Invalid motion.wasm at {}: {error}", path.display()))?;
     let exports = BTreeMap::from_iter(types.as_ref().core_exports().into_iter().flatten());
-    if !motion.tap_position && exports.contains_key("m_gp_tap_positions") {
-        return Err(format!(
-            "{} includes tap positions. Use the default motion module for this app.",
-            path.display()
-        ));
+    for (export, used, part) in [
+        ("m_gp_pinch", motion.pinch, "pinches"),
+        (
+            "m_gp_tap_positions",
+            motion.pinch || motion.tap_position,
+            "tap positions",
+        ),
+    ] {
+        if !used && exports.contains_key(export) {
+            let (path, module) = (path.display(), motion.module_part().unwrap_or("default"));
+            return Err(format!(
+                "{path} includes {part}. Use the {module} motion module for this app."
+            ));
+        }
     }
     for (name, needed) in [
         ("memory", true),
@@ -699,6 +720,7 @@ fn read_module(path: &Path, motion: &Motion) -> Result<Vec<u8>, String> {
         ("m_gp_register_dsl", true),
         ("m_gp_pointer", true),
         ("m_gp_tap_positions", motion.tap_position),
+        ("m_gp_pinch", motion.pinch),
         ("m_order_reset", motion.reorder),
         ("m_order_list", motion.reorder),
         ("m_order_row", motion.reorder),
@@ -769,10 +791,10 @@ fn locate_motion_wasm(_app: &Path, motion: &Motion) -> Result<Vec<u8>, String> {
         let core = manifest(root).map_err(|error| error.to_string())?;
         let parts = install_core_parts(root, &core, Use::WebMotion, _app)
             .map_err(|error| error.to_string())?;
-        let module = if motion.tap_position {
-            "motion-tap.wasm"
-        } else {
-            component_entry(Component::WebMotion, "any")
+        let module = match motion.module_part() {
+            Some("pinch") => "motion-pinch.wasm",
+            Some(_) => "motion-tap.wasm",
+            None => component_entry(Component::WebMotion, "any"),
         };
         let file = parts["web-motion"].directory.join(module);
         return read_module(&file, motion);
@@ -787,13 +809,13 @@ fn locate_motion_wasm(_app: &Path, motion: &Motion) -> Result<Vec<u8>, String> {
     if !root.join("web/motion/Cargo.toml").is_file() {
         return read_module(&target.join(wasm), motion);
     }
-    if motion.tap_position {
-        target.push("tap-position");
+    if let Some(part) = motion.module_part() {
+        target.push(part);
     }
     let (target, mut cargo) =
         motion_build(root, &target).map_err(|e| format!("Cannot read motion sources: {e}"))?;
-    if motion.tap_position {
-        cargo.args(["--features", "tap-position"]);
+    if let Some(part) = motion.module_part() {
+        cargo.args(["--features", part]);
     }
     let module = target.join(wasm);
     if let Ok(bytes) = read_module(&module, motion) {

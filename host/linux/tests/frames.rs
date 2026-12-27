@@ -69,6 +69,120 @@ fn seeded_clear_root_keeps_the_alpha_that_the_app_declares() {
     }
 }
 
+#[test]
+fn seeded_round_corners_are_smooth_over_any_picture() {
+    let view = |inside: &str| format!("component App\n  view\n{inside}");
+    let plain = r#"    box width=40 height=40 border-radius=20 background-color="white"
+"#;
+    let clipped = r#"    box width=40 height=40 border-radius=20 overflow="hidden"
+      box width=60 height=60 background-color="white"
+"#;
+    let mut shown = Vec::new();
+    for source in [plain, clipped] {
+        let mut frames = open(&view(source));
+        let frame = frames.frame();
+        // Laid over black and over white, the white disc has the same edge.
+        let over = |x, y, under: u32| {
+            let [ink, _, _, alpha] = pixel(&frame, x, y).map(u32::from);
+            ink + under * (255 - alpha) / 255
+        };
+        for (x, y) in [(0, 0), (39, 0), (0, 39), (39, 39), (4, 4)] {
+            assert_eq!([over(x, y, 0), over(x, y, 255)], [0, 255], "{x}, {y}");
+        }
+        assert_eq!([over(20, 20, 0), over(20, 20, 255)], [255, 255]);
+        let mut area = 0.;
+        let mut partial = 0;
+        for (x, y) in (0..40).flat_map(|y| (0..40).map(move |x| (x, y))) {
+            let [b, g, r, a] = pixel(&frame, x, y);
+            assert_eq!([b, g, r], [a; 3], "{x}, {y}");
+            assert_eq!(pixel(&frame, 39 - x, y), [a; 4], "{x}, {y}");
+            assert_eq!(over(x, y, 255), 255, "{x}, {y}");
+            let far = (x as f64 - 19.5).hypot(y as f64 - 19.5);
+            assert!(a == 255 || far > 19.2, "{x}, {y} is inside with {a}");
+            assert!(a == 0 || far < 20.8, "{x}, {y} is outside with {a}");
+            partial += usize::from(!matches!(a, 0 | 255));
+            area += f64::from(a) / 255.;
+        }
+        assert!(partial > 80, "{partial} partly covered pixels");
+        assert!((area - 400. * std::f64::consts::PI).abs() < 1., "{area}");
+        shown.push(frame.pixels.to_vec());
+    }
+    assert!(shown[0] == shown[1], "a clip and a box differ");
+    // A turned disc is as large, and a clip in the turned box cuts as smoothly.
+    for turned in [plain, clipped] {
+        let turned = turned.replacen("width=40", "rotate=\"30deg\" width=40", 1);
+        let mut frames = open(&view(&turned));
+        let frame = frames.frame();
+        assert_eq!(
+            [pixel(&frame, 3, 3), pixel(&frame, 20, 20)],
+            [[0; 4], [255; 4]]
+        );
+        let words = frame.pixels.chunks(4);
+        assert!(
+            words.clone().all(|p| p == [p[3]; 4]),
+            "an edge has a colour"
+        );
+        let area = words.map(|p| f64::from(p[3]) / 255.).sum::<f64>();
+        assert!((area - 400. * std::f64::consts::PI).abs() < 4., "{area}");
+    }
+    // The ground stays inside the border, and the border's two edges are smooth.
+    let mut ring = open(&view(
+        r##"    box width=40 height=40 border-radius=20 border="4px solid #0000ff" background-color="#ff0000"
+"##,
+    ));
+    let frame = ring.frame();
+    let diagonal: Vec<_> = (0..20).map(|i| pixel(&frame, i, i)).collect();
+    let outer = diagonal.iter().filter(|p| !matches!(p[3], 0 | 255));
+    let outer: Vec<_> = outer.collect();
+    assert!(
+        !outer.is_empty() && outer.iter().all(|p| p[2] == 0),
+        "{diagonal:?}"
+    );
+    let mixed = |p: &&[u8; 4]| p[0] > 0 && p[2] > 0;
+    assert!(
+        diagonal.iter().any(|p| mixed(&p) && p[3] == 255),
+        "{diagonal:?}"
+    );
+    assert_eq!(
+        [pixel(&frame, 20, 1), pixel(&frame, 20, 20)],
+        [[255, 0, 0, 255], [0, 0, 255, 255]]
+    );
+    // Where a border thins out into a corner, it covers an eighth of a pixel that the box half fills.
+    let mut side = open(&view(
+        r##"    box width=40 height=40 border-radius=8 border-left="1px solid #0000ff" background-color="#ff0000"
+"##,
+    ));
+    let blue = pixel(&side.frame(), 5, 0)[0];
+    assert!((25..45).contains(&blue), "{blue}");
+    // The left border ends at its corner, also where a wide right one leaves the row no ground.
+    let mut sides = open(&view(
+        r##"    box width=3 height=11 border-radius=16 border="2px solid #0000ff" border-top-width=3 border-right="8px solid #00ff00"
+"##,
+    ));
+    let frame = sides.frame();
+    assert_eq!(
+        [pixel(&frame, 1, 8), pixel(&frame, 5, 3)],
+        [[255, 0, 0, 255], [0, 255, 0, 255]]
+    );
+    // The white ground of a button does not show around its black border.
+    let mut button = open(
+        r#"component App
+  state n = 0
+  action add
+    n = n + 1
+  view
+    button "a" press=add width=40 height=30
+"#,
+    );
+    let frame = button.frame();
+    let rim = [(0, 0), (1, 0), (0, 1), (38, 29)].map(|(x, y)| pixel(&frame, x, y));
+    assert!(
+        rim.iter()
+            .all(|p| p[..3] == [0; 3] && !matches!(p[3], 0 | 255)),
+        "{rim:?}"
+    );
+}
+
 const TIMED: &str = r#"component App
   state ticks = 0
   task tick mount
@@ -690,7 +804,8 @@ fn seeded_pose_turns_and_scales_about_the_middle() {
     // Twice the size, its corners are drawn with twice the pixels.
     let mut frames = open(&posed("scale=2 border-radius=5"));
     let frame = frames.frame();
-    assert_eq!(bounds(&frame, 255), [12, 51, 14, 33]);
+    // Only the middle of each short side reaches its edge, so the round corners cover part of it.
+    assert_eq!(bounds(&frame, 200), [12, 51, 14, 33]);
     assert_eq!(pixel(&frame, 13, 15), [0; 4]);
 }
 
@@ -914,4 +1029,41 @@ fn open_error(source: &str) -> String {
     Frames::open(compile(source), SMALL)
         .err()
         .unwrap_or_else(|| panic!("opened {source}"))
+}
+
+#[test]
+fn seeded_pressed_link_to_another_site_is_the_callers_to_open() {
+    let source = r#"routes nav:
+  home "/"
+  next "/next"
+component App
+  view
+    column width="100%" height="100%" background-color=(top(nav).name == "next" ? "red" : "white")
+      link "Site" href="https://a.example/x?y=1" width=30 height=10
+      link "Next" href="/next" width=30 height=10
+      link "File" href="file:///etc/passwd" width=30 height=10
+"#;
+    let mut frames = open(source);
+    let site = ["https://a.example/x?y=1"];
+    assert_eq!(frames.take_links(), [""; 0]);
+    for _ in 0..2 {
+        frames.press(5, 5).unwrap();
+        assert_eq!(frames.take_links(), site);
+        frames.advance(STEP).unwrap();
+        frames.poll().unwrap();
+        assert_eq!(frames.take_links(), [""; 0]);
+    }
+    // Presses between two calls wait in their order.
+    frames.press(5, 5).unwrap();
+    frames.press(5, 5).unwrap();
+    assert_eq!(frames.take_links(), [site[0]; 2]);
+    let mut keys = open(source);
+    keys.key("Tab", Held::default()).unwrap();
+    keys.key("Enter", Held::default()).unwrap();
+    assert_eq!(keys.take_links(), site);
+    frames.press(5, 25).unwrap();
+    assert_eq!(frames.take_links(), [""; 0]);
+    frames.press(5, 15).unwrap();
+    assert_eq!(frames.take_links(), [""; 0]);
+    assert_eq!(pixel(&frames.frame(), 60, 40), [0, 0, 255, 255]);
 }

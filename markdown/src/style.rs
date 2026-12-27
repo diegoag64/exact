@@ -316,13 +316,24 @@ pub(crate) fn analyze_with(source: &str, reveal: Option<B>, atoms: &Atoms) -> An
     )
 }
 
+/// One table cell apart from its table. It holds inline content alone, so a
+/// leading `#`, `-` or `>` is text (GFM §4.10).
+fn cell_block(source: &str) -> Vec<Block> {
+    let range = 0..source.len();
+    let mut block = Block::new(BlockKind::Body, range.clone());
+    block.content.push(range);
+    block.cell = true;
+    vec![block]
+}
+
 /// `cell` says that `source` is the text of one table cell.
 pub(crate) fn analyze_for_pieces(source: &str, atoms: &Atoms, cell: bool) -> Analysis {
     let has_atoms = !atoms.is_empty();
-    let mut blocks = block::scan(source);
-    for block in &mut blocks {
-        block.cell = cell;
-    }
+    let blocks = if cell {
+        cell_block(source)
+    } else {
+        block::scan(source)
+    };
     analyze(
         source,
         &(0..source.len()),
@@ -459,15 +470,12 @@ fn analyze(
             match block.kind {
                 BlockKind::Fence | BlockKind::Code | BlockKind::Rule => {}
                 // A figure is one link or image span over its caption, or over
-                // the bare URL; the syntax around a caption hides as usual. A
-                // table draws no figure, so its cell's URL is an ordinary link.
+                // the bare URL; the syntax around a caption hides as usual.
                 BlockKind::Embed | BlockKind::Image | BlockKind::Video => {
                     let range = block.content[0].clone();
                     let text = &source[range.clone()];
                     match crate::segment::figure(text) {
-                        Some(("", target, false))
-                            if !block.cell && !text.trim_start().starts_with('<') =>
-                        {
+                        Some(("", target, false)) if !text.trim_start().starts_with('<') => {
                             out.marks.push(Mark {
                                 range,
                                 flags: LINK,
@@ -593,6 +601,14 @@ pub fn style_with(source: &str, reveal: Option<Range>, atoms: &Atoms) -> Styled 
     let offsets = Offsets::new(source);
     let analysis = analyze_with(source, reveal.map(|r| offsets.range8(r)), atoms);
     styled(source, &offsets, analysis, atoms)
+}
+
+/// How to draw a cell of [`Segment::Table`](crate::Segment::Table) apart from
+/// its table: one paragraph, whatever the cell begins with.
+pub fn style_cell(cell: &str, atoms: &Atoms) -> Styled {
+    let scope = 0..cell.len();
+    let analysis = analyze(cell, &scope, None, atoms, cell_block(cell), true, true);
+    styled(cell, &Offsets::new(cell), analysis, atoms)
 }
 
 /// Style the visible source of a single table row without its line ending.

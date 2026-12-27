@@ -101,8 +101,8 @@ pub(crate) fn check_video(
         }
         match PropId::from_wire(b.id) {
             Some(Disablepictureinpicture) => continue,
+            Some(StartTime | EndTime) => continue,
             Some(Alpha | Poster) if host == AndroidCanvas => continue,
-            Some(StartTime | EndTime) if matches!(host, UIKit | AppKit) => continue,
             Some(
                 Poster
                 | Preload
@@ -112,8 +112,6 @@ pub(crate) fn check_video(
                 | Disableremoteplayback
                 | PreservesPitch
                 | PlaybackVisibilityThreshold
-                | StartTime
-                | EndTime
                 | PreferredPeakBitRate
                 | PreferredForwardBufferDuration
                 | AutomaticallyWaitsToMinimizeStalling
@@ -229,14 +227,12 @@ pub fn picture_button(plan: &Plan, named: bool) -> bool {
 }
 
 /// Bindings that select the part of a video to play, including those in inactive arms.
-#[cfg(not(exact_core_product))]
 pub fn video_parts(
     plan: &Plan,
 ) -> impl Iterator<Item = (exact_plan::BindingsId, &'static str)> + '_ {
     media_parts(plan, false)
 }
 
-#[cfg(not(exact_core_product))]
 pub fn media_parts(
     plan: &Plan,
     audio: bool,
@@ -276,10 +272,19 @@ pub fn uses_player_events(plan: &Plan) -> bool {
     plan.nodes.iter().any(|node| hears_player(plan, &node))
 }
 
-/// Whether the app moves no playhead of this audio. Android has no player that it can move.
-pub(crate) fn unmoved_audio(plan: &Plan, node: &NodesRow) -> bool {
+/// Whether an audio of the app binds `currentTime`.
+#[cfg(not(exact_core_no_std))]
+pub(crate) fn moves_audio(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        is_audio(plan, &node)
+            && node_bindings(plan, &node).any(|b| b.is_prop(crate::vocab::PropId::CurrentTime))
+    })
+}
+
+/// Whether this audio plays its whole file. Android plays no part of one.
+pub(crate) fn whole_audio(plan: &Plan, node: &NodesRow) -> bool {
     !node_bindings(plan, node).any(|b| {
-        [PropId::CurrentTime, PropId::StartTime, PropId::EndTime]
+        [PropId::StartTime, PropId::EndTime]
             .iter()
             .any(|&id| b.is_prop(id))
     })

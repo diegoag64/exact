@@ -141,6 +141,94 @@ fn seeded_ambiguous_identity_invalid_member_and_cycles_fail_at_the_source() {
         .contains("cycle"));
 }
 
+#[test]
+fn named_choices_reach_calls_records_and_importing_modules() {
+    let app = App::new();
+    let declare = |head: &str, member: &str| {
+        app.file(
+            "modules/barcode/module.contract",
+            &format!("{head}\nmodule:\n  {member}\n"),
+        );
+        interface(&app.0, "local/barcode")
+    };
+    let mode = r#"enum Mode = "read-only" | "write""#;
+    let head = format!("{mode}\ntype Code = {{ mode: Mode }}");
+    let schema = declare(&head, "async open(mode: Mode) -> Code").unwrap();
+    assert_eq!(schema.enums[0].name, "Mode");
+    assert_eq!(schema.enums[0].members, ["read-only", "write"]);
+    let copy: ModuleSchema =
+        serde_json::from_str(&serde_json::to_string(&schema).unwrap()).unwrap();
+    assert_eq!(copy, schema);
+    let exported: Value =
+        serde_json::from_str(&declaration(&app.0, "local/barcode").unwrap()).unwrap();
+    assert_eq!(exported["enums"]["Mode"][0], "read-only");
+    let argument = &exported["operations"][0]["options"]["mode"];
+    assert_eq!(argument["type"], "enum<read-only|write>");
+
+    // A record brings the choices that it names.
+    let scanner = interface(&app.0, "local/scanner").unwrap();
+    assert_eq!(scanner.enums, schema.enums);
+
+    for (head, member, message) in [
+        (
+            "enum Mode = Read | Write",
+            "async open() -> Mode",
+            "line 1: write the choices",
+        ),
+        (
+            r#"enum Mode = "a" | *"b""#,
+            "async open() -> Mode",
+            "line 1: remove `*`",
+        ),
+        (
+            r#"enum Mode = "a|b""#,
+            "async open() -> Mode",
+            "distinct identifiers",
+        ),
+        (
+            r#"enum str = "a" | "b""#,
+            "async open() -> str",
+            "conflicts with the generated Rust binding `str`",
+        ),
+        (
+            "",
+            r#"async open(mode: enum<"a", "b">) -> string"#,
+            "name the choices above `module:`",
+        ),
+        ("", mode, "write `enum Mode` above `module:`"),
+        (
+            r#"enum Mode = "a""#,
+            r#"async open(mode: Modes) -> string"#,
+            "unknown named type",
+        ),
+        (
+            mode,
+            "view mode-view:\n    prop mode: Mode = \"append\"",
+            "default has wrong type for mode of mode-view",
+        ),
+        (
+            "type Mode = { name: string }",
+            "view mode-view:\n    prop mode: Mode = \"write\"",
+            "default has wrong type for mode of mode-view",
+        ),
+    ] {
+        let error = declare(head, member).unwrap_err();
+        assert!(error.contains(message), "{head}: {error}");
+    }
+    declare(mode, "view mode-view:\n    prop mode: Mode = \"write\"").unwrap();
+
+    let import = |default: &str| {
+        app.file(
+            "modules/scanner/module.contract",
+            &format!("use Mode from \"local/barcode\"\nmodule:\n  view scan-view:\n    prop mode: Mode = {default}\n"),
+        );
+        interface(&app.0, "local/scanner")
+    };
+    import("\"write\"").unwrap();
+    let error = import("\"append\"").unwrap_err();
+    assert!(error.contains("mode of scan-view"), "{error}");
+}
+
 #[cfg(unix)]
 #[test]
 fn seeded_symlink_and_unlisted_package_cannot_supply_a_provider() {

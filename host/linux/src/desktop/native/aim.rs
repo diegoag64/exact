@@ -7,18 +7,23 @@ pub(in crate::desktop) fn bind(
     requests: Vec<(u32, Aimed)>,
     controls: &[Control],
     _modal: bool,
+    _input: &Sender<Action>,
 ) -> Vec<(Target, Aimed)> {
     requests
         .into_iter()
         .filter_map(|(node, action)| {
-            let c = controls.iter().find(|c| c.target.node == node)?;
+            let c = controls.iter().find(|c| c.target.node == node);
             #[cfg(feature = "commands")]
-            if matches!(action, Aimed::Edit(_))
-                && (c.kind != Kind::Field || c.modal != _modal || !c.enabled || c.hidden)
-            {
-                return None;
+            if let Aimed::Edit(command) = &action {
+                let open = |c: &&Control| {
+                    c.kind == Kind::Field && c.modal == _modal && c.enabled && !c.hidden
+                };
+                if c.filter(open).is_none() {
+                    Answer::to(command, _input);
+                    return None;
+                }
             }
-            Some((c.target, action))
+            Some((c?.target, action))
         })
         .collect()
 }
@@ -34,9 +39,15 @@ pub(in crate::desktop) fn mount(
     _editors: &Rc<Editors>,
     aims: Vec<(Target, Aimed)>,
     _ack: u64,
+    _input: &Sender<Action>,
 ) -> Vec<Request> {
     aims.into_iter()
         .filter_map(|(target, action)| {
+            #[cfg(feature = "commands")]
+            let answer = match &action {
+                Aimed::Edit(command) => Answer::to(command, _input),
+                _ => None,
+            };
             let native = widgets.get(&target)?;
             Some(match action {
                 Aimed::Focus | Aimed::Reveal => {
@@ -50,6 +61,8 @@ pub(in crate::desktop) fn mount(
                     applying: native.applying.clone(),
                     editors: _editors.clone(),
                     ack: _ack,
+                    answer,
+                    selected: None,
                 })),
             })
         })
@@ -69,17 +82,26 @@ pub(in crate::desktop) fn run(batch: Vec<Request>) {
             .is_some_and(|e| e.sent.get() <= write.ack),
         _ => true,
     });
+    #[cfg(feature = "commands")]
+    let mut writes = Vec::new();
     for request in batch {
         match request {
             Request::Scroll(widget, focus) => scroll::reveal(&widget, focus),
             #[cfg(feature = "commands")]
-            Request::Edit(write) => write.apply(),
+            Request::Edit(mut write) => {
+                write.apply();
+                writes.push(write);
+            }
         }
+    }
+    #[cfg(feature = "commands")]
+    for mut write in writes {
+        write.confirm();
     }
 }
 
 #[cfg(feature = "commands")]
-use field::Write;
+use field::{Answer, Write};
 
 #[cfg(feature = "commands")]
 mod field {
@@ -93,6 +115,37 @@ mod field {
         pub(super) applying: Rc<Cell<bool>>,
         pub(super) editors: Rc<Editors>,
         pub(super) ack: u64,
+        pub(super) answer: Option<Answer>,
+        /// The text and the range that the command left in the field.
+        pub(super) selected: Option<(glib::GString, [i32; 2])>,
+    }
+
+    /// Says once what became of a `setSelectionRange` with `then=` (LLP 1258.001 D3.3). A
+    /// command that is dropped on its way answers `unavailable`.
+    pub(super) struct Answer {
+        ticket: u32,
+        outcome: String,
+        input: Sender<Action>,
+    }
+
+    impl Answer {
+        pub(super) fn to(command: &EditorCommand, input: &Sender<Action>) -> Option<Self> {
+            let &EditorCommand::Range { ticket, .. } = command else {
+                return None;
+            };
+            (ticket != 0).then(|| Self {
+                ticket,
+                outcome: "unavailable".into(),
+                input: input.clone(),
+            })
+        }
+    }
+
+    impl Drop for Answer {
+        fn drop(&mut self) {
+            let outcome = std::mem::take(&mut self.outcome);
+            let _ = self.input.send(Action::Selected(self.ticket, outcome));
+        }
     }
 
     enum Field {
@@ -121,6 +174,38 @@ mod field {
                 Self::Line(text) => text.is_focus() || text.grab_focus_without_selecting(),
                 Self::Body(view) => view.is_focus() || view.grab_focus(),
             }
+        }
+
+        /// On Wayland only the active window can own the primary selection. A text view drops
+        /// its range when the compositor refuses it, so it does not ask before then.
+        fn defer_primary(&self, window: &Window, edit: &Rc<FieldEdit>) {
+            let Self::Body(view) = self else { return };
+            if window.is_active() || view.display().backend().is_x11() || edit.apart.replace(true) {
+                return;
+            }
+            let (buffer, primary) = (view.buffer(), view.primary_clipboard());
+            buffer.remove_selection_clipboard(&primary);
+            let watched: Rc<RefCell<Option<_>>> = Rc::default();
+            let (weak, handlers) = (Rc::downgrade(edit), watched.clone());
+            let restore = Rc::new(move || {
+                let Some((window, active, view, unrealize)) = handlers.take() else {
+                    return;
+                };
+                Window::disconnect(&window, active);
+                TextView::disconnect(&view, unrealize);
+                buffer.add_selection_clipboard(&primary);
+                if let Some(edit) = weak.upgrade() {
+                    edit.apart.set(false);
+                }
+            });
+            let again = restore.clone();
+            // An unrealized view releases the clipboard, so it must have it again.
+            watched.replace(Some((
+                window.clone(),
+                window.connect_is_active_notify(move |_| restore()),
+                view.clone(),
+                view.connect_unrealize(move |_| again()),
+            )));
         }
 
         fn source(&self) -> glib::GString {
@@ -200,7 +285,39 @@ mod field {
     }
 
     impl Write {
-        pub(super) fn apply(self) {
+        fn composing(&self, edit: &FieldEdit) -> bool {
+            let window = self.widget.root().and_downcast::<Window>();
+            edit.marked.get()
+                || edit.settling.get()
+                || window.is_some_and(|w| self.editors.composing(&w))
+        }
+
+        /// Read the field again after the batch, in which a later command can have changed it.
+        pub(super) fn confirm(&mut self) {
+            let Some(mut answer) = self.answer.take() else {
+                return;
+            };
+            let (Some(edit), Some(field)) = (self.edit.upgrade(), Field::from(&self.widget)) else {
+                return;
+            };
+            if !field.usable() {
+                return;
+            }
+            // Marked text in another field keeps the focus there, and its end is not heard here.
+            if edit.marked.get() || edit.settling.get() {
+                answer.outcome = "composing".into();
+            } else if let Some((text, ends)) = self.selected.take() {
+                if field.source() == text && field.selection() == ends {
+                    let units = |at: i32| -> usize {
+                        text.chars().take(at as usize).map(char::len_utf16).sum()
+                    };
+                    let [a, z] = ends.map(units);
+                    answer.outcome = format!("selected {} {}", a.min(z), a.max(z));
+                }
+            }
+        }
+
+        pub(super) fn apply(&mut self) {
             let Some(edit) = self.edit.upgrade() else {
                 return;
             };
@@ -211,13 +328,7 @@ mod field {
                 return;
             };
             let before = edit.sent.get();
-            let valid = || {
-                field.usable()
-                    && !edit.marked.get()
-                    && !edit.settling.get()
-                    && !self.editors.composing(&window)
-                    && edit.sent.get() == before
-            };
+            let valid = || field.usable() && !self.composing(&edit) && edit.sent.get() == before;
             if !valid() {
                 return;
             }
@@ -236,6 +347,7 @@ mod field {
             {
                 return;
             }
+            field.defer_primary(&window, &edit);
             if let Some(replace) = change.replace {
                 self.applying.set(true);
                 field.replace(replace.range, replace.value);
@@ -252,6 +364,9 @@ mod field {
                 }
             }
             field.select(change.selection);
+            if self.answer.is_some() {
+                self.selected = Some((field.source(), change.selection));
+            }
             if let Field::Line(text) = &field {
                 history::selection(text, &edit);
             }
@@ -304,7 +419,9 @@ mod field {
             let mut replace = None;
             let selection = match command {
                 EditorCommand::Select => [0, source.chars().count() as i32],
-                EditorCommand::Range { offsets, backward } => {
+                EditorCommand::Range {
+                    offsets, backward, ..
+                } => {
                     let [a, z] = range(*offsets)?;
                     if *backward {
                         [z, a]
@@ -439,7 +556,7 @@ pub(super) fn button_release(button: &Button) -> Result<impl Fn() -> Option<Mous
 }
 
 /// The root overlay, which sits below the title and menu bars, outside page scrolling.
-fn viewport(window: &Window) -> Option<Widget> {
+pub(super) fn viewport(window: &Window) -> Option<Widget> {
     let root = window.child()?;
     if root.is::<gtk4::Box>() {
         root.last_child()

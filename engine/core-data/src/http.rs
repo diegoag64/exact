@@ -1,6 +1,8 @@
 //! The requests of HTTP sources, and the functions that build one and read its reply.
 use super::*;
 
+pub const REQUEST_BODIES: bool = cfg!(exact_request_bodies);
+
 pub type FetchRequest =
     fn(&Plan, &FetchesRow, &[Value], Option<&str>) -> Result<HttpRequest, Failure>;
 /// A page reply uses the nodes and string bytes left after the committed prefix.

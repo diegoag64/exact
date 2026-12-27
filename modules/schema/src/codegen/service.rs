@@ -30,7 +30,7 @@ impl Host {
     }
 
     /// The expression that reads an argument of type `ty` from the JSON value `v`.
-    fn read(self, ty: &TypeRef) -> Option<String> {
+    fn read(self, enums: &[EnumDecl], ty: &TypeRef) -> Option<String> {
         Some(match ty {
             TypeRef::Bool => "v.as_bool()".into(),
             TypeRef::Float { .. } => "v.as_f64()".into(),
@@ -38,13 +38,16 @@ impl Host {
                 format!("v.as_str().map(|id| {}(id.to_owned()))", id_type(entity))
             }
             TypeRef::String { .. } => "v.as_str().map(str::to_owned)".into(),
+            TypeRef::Named { name } if enums.iter().any(|e| e.name == *name) => {
+                format!("{}::from_json(v)", rust(name))
+            }
             TypeRef::Bytes { .. } if self.bytes => "v.to_bytes()".into(),
             TypeRef::Option { inner } if self.nested => {
-                let inner = self.read(inner)?;
+                let inner = self.read(enums, inner)?;
                 format!("if v.is_null() {{ Some(None) }} else {{ {inner}.map(Some) }}")
             }
             TypeRef::List { item, .. } if self.nested => {
-                let item = self.read(item)?;
+                let item = self.read(enums, item)?;
                 format!("v.as_array().and_then(|v| v.iter().map(|v| {item}).collect())")
             }
             _ => return None,
@@ -64,9 +67,27 @@ fn innermost(ty: &TypeRef) -> &TypeRef {
     nested(ty).last().unwrap_or(ty)
 }
 
+/// Read and write a choice as its wire string.
+pub(super) fn choices(out: &mut String, e: &EnumDecl) {
+    let ty = rust(&e.name);
+    let (mut read, mut write) = (String::new(), String::new());
+    for member in &e.members {
+        let case = rust_case(member);
+        writeln!(read, "{member:?} => Some({ty}::{case}),").unwrap();
+        writeln!(write, "{ty}::{case} => {member:?},").unwrap();
+    }
+    writeln!(
+        out,
+        "impl {ty} {{\n#[allow(dead_code)]\nfn from_json(v: &Json) -> ::std::option::Option<Self> {{ match v.as_str()? {{ {read}_ => None }} }}\n}}
+impl ::std::convert::From<{ty}> for Json {{ fn from(choice: {ty}) -> Self {{ match choice {{ {write} }}.to_owned().into() }} }}\n"
+    )
+    .unwrap();
+}
+
 /// Emit `Operations` for the provider to implement, and the adapter that calls it.
 pub(super) fn operations(
     host: Host,
+    enums: &[EnumDecl],
     operations: &[&OperationDecl],
     streams: &[StreamDecl],
     out: &mut String,
@@ -93,7 +114,7 @@ pub(super) fn operations(
     }
     out.push_str("}\nimpl Service for Provider {\nfn invoke(&mut self, context:&Context, method:&str, fields:&Fields) -> Result<Json,String> {\nmatch method {\n");
     for op in operations {
-        arguments(host, out, op)?;
+        arguments(host, enums, out, op)?;
         let sender = match streams.contains(&op.name) {
             true => ",context.sender()?",
             false => "",
@@ -144,7 +165,7 @@ pub(super) fn results(host: Host, schema: &ModuleSchema, out: &mut String) -> Re
         let TypeRef::Named { name } = innermost(ty) else {
             continue;
         };
-        if !emitted.insert(name) {
+        if schema.enums.iter().any(|e| e.name == *name) || !emitted.insert(name) {
             continue;
         }
         let shape = schema
@@ -182,7 +203,12 @@ pub(super) fn results(host: Host, schema: &ModuleSchema, out: &mut String) -> Re
 }
 
 /// Begin the arm that reads one operation's arguments.
-pub(super) fn arguments(host: Host, out: &mut String, op: &OperationDecl) -> Result<(), String> {
+pub(super) fn arguments(
+    host: Host,
+    enums: &[EnumDecl],
+    out: &mut String,
+    op: &OperationDecl,
+) -> Result<(), String> {
     writeln!(
         out,
         "{:?} => {{ let args = {} {{",
@@ -190,17 +216,18 @@ pub(super) fn arguments(host: Host, out: &mut String, op: &OperationDecl) -> Res
         rust_args(&op.name)
     )
     .unwrap();
-    fields(host, out, &op.name, &op.args)
+    fields(host, enums, out, &op.name, &op.args)
 }
 
 pub(super) fn fields(
     host: Host,
+    enums: &[EnumDecl],
     out: &mut String,
     operation: &str,
     args: &[FieldDecl],
 ) -> Result<(), String> {
     for field in args {
-        let Some(read) = host.read(&field.ty) else {
+        let Some(read) = host.read(enums, &field.ty) else {
             let nested = match host.nested {
                 true => ", also optional or in a list",
                 false => "",

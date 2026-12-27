@@ -242,6 +242,8 @@ pub(crate) struct State<E: Engine> {
     /// The app's directory, whose source typed edits write; and that source's tracked bytes
     /// across typed edits.
     pub(super) app: Option<PathBuf>,
+    /// How the session compiles the app.
+    pub(super) mode: crate::test_driver::CompileMode,
     source: Option<TrackedFile>,
     selection: selection::History,
     pub(super) authored: std::cell::OnceCell<Option<Result<crate::authored::Sources, String>>>,
@@ -320,16 +322,26 @@ pub(crate) struct State<E: Engine> {
     pub(super) seed: Option<crate::calls_tests::Seed>,
 }
 impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
+    #[cfg(test)]
     pub fn new(
         engine: E,
         make: Box<dyn Fn() -> Result<E, String>>,
         app: Option<&Path>,
         name: String,
     ) -> Self {
-        Self {
-            authored: crate::authored::Sources::preview(app).into(),
-            ..Self::with_lazy_sources(engine, make, app, name)
-        }
+        let mut state = Self::with_lazy_sources(engine, make, app, name);
+        state.read_sources();
+        state
+    }
+
+    /// Read the sources of the session's portable preview.
+    pub(super) fn read_sources(&mut self) {
+        self.authored = self.preview_sources().into();
+    }
+
+    pub(super) fn preview_sources(&self) -> Option<Result<crate::authored::Sources, String>> {
+        let app = self.app.as_deref()?;
+        Some(crate::authored::Sources::read(app, self.mode.platform()))
     }
 
     /// Verification and tests only need source snapshots when resolving declarations.
@@ -351,6 +363,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             design: app.and_then(|app| contract::design_path(&app.join("app.contract"))),
             kept: None,
             app: app.map(Path::to_path_buf),
+            mode: crate::test_driver::CompileMode::Development,
             source: None,
             selection: Default::default(),
             authored: Default::default(),
@@ -638,7 +651,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 )
             }
             Op::Turns(from) => Answer::Turns(self.engine.turns(from)),
-            Op::Progress => Answer::Progress(self.progress()),
+            Op::Progress | Op::RunAs(_) => Answer::Progress(self.progress()),
             Op::Effects { from, reply } => self.effects(from, reply),
             Op::Outstanding => Answer::Work(self.outstanding()),
             Op::Reopen(id) => return self.reopen(&id),
@@ -684,7 +697,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 self.kept.take().map_or(file, |k| k.0),
                 std::fs::read(path).unwrap_or_default(),
             ));
-            self.authored = crate::authored::Sources::preview(self.app.as_deref()).into();
+            self.read_sources();
         }
         // The replay maps accepted presentation records to the candidate's stamps.
         let retain = |op: &Op| match op {

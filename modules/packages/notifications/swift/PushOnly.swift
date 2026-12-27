@@ -2,6 +2,10 @@ import ExactAppModules
 import ExactModules
 import UserNotifications
 
+extension UNNotificationResponse {
+  public var exactReminderPath: String? { nil }
+}
+
 /// The provider of an app that does not call `scheduleLocal`.
 final class ExactNotificationsModule: ExactModule {
   var cancelPush: (() -> Void)?

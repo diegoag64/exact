@@ -51,7 +51,8 @@ impl CapturedInputs {
             || plan.handlers.iter().any(|h| match h.event {
                 Press | Input | Change | Key | Keyup | Keycapture | Hover | Submit => true,
                 Accessibilityfocuschange => true,
-                Intersect | Resize | Scrolldragstart | Load | Error | Message | Atompress => true,
+                Intersect | Resize | Truncationchange | Scrolldragstart | Scrolldragend | Load
+                | Error | Message | Atompress => true,
                 event => super::swift_hooks::is_gesture_commit(event),
             });
         (clock || shown || scroll || companion).then_some(Self { clock, shown })
@@ -298,7 +299,7 @@ pub(super) fn add_event_sources(
     sources.swift(observe, "swift/FieldEvents");
     let native = observe
         || other_native
-        || crate::selection::scroll_drag_start(plan)
+        || exact_core_plan::scroll_drags(plan)
         || crate::selection::accessibility_focus(plan);
     sources.swift(native, "swift/NativeInput");
     native

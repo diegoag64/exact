@@ -10,6 +10,7 @@ fn config() -> AuthConfig {
         scopes: vec!["openid".into(), "profile".into()],
         callback_uri: "com.exact.notebook:/oauth".into(),
         access_secret: "auth.access_token".into(),
+        token_request: None,
     }
 }
 

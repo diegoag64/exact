@@ -28,6 +28,7 @@ pub(crate) mod first_page;
 mod fixed_beside;
 mod geometry;
 mod header_bar;
+mod idle_button;
 mod launch;
 pub(crate) mod line_height;
 mod lowest_param;
@@ -47,6 +48,7 @@ mod saved_size;
 mod screens;
 mod scroll_bound;
 mod shared_then;
+mod shared_twice;
 mod signed_out_answer;
 mod sounds;
 mod stale_answer;
@@ -204,6 +206,7 @@ pub(crate) fn with_text_styles(
     }
     crate::symbols::in_data(cx, checked.file, &mut platform, &mut symbols, &mut out);
     (checked.file.styles.iter()).for_each(|s| line_height::multiplier(&s.attrs, &mut out));
+    idle_button::check(&root.view, &mut BTreeSet::new(), &mut out);
     out.extend(screens::screen_by_state(checked));
     // A `replace` the router refuses on a root route's screen, a `select` after a push.
     out.extend(root_replace::router(checked));
@@ -244,6 +247,7 @@ pub(crate) fn with_text_styles(
     unheard_failure::check(checked, &mut out);
     byte_bound::check(checked, &mut out);
     shared_then::check(checked, &mut out);
+    shared_twice::check(&root.view, &checked.file.styles, &mut out);
     lowest_param::check(checked, &mut out);
     let styles = width::StyleIndex::new(&checked.file.styles);
     width::width_padding(&root.view, &styles, &calls, &mut out);

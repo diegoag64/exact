@@ -995,11 +995,13 @@ class GestureController(
                 for (i in 0 until event.pointerCount) {
                     val pid = event.getPointerId(i)
                     if (!activePointerIds.contains(pid)) continue
-                    val st = stepPointer(pid, PHASE_MOVE, touchX(event, i), touchY(event, i), nowS, EMPTY_LONGS)
+                    val st = stepPointer(pid, PHASE_MOVE, touchX(event, i), touchY(event, i), nowS, EMPTY_LONGS, PINCHES)
                     if (st == STATE_BEGAN || st == STATE_CHANGED) {
                         recognizedNow = true
                     }
                 }
+                // The fingers of a pinch move together. The app hears one scale for all of them.
+                if (PINCHES) deliverGestures()
                 gestureRecognized = recognizedNow
                 if (gestureRecognized) {
                     sampleAllNow(nowS)
@@ -1293,6 +1295,7 @@ class GestureController(
         yPx: Float,
         timeS: Double,
         hitNodes: LongArray,
+        waits: Boolean = false,
     ): Int {
         val h = handle
         if (h == 0L) return STATE_POSSIBLE
@@ -1310,7 +1313,7 @@ class GestureController(
             h, pointerId, phase, relX, relY, timeS, leading, trailing, hitNodes, reducedMotion(),
         )
         val state = readState(step)
-        deliverGestures()
+        if (!waits) deliverGestures()
         if (phase == PHASE_CANCEL || phase == PHASE_UP) {
             for (id in activeHitChain) {
                 val binding = registrations[id.toInt()] ?: continue
@@ -1382,7 +1385,7 @@ class GestureController(
             val payload = flat[i + 2]
             i += 3
             if (nodeId != null && wireKind != null) {
-                onCommit(nodeId, wireKind, payload)
+                onCommit(nodeId, wireKind, pinchInPage(wireKind, payload, hostView, anchorCenterXDp, anchorCenterYDp))
             }
         }
     }

@@ -80,16 +80,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if shown.generation != self.view.generation {
             return Verdict::StaleGeneration;
         }
-        #[cfg(exact_motion_results)]
-        if !present {
-            self.drop_motions(shown);
-        }
         let Some(session) = &mut self.session else {
             return Verdict::OutOfOrder;
         };
         let result = session.settle_receipt(&mut self.view.status, shown.revision, present);
         if result.is_err() {
             return Verdict::OutOfOrder;
+        }
+        #[cfg(exact_motion_results)]
+        if !present {
+            self.drop_motions(shown);
         }
         if !present {
             self.view.scene.refused();
@@ -110,10 +110,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         let released = 1;
         #[cfg(exact_native)]
         let released = core::mem::replace(&mut self.view.held.0, self.view.held.1);
-        session
-            .core()
-            .table_work()
-            .count(|c| c.acknowledgement_visits += released);
+        if let Some(session) = &self.session {
+            let work = session.core().table_work();
+            work.count(|c| c.acknowledgement_visits += released);
+        }
         Verdict::Accepted
     }
 

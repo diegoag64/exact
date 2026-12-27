@@ -117,9 +117,24 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
     private var document = 0
     private var root = 0
 
-    fun cancel() = path.clear()
+    private var revision = 0L
+    private var downX = 0f
+    private var downY = 0f
 
-    fun begin() {
+    fun cancel() {
+        path.clear()
+        panHit = null
+    }
+
+    private var panHit: CanvasHitResult? = null
+
+    private fun measure() = hitTestScene(
+        scene, root, canvas::restingTransform, downX, downY,
+        nativeViewsEnabled = true, hiddenReorderRowId = canvas.hiddenReorderRowId(),
+    )
+
+    fun begin(event: MotionEvent) {
+        panHit = null
         canvas.getLocationOnScreen(canvasOrigin)
         path.clear()
         document = scene.generation
@@ -128,6 +143,13 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
         while (next != 0 && path.size < MAX_SCENE_DEPTH) {
             val node = scene.nodes[next] ?: break
             if (node.isCovered || node.opacity <= 0f) break
+            if (LAYOUT_PANS && panHit == null && (node.motion?.policy ?: 0) and 4 != 0) {
+                revision = scene.revision
+                downX = (event.rawX - canvasOrigin[0]) / canvas.density
+                downY = (event.rawY - canvasOrigin[1]) / canvas.density
+                panHit = measure()
+                if (panHit?.nativeViewId != id) return cancel()
+            }
             path.add(Mount(node))
             if (next == root) return
             if (node.isDialogRoot) break
@@ -137,7 +159,7 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
             }
             next = node.parentId
         }
-        path.clear()
+        cancel()
     }
 
     fun forward(ev: MotionEvent): Boolean {
@@ -146,7 +168,9 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
         val mapped = MotionEvent.obtain(ev)
         return try {
             mapped.setLocation(ev.rawX - canvasOrigin[0], ev.rawY - canvasOrigin[1])
-            canvas.dispatchNativeViewHandoffTouch(id, mapped)
+            if (mapped.actionMasked == MotionEvent.ACTION_DOWN && panHit != null) {
+                canvas.handleTouch(mapped, panHit, id)
+            } else canvas.dispatchNativeViewHandoffTouch(id, mapped)
         } finally {
             mapped.recycle()
         }
@@ -161,15 +185,23 @@ internal class NativeHandoff(private val scene: SceneState, private val canvas: 
             if (node.id != root && node.isDialogRoot) return false
             next = if (node.id == root) 0 else node.parentId
         }
-        return next == 0 && (root != 0 || path.last().id in scene.roots)
+        if (next != 0 || root == 0 && path.last().id !in scene.roots) return false
+        val down = panHit
+        if (LAYOUT_PANS && down != null && revision != scene.revision) {
+            val hit = measure()
+            if (hit.nativeViewId != id || !hit.keepPanStart(down)) return false
+            panHit = hit
+            revision = scene.revision
+        }
+        return true
     }
 
     fun axes(dx: Float, dy: Float): Int {
         if (!current()) {
-            path.clear()
+            cancel()
             return 0
         }
-        if (LAYOUT_PANS && hasLayoutPan(scene, id, root, dx, dy)) return HANDOFF_PAN
+        if (LAYOUT_PANS && panHit?.choosePan(scene, root, dx, dy) != null) return HANDOFF_PAN
         return scrollableAncestorAxes(scene, id, root, down = dy > 0f)
     }
 }

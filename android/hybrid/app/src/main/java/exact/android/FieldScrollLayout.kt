@@ -250,7 +250,7 @@ internal class HandoffTarget(node: SceneNode) {
 
     fun matches(node: SceneNode?) = node != null && node.id == id && node.generation == generation &&
         node.inputToken === token && node.mountedAt == mountedAt && node.parentId == parent &&
-        node.inert == inert && node.gestureSpec == gesture && (node.motion?.policy ?: 0) == policy &&
+        node.inert == inert && node.gestureSpec == gesture && (node.motion?.policy ?: 0) and 63 == policy and 63 &&
         node.isDisabled == disabled && node.isPointerNone == pointerNone &&
         (node.motion?.kind ?: 0) == kind && (node.motion?.depth ?: 0) == depth &&
         node.isReorderHandle == reorder && node.reorderHandleDisabled == handleDisabled &&

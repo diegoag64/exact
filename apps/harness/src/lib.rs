@@ -678,7 +678,7 @@ pub fn markdown_to_blocks(md: &str) -> Vec<Block> {
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
-                push("text", "", &formatted);
+                push("table", "", &formatted);
             }
             Segment::Image { caption, src } => {
                 push("text", "", &format!("[image: {caption} ({src})]"));

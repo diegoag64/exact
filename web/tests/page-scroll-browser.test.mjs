@@ -220,3 +220,112 @@ component App:
     server.stop(true);
   }
 }, 60000);
+
+const said = page => page.getByTestId('said').textContent();
+// Scrolls the window and waits for the frame after the one in which the scroll ends.
+const settle = (page, y) => page.evaluate(y => new Promise(done => {
+  addEventListener('scrollend', () => requestAnimationFrame(() => requestAnimationFrame(done)), {once: true});
+  scrollTo(0, y);
+}), y);
+
+published('a list that grows with the page reports the window', 'page-list-scroll', `component App:
+  state log = ""
+  action hear(x: number, y: number):
+    log = \`\${log} \${y}\`
+  action rest:
+    log = \`\${log} \${match scrollMetrics("rows") { case some(m) => "rests at " + m.scrollTop.toString(), case none => "none" }}\`
+  view:
+    column:
+      text log testId="said" position="fixed" top=0
+      list id="rows" virtualized=true display="block" max-height="none" estimated-item-height=50 scroll=hear scrollend=rest:
+        for i in range(400) key=i:
+          text \`\${i}\` height=50
+`, '/', async page => {
+  await settle(page, 40);
+  expect(await said(page)).toBe(' 40 rests at 40');
+  await settle(page, 1500);
+  await frames(page);
+  expect(await said(page)).toBe(' 40 rests at 40 1500 rests at 1500');
+});
+
+published('a page that an overlay covers reports what an action can read', 'page-inert', `component App:
+  state covered = false
+  state log = ""
+  action read(what: string):
+    log = \`\${log} \${what} \${match scrollMetrics("page") { case some(m) => m.scrollTop.toString(), case none => "none" }}\`
+  action hear(x: number, y: number):
+    read(\`hears \${y} reads\`)
+  action rest:
+    read("rests")
+  action cover:
+    covered = !covered
+  action by:
+    scrollBy("page", 0, 100)
+  view:
+    column height="100%":
+      view position="fixed" top=0 z-index=2:
+        button "Cover" press=cover
+        button "By" press=by
+        text log testId="said"
+      column height="100%" inert=covered:
+        scroll document id="page" flex=1 min-height=0 scroll=hear scrollend=rest:
+          text "Tall" height=3000 min-height=3000
+`, '/', async page => {
+  await press(page, 'Cover');
+  await settle(page, 100);
+  expect(await said(page)).toBe(' hears 100 reads 100 rests 100');
+  // A command still cannot move it.
+  await press(page, 'By');
+  await frames(page);
+  expect(await page.evaluate(() => scrollY)).toBe(100);
+  await press(page, 'Cover');
+  await press(page, 'By');
+  await page.waitForFunction(() => scrollY === 200);
+});
+
+published('a move that a scroll handler makes ends too', 'page-moves', `component App:
+  state log = ""
+  action hear(x: number, y: number):
+    log = \`\${log} \${y}\`
+    if y == 100:
+      scrollBy(0, 200)
+  action rest:
+    log = \`\${log} rests\`
+  view:
+    column height="100%":
+      scroll document flex=1 min-height=0 scroll=hear scrollend=rest:
+        text log testId="said" position="fixed" top=0
+        text "Tall" height=3000 min-height=3000
+`, '/', async page => {
+  await settle(page, 100);
+  await page.waitForFunction(() => scrollY === 300);
+  await frames(page);
+  await frames(page);
+  expect(await said(page)).toBe(' 100 rests 300 rests');
+  await frames(page);
+  expect(await said(page)).toBe(' 100 rests 300 rests');
+});
+
+published('a resize keeps the last scroll of the page it removes', 'page-resize', `type Window = { width: number }
+component App:
+  resource viewport = exactViewport() as shape Window
+  state log = ""
+  action hear(x: number, y: number):
+    log = \`\${log} \${y}\`
+  action rest:
+    log = \`\${log} rests\`
+  view:
+    column height="100%":
+      text log testId="said" position="fixed" top=0
+      if viewport.width >= 640:
+        scroll document flex=1 min-height=0 testId="page" scroll=hear scrollend=rest:
+          text "Tall" height=3000 min-height=3000
+`, '/', async page => {
+  await page.setViewportSize({width: 800, height: 600});
+  await page.getByTestId('page').waitFor();
+  await frames(page);
+  await page.evaluate(() => addEventListener('resize', () => scrollTo(0, 75), {once: true}));
+  await page.setViewportSize({width: 480, height: 600});
+  await page.getByTestId('page').waitFor({state: 'detached'});
+  expect(await said(page)).toBe(' 75 rests');
+});

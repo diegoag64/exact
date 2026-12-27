@@ -47,6 +47,12 @@ pub struct IdpConfig {
     pub accounts: Vec<String>,
     pub default_account: Option<String>,
     pub faults: FaultConfig,
+    /// A path before each endpoint, such as `/auth/v1`. The issuer does not include it.
+    pub mount: &'static str,
+    /// The token endpoint takes JSON in place of a form. It needs this value in an `apikey`
+    /// header, reads the grant type from the query and the user name from `email`, and answers
+    /// the account as `user.id`, with no issuer.
+    pub api_key: Option<&'static str>,
     /// Native callback schemes. An empty list selects the Notes scheme.
     pub allowed_callback_schemes: Vec<String>,
     /// Authorization code lifetime. The default is 60 seconds.

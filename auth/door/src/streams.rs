@@ -27,17 +27,40 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B,
         headers: Vec<(String, String)>,
         open: impl FnOnce(Vec<(String, String)>) -> R,
     ) -> Result<R, Unopened> {
+        self.open_window_stream(generation, |door| door.engine(), url, headers, open)
+    }
+}
+
+impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static, W: crate::Windows>
+    AccountDoor<'_, B, D, W>
+{
+    /// Stop the window's connection as soon as its login retires. Closing the
+    /// window or ending the stream drops the strong reference.
+    #[cfg(feature = "stream-retirement")]
+    pub fn retire_stream(&mut self, stop: std::rc::Weak<dyn Fn()>) {
+        self.streams.retain(|s| s.strong_count() != 0);
+        self.streams.push(stop);
+    }
+
+    /// Select the mounted window again after checking the committed login.
+    pub fn open_window_stream<R>(
+        &mut self,
+        generation: u64,
+        window: impl FnOnce(&mut Self) -> Option<&mut crate::AccountEngine>,
+        url: &str,
+        headers: Vec<(String, String)>,
+        open: impl FnOnce(Vec<(String, String)>) -> R,
+    ) -> Result<R, Unopened> {
         self.follow();
         if self.contended {
             return Err(Unopened::Busy);
         }
-        let engine = self.engine_ref();
-        let engine = engine.filter(|_| self.generation() == generation);
-        let Some(engine) = engine.filter(|_| self.verified == self.opened) else {
+        if self.generation() != generation || self.verified != self.opened || self.leaving() {
             return Err(Unopened::Retired);
-        };
-        let seal = engine.account_seal().unwrap_or_default();
-        let headers = match self.fill(headers, seal, url) {
+        }
+        let engine = window(self).ok_or(Unopened::Retired)?;
+        let seal = engine.account_seal().unwrap_or_default().to_owned();
+        let headers = match self.fill(headers, &seal, url) {
             Ok(headers) => headers,
             Err(Unfilled::Busy) => {
                 self.contended = true;

@@ -182,3 +182,18 @@ fn only_apple_countdowns_omit_the_leading_minute_zero() {
         }
     }
 }
+
+#[cfg(all(not(exact_live_time), not(exact_transitions)))]
+#[test]
+fn fixed_reader_guards() {
+    let live = LiveTimes::new(&crate::COLUMNS, None);
+    let mut core = exact_core::CoreSession::new(1);
+    let result = core.turn(|t| live.stage(t, &mut Default::default(), 0., &live.context));
+    assert!(matches!(
+        result,
+        Err(exact_core::CoreVerdict::Refused(
+            exact_core::RefusalCause::Fault(CoreFault::InvalidPlan)
+        ))
+    ));
+    assert!(crate::presentation::transitions("opacity 200ms linear").is_none());
+}

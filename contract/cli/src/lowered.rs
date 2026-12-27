@@ -15,8 +15,8 @@ mod host_checks;
 mod selected;
 pub(crate) use host_checks::word;
 use host_checks::{alternates, icon_rows, multiple_selects, selection_actions, sidebar_tabs};
-pub(crate) use selected::CheckedSelection;
 use selected::{compile_loaded_lowered_with_holes, declare_inferred_types};
+pub(crate) use selected::{infer_selected_types, CheckedSelection};
 
 type FinalizeAccount<'a> = dyn FnMut(&mut Plan) -> Result<(), contract_lower::LowerError> + 'a;
 
@@ -167,7 +167,7 @@ fn compile_path_lowered(
     }
     let mut own = Vec::new();
     let compiled = loaded.and_then(|mut file| {
-        let hostless = cx.authored_test || capture == CaptureSites::Verification;
+        let hostless = cx.hostless || capture == CaptureSites::Verification;
         if hostless && file.collections().is_empty() {
             carry_package_calls(&mut file, sources.selected.as_deref_mut());
         }
@@ -275,7 +275,7 @@ pub(crate) fn compile_publication_in(
     let collect = warned.is_some().then_some(&mut own);
     let compiled = loaded.and_then(|(mut file, mut sources)| {
         // Preflight refuses the package calls that any other target cannot run beside a collection.
-        if cx.authored_test && matches!(target, None | Some("web")) {
+        if cx.hostless && matches!(target, None | Some("web")) {
             carry_package_calls(&mut file, sources.selected.as_deref_mut());
         }
         if let Some(snapshot) = &mut cx.diagnostic_sources {
@@ -454,6 +454,18 @@ fn compile_loaded_once(
         .manifest
         .as_ref()
         .expect("compiler holds its manifest");
+    if manifest.json["quiet_push_when_shown"] == true {
+        let problem = if file.routes.is_none() {
+            Some("Declare routes or remove quiet_push_when_shown from app.json.")
+        } else if host.is_some_and(|h| h != "ios") || sources.allow_web_options {
+            Some("Only iOS supports quiet_push_when_shown. Remove it from this target's app.json.")
+        } else {
+            None
+        };
+        if let Some(message) = problem {
+            return Err(invalid_manifest(message.into(), &app_root.join("app.json")));
+        }
+    }
     if host == Some("ios") {
         crate::modules::background_tasks(&file, &manifest.json).map_err(|all| {
             all.into_iter()
@@ -489,10 +501,11 @@ fn compile_loaded_once(
         host,
         Some("ios" | "macos" | "android" | "linux" | "windows")
     );
-    let other = native && host != Some("macos") || sources.allow_web_options;
+    let draws = matches!(host, Some("ios" | "macos"));
+    let other = native && !draws || sources.allow_web_options;
     if manifest.json["renderer"] == "canonical" && other {
         return Err(invalid_manifest(
-            "Only the Mac host draws with the canonical renderer yet. Remove `renderer` from app.json."
+            "Only the Mac and iOS hosts draw with the canonical renderer yet. Remove `renderer` from app.json."
                 .into(),
             &app_root.join("app.json"),
         ));
@@ -657,6 +670,11 @@ fn compile_loaded_once(
     let checking = holes_out.is_some();
     let answers = host.or(sources.hostless.then_some("web"));
     let finish = |plan: &mut Plan| -> Result<(), Vec<CompileError>> {
+        if manifest.json["quiet_push_when_shown"] == true
+            && !exact_module_schema::local::subscribes_to_push(plan)
+        {
+            return Err(invalid_manifest("Call subscribePush() from @exact/notifications or remove quiet_push_when_shown from app.json.".into(), &app_root.join("app.json")));
+        }
         if matches!(
             host,
             Some("ios" | "macos" | "android" | "linux" | "windows")
@@ -929,7 +947,7 @@ fn compile_loaded_once(
             LoweredPlan::Ordinary(plan) => plan,
             LoweredPlan::Collection(plan, _) => plan.plan(),
         };
-        crate::termination::group(plan, (sites, &sources), path, &app_root, warnings);
+        crate::termination::group(plan, &file, (sites, &sources), path, &app_root, warnings);
     }
     Ok((
         lowered,
@@ -1272,7 +1290,7 @@ fn compile_file_as_shared<'a>(
         android_target: host == Some("android"),
         ios_target: host == Some("ios"),
         web_target,
-        reserve_literals: false,
+        reserved_routes: None,
         declared_views: declared_views.clone(),
         stop: cx.retention.as_ref().map(|r| r.stop),
         keep_design_scan: cx.retention.is_some(),
@@ -1280,7 +1298,7 @@ fn compile_file_as_shared<'a>(
         observe_icon_paths: cx.observed_paths.is_some() || cache_key.is_some(),
         capture_framing_census: false,
         record_reads: cache_key.is_some(),
-        in_canvas: Default::default(),
+        in_box: Default::default(),
     };
     let mut captured = contract_lower::LowerCapture::default();
     let result = match analysis {
@@ -1303,12 +1321,15 @@ fn compile_file_as_shared<'a>(
             } else {
                 &checked
             };
-            // With the option, a listed page also reserves its URL.
-            let option = |m: &serde_json::Value| m["web_routes"]["reserved_literals"] == true;
-            lower_options.reserve_literals = web_target && manifest.is_some_and(option)
-                || contract_types::routes::shared_urls(lower_ref.file, false).is_some();
-            if lower_options.reserve_literals {
-                contract_types::routes::check_reserved_paths(file, &checked.expanded.root)
+            use contract_types::routes;
+            let listed = lower_ref.file;
+            lower_options.reserved_routes = routes::listed_table(listed).filter(|table| {
+                routes::shares_pages(table, |route, capture, value| {
+                    routes::capture_admits(listed, route, capture, value)
+                }) || routes::shared_urls(listed, false).is_some()
+            });
+            if let Some(table) = &lower_options.reserved_routes {
+                routes::check_reserved_paths(file, table, &checked.expanded.root)
                     .map_err(CompileError::from)?;
             }
             contract_lower::lower_admitted_with_options(

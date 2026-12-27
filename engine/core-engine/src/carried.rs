@@ -334,7 +334,12 @@ fn levels(set: &dyn Set) -> [f32; 2] {
 #[cfg(any(test, exact_native))]
 fn video_playback(set: &dyn Set, audio: bool) -> [f32; 3] {
     let [volume, rate] = if audio { [1.; 2] } else { levels(set) };
-    let time = if !audio || cfg!(any(not(exact_core_product), exact_audio_reports)) {
+    let time = if !audio
+        || cfg!(any(
+            not(exact_core_product),
+            exact_audio_reports,
+            exact_media_seek
+        )) {
         number(set, PropId::CurrentTime).filter(|n| *n >= 0.)
     } else {
         None
@@ -1052,8 +1057,43 @@ pub(crate) mod atoms;
 pub(crate) mod markdown;
 
 #[cfg(not(any(exact_core_no_std, exact_no_markdown)))]
-pub(super) fn markdown_text(text: &str) -> String {
-    exact_markdown::pieces(text)
+pub(super) fn markdown_pieces(text: &str, transform: u8) -> Vec<exact_markdown::Piece> {
+    let mut pieces = exact_markdown::pieces(text);
+    transform_pieces(&mut pieces, transform);
+    pieces
+}
+
+/// Applies `text-transform` to the words that a reader shows. The source keeps its references,
+/// its syntax and its addresses.
+#[cfg(not(any(exact_core_no_std, exact_no_markdown)))]
+fn transform_pieces(pieces: &mut [exact_markdown::Piece], transform: u8) {
+    use exact_core::style_ir::apply_text_transform;
+    if transform == 0 {
+        return;
+    }
+    // A word can go on in the next piece, so the pieces are read as one text. A pill is no part
+    // of the words beside it.
+    for run in pieces.chunk_by_mut(|a, b| a.atom.is_none() && b.atom.is_none()) {
+        let source: String = run.iter().map(|piece| &*piece.text).collect();
+        let shown = apply_text_transform(&source, transform);
+        let (mut word, mut at) = (String::new(), 0);
+        for piece in run {
+            // The words after a piece can change its letters, but not their length.
+            let start = apply_text_transform(&word, transform).len();
+            word.push_str(&piece.text);
+            let end = at + apply_text_transform(&word, transform).len() - start;
+            piece.text = shown[at..end].into();
+            at = end;
+            // The last letter or digit says whether a word goes on after it.
+            let kept = word.rfind(char::is_alphanumeric).unwrap_or(0);
+            word.drain(..kept);
+        }
+    }
+}
+
+#[cfg(not(any(exact_core_no_std, exact_no_markdown)))]
+pub(super) fn markdown_text(text: &str, transform: u8) -> String {
+    markdown_pieces(text, transform)
         .into_iter()
         .map(|p| p.text)
         .collect()

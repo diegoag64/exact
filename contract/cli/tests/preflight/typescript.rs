@@ -123,6 +123,8 @@ fn a_linux_host_refuses_a_reminder_sent_from_typescript() {
     for source in [
         "import { scheduleLocal } from '@exact/notifications';\n",
         "import { cancelLocal } from '@exact/notifications';\n",
+        "import { setAppBadge } from '@exact/notifications';\n",
+        "import { clearAppBadge } from '@exact/notifications';\n",
         "import * as n from '@exact/notifications';\nexport const go = () => n.scheduleLocal({ id: 'a', title: 'b' });\n",
     ] {
         app.write("app.ts", source);

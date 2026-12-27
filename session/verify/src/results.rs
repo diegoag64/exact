@@ -343,7 +343,7 @@ fn sample(plan: &Plan, ty: TypesId, earlier: bool, remaining: &mut usize) -> Opt
 
 impl Restart {
     fn replay(&self, app: TestApp<'_>, ctx: &walk::Context<'_>) -> Result<Option<String>, String> {
-        let mode = exact_session::test_driver::CompileMode::Verification;
+        let mode = app.verification();
         replay::with_session(app, (None, mode), |client| {
             let call = |op| client.call(op).map_err(|r| r.message);
             call(Op::Outstanding)?;

@@ -102,6 +102,13 @@ test "first replies":
   expect text "meals" == "loading"
   tap "next"
   expect text "meals" == "loading" // wrong
+test "first failure":
+  before data
+  fail fetch "https://api.example.com/meals?q=a" as timeout times 1
+  expect text "meals" == "loading"
+  clock data
+  expect text "meals" == "failed"
+  expect fetch "https://api.example.com/meals?q=a" times == 2 // wrong
 test "cancelled read":
   before data
   defer fetch "https://api.example.com/" method GET

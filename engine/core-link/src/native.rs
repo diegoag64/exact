@@ -1,7 +1,7 @@
 use super::{link_product, Admission, AdmissionHost, Reach, StyleColumn, DYNAMIC_LITERAL_COLOURS};
 use exact_core_plan::{AdmissionSite, BindingKey};
 use exact_kernel_style::StyleId;
-use exact_plan::{BindingsId, BindingsRow, EventKind::Scrolldragstart, NodesId, Plan};
+use exact_plan::{BindingsId, BindingsRow, NodesId, Plan};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -323,6 +323,9 @@ pub fn enable_plan_updates(links: &mut String) {
         SHARED_ANSWERS,
         FORMAT_HOURS,
         FIRST_DAY,
+        REQUEST_BODIES,
+        LIVE_TIME,
+        TRANSITIONS,
         LOCALE_CHOICE,
         FULL_DATES,
         FILE_SIZES,
@@ -333,7 +336,59 @@ pub fn enable_plan_updates(links: &mut String) {
             links.insert_str(header(true).len(), marker);
         }
     }
+    // A replacement can introduce a table even without any style bindings.
+    use exact_core_layout::{solver_link, FlexMode};
+    if links.contains(crate::layout::TEXT_DRIVER) {
+        enable_text_updates(links);
+    }
+    for flex in [FlexMode::Off, FlexMode::Rows, FlexMode::Full] {
+        for buttons in [false, true] {
+            for tier2 in [false, true] {
+                let old = solver_link(flex, false, buttons, tier2);
+                if links.contains(old) {
+                    *links = links
+                        .replace(old, solver_link(flex, true, buttons, tier2))
+                        .replace("grid: false", "grid: true");
+                }
+            }
+        }
+    }
     shrink_text(links);
+}
+
+fn enable_text_updates(links: &mut String) {
+    use exact_core_layout::{solver_link, FlexMode};
+    // The fixed text driver has no session and an empty set of compiled bodies.
+    let start = links.find(STATIC_BODIES).expect("fixed text bodies");
+    let end = links.find("    opcodes:").expect("product opcodes");
+    links.replace_range(
+        start..end,
+        "exact_core_plan::Links {\n    body: exact_core_plan::Bodies::LITERAL_STRINGS,\n",
+    );
+    let mask = links
+        .split_once("property_mask: ")
+        .unwrap()
+        .1
+        .split_once(',')
+        .unwrap()
+        .0;
+    let general = (mask.parse::<u32>().unwrap() & !exact_core_plan::TEXT_ROOT)
+        | exact_core_plan::PROPERTY_WORDS;
+    *links = links
+        .replace(
+            crate::layout::TEXT_DRIVER,
+            solver_link(FlexMode::Off, true, false, false),
+        )
+        .replace("grid: false", "grid: true")
+        .replace("run: None,", "run: Some(exact_core_eval::run),")
+        .replace(
+            &format!("property_mask: {mask},"),
+            &format!("property_mask: {general},"),
+        )
+        .replace(
+            &format!("({mask}, PAGED_CODE"),
+            &format!("({general}, PAGED_CODE"),
+        );
 }
 
 /// Measure text so that a line can shrink to its box.
@@ -397,6 +452,9 @@ pub(super) fn body_links(p: &Plan, session: bool, any: bool) -> Result<String, S
 
 const BODY_LINK: &str = "exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {\n";
 
+const STATIC_BODIES: &str =
+    "    fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {\n";
+
 fn static_bodies(
     plan: &Plan,
     out: &mut String,
@@ -407,7 +465,7 @@ fn static_bodies(
     let indexed = bodies.len() > 256;
     let mut natives = exact_core_eval::native::link::Functions::default();
     let start = out.len();
-    out.push_str("    fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {\n");
+    out.push_str(STATIC_BODIES);
     out.push_str(if indexed {
         "        static BODIES: &[(&[u8], &[exact_core_eval::Step])] = &[\n"
     } else {
@@ -1086,9 +1144,9 @@ pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Resu
         COMPOSITION_START_REPAIR
     } else if !scene
         && host != Some(AdmissionHost::AndroidCanvas)
-        && p.handlers.iter().any(|h| h.event == Scrolldragstart)
+        && exact_core_plan::scroll_drags(p)
     {
-        "scrolldragstart requires the native UIKit scroll delegate"
+        "Scroll drag events require a native scroll delegate"
     } else if !scene
         && host != Some(AdmissionHost::AndroidCanvas)
         && exact_core_plan::uses_text_selection(p)

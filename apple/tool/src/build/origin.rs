@@ -32,6 +32,7 @@ pub(super) struct Origin {
     pub(super) account_files: bool,
     /// The app can open a second window, so its scenes share one origin (LLP 1172.009.001).
     pub(super) account_windows: bool,
+    pub(super) account_streams: String,
 }
 
 impl Origin {
@@ -201,7 +202,7 @@ pub(super) fn select_collection(
         reject_if!(exact_core_plan::uses_scroll_metrics(&plan.0) =>
             refusal(source, origin.range, "The iOS origin qualification archive does not support `scrollMetrics`.".into()));
         reject_if!(exact_apple_stamp::classify::unlinked_geometry(&plan.0).is_some() =>
-            refusal(source, origin.range, "The iOS origin qualification archive does not support `resize` or `intersect`.".into()));
+            refusal(source, origin.range, "The iOS origin qualification archive does not support `resize`, `intersect` or `truncationchange`.".into()));
         reject_if!(unsupported_dialogs(&plan.0, false) =>
             refusal(source, origin.range,
                 "The iOS origin qualification archive does not support alerts, dialogs or Back guards. \
@@ -281,6 +282,7 @@ impl Origin {
                             account_secrets: false,
                             account_files: false,
                             account_windows: false,
+                            account_streams: String::new(),
                             account_gestures: false,
                             account_modal_panels: false,
                             account_clipboard: false,

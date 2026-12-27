@@ -46,6 +46,9 @@ pub fn run<const MOTION: bool, const TRANSFER: bool, S: Requests + Default>() ->
         return Err("Use a development build for --dev".into());
     }
     entry.admit(&plan)?;
+    let Some(entry) = entry.first(&plan, dev)? else {
+        return Ok(());
+    };
     let Some(api::Payload::Script(module)) = app.payload.take() else {
         return Err("Missing app.ts module".into());
     };

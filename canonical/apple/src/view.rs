@@ -1,9 +1,11 @@
-//! One view: the scene it is given, and the page that is drawn of it.
+//! One view: the scene it is given, and the parts of the page that are drawn of it.
 use crate::{layers::Host, workers::Workers};
-use exact_canonical::{Page, Picture, Pictures, Renderer, Scheme, Tiles, Vectors, lower};
+use exact_canonical::{
+    Page, Picture, Pictures, RasterKey, Renderer, Scheme, Tiles, Vectors, lower,
+};
 use exact_gpu_device::{Capabilities, Format, Size};
 use exact_gpu_metal::MetalDevice;
-use exact_painted::{Drawing, Read, SHADOW, VIEWS};
+use exact_painted::{Drawing, Part, Read, SHADOW, VIEWS};
 use exact_scene::{Revision, Snapshot};
 use exact_vector::shapes;
 use objc2::rc::Retained;
@@ -13,26 +15,50 @@ use std::collections::{HashMap, HashSet};
 /// The first handle of the renderer's own textures and buffers.
 const FIRST: u32 = 16;
 
-pub struct View {
-    scene: Snapshot,
+/// The number of the part that is the whole page, but for the parts beside it.
+pub const PAGE: u32 = 0;
+
+/// A part of the scene in a layer of its own. The parts share the scene and the pictures.
+struct Surface {
     read: Option<Read>,
-    vectors: Vectors,
-    pictures: Pictures,
-    workers: Workers,
     tiles: Tiles,
     host: Host,
-    /// How far each scroller has scrolled, in points.
-    scrolled: HashMap<u32, [f32; 2]>,
+    /// Where the corner of the part's top is in its layer, in points. None is where the scene has it.
+    corner: Option<[f32; 2]>,
     /// Whether the scene changed since `read`, and how the page of it was lowered. None when that
     /// has changed since.
     changed: bool,
     lowered: Option<(Scheme, f32)>,
+    /// The parts that views of their own show, in paint order.
+    apart: Vec<u32>,
+    /// The pictures that it waits for.
+    asked: HashSet<RasterKey>,
+}
+
+/// Where a scroller's content is.
+#[derive(Default)]
+struct Scroller {
+    /// How far it has scrolled, in points.
+    by: [f32; 2],
+    /// How much farther its view goes than the scene says, to the left, top, right and bottom.
+    wider: [f32; 4],
+    /// The layer that the view moves its content with.
+    layer: Option<Retained<CALayer>>,
+}
+
+pub struct View {
+    scene: Snapshot,
+    vectors: Vectors,
+    pictures: Pictures,
+    workers: Workers,
+    surfaces: HashMap<u32, Surface>,
+    scrollers: HashMap<u32, Scroller>,
     /// What the view has said that it does not draw.
     said: HashSet<String>,
 }
 
-impl View {
-    pub fn open(root: Retained<CALayer>) -> Result<Self, String> {
+impl Surface {
+    fn open(root: Retained<CALayer>) -> Result<Self, String> {
         let shader = include_bytes!(concat!(env!("OUT_DIR"), "/canonical.shader"));
         let shader = exact_gpu_manifest::decode_metal_manifest(shader)
             .map_err(|why| format!("{why:?}"))?
@@ -41,27 +67,77 @@ impl View {
         let mut device = MetalDevice::new(Capabilities::default())?;
         device.register_shaders(vec![shader])?;
         Ok(Self {
-            scene: Snapshot::default(),
             read: None,
+            tiles: Tiles::new(Renderer::new(key, Format::Bgra8Unorm, FIRST)),
+            host: Host::new(device, root),
+            corner: None,
+            changed: true,
+            lowered: None,
+            apart: vec![],
+            asked: HashSet::new(),
+        })
+    }
+
+    /// How far, in points, the part is from where the scene has it.
+    fn shift(&self, scene: &Snapshot, top: u32) -> [f32; 2] {
+        let from = scene.window_frame(top);
+        let (Some(to), Some((x, y, ..))) = (self.corner, from) else {
+            return [0.; 2];
+        };
+        [to[0] - x, to[1] - y]
+    }
+}
+
+impl View {
+    pub fn open(root: Retained<CALayer>) -> Result<Self, String> {
+        Ok(Self {
+            scene: Snapshot::default(),
             vectors: Vectors::default(),
             pictures: Pictures::default(),
             workers: Workers::start(),
-            tiles: Tiles::new(Renderer::new(key, Format::Bgra8Unorm, FIRST)),
-            host: Host::new(device, root),
-            scrolled: HashMap::new(),
-            changed: false,
-            lowered: None,
+            surfaces: HashMap::from([(PAGE, Surface::open(root)?)]),
+            scrollers: HashMap::new(),
             said: HashSet::new(),
         })
+    }
+
+    /// Shows the node `top` and what is in it in a layer of its own from now on, and leaves it out
+    /// of the part around it. Without a layer, ends that.
+    pub fn part(&mut self, top: u32, root: Option<Retained<CALayer>>) -> Result<(), String> {
+        self.surfaces.remove(&top);
+        if let Some(root) = root {
+            self.surfaces.insert(top, Surface::open(root)?);
+        }
+        for surface in self.surfaces.values_mut() {
+            surface.changed = true;
+        }
+        Ok(())
+    }
+
+    /// Says where the corner of a part's top is in its layer, in points.
+    pub fn place(&mut self, top: u32, corner: [f32; 2]) {
+        let surface = self.surfaces.get_mut(&top);
+        if let Some(surface) = surface.filter(|it| it.corner != Some(corner)) {
+            (surface.corner, surface.lowered) = (Some(corner), None);
+        }
     }
 
     /// Applies a revision of the scene. Fails when it is not based on the scene that is held, and
     /// then takes only a whole one.
     pub fn apply(&mut self, revision: &Revision) -> Result<(), String> {
-        self.changed = true;
+        for surface in self.surfaces.values_mut() {
+            surface.changed = true;
+        }
         self.scene.apply(revision).inspect_err(|_| {
             self.scene = Snapshot::default();
         })
+    }
+
+    /// Lowers the page again at the next refresh.
+    fn again(&mut self) {
+        for surface in self.surfaces.values_mut() {
+            surface.lowered = None;
+        }
     }
 
     /// Gives the app's drawings, as the build encodes them.
@@ -69,65 +145,143 @@ impl View {
         for (site, drawing) in shapes::Drawing::read_catalogue(catalogue)? {
             self.vectors.insert(site, drawing);
         }
-        self.lowered = None;
+        self.again();
         Ok(())
     }
 
     pub fn picture(&mut self, source: &str, picture: Picture) {
         let number = self.pictures.insert(source, picture.size);
         self.workers.insert(number, picture);
-        self.lowered = None;
+        self.again();
     }
 
     pub fn scroll(&mut self, node: u32, to: [f32; 2]) {
-        self.scrolled.insert(node, to);
+        self.scrollers.entry(node).or_default().by = to;
     }
 
-    /// Shows the page as it is now. Whether to call this again for the next refresh, though nothing
-    /// else changes.
-    pub fn refresh(&mut self, size: Size, scale: f32, scheme: Scheme, ground: [u8; 3]) -> bool {
+    /// Shows what a scroller holds in the layer that its view moves, which goes `wider` than the
+    /// scene says. Without a layer, moves it itself.
+    pub fn carry(&mut self, node: u32, layer: Option<Retained<CALayer>>, wider: [f32; 4]) {
+        let scroller = self.scrollers.entry(node).or_default();
+        scroller.layer = layer;
+        if scroller.wider != wider {
+            scroller.wider = wider;
+            self.again();
+        }
+    }
+
+    /// Shows a part of the page as it is now, over `ground` or over what is behind its layer.
+    /// Whether to call this again for the next refresh, though nothing else changes.
+    pub fn refresh(
+        &mut self,
+        top: u32,
+        size: Size,
+        scale: f32,
+        scheme: Scheme,
+        ground: Option<[u8; 3]>,
+    ) -> bool {
         // The host can show its view before the first scene.
         if self.scene.header.revision == 0 {
             return false;
         }
-        if self.changed {
-            match exact_painted::read(&self.scene) {
-                Ok(read) => self.read = Some(read),
+        let Some(mut surface) = self.surfaces.remove(&top) else {
+            return false;
+        };
+        if surface.changed {
+            let apart: Vec<u32> = self.surfaces.keys().copied().collect();
+            let part = Part {
+                top: (top != PAGE).then_some(top),
+                apart: &apart,
+            };
+            match exact_painted::read_part(&self.scene, part) {
+                Ok(read) => surface.read = Some(read),
                 Err(why) => self.say(why),
             }
-            (self.changed, self.lowered) = (false, None);
+            (surface.changed, surface.lowered) = (false, None);
         }
-        if self.lowered != Some((scheme, scale)) {
-            let page = self.page(scheme, scale);
-            if let Some(Err(why)) = page.map(|page| self.tiles.show(&page)) {
+        let shift = surface.shift(&self.scene, top);
+        if surface.lowered != Some((scheme, scale)) {
+            let read = surface.read.as_ref();
+            let (page, refused) =
+                read.map_or((None, vec![]), |read| self.page(read, shift, scheme, scale));
+            let shown = page.map(|page| {
+                surface.apart = page.apart.iter().map(|(_, node)| *node).collect();
+                surface.tiles.show(&page)
+            });
+            refused.into_iter().for_each(|why| self.say(why));
+            if let Some(Err(why)) = shown {
                 self.say(why);
             }
-            self.lowered = Some((scheme, scale));
+            surface.lowered = Some((scheme, scale));
         }
-        self.workers
-            .give(|key, pixels| self.tiles.give(key, pixels));
-        let scrolled = |node: u32| {
-            let to = self.scrolled.get(&node).copied().unwrap_or_default();
-            to.map(|to| -(to * scale).round() as i32)
+        self.surfaces.insert(top, surface);
+        let surfaces = &mut self.surfaces;
+        self.workers.give(|key, pixels| {
+            for surface in surfaces.values_mut() {
+                if surface.asked.remove(&key) {
+                    surface.tiles.give(key, pixels.clone());
+                }
+            }
+        });
+        let (scrollers, scene) = (&self.scrollers, &self.scene);
+        let scrolled = |node: u32| match scrollers.get(&node) {
+            Some(Scroller { by, wider, .. }) => {
+                std::array::from_fn(|i| -((by[i] + wider[i]) * scale).round() as i32)
+            }
+            None => [0, 0],
         };
-        self.host.fit(size, scale.into());
-        let plan = self.host.refresh(&mut self.tiles, ground, scrolled);
+        let carrier = |node: u32| {
+            let layer = scrollers.get(&node)?.layer.clone()?;
+            let (x, y, ..) = scene.window_frame(node)?;
+            Some((layer, [x + shift[0], y + shift[1]].map(f64::from)))
+        };
+        let root = |node| surfaces.get(node).map(|part| part.host.root());
+        let parts: Vec<_> = surfaces[&top].apart.iter().map(root).collect();
+        let surface = surfaces.get_mut(&top).expect("a part that is shown");
+        surface.host.fit(size, scale.into());
+        let tiles = &mut surface.tiles;
+        let plan = surface
+            .host
+            .refresh(tiles, ground, scrolled, carrier, &parts);
+        surface.asked.extend(&plan.wanted);
+        let waits = !surface.asked.is_empty();
+        let busy = plan.busy || plan.late || waits || surface.host.is_drawing();
         self.workers.ask(plan.wanted);
-        plan.busy || plan.late || self.workers.is_busy() || self.host.is_drawing()
+        busy
     }
 
     /// The page without what this renderer does not draw. It names that once in the log, but for
     /// what the host's own views show: controls, a video and the like, and shadows.
-    fn page(&mut self, scheme: Scheme, scale: f32) -> Option<Page> {
-        let read = self.read.as_ref()?;
+    fn page(
+        &self,
+        read: &Read,
+        by: [f32; 2],
+        scheme: Scheme,
+        scale: f32,
+    ) -> (Option<Page>, Vec<String>) {
         let (pictures, vectors) = (&self.pictures, &self.vectors);
-        let lowered =
-            |list: &[Drawing]| lower(list, &read.clippers, pictures, vectors, scheme, scale);
-        if let Ok(page) = lowered(&read.display) {
-            return Some(page);
+        let mut clippers = read.clippers.clone();
+        for clipper in &mut clippers {
+            let scroller = self.scrollers.get(&clipper.node);
+            let [left, top, right, bottom] = scroller.map_or([0.; 4], |it| it.wider);
+            let (x, y, width, height) = clipper.clip;
+            clipper.clip = (
+                x + by[0] - left,
+                y + by[1] - top,
+                width + left + right,
+                height + top + bottom,
+            );
+        }
+        let mut drawn = read.display.clone();
+        for drawing in &mut drawn {
+            drawing.rectangle.0 += by[0];
+            drawing.rectangle.1 += by[1];
+        }
+        let lowered = |list: &[Drawing]| lower(list, &clippers, pictures, vectors, scheme, scale);
+        if let Ok(page) = lowered(&drawn) {
+            return (Some(page), vec![]);
         }
         let mut refused = vec![];
-        let mut drawn = read.display.clone();
         drawn.retain_mut(|drawing| {
             drawing.unread.take_if(|what| *what == SHADOW);
             let own_view = drawing.unread.is_some_and(|what| VIEWS.contains(&what));
@@ -140,8 +294,7 @@ impl View {
             draws
         });
         let page = lowered(&drawn).map_err(|why| refused.push(why)).ok();
-        refused.into_iter().for_each(|why| self.say(why));
-        page
+        (page, refused)
     }
 
     fn say(&mut self, why: String) {

@@ -207,6 +207,12 @@ struct StyleCornerClipMain {
     var target = CGPoint(x: 130, y: 0)
     host.scrollViewWillEndDragging(scroll, withVelocity: .zero, targetContentOffset: &target)
     check(target.x == 118, "border shifted snap")
+    for (origin, end) in [(-10, 236), (246, 0)] {
+      scroll.snapDragOrigin = CGPoint(x: origin, y: 0)
+      target = CGPoint(x: end, y: 0)
+      host.scrollViewWillEndDragging(scroll, withVelocity: .zero, targetContentOffset: &target)
+      check(target.x == 118, "elastic drag counted the starting edge as a stop")
+    }
     beginSnapDrag(host, scroll)
     check(scroll.isPagingEnabled, "border disabled paging")
     scroll.bounds.size.width += 0.5

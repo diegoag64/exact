@@ -7,25 +7,12 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.view.TextureView
 import android.view.View
-import android.widget.FrameLayout
 
 /** `alpha="stacked"`: the lower half of a video's frame is the mask of the upper half (LLP 1042). */
 internal const val VIDEO_ALPHA = true
 
-/**
- * Keeps [video] attached, so its player has a surface, without showing it. [page] draws it among
- * the other elements, where one below it can shine through.
- */
-private class StackedVideoHolder(video: TextureView, private val page: View) : FrameLayout(page.context) {
+private class StackedVideoHolder(video: TextureView, page: View) : TextureHolder(video, page) {
     val mask = stackedVideoMask()
-
-    init {
-        addView(video)
-    }
-
-    override fun dispatchDraw(canvas: Canvas) {}
-
-    override fun onDescendantInvalidated(child: View, target: View) = page.invalidate()
 }
 
 internal fun stackedVideoHolder(video: TextureView, page: View): View = StackedVideoHolder(video, page)

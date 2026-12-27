@@ -456,18 +456,42 @@ impl Loader<'_, '_> {
     }
 }
 
+/// The `where` that `file` declares at `target`.
+fn refinement(file: &File, target: RefinementTarget) -> Option<&RefinementKind> {
+    let mut all = file.names.vnext().into_iter().flat_map(|v| &v.refinements);
+    all.find(|r| r.target == target).map(|r| &r.kind)
+}
+
+/// `kind` as written after a type.
+fn written(kind: Option<&RefinementKind>) -> String {
+    match kind {
+        Some(RefinementKind::Range { min, max }) => format!(" where {min}..{max}"),
+        Some(RefinementKind::NonEmpty) => " where !isEmpty".to_owned(),
+        None => String::new(),
+    }
+}
+
+/// Whether `have` accepts every value that `want` does.
+fn accepts(have: Option<&RefinementKind>, want: Option<&RefinementKind>) -> bool {
+    use RefinementKind::Range;
+    match (have, want) {
+        (None, _) => true,
+        (
+            Some(Range { min, max }),
+            Some(Range {
+                min: low,
+                max: high,
+            }),
+        ) => min <= low && high <= max,
+        _ => have == want,
+    }
+}
+
 /// What callers of the style, `fn`, type or `data` that `file` declares as `name`
 /// rely on, as written, and where it is declared.
 fn signature(file: &File, kind: Kind, name: &str) -> Option<(String, Span)> {
     let vnext = file.names.vnext();
-    let bound = |target: RefinementTarget| {
-        let mut all = vnext.iter().flat_map(|v| &v.refinements);
-        match all.find(|r| r.target == target).map(|r| &r.kind) {
-            Some(RefinementKind::Range { min, max }) => format!(" where {min}..{max}"),
-            Some(RefinementKind::NonEmpty) => " where !isEmpty".to_owned(),
-            None => String::new(),
-        }
-    };
+    let bound = |target| written(refinement(file, target));
     let row = |name: &str, ty: Option<&TypeExpr>| match ty {
         Some(ty) => format!("{name}: {ty}"),
         None => name.to_owned(),
@@ -568,6 +592,11 @@ fn differences(
         |file: &File, c: &Component, prop: &str| file.prop_default(&c.name, prop).is_some();
     for prop in &want.props {
         let name = &prop.name;
+        let bound = |file, c: &Component| {
+            let (component, prop) = (c.name.clone(), name.clone());
+            refinement(file, RefinementTarget::Prop { component, prop })
+        };
+        let (wants, has) = (bound(wanted, want), bound(having, have));
         let message = match have.props.iter().find(|p| p.name == *name) {
             None => Some((format!("has no prop `{name}`"), have.span)),
             Some(p) if ty(p) != ty(prop) => {
@@ -576,6 +605,10 @@ fn differences(
             }
             Some(p) if optional(wanted, want, name) && !optional(having, have, name) => {
                 Some((format!("gives `{name}` no default"), p.span))
+            }
+            Some(p) if !accepts(has, wants) => {
+                let ty = ty(p).unwrap_or_default() + &written(has);
+                Some((format!("declares `{name}` as `{ty}`"), p.span))
             }
             Some(_) => None,
         };

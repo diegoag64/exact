@@ -116,7 +116,7 @@ account. Changes to those settings take effect on the next mount.
 |---|---|---|---|
 | `width`, `height` | `number` | All | |
 | `safeAreaTop`, `safeAreaRight`, `safeAreaBottom`, `safeAreaLeft` | `number` | Web, iOS, Android, macOS | 0 |
-| `keyboardHeight` | `number` | Web, iOS, Android | 0 |
+| [`keyboardHeight`](../docs/site/pages/styles.md#safe-areas-and-layout-regions) | `number` | Web, iOS, Android | 0 |
 | `prefersColorScheme` | `string` | Web, iOS, macOS, Linux | `"light"` |
 | `prefersReducedMotion` | `bool` | Web, iOS, macOS, Android, Linux | `false` |
 | `prefersReducedTransparency` | `bool` | Web, iOS, macOS | `false` |
@@ -145,6 +145,12 @@ account. Changes to those settings take effect on the next mount.
 On iOS, build with the iOS 27.1 SDK or later to read fold posture and
 viewport segments. With an older SDK, even on a newer device, the app
 reports `"continuous"`, one segment on each axis and an empty `segments` list.
+
+To know that the on-screen keyboard is up, test `keyboardHeight > 0`. On iOS
+and Android it is the height of the whole keyboard, also where the page
+already ends above the keys and `height` is smaller for it. On the web it is
+the part of the page that the keyboard covers. It stays 0 in a browser that
+makes the page shorter instead.
 
 `pointer` and `hover` describe the main input. `anyPointer` lists `"coarse"`,
 then `"fine"`, for each kind of pointer that is present, and `anyHover` is
@@ -203,8 +209,19 @@ On iOS, `visibilityState` is `"hidden"` while the window's
 is in the background: the person went to the Home Screen or another app, or
 locked the screen. `hasFocus` is `true` while the scene is active. A call or
 Control Center over the app makes it `false` and leaves the page `"visible"`.
+To hide private content in the app switcher, cover it while `hasFocus` is
+`false`. iOS sends that change before the app enters the background, and [takes
+the switcher's picture](https://developer.apple.com/documentation/uikit/preparing-your-ui-to-run-in-the-background)
+after it.
 An app with an account collection reads the scene state each time it mounts
 a view and follows that scene while the view is open.
+
+On Android, `visibilityState` is `"hidden"` after
+[`onStop`](https://developer.android.com/guide/components/activities/activity-lifecycle#onstop):
+the person went to the Home Screen or another app, or turned the screen off.
+`hasFocus` is also `false` while the notification shade covers the app. A
+`change` on either field runs at once, before Android can end the process, and
+a state with `persist` that its action sets is saved.
 
 On macOS, `visibilityState` is `"hidden"` and `hasFocus` is `false` in these
 cases:
@@ -815,7 +832,7 @@ The web also accepts `poster`, `preload`, `crossorigin`, `controlslist`,
 accept `disablepictureinpicture`, and Android also accepts `poster`.
 
 `startTime` and `endTime` play one part of a video on the web and in a
-standalone iOS or Mac app. Android, Linux and Windows refuse both settings.
+standalone iOS, Mac or Android app. Linux and Windows refuse both settings.
 A character can keep all its moves in one file and go from one to the next.
 
 ```contract
@@ -849,11 +866,15 @@ show the whole file.
 Use finite times with `0 <= startTime < endTime`. The web reports
 `invalid-value` for a negative start or an end at or before the start.
 iOS and macOS keep the last valid selection (initially the whole file)
-without sending an error. They treat a nonfinite time as an omitted bound.
+without sending an error. Android plays the whole file for an invalid
+range, including a start at or beyond the end of the file. A development
+build logs a warning once per video. The native hosts treat a nonfinite
+time as an omitted bound.
 
 - While the video plays, a new part starts when the current one ends. A
   part that starts where the last one ended goes on without a cut.
-  Before any other part, the last frame can stay for a frame or two.
+  Before any other part, the last frame can stay for a frame or two. On
+  Android it stays until the player has found the new place, also in a loop.
 - To start the new part at once, also call `fastSeek` with a time in it.
 - `loop=true` repeats the part until you set a new one.
 - `ended` fires each time a part ends and does not repeat. If no other
@@ -967,11 +988,10 @@ changes and when a new `src` is ready. Keep it apart from the state that
 player.
 
 On Android, bind `src`, `paused`, `autoplay`, `loop`, `muted`, `volume`,
-`playbackRate` and `metadata`. Omit `waiting` there. `exact check`
-refuses `currentTime` there. Call `fastSeek` instead, also before the
-sound has loaded. Playback pauses while another page covers the element,
-and `pause` does not fire. A modal sheet leaves it playing, and an `audio`
-in a `dialog` plays only while the dialog is open.
+`playbackRate`, `currentTime` and `metadata`. Omit `waiting`. `fastSeek` also
+works before the sound has loaded. Playback pauses while another page
+covers the element, and `pause` does not fire. A modal sheet leaves it
+playing, and an `audio` in a `dialog` plays only while the dialog is open.
 A bundled file must be `.mp3`, `.m4a`, `.aac`, `.wav`, `.flac` or `.ogg`.
 
 On the web, iOS and Android, a level bar or a mouth can

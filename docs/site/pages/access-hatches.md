@@ -83,13 +83,17 @@ Exact looks for the constant named `exactModule`. That one class receives every 
 
 ## Build it
 
-`exact build ios` and the `exact dev ios` of an installed toolchain cannot add your Swift to an app. `exact build ios` stops with `build.stamp-refused` as soon as `app.json` declares `hatches` or `data`. With a CLI built from an Exact checkout, `exact dev ios` [links the whole app](platforms/ios.md#link-the-whole-app-from-a-checkout) with your hatch. To build the app yourself from the root of the clone instead, run:
+Use a CLI built from an Exact checkout on a Mac with Xcode. There, `exact dev ios` [links the whole app](platforms/ios.md#link-the-whole-app-from-a-checkout) with your hatch, and so does `exact build ios --sdk simulator`. For a device, run `exact build ios --sdk device --unsigned` and sign the app separately. Include `--sdk` in both build commands so Exact links the hatch.
+
+An installed toolchain uses a prebuilt host, as do builds with `--host-pack` and device builds with `--profile app-drop`. These hosts cannot load your Swift. The build stops with `build.stamp-refused` if `app.json` declares `hatches` or a non-empty `data` list. With an installed toolchain, `exact dev ios` stops with `dev.refused`.
+
+You can also build the Simulator app from the root of the clone.
 
 ```sh
 cargo run --locked -p exact-apple-tool -- build simulator --app ../my-app/app.contract core
 ```
 
-Neither build accepts a hatch with Swift in an app that uses a collection, draws a canvas or declares `surfaces` or `worlds`.
+No build accepts a hatch with Swift in an app that uses a collection, draws a canvas or declares `surfaces` or `worlds`.
 
 [Run the app in the Simulator](platforms/ios.md#run-the-app-in-the-simulator) covers the clone and its tools. `exact test` still runs the app's tests, without the Swift.
 

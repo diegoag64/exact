@@ -1139,3 +1139,24 @@ precondition((try? GroupFiles(root)) == nil)
         String::from_utf8_lossy(&result.stderr)
     );
 }
+
+#[test]
+fn fit_caption_checks_the_dashboard_providers() {
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../contract/reference/docs/patterns/dashboard/chart");
+    for host in ["ios", "macos", "android", "web", "linux", "windows"] {
+        let out = exact_cli::run(&["check".into(), host.into()], &app);
+        if matches!(host, "linux" | "windows") {
+            assert!(
+                out.findings.iter().any(|d| {
+                    d.message.contains("local/fit-caption")
+                        && d.message.contains(r#"text "24" aria-hidden=true"#)
+                }),
+                "{host}: {:?}",
+                out.findings
+            );
+        } else {
+            assert_eq!(out.verdict, Verdict::Pass, "{host}: {:?}", out.findings);
+        }
+    }
+}

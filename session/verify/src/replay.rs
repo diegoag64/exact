@@ -39,7 +39,7 @@ pub fn replay(
     seed: Option<Seed>,
     read: impl FnOnce(&Client) -> Result<(), String>,
 ) -> Result<Reached, String> {
-    replay_observed(app, (path, panics), ctx, (seed, CompileMode::Verification), read)
+    replay_observed(app, (path, panics), ctx, (seed, app.verification()), read)
 }
 
 pub(crate) fn replay_observed(

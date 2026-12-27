@@ -29,11 +29,22 @@ final class Observe: XCTestCase {
     cards.tap()
     expect("Cards panel, 0 edits")
     expectCards("after a tap")
+    expect("Changes 1, repeats 0")
+    cards.tap()
+    expect("Changes 1, repeats 1")
 
-    // The app keeps its selection when it declines a tap.
+    let center = cards.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    let outside = cards.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 6))
+    center.press(forDuration: 0.1, thenDragTo: outside)
+
+    // Wait for the next action to reach the bar before checking that the drag sent no press.
     app.buttons["Freeze"].tap()
     XCTAssertTrue(
       bar.segmentedControls["Frozen views"].waitForExistence(timeout: 10), "a new list name")
+    expect("Changes 1, repeats 1")
+    expectCards("after dragging off the selected segment")
+
+    // The app keeps its selection when it declines a tap.
     deck.tap()
     expectCards("after a declined tap")
 

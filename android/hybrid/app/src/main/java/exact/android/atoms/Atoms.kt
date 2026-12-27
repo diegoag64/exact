@@ -379,7 +379,7 @@ internal fun Spanned.showPills(fills: Boolean, labels: Boolean) {
 }
 
 /** Whether the point, in dp of the text's box, is on a pill that hears a press. The pill keeps it from the text. */
-internal fun CanvasHitResult.pressAtom(node: SceneNode, sx: Float, sy: Float, x: Float, y: Float): Boolean {
+internal fun CanvasHitResult.pressAtom(node: SceneNode, sx: Float, sy: Float, x: Float, y: Float, height: Float): Boolean {
     if (node.atoms == null && node.children.isEmpty() || node.isDisabled || node.isPointerNone) return false
     val text = node.cachedLayout?.text as? Spanned ?: return false
     val left = node.fieldHints?.left ?: 0f
@@ -398,8 +398,8 @@ internal fun CanvasHitResult.pressAtom(node: SceneNode, sx: Float, sy: Float, x:
     pressableBoxY = boxY
     atom = span.atom
     hitAny = true
-    if (run !== node) include(run)
-    include(node)
+    if (run !== node) include(run, x - boxX, y - boxY, pressableH)
+    include(node, x, y, height)
     return true
 }
 

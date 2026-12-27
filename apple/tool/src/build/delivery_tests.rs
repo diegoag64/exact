@@ -374,9 +374,18 @@ fn bootstrap(root_text: &str) -> serde_json::Value {
 #[test]
 fn mac_builds_record_their_host_features_and_authors_cannot() {
     use exact_delivery::{DeliveryBootstrap, MAC_HOST, MAC_PLAN};
+    let bundle = tempfile::tempdir().unwrap();
+    let source = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
     let mut config = bootstrap(&signed_root());
     config["linked_capabilities"] = serde_json::json!(["host.macos.v1.tooltips"]);
-    let err = record_mac_host(config.to_string().as_bytes(), [], b"plan", b"").unwrap_err();
+    let err = record_mac_host(
+        config.to_string().as_bytes(),
+        [],
+        bundle.path(),
+        (&source, b"plan"),
+        b"",
+    )
+    .unwrap_err();
     assert!(
         err.to_string().contains("cannot declare host.macos"),
         "{err}"
@@ -386,7 +395,8 @@ fn mac_builds_record_their_host_features_and_authors_cannot() {
     let bytes = record_mac_host(
         config.to_string().as_bytes(),
         ["field", "tooltips"],
-        b"plan",
+        bundle.path(),
+        (&source, b"plan"),
         b"shapes",
     )
     .unwrap();
@@ -406,7 +416,14 @@ fn mac_builds_record_their_host_features_and_authors_cannot() {
     // The bootstrap limit applies to the generated file.
     let many: Vec<_> = (0..2_000).map(|i| format!("feature_{i:04}")).collect();
     let names = many.iter().map(String::as_str);
-    let err = record_mac_host(config.to_string().as_bytes(), names, b"plan", b"").unwrap_err();
+    let err = record_mac_host(
+        config.to_string().as_bytes(),
+        names,
+        bundle.path(),
+        (&source, b"plan"),
+        b"",
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("exceeds"), "{err}");
 }
 
@@ -959,7 +976,8 @@ component App
   resource activities = exactActivities() as shape Facts
   state card = [Entry(date=0, props=Props(title="Tea"))]
   view
-    text `Tea ${activities.linked}` font-family="Georgia, serif"
+    link href="/" draggable=true dataTransfer=DataTransfer(files=["app:/data/a"], names=["A"])
+      text `Tea ${activities.linked}` font-family="Georgia, serif"
 component Card
   props
     title: string
@@ -998,8 +1016,10 @@ component Status
     fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
     let manifest = contract::Manifest::read(app.path()).unwrap();
     let plan = contract::compile_path(&app.path().join("app.contract")).unwrap();
+    fs::write(app.path().join("ExactDragReads.json"), r#"["app:/data"]"#).unwrap();
     let bootstrap = bootstrap(&signed_root()).to_string().into_bytes();
-    let bytes = record_ios_needs(Some(bootstrap), &plan, app.path(), &manifest).unwrap();
+    let bytes =
+        record_ios_needs(app.path(), Some(bootstrap), &plan, app.path(), &manifest).unwrap();
     let list: exact_delivery::DeliveryBootstrap = serde_json::from_slice(&bytes.unwrap()).unwrap();
     let names = list.linked_capabilities.iter().filter_map(|name| {
         let (name, _digest) = name.split_once('#')?;
@@ -1027,6 +1047,10 @@ fn bundle_reads(dir: &Path, found: &mut BTreeMap<String, PathBuf>) {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap();
+        for call in text.split(r#"resources?.appendingPathComponent(""#).skip(1) {
+            let file = call.split('"').next().unwrap();
+            found.entry(file.to_owned()).or_insert_with(|| path.clone());
+        }
         for call in text.split("forResource:").skip(1) {
             let word = |text: &str| {
                 let text = text.trim_start();
@@ -1070,6 +1094,7 @@ fn a_release_brings_every_file_that_a_plan_points_into() {
             serde_json::from_slice(&assets).unwrap();
         delivered.extend(assets.into_keys());
     }
+    assert!(read.contains_key("ExactDragReads.json"));
     delivered.extend(listed());
     let kept = |name: &str| BUNDLED.iter().any(|(bundled, _)| *bundled == name);
     for (name, path) in &read {
@@ -1086,4 +1111,119 @@ fn a_release_brings_every_file_that_a_plan_points_into() {
     {
         assert!(read.contains_key(name), "no host reads {name}");
     }
+}
+
+#[test]
+fn an_ios_picture_update_needs_no_installed_drag_grants() {
+    let plan = |path: &str| {
+        contract::compile(&format!(
+            r#"component App:
+  view:
+    link href="/" draggable=true dataTransfer=DataTransfer(files=["{path}"], names=["A"]):
+      text "Drag"
+"#
+        ))
+        .unwrap()
+    };
+    let prior = plan("assets/a.jpg");
+    let fixture = signed::Fixture::new();
+    let bundle = tempfile::tempdir().unwrap();
+    for path in ["assets/b.png", "app:/tmp/a", "app:/data/a"] {
+        let next = plan(path);
+        let update = fixture.manifest(&[("hello.plan", &next.encode())]);
+        let result = check_ios_update(Some(&prior), &next, &update);
+        if path.starts_with("app:/data/") {
+            assert!(result.unwrap_err().contains("ExactDragReads.json"));
+        } else {
+            result.unwrap();
+            let data = bootstrap(&signed_root()).to_string().into_bytes();
+            record_ios_needs(
+                bundle.path(),
+                Some(data),
+                &next,
+                bundle.path(),
+                &contract::Manifest::default(),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn an_ios_update_keeps_the_installed_drag_read_folders() {
+    check_drag_update(false);
+}
+
+#[test]
+fn a_mac_update_keeps_the_installed_drag_read_folders() {
+    check_drag_update(true);
+}
+
+fn check_drag_update(mac: bool) {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    let entry = root.join("app.contract");
+    fs::write(
+        &entry,
+        r#"component App:
+  view:
+    link href="/" draggable=true dataTransfer=DataTransfer(files=["app:/data/mail/a"], names=["A"]):
+      text "Drag"
+"#,
+    )
+    .unwrap();
+    let (plan, map) = contract::compile_path_mapped(&entry).unwrap();
+    let build = |folder| {
+        fs::write(
+            root.join("app.ts"),
+            format!(r#"export const grants = "fs.read app:/data/{folder}";"#),
+        )
+        .unwrap();
+        crate::build::stage_drag_reads(root, &plan, &map).unwrap();
+        let data = bootstrap(&signed_root()).to_string().into_bytes();
+        let bytes = if mac {
+            record_mac_host(
+                &data,
+                ["drag_files"],
+                root,
+                (&plan, &plan.encode()),
+                &NO_VECTORS,
+            )
+            .unwrap()
+        } else {
+            record_ios_needs(
+                root,
+                Some(data),
+                &plan,
+                root,
+                &contract::Manifest::default(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        serde_json::from_slice::<exact_delivery::DeliveryBootstrap>(&bytes)
+            .unwrap()
+            .linked_capabilities
+    };
+    let mut fixture = signed::Fixture::new();
+    fixture.envelope.plan_format = exact_plan::FORMAT_VERSION;
+    fixture.envelope.linked_capabilities = build("mail");
+    let asset = if mac { "plan.bin" } else { "hello.plan" };
+    let mut update = fixture.manifest(&[(asset, &plan.encode())]);
+    update.linked_capabilities = build("mail/a");
+    let result = fixture
+        .open()
+        .stage_update(fixture.signed(1, &update).input(), signed::SCHEMA);
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("ExactDragReads.json"));
+    update.linked_capabilities = build("mail");
+    if !mac {
+        check_ios_update(None, &plan, &update).unwrap();
+    }
+    fixture
+        .open()
+        .stage_update(fixture.signed(2, &update).input(), signed::SCHEMA)
+        .unwrap();
 }

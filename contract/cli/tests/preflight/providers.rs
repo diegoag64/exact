@@ -1094,7 +1094,7 @@ component App:
 }
 
 #[test]
-fn app_surfaces_are_drawn_on_every_host_but_windows() {
+fn app_surfaces_pass_preflight_on_each_host() {
     let app = App::new();
     app.write(
         "app.contract",
@@ -1104,17 +1104,9 @@ fn app_surfaces_are_drawn_on_every_host_but_windows() {
         "app": {"id": "example.meter", "name": "Meter"},
         "surfaces": {"meter": "meter_view::Meter"}
     }));
-    for host in ["ios", "macos", "linux", "web", "android"] {
+    for host in ["ios", "macos", "linux", "web", "android", "windows"] {
         contract::preflight(&app.0, Some(host)).unwrap();
     }
-    let errors = contract::preflight(&app.0, Some("windows")).unwrap_err();
-    let expected = "Windows does not draw app surfaces yet. Build this app for iOS, macOS, Android, Linux or the web, or leave the canvas out.";
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.pointer == "/surfaces" && e.remedy == expected),
-        "{errors:?}"
-    );
 }
 
 #[cfg(unix)]

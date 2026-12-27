@@ -358,6 +358,20 @@ component Card:
   view:
     text (shown ? "Hint" : "Hidden")
 ---
+== lower-component-style
+component App:
+  view:
+    column:
+      Card() key=1:
+        text "Price"
+component Card:
+  slot
+  state tone = "red"
+  view:
+    column:
+      with style(color=tone):
+        children
+---
 == analyze-task-delay-clock
 component App:
   state count = 0

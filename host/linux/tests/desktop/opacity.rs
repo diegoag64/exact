@@ -69,7 +69,7 @@ fn page() -> String {
     )
 }
 
-fn window() -> WindowState {
+pub(super) fn window() -> WindowState {
     let mut state = super::semantics::button_window(mpsc::channel().0);
     let overlay = gtk4::Overlay::new();
     state.window.set_child(Some(&overlay));
@@ -85,7 +85,7 @@ fn window() -> WindowState {
 }
 
 /// What the window shows, as rows of red, green and blue.
-fn shot(state: &WindowState) -> impl Fn(usize, usize) -> [u8; 3] {
+pub(super) fn shot(state: &WindowState) -> impl Fn(usize, usize) -> [u8; 3] {
     let root = state.fixed.parent().unwrap();
     let (w, h) = (root.width() as usize, root.height() as usize);
     let snapshot = gtk4::Snapshot::new();

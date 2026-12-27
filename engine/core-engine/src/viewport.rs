@@ -997,7 +997,7 @@ pub(super) fn measure_points<const SELECT: u32>(
             let displayed = alloc::borrow::Cow::Borrowed(r.text);
             #[cfg(not(exact_no_markdown))]
             let displayed = if SELECT & exact_core_plan::CARRIED != 0 && r.markdown {
-                alloc::borrow::Cow::Owned(crate::carried::markdown_text(r.text))
+                alloc::borrow::Cow::Owned(crate::carried::markdown_text(r.text, r.transform))
             } else {
                 alloc::borrow::Cow::Borrowed(r.text)
             };

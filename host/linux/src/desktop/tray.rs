@@ -25,6 +25,9 @@ const INTERFACES: &str = r#"<node>
   <property name="WindowId" type="i" access="read"/>
   <property name="IconName" type="s" access="read"/>
   <property name="IconPixmap" type="a(iiay)" access="read"/>
+  <property name="OverlayIconPixmap" type="a(iiay)" access="read"/>
+  <property name="AttentionIconName" type="s" access="read"/>
+  <property name="AttentionIconPixmap" type="a(iiay)" access="read"/>
   <property name="ToolTip" type="(sa(iiay)ss)" access="read"/>
   <property name="ItemIsMenu" type="b" access="read"/>
   <property name="Menu" type="o" access="read"/>
@@ -34,6 +37,8 @@ const INTERFACES: &str = r#"<node>
   <method name="Scroll"><arg type="i"/><arg type="s"/></method>
   <method name="ProvideXdgActivationToken"><arg type="s"/></method>
   <signal name="NewTitle"/><signal name="NewIcon"/><signal name="NewToolTip"/>
+  <signal name="NewAttentionIcon"/><signal name="NewOverlayIcon"/>
+  <signal name="NewStatus"><arg type="s"/></signal>
 </interface>
 <interface name="com.canonical.dbusmenu">
   <property name="Version" type="u" access="read"/>
@@ -51,6 +56,9 @@ const INTERFACES: &str = r#"<node>
   <method name="AboutToShowGroup"><arg type="ai"/><arg type="ai" direction="out"/>
     <arg type="ai" direction="out"/></method>
   <signal name="LayoutUpdated"><arg type="u"/><arg type="i"/></signal>
+</interface>
+<interface name="org.freedesktop.Application">
+  <method name="Activate"><arg type="a{sv}"/></method>
 </interface></node>"#;
 
 /// Width, height and ARGB bytes, the most significant first and not premultiplied.
@@ -60,6 +68,9 @@ type Properties = HashMap<String, Variant>;
 /// A status item as the worker staged it.
 #[derive(Clone, PartialEq)]
 pub(super) struct Item {
+    /// The engine and login that placed the item. Another one can reuse its nodes, so a click
+    /// names the era in which the panel showed it.
+    pub era: u64,
     pub status: Status,
     /// A name in the icon theme, which the panel draws in its own colour.
     name: Option<&'static str>,
@@ -68,9 +79,21 @@ pub(super) struct Item {
 
 /// Reads the items of a staged frame. A photograph is scaled once.
 #[derive(Default)]
-pub(super) struct Reader(HashMap<(String, bool), Vec<Pixels>>);
+pub(super) struct Reader {
+    era: u64,
+    scaled: HashMap<(String, bool), Vec<Pixels>>,
+}
 
 impl Reader {
+    pub fn era(&self) -> u64 {
+        self.era
+    }
+
+    /// Clicks on the items read until now no longer count.
+    pub fn retire(&mut self) {
+        self.era += 1;
+    }
+
     pub fn read(
         &mut self,
         statuses: &[Status],
@@ -79,7 +102,7 @@ impl Reader {
         drawings: &HashMap<u32, vector::Graphic>,
         dark: bool,
     ) -> Vec<Item> {
-        let old = std::mem::take(&mut self.0);
+        let old = std::mem::take(&mut self.scaled);
         if statuses.is_empty() {
             return Vec::new();
         }
@@ -104,7 +127,7 @@ impl Reader {
             let drawn = old.get(&key).cloned();
             let drawn = drawn.unwrap_or_else(|| photo.icons(SIDES, dark, ink));
             if !drawn.is_empty() {
-                self.0.insert(key, drawn.clone());
+                self.scaled.insert(key, drawn.clone());
             }
             Some((None, drawn))
         };
@@ -114,6 +137,7 @@ impl Reader {
                 .find_map(&mut face)
                 .unwrap_or_default();
             Item {
+                era: self.era,
                 status: status.clone(),
                 name,
                 pixels,
@@ -139,6 +163,31 @@ fn render(draw: impl Fn(&cairo::Context, f64) -> Option<()>) -> Vec<Pixels> {
     SIDES.into_iter().filter_map(one).collect()
 }
 
+/// The number that a panel lays over a corner of the icon. A corner holds one digit, so a larger
+/// number is a dot. The title has each number.
+#[cfg(feature = "notifications")]
+fn overlay(count: u32) -> Vec<Pixels> {
+    render(|cr, side| {
+        let half = side / 2.0;
+        cr.arc(half, half, half, 0.0, std::f64::consts::TAU);
+        cr.set_source_rgb(0.75, 0.11, 0.16);
+        cr.fill().ok()?;
+        if count < 10 {
+            let digit = count.to_string();
+            cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+            cr.set_font_size(side * 0.8);
+            let ink = cr.text_extents(&digit).ok()?;
+            cr.move_to(
+                half - ink.x_bearing() - ink.width() / 2.0,
+                half - ink.y_bearing() - ink.height() / 2.0,
+            );
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.show_text(&digit).ok()?;
+        }
+        Some(())
+    })
+}
+
 /// Cairo stores premultiplied native words.
 pub(super) fn pixels(mut surface: cairo::ImageSurface) -> Option<Pixels> {
     let size = (surface.width(), surface.height());
@@ -158,6 +207,146 @@ pub(super) struct Spec {
     pub id: String,
     /// The menu ends with a row that ends the app.
     pub quit: bool,
+    pub launches: Option<Launches>,
+}
+
+/// A connection of its own, so that closing it takes back what it offers.
+fn connect() -> Result<DBusConnection, glib::Error> {
+    let none = gio::Cancellable::NONE;
+    let address = gio::dbus_address_get_for_bus_sync(gio::BusType::Session, none)?;
+    let flags = Flags::AUTHENTICATION_CLIENT | Flags::MESSAGE_BUS_CONNECTION;
+    let bus = DBusConnection::for_address_sync(&address, flags, None, none)?;
+    bus.set_exit_on_close(false);
+    Ok(bus)
+}
+
+const APPLICATION: &str = "org.freedesktop.Application";
+const APPLICATION_PATH: &str = "/org/exact3/Window";
+
+/// Closed at once, also while the last writes of the app go on, so that the name is free for the
+/// next launch.
+struct Owned(DBusConnection);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        let _ = self.0.flush_sync(gio::Cancellable::NONE);
+        let _ = self.0.close_sync(gio::Cancellable::NONE);
+    }
+}
+
+/// The name of the copy that runs from this executable, and what later launches ask of it. Each
+/// asks for the window, with the activation token that its launcher gave it.
+pub(super) struct Launches {
+    bus: Owned,
+    asked: futures_channel::mpsc::UnboundedReceiver<Option<String>>,
+}
+
+impl Launches {
+    /// Take the name, or let the copy that has it show its window and return nothing. That copy
+    /// may still be opening. Without a session bus no window can hide, and the app starts.
+    pub fn first(with_url: bool) -> Result<Option<Option<Self>>, String> {
+        let (Ok(launches), Some(name)) = (Self::listen(), Self::name()) else {
+            return Ok(Some(None));
+        };
+        for _ in 0..3 {
+            match launches.claim(&name) {
+                Err(_) => break,
+                Ok(true) => return Ok(Some(Some(launches))),
+                Ok(false) if with_url => {
+                    return Err("Close the running Linux app before launching with --url.".into())
+                }
+                Ok(false) => {}
+            }
+            match launches.show(&name) {
+                Ok(()) => return Ok(None),
+                Err(e) if e.matches(gio::IOErrorEnum::TimedOut) => {
+                    return Err("This app is open already, but does not answer. Wait for its window, or end its process.".into());
+                }
+                // That copy has just ended, and the name is free.
+                Err(_) => {}
+            }
+        }
+        Ok(Some(None))
+    }
+
+    /// Answer before the name can be found. The window comes later.
+    fn listen() -> Result<Self, glib::Error> {
+        let bus = Owned(connect()?);
+        let node = gio::DBusNodeInfo::for_xml(INTERFACES)?;
+        let (ask, asked) = unbounded();
+        bus.0
+            .register_object(
+                APPLICATION_PATH,
+                &node.lookup_interface(APPLICATION).unwrap(),
+            )
+            .method_call(move |_, _, _, _, _, args, reply| {
+                let data: Option<Properties> = args.child_value(0).get();
+                let token = data.and_then(|data| data.get("activation-token")?.get());
+                let _ = ask.unbounded_send(token);
+                reply.return_value(None);
+            })
+            .build()?;
+        Ok(Self { bus, asked })
+    }
+
+    /// The name of the copy that runs from this executable. Another build has its own.
+    fn name() -> Option<String> {
+        let path = std::env::current_exe().ok()?;
+        let bytes = path.as_os_str().as_encoded_bytes();
+        let sum = glib::compute_checksum_for_data(glib::ChecksumType::Sha256, bytes)?;
+        Some(format!("org.exact3.Window.p{sum}"))
+    }
+
+    fn call(
+        &self,
+        to: &str,
+        path: &str,
+        (interface, method): (&str, &str),
+        args: Variant,
+    ) -> Result<Variant, glib::Error> {
+        let (none, quiet) = (gio::Cancellable::NONE, gio::DBusCallFlags::NO_AUTO_START);
+        let (to, args) = (Some(to), Some(&args));
+        self.bus
+            .0
+            .call_sync(to, path, interface, method, args, None, quiet, 5000, none)
+    }
+
+    /// Whether this is the first copy, which now has the name.
+    fn claim(&self, name: &str) -> Result<bool, glib::Error> {
+        const DO_NOT_QUEUE: u32 = 4;
+        let args = (name, DO_NOT_QUEUE).to_variant();
+        let bus = "org.freedesktop.DBus";
+        let reply = self.call(bus, "/org/freedesktop/DBus", (bus, "RequestName"), args)?;
+        Ok(reply.child_value(0).get() == Some(1u32))
+    }
+
+    /// Ask the copy with this name for its window.
+    fn show(&self, name: &str) -> Result<(), glib::Error> {
+        // GTK takes the token from the environment.
+        let display = gtk4::init().ok().and_then(|()| gdk::Display::default());
+        #[allow(deprecated)]
+        let token = display.and_then(|d| d.startup_notification_id());
+        let token = token.map(|token| ("activation-token", token.as_str().to_variant()));
+        let args = (token.into_iter().collect::<HashMap<_, _>>(),).to_variant();
+        self.call(name, APPLICATION_PATH, (APPLICATION, "Activate"), args)
+            .map(drop)
+    }
+
+    /// Show the window for each launch, also for one that came before the window.
+    fn follow(self, shared: &Rc<Shared>) -> Owned {
+        let (shared, mut asked) = (Rc::downgrade(shared), self.asked);
+        glib::spawn_future_local(async move {
+            while let Some(token) = asked.next().await {
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                shared.token.replace(token);
+                shared.window.unminimize();
+                shared.show();
+            }
+        });
+        self.bus
+    }
 }
 
 impl Spec {
@@ -171,6 +360,7 @@ impl Spec {
         api::status_item(plan).then(|| Self {
             id: id.into(),
             quit: !plan.bindings.iter().any(|b| removes(&b)),
+            launches: None,
         })
     }
 }
@@ -183,6 +373,9 @@ struct Shared {
     kept: Rc<Cell<bool>>,
     restores: Cell<u16>,
     hidden: Cell<bool>,
+    /// The number that `setAppBadge` put on the app's icon, and its picture.
+    badge: Cell<u32>,
+    overlay: RefCell<Vec<Pixels>>,
     token: RefCell<Option<String>>,
     quit: Box<dyn Fn()>,
     /// Go on without the paint of this frame, or of any frame.
@@ -190,6 +383,13 @@ struct Shared {
 }
 
 impl Shared {
+    fn status(&self) -> &'static str {
+        match self.badge.get() {
+            0 => "Active",
+            _ => "NeedsAttention",
+        }
+    }
+
     fn show(&self) {
         // Wayland raises a window only for the token of the person's click.
         if let Some(token) = self.token.take() {
@@ -293,11 +493,16 @@ impl Export {
         match name {
             "Category" => text("ApplicationStatus"),
             "Id" => text(&shared.spec.id),
-            "Title" => text(&status.button.name),
-            "Status" => text("Active"),
+            "Title" => match shared.badge.get() {
+                0 => text(&status.button.name),
+                count => text(&format!("{} ({count})", status.button.name)),
+            },
+            "Status" => text(shared.status()),
             "WindowId" => 0i32.to_variant(),
-            "IconName" => text(item.name.unwrap_or_default()),
-            "IconPixmap" => item.pixels.to_variant(),
+            // A panel shows only the attention icon while an item needs attention.
+            "IconName" | "AttentionIconName" => text(item.name.unwrap_or_default()),
+            "IconPixmap" | "AttentionIconPixmap" => item.pixels.to_variant(),
+            "OverlayIconPixmap" => shared.overlay.borrow().to_variant(),
             "ToolTip" => ("", Vec::<Pixels>::new(), &status.tip, "").to_variant(),
             "ItemIsMenu" => (!status.acts).to_variant(),
             _ => ObjectPath::try_from(MENU_PATH).unwrap().to_variant(),
@@ -310,10 +515,7 @@ impl Export {
                 shared.token.replace(args.child_value(0).get());
             }
             "Activate" => {
-                let button = &self.item.borrow().status.button;
-                let _ = shared
-                    .input
-                    .send(Action::Status(button.node, button.generation));
+                self.press(shared, key(&self.item.borrow().status.button));
             }
             _ => {}
         }
@@ -326,9 +528,14 @@ impl Export {
         if id == QUIT {
             return (shared.quit)();
         }
-        if let Some(((node, generation), _)) = self.rows.borrow().iter().find(|(_, n)| *n == id) {
-            let _ = shared.input.send(Action::Status(*node, *generation));
+        if let Some((row, _)) = self.rows.borrow().iter().find(|(_, n)| *n == id) {
+            self.press(shared, *row);
         }
+    }
+
+    fn press(&self, shared: &Shared, (node, generation): (u32, u32)) {
+        let era = self.item.borrow().era;
+        let _ = shared.input.send(Action::Status(era, node, generation));
     }
 
     fn call_menu(&self, shared: &Shared, method: &str, args: &Variant) -> Option<Variant> {
@@ -384,13 +591,12 @@ impl Export {
     fn replace(&self, item: Item) {
         let old = self.item.replace(item);
         let new = self.item.borrow();
+        let icon = (old.name, &old.pixels) != (new.name, &new.pixels);
         for (signal, changed) in [
             ("NewTitle", old.status.button.name != new.status.button.name),
             ("NewToolTip", old.status.tip != new.status.tip),
-            (
-                "NewIcon",
-                (old.name, &old.pixels) != (new.name, &new.pixels),
-            ),
+            ("NewIcon", icon),
+            ("NewAttentionIcon", icon),
         ] {
             if changed {
                 self.emit(ITEM_PATH, ITEM, signal, None);
@@ -468,6 +674,8 @@ pub(super) fn ask(tray: Option<&Tray>, ask: Ask) {
 
 pub(super) struct Tray {
     shared: Rc<Shared>,
+    /// Holds the name of this copy.
+    _launches: Option<Owned>,
     items: Rc<RefCell<Vec<Placed>>>,
     failed: bool,
 }
@@ -477,10 +685,11 @@ impl Tray {
         window: &Window,
         ground: &Ground,
         input: Sender<Action>,
-        spec: Spec,
+        mut spec: Spec,
         kept: Rc<Cell<bool>>,
         quit: Box<dyn Fn()>,
     ) -> Self {
+        let launches = spec.launches.take();
         let (ground, tx) = (ground.downgrade(), input.clone());
         let skip_paint = move |receipt: Option<u64>| {
             let Some(ground) = ground.upgrade() else {
@@ -500,6 +709,8 @@ impl Tray {
             kept,
             restores: Cell::default(),
             hidden: Cell::default(),
+            badge: Cell::default(),
+            overlay: RefCell::default(),
             token: RefCell::default(),
             quit,
             skip_paint: Box::new(skip_paint),
@@ -518,18 +729,47 @@ impl Tray {
             glib::Propagation::Proceed
         });
         Self {
+            _launches: launches.map(|launches| launches.follow(&shared)),
             shared,
             items: Rc::default(),
             failed: false,
         }
     }
 
-    /// Show the items of the frame with this receipt.
+    /// Show each number that the app puts on its icon.
+    #[cfg(feature = "notifications")]
+    pub fn follow_badge(&self, mut counts: futures_channel::mpsc::UnboundedReceiver<u32>) {
+        let (shared, items) = (Rc::downgrade(&self.shared), Rc::downgrade(&self.items));
+        glib::spawn_future_local(async move {
+            while let Some(count) = counts.next().await {
+                let (Some(shared), Some(items)) = (shared.upgrade(), items.upgrade()) else {
+                    return;
+                };
+                if shared.badge.replace(count) == count {
+                    continue;
+                }
+                let drawn = if count == 0 {
+                    Vec::new()
+                } else {
+                    overlay(count)
+                };
+                shared.overlay.replace(drawn);
+                for placed in items.borrow().iter() {
+                    let emit = |signal, args| placed.export.emit(ITEM_PATH, ITEM, signal, args);
+                    emit("NewTitle", None);
+                    emit("NewOverlayIcon", None);
+                    emit("NewStatus", Some(&(shared.status(),).to_variant()));
+                }
+            }
+        });
+    }
+
     /// Let the next close request close the window, not hide it.
     pub fn release(&self) {
         self.shared.kept.set(false);
     }
 
+    /// Show the items of the frame with this receipt.
     pub fn update(&mut self, next: Vec<Item>, receipt: u64) {
         let same = |p: &Placed, item: &Item| {
             key(&p.export.item.borrow().status.button) == key(&item.status.button)
@@ -572,11 +812,7 @@ impl Tray {
     }
 
     fn export(&self, item: Item) -> Result<Placed, glib::Error> {
-        let none = gio::Cancellable::NONE;
-        let address = gio::dbus_address_get_for_bus_sync(gio::BusType::Session, none)?;
-        let flags = Flags::AUTHENTICATION_CLIENT | Flags::MESSAGE_BUS_CONNECTION;
-        let bus = DBusConnection::for_address_sync(&address, flags, None, none)?;
-        bus.set_exit_on_close(false);
+        let bus = connect()?;
         let export = Rc::new(Export {
             item: RefCell::new(item),
             rows: RefCell::default(),
@@ -680,4 +916,4 @@ fn refresh(shared: &Shared, items: &RefCell<Vec<Placed>>) {
 
 #[cfg(all(test, feature = "commands"))]
 #[path = "tray_tests.rs"]
-mod tests;
+pub(super) mod tests;

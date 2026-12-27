@@ -49,7 +49,11 @@ reading. Expected border and client sizes must agree even when a script
 derives them from a box outside the checker's visits. The replay reports
 a mismatch as `browser reading differs`.
 The browser runs sandboxed unless `CHROME_NO_SANDBOX=1` says the host cannot
-start one. [`browser.tsv`](browser.tsv) records, for each file the converter
+start one. On Linux it sees only the Liberation fonts 2.1.5, with slight
+hinting, because the geometry of text depends on both. The replay finds them
+under `/usr/share/fonts` (package `fonts-liberation`), or in the folder that
+`EXACT_WPT_FONTS` names, and stops without them.
+[`browser.tsv`](browser.tsv) records, for each file the converter
 classifies, `pass`, `reading-differs` or `fails`, the harness subtest count and
 the checker call count, from Headless Chrome 156.0.8078.4. `fails` means the
 original document does not pass its own harness checks. The Rust suite checks

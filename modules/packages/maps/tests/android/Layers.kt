@@ -11,10 +11,13 @@ abstract class Layer(val id: String, val sourceId: String) {
 
 class LineLayer(id: String, source: String) : Layer(id, source)
 
-class FillLayer(id: String, source: String) : Layer(id, source)
-
-class CircleLayer(id: String, source: String) : Layer(id, source)
-
-class SymbolLayer(id: String, source: String) : Layer(id, source) {
-    fun setFilter(filter: Expression) = Unit
+abstract class FilteredLayer(id: String, source: String) : Layer(id, source) {
+    var shows: Expression? = null
+    fun setFilter(filter: Expression) { shows = filter }
 }
+
+class FillLayer(id: String, source: String) : FilteredLayer(id, source)
+
+class CircleLayer(id: String, source: String) : FilteredLayer(id, source)
+
+class SymbolLayer(id: String, source: String) : FilteredLayer(id, source)

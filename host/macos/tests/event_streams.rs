@@ -103,6 +103,10 @@ mod reader {
 
     /// Run the reader against a loopback server, with `change` made to its source.
     fn read(change: (&str, &str)) -> (String, Vec<Visit>) {
+        run(change, false)
+    }
+
+    fn run(change: (&str, &str), account: bool) -> (String, Vec<Visit>) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let dir = tempfile::tempdir().unwrap();
         let source = root.join("../../apple/streams/EventStreams.swift");
@@ -111,16 +115,29 @@ mod reader {
         let reader = dir.path().join("EventStreams.swift");
         std::fs::write(&reader, source.replace(change.0, change.1)).unwrap();
         let main = dir.path().join("main.swift");
-        std::fs::write(&main, include_str!("EventStreams.swift")).unwrap();
-        let stub = dir.path().join("Stub.swift");
-        let (mut header, mut links) = Default::default();
-        exact_apple_tool::build::streams::register("", super::STREAMS, &mut header, &mut links);
-        let stub_line = links.lines().find(|line| line.contains("func webSocket"));
-        std::fs::write(&stub, stub_line.unwrap()).unwrap();
+        let program = if account {
+            include_str!("AccountStreams.swift")
+        } else {
+            include_str!("EventStreams.swift")
+        };
+        std::fs::write(&main, program).unwrap();
         let binary = dir.path().join("reader");
-        let status = Command::new("xcrun")
-            .args(["swiftc", "-swift-version", "5", "-suppress-warnings"])
-            .args([&reader, &main, &stub])
+        let mut compiler = Command::new("xcrun");
+        compiler.args(["swiftc", "-swift-version", "5", "-suppress-warnings"]);
+        if account {
+            compiler
+                .arg("-DACCOUNT_STREAMS")
+                .arg(root.join("../../apple/streams/AccountStream.swift"));
+        } else {
+            let stub = dir.path().join("Stub.swift");
+            let (mut header, mut links) = Default::default();
+            exact_apple_tool::build::streams::register("", super::STREAMS, &mut header, &mut links);
+            let stub_line = links.lines().find(|line| line.contains("func webSocket"));
+            std::fs::write(&stub, stub_line.unwrap()).unwrap();
+            compiler.arg(stub);
+        }
+        let status = compiler
+            .args([&reader, &main])
             .arg(root.join("tests/StreamHost.swift"))
             .arg("-o")
             .arg(&binary)
@@ -139,16 +156,34 @@ mod reader {
         let file = dir.path().join("events");
         std::fs::write(&file, "data: 1\n\n").unwrap();
         let output = Command::new(binary)
-            .arg(origin)
+            .arg(if account {
+                format!("{origin}/two")
+            } else {
+                origin
+            })
             .arg(format!("file://{}", file.display()))
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
+        if account {
+            let visit = seen.recv_timeout(Duration::from_secs(5)).unwrap();
+            return (String::from_utf8(output.stdout).unwrap(), vec![visit]);
+        }
         std::thread::sleep(Duration::from_millis(300));
         (
             String::from_utf8(output.stdout).unwrap(),
             seen.try_iter().collect(),
         )
+    }
+
+    #[test]
+    fn account_reader_never_reenters_the_door_and_retries_after_contention() {
+        let (text, visits) = run(("", ""), true);
+        assert_eq!(visits[0].1, "t-account");
+        assert_eq!(
+            text,
+            "unsupported 0 reentered false\n[\"failed\"]\n[\"failed\"]\n[\"failed\"]\nretry 2 18\n"
+        );
     }
 
     const READ: &str = "\

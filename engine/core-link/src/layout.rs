@@ -1,6 +1,8 @@
 use super::STYLE_CHOICES;
 use exact_plan::Plan;
 
+pub(super) const TEXT_DRIVER: &str = "Some(exact_core_layout::driver_text_root)";
+
 /// The layout driver a plan's product links, as the path the generated links name.
 /// Each solver is linked where a display form names it: a literal's keyword, or a
 /// closed alternative of a computed binding. An open domain names them all.
@@ -23,10 +25,7 @@ pub(super) fn driver(
         return ("None", 0);
     }
     if fixed && !tier2 && exact_core_plan::plain_text_root(p) {
-        return (
-            "Some(exact_core_layout::driver_text_root)",
-            exact_core_plan::TEXT_ROOT,
-        );
+        return (TEXT_DRIVER, exact_core_plan::TEXT_ROOT);
     }
     use exact_core_layout::FlexMode;
     let flex = if !flex {

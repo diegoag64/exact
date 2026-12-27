@@ -754,6 +754,144 @@ fn the_points_of_a_file_follow_the_filter_and_take_presses() {
     run_seeds(dir.path(), &points, "tests/PointsTest.kt", POINT_SEEDS, &[]);
 }
 
+#[test]
+#[ignore = "requires the Android SDK, Gradle, Kotlin and Java 17 or newer"]
+fn map_user_moves_independently() {
+    if ran_with_kotlin("native_views_tests::maps::map_user_moves_independently") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let user = staged(dir.path(), "user.contract", "[]");
+    let both = staged(
+        dir.path(),
+        "position.contract",
+        r#"["assets/places.geojson"]"#,
+    );
+    let places = staged(dir.path(), "app.contract", "[]");
+    assert!(!places.join("MapUser.kt").exists());
+    assert!(!user.join("MapPoints.kt").exists());
+    for source in ["MapProvider.kt", "MapLayers.kt"] {
+        assert_eq!(
+            fs::read(places.join(source)).unwrap(),
+            fs::read(package().join("android").join(source)).unwrap()
+        );
+    }
+    for stage in [&user, &both] {
+        let manifest = fs::read_to_string(stage.join("AndroidManifest.xml")).unwrap();
+        assert!(!manifest.contains("_LOCATION"), "{manifest}");
+    }
+    run_seeds(
+        dir.path(),
+        &both,
+        "tests/UserTest.kt",
+        &[
+            (
+                "MapUser.kt",
+                "heading in 0.0..360.0",
+                "heading in 0.0..361.0",
+                "invalid position changed the map",
+            ),
+            (
+                "MapUser.kt",
+                "point.x - 20",
+                "400f - 20",
+                "position did not move independently",
+            ),
+            (
+                "MapUser.kt",
+                ", Gravity.LEFT or Gravity.TOP",
+                "",
+                "a right-to-left window mirrors the position",
+            ),
+            (
+                "MapUser.kt",
+                "iconRotate(Expression.get(\"heading\")),",
+                "",
+                "the cone does not turn",
+            ),
+            (
+                "MapUser.kt",
+                "iconImage(CONE), ",
+                "",
+                "the position has no cone",
+            ),
+            (
+                "MapUser.kt",
+                "setFilter(Expression.has(\"heading\"))",
+                "",
+                "a position without a heading has a cone",
+            ),
+            (
+                "MapUser.kt",
+                "iconRotationAlignment(\"map\"), ",
+                "",
+                "the cone does not turn with the map",
+            ),
+            (
+                "MapUser.kt",
+                "setFilter(Expression.neq(Expression.geometryType(), Expression.literal(\"Point\")))",
+                "",
+                "the area takes the dot",
+            ),
+            (
+                "MapUser.kt",
+                "setFilter(Expression.eq(Expression.geometryType(), Expression.literal(\"Point\")))",
+                "",
+                "the circle is a ring of dots",
+            ),
+            (
+                "MapUser.kt",
+                "accent and 0xffffff, ",
+                "accent, ",
+                "the cone does not fade",
+            ),
+            (
+                "MapUser.kt",
+                "while (labels.size > positions.size)",
+                "while (map?.style != null && labels.size > positions.size)",
+                "IndexOutOfBoundsException",
+            ),
+            (
+                "MapUser.kt",
+                "240f, 60f",
+                "330f, 60f",
+                "the cone does not point north",
+            ),
+            (
+                "MapUser.kt",
+                "private var accent: Int? = null",
+                "private var accent: Int? = null\n    init { context.registerComponentCallbacks(object : android.content.ComponentCallbacks {\n        override fun onConfigurationChanged(next: Configuration) = Unit\n        override fun onLowMemory() = Unit\n    }) }",
+                "a refused position left a callback",
+            ),
+            (
+                "MapUser.kt",
+                "this.accent = accent",
+                "",
+                "the dot ignores the accent of the page",
+            ),
+            (
+                "MapUser.kt",
+                "this.dark = dark",
+                "",
+                "the dot ignores the dark scheme",
+            ),
+            (
+                "MapPoints.kt",
+                ".filter { it.id !in POSITION }",
+                "",
+                "an update of the same order moved layers",
+            ),
+            (
+                "MapUser.kt",
+                "if (style.layers.takeLast(layers.size).map { it.id } != layers.map { it.id }) for",
+                "for",
+                "an update of the same order moved layers",
+            ),
+        ],
+        &[&user],
+    );
+}
+
 /// The Kotlin sources and libraries of an example app.
 fn staged(dir: &Path, source: &str, assets: &str) -> PathBuf {
     let out = dir.join(source);
@@ -784,6 +922,7 @@ fn run_seeds(
             "MapProvider.kt",
             "MapLayers.kt",
             "MapPoints.kt",
+            "MapUser.kt",
             "MapStyle.kt",
         ];
         let sources = names.map(|name| staged.join(name)).into_iter();

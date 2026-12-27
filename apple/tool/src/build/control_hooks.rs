@@ -240,7 +240,10 @@ impl SwiftHooks {
         let flag =
             |name, value| format!("@inline(__always) func links{name}() -> Bool {{ {value} }}\n");
         swift_sources! { out;
-            self.file_picker => [&flag("FileCancel", self.file_cancel)];
+            self.file_picker => [
+                &flag("FileCancel", self.file_cancel),
+                &flag("FileError", self.file_error)
+            ];
             self.slider || self.stepper => [&flag("SliderText", self.slider_text)];
             self.slider => [
                 &flag("SliderNeutral", self.slider_neutral),

@@ -67,21 +67,23 @@ pub enum Segment<'a> {
     Text(&'a str),
     /// A lone image: `![Caption](src)`.
     Image {
-        /// The caption, drawn beneath and read as the accessible name.
+        /// The caption as Markdown source. [`Segment::plain_caption`] is the
+        /// text to draw beneath the image and to read as its accessible name.
         caption: &'a str,
         /// The image's source.
         src: Cow<'a, str>,
     },
     /// A lone video file: `![Caption](clip.mp4)`.
     Video {
-        /// The caption.
+        /// The caption as Markdown source; see [`Segment::plain_caption`].
         caption: &'a str,
         /// The video's source.
         src: Cow<'a, str>,
     },
     /// A lone embeddable URL, bare or as `[Caption](url)`.
     Embed {
-        /// The caption; empty for a bare URL.
+        /// The caption as Markdown source, empty for a bare URL; see
+        /// [`Segment::plain_caption`].
         caption: &'a str,
         /// The content.
         embed: Embed,
@@ -112,6 +114,29 @@ pub enum Segment<'a> {
     },
 }
 
+impl Segment<'_> {
+    /// The caption of an image, a video or an embed as the text a reader sees,
+    /// for a label that draws no Markdown; empty for every other segment.
+    ///
+    /// ```
+    /// use exact_markdown::segments;
+    /// let parts = segments(r"![Q&amp;A \*live\*](talk.mp4)", 0);
+    /// assert_eq!(parts[0].plain_caption(), "Q&A *live*");
+    /// ```
+    pub fn plain_caption(&self) -> String {
+        // An image's caption is plain text. An embed's is a link's label, which can hold emphasis.
+        let (open, caption) = match self {
+            Segment::Image { caption, .. } | Segment::Video { caption, .. } => ("![", caption),
+            Segment::Embed { caption, .. } => ("[", caption),
+            _ => return String::new(),
+        };
+        // The space keeps a last backslash from escaping the bracket.
+        let mut text = plain(&[open, caption, " ](_)"].concat());
+        text.truncate(text.trim_end_matches(' ').len());
+        text
+    }
+}
+
 /// What a paragraph that is one figure says: (caption, target, image syntax).
 /// `![Caption](src)`, `[Caption](url)`, a bare URL, or one in angle brackets.
 pub(crate) fn figure(text: &str) -> Option<(&str, Cow<'_, str>, bool)> {
@@ -130,7 +155,9 @@ pub(crate) fn figure(text: &str) -> Option<(&str, Cow<'_, str>, bool)> {
     let body = body.strip_prefix('[')?;
     let at = body.find("](")?;
     let (caption, target) = (&body[..at], &body[at + 2..]);
-    if caption.contains(['[', ']', '\n']) {
+    // An escaped `]` ends no caption.
+    let backslashes = caption.len() - caption.trim_end_matches('\\').len();
+    if caption.contains(['[', ']', '\n']) || backslashes % 2 == 1 {
         return None;
     }
     let target = target.trim_start_matches([' ', '\t', '\n', '\r']);

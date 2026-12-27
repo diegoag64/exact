@@ -40,9 +40,11 @@ private class Session(val android: Activity = Activity()) {
     val manager get() = checkNotNull(android.credentials)
     val replies = mutableListOf<Result<ByteArray>>()
 
-    fun send(operation: String, options: String? = null) = apply {
+    fun send(operation: String, options: String? = null, immediate: Boolean? = null) = apply {
         val arguments = Answer().apply {
-            if (operation == "getClientCapabilities") {
+            if (operation == "get") {
+                list(listOfNotNull(options), 1) { record(2) { text(it); option(immediate, ::boolean) } }
+            } else if (operation == "getClientCapabilities") {
                 list(listOf(options), 1) { record(1) { option(it, ::text) } }
             } else {
                 list(listOfNotNull(options), 1) { record(1) { text(it) } }
@@ -56,15 +58,16 @@ private class Session(val android: Activity = Activity()) {
     fun result(): Ended = read(reply().getOrThrow())
 }
 
-private data class Ended(val status: String, val credential: String?, val message: String?, val prf: Prf?)
+private data class Ended(val status: String, val credential: String?, val message: String?, val prf: Prf?, val code: String? = null)
 private data class Prf(val enabled: Boolean, val first: String?, val second: String?)
 
 private fun read(bytes: ByteArray) = Arguments(bytes).run {
-    record(4) {
+    record(5) {
         val credential = option(::text)
+        val code = option { record(1) { text() } }
         val message = option(::text)
         val prf = option { record(3) { Prf(boolean(), option(::text), option(::text)) } }
-        Ended(text(), credential, message, prf)
+        Ended(text(), credential, message, prf, code)
     }
 }
 
@@ -92,7 +95,13 @@ private fun requests() {
     }
 
     val known = "{$KNOWN}"
-    val option = checkNotNull(Session().send("get", known).manager.asked).options.single()
+    fun request(immediate: Boolean?) = checkNotNull(Session().send("get", known, immediate).manager.asked)
+    val plain = request(null)
+    val option = plain.options.single()
+    check(plain.metadata.values.isEmpty() && request(false).metadata.values.isEmpty())
+    val immediate = request(true)
+    check(immediate.metadata.values == mapOf("$FORMAT.BUNDLE_KEY_PREFER_IMMEDIATELY_AVAILABLE_CREDENTIALS" to true))
+    check(immediate.options.single().data.values == option.data.values)
     check(option.type == request.type && option.query.values == option.data.values)
     check(option.data.values == mapOf<String, Any?>(
         "$FORMAT.BUNDLE_KEY_REQUEST_JSON" to known,
@@ -136,15 +145,20 @@ private fun endings() {
         "${DOM}_NOT_ALLOWED_ERROR" to "cancelled", "${DOM}_ABORT_ERROR" to "cancelled",
         "${DOM}_INVALID_STATE_ERROR" to "exists", "${DOM}_NOT_SUPPORTED_ERROR" to "unsupported",
         "${DOM}_CONSTRAINT_ERROR" to "unsupported",
-    )) check(create(type).result() == Ended(status, null, null, null)) { type }
-    check(create("${DOM}_SECURITY_ERROR").result() == Ended("refused", null, "why", null))
+        "${DOM}_SECURITY_ERROR" to "refused", "${DOM}_DATA_ERROR" to "unknown",
+        "${framework}_INTERRUPTED" to "interrupted", "${framework}_UNKNOWN" to "unknown",
+    )) check(create(type).result() == Ended(status, null, null, null, type)) { type }
 
-    val reading = "android.credentials.GetCredentialException.TYPE"
-    check(get("${reading}_NO_CREDENTIAL").result().status == "missing")
-    check(get("${reading}_USER_CANCELED").result().status == "cancelled")
-    check(get("${DOM.replace("CREATE", "GET")}_SECURITY_ERROR").result() == Ended("refused", null, "why", null))
-    for (type in listOf("${framework}_INTERRUPTED", "${framework}_UNKNOWN", "${DOM}_DATA_ERROR")) {
-        check(create(type).reply().exceptionOrNull()?.message == "why") { type }
+    for ((type, status) in listOf(
+        GetCredentialException.TYPE_NO_CREDENTIAL to "missing",
+        GetCredentialException.TYPE_USER_CANCELED to "cancelled",
+        GetCredentialException.TYPE_INTERRUPTED to "interrupted",
+        GetCredentialException.TYPE_UNKNOWN to "unknown",
+        "${DOM.replace("CREATE", "GET")}_SECURITY_ERROR" to "refused",
+    )) check(get(type).result() == Ended(status, null, null, null, type)) { type }
+    for (type in listOf("private", "private.TYPE_USER_CANCELED", "${DOM}_PRIVATE")) {
+        check(create(type).result() == Ended("unknown", null, null, null))
+        check(get(type).result() == Ended("unknown", null, null, null))
     }
 }
 

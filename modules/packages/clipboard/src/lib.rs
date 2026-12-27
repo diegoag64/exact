@@ -31,8 +31,8 @@ use std::path::PathBuf;
 
 mod identity;
 use identity::{
-    CHANGES, DETECT, EXPIRES_IN, HAS_WEB_URL, KINDS, LINK, READ_TEXT, SENSITIVE, TOO_LARGE,
-    WRITE_TEXT,
+    CHANGES, DETECT, EXPIRES_IN, HAS_WEB_URL, KINDS, LINK, LOCAL_ONLY, READ_TEXT, SENSITIVE,
+    TOO_LARGE, WRITE_TEXT,
 };
 pub use identity::{CORE, MAX_READ_BYTES, PACKAGE_ID, WRITE_HTML, WRITE_PNG, WRITE_URL};
 
@@ -134,7 +134,7 @@ impl ClipboardTempTracker {
 }
 
 /// The options that both writes take.
-fn write_options() -> [FieldDecl; 2] {
+fn write_options() -> [FieldDecl; 3] {
     [
         FieldDecl {
             name: SENSITIVE.into(),
@@ -151,15 +151,24 @@ fn write_options() -> [FieldDecl; 2] {
             optional: true,
             doc: "Milliseconds until the system removes the content.".into(),
         },
+        FieldDecl {
+            name: LOCAL_ONLY.into(),
+            ty: TypeRef::Bool,
+            optional: true,
+            doc: "Keep the content off the person's other devices.".into(),
+        },
     ]
 }
 
-/// `Module.swift` holds the class that each call extends.
-fn apple_sources(call: &str) -> Vec<BundleContribution> {
+/// `Module.swift` holds the class that each call extends. A host links only the files that the
+/// calls of its plan need (`exact_module_schema::local::clipboard_provider`).
+fn apple_sources(files: &[&str]) -> Vec<BundleContribution> {
+    let files = ["Module"].iter().chain(files);
+    let paths: Vec<_> = files.map(|name| format!("swift/{name}.swift")).collect();
     [Target::Ios, Target::Macos]
         .map(|target| BundleContribution::AdapterSources {
             target,
-            paths: vec!["swift/Module.swift".into(), call.into()],
+            paths: paths.clone(),
         })
         .into()
 }
@@ -217,15 +226,21 @@ pub fn schema() -> ModuleSchema {
             shared_rust_core: Some("exact_pkg_clipboard".into()),
             host_services: vec![],
             grants: vec![],
-            // The reader. The Apple hosts link the writer themselves.
-            contributions: apple_sources("swift/ReadText.swift"),
+            // The Apple hosts write plain text themselves.
+            contributions: apple_sources(&["ReadText", "Sanitizer", "Write", "WriteHtml", "WriteText"]),
             required_config_keys: vec![],
             doc: "Text, sanitized HTML, and sanitized PNG/APNG clipboard read/write.".into(),
         },
-        slice(LINK, "exact_clipboard_link", "Write an address."),
-        slice(KINDS, "exact_clipboard_kinds", "Follow the kinds of content on the clipboard."),
         SliceDecl {
-            contributions: apple_sources("swift/WebURL.swift"),
+            contributions: apple_sources(&["Address", "Write", "WriteUrl"]),
+            ..slice(LINK, "exact_clipboard_link", "Write an address.")
+        },
+        SliceDecl {
+            contributions: apple_sources(&["Kinds"]),
+            ..slice(KINDS, "exact_clipboard_kinds", "Follow the kinds of content on the clipboard.")
+        },
+        SliceDecl {
+            contributions: apple_sources(&["WebURL"]),
             ..slice(DETECT, "exact_clipboard_detect", "What the clipboard probably holds, without its contents.")
         }],
         providers: vec![ProviderDecl {
@@ -252,13 +267,10 @@ pub fn schema() -> ModuleSchema {
                             Some(vec![CORE, LINK]),
                             Some("A page cannot see what the clipboard holds without asking to read it."),
                         ),
-                        Target::Ios | Target::Macos => (
-                            Some(vec![CORE, DETECT]),
-                            Some("writeUrl works on Linux and the web, and clipboardKinds on Linux."),
-                        ),
+                        Target::Ios | Target::Macos => (None, None),
                         _ => (
                             Some(vec![CORE]),
-                            Some("writeUrl works on Linux and the web, clipboardKinds on Linux, and hasProbableWebURL on iOS and macOS."),
+                            Some("writeUrl works on iOS, macOS, Linux and the web, clipboardKinds on iOS, macOS and Linux, and hasProbableWebURL on iOS and macOS."),
                         ),
                     };
                     TargetSupport {

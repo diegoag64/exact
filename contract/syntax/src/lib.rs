@@ -46,6 +46,7 @@ pub mod params;
 pub mod parser;
 mod part;
 mod platform_arms;
+pub mod same;
 pub mod scope;
 pub mod sequence;
 mod share;

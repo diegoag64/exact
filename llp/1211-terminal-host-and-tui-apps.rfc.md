@@ -62,7 +62,7 @@ Under `rules/DEFERRED.md` and LLP 1207 D8, public beta targets Web, iOS, and And
   - Point padding, margin, and gap quantize to whole cells on their axis.
   - Control/field leaves report whole-cell intrinsic metrics rather than mobile pixel defaults.
   - `CellPlatform: exact_scene::text::StyledPlatform` (UAX #29 grapheme clusters, UAX #14 line breaking, East Asian wide = 2, emoji presentation = 2, ambiguous = 1) floors offered definite widths to whole columns (`floor(w / 8) * 8`) before wrapping so layout line breaks, painting, caret placement, and link hit rects agree exactly.
-  - A line of plain ASCII ends only after a space; any other line ends where UAX #14 allows, or between two kept spaces. A piece wider than the line breaks between clusters. A collapsible space past the last column hangs (CSS Text 3 §4.1.2), and a kept space takes its column. The min-content width is the widest piece between two such line ends.
+  - A line ends where UAX #14 allows, or between two kept spaces. The host skips the search for ASCII words whose only line ends are their spaces. A piece wider than the line breaks between clusters. A collapsible space past the last column hangs (CSS Text 3 §4.1.2), and a kept space takes its column. Collapsible spaces that begin a text stay when the first piece fits after them on the row; otherwise they are dropped, so that they leave no blank row. The min-content width is the widest piece between two such line ends.
 
 ### D3. Revision-stamped terminal companion snapshot (zero `scene.json` bloat)
 
@@ -76,6 +76,7 @@ Instead, `host/terminal` follows `scene/focus`'s separate-crate companion patter
   - the presence of a submit handler on a single-line field and field preferences for `inputmode`, `maxlength` in UTF-16 units (absent for an input type to which HTML gives none, such as `number`) and light and dark `::placeholder` colors (LLP 1197 D2). A hint is drawn in its color, reduced to the terminal's depth. Without a color, or in a monochrome terminal, it is faint, so that it differs from a value. Publish a revision even when only a limit, hint or color changes.
   - per-node optional metadata (`id`, `test_id`, `href`, `aria_keyshortcuts`, `placeholder`, `secure`, `value`, `role_log`, `aria_busy`, `markup_markdown`, `image_source`),
   - per-node terminal visual decorations (`border_style`, `opacity`, `text_decoration`, `font_slant`, `white_space`, `text_overflow`, `z_index`),
+  - the source and `text-transform` of each Markdown text, for a host that selects `markdown-pieces`,
   - per-scroller content bounds (`content_width`, `content_height`) for scroll clamping and scrollbar rendering.
 - Log metadata accepts the resolved log role or a complete, case-sensitive `log` token separated by ASCII whitespace. Read the tokens from the published row. The allocation check `display_metadata_reads_role_tokens_without_copying_each_one` permits at most one extra request per three displayed nodes for the companion on its 96-button fixture.
 - The terminal keeps the complete node map. A pixel display can omit an opaque passive box with no other metadata (LLP 1231 D3). Compare a later metadata-only update to the omitted defaults so changing opacity alone can publish a revision.
@@ -98,7 +99,7 @@ After resolving a live companion handler, refresh the frames its action can read
 
 In a monospace terminal grid, bold, italic, underline, strikethrough, and color never change glyph advance width. Therefore layout needs no multi-run inline formatting engine:
 
-- **Wrapped Markdown prose (`apps/llp`, `apps/harness`):** Author with Contract's existing `text markup="markdown"`. Layout measures the plain text (after stripping hidden Markdown markers via `exact3/markdown::plain` / `pieces`) with `CellPlatform`; at paint time, `host/terminal` styles each character cell directly from `exact3/markdown::style(source, None)` / `pieces(source)` (one parser across Exact 3, P11). Inline links carry their cell rectangles into `Painted::runs` for click dispatch.
+- **Wrapped Markdown prose (`apps/llp`, `apps/harness`):** Author with Contract's existing `text markup="markdown"`. Layout measures the plain text (after stripping hidden Markdown markers via `exact3/markdown::plain` / `pieces`) with `CellPlatform`; the companion carries the source of each Markdown text, and `host/terminal` styles each character cell from the same `pieces` of the texts it paints. The scene's `Text` row holds the words shown, so reading it as Markdown again would turn a literal `# h` into a heading (one parser across Exact 3, P11). Inline links carry their cell rectangles into `Painted::runs` for click dispatch.
 - **Unwrapped highlighted lines (`apps/vim` viewport, diffs, syntax-highlighted code, ANSI art):** Render each line as an ordinary `row` of closed-variant `text` leaves using Contract's existing flex layout and closed-alternative styles.
 
 ### D5. Keyboard, focus, commands, and synchronous surface samples

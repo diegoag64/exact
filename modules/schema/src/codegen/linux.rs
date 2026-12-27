@@ -72,13 +72,13 @@ fn commands(view: &ViewDecl) -> Result<Commands, String> {
                 "super::Json::from(Implementation::{method}(self, {args} {{"
             )
             .unwrap();
-            service::fields(COMMAND, &mut cases, name, &cmd.args)?;
+            service::fields(COMMAND, &[], &mut cases, name, &cmd.args)?;
             cases.push_str("})?),\n");
         } else {
             let variant = rust_command(name);
             writeln!(variants, "{variant} {{ {fields} }},").unwrap();
             writeln!(cases, "{{ self.command(Command::{variant} {{").unwrap();
-            service::fields(COMMAND, &mut cases, name, &cmd.args)?;
+            service::fields(COMMAND, &[], &mut cases, name, &cmd.args)?;
             cases.push_str("}); super::Json::Null },\n");
         }
     }
@@ -246,7 +246,7 @@ pub(super) fn operations(
         .operations
         .iter()
         .partition(|op| op.affinity == ExecutionAffinity::Pool);
-    service::operations(HOST, &pool, streams, out)?;
+    service::operations(HOST, &schema.enums, &pool, streams, out)?;
     let presenter = if main.is_empty() {
         "None"
     } else {
@@ -257,7 +257,7 @@ pub(super) fn operations(
         }
         out.push_str("}\nfn present(session:&str,method:&str,fields:&Fields) -> Result<exact_linux::desktop::editor::Action,String> {\nmatch method {\n");
         for op in main {
-            service::arguments(HOST, out, op)?;
+            service::arguments(HOST, &schema.enums, out, op)?;
             writeln!(
                 out,
                 "}}; args.validate()?; Presenter::{}(session,args).map({effect}::encode) }}",

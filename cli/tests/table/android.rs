@@ -867,6 +867,13 @@ fn native_checks_explain_how_to_float_a_video_or_omit_it() {
 }
 
 #[test]
+fn android_takes_the_time_of_an_audio() {
+    let source = b"component App:\n  view:\n    audio \"/song.mp3\" paused=true currentTime=3\n";
+    let (out, _) = run("exact check android", &[("app.contract", source)]);
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+}
+
+#[test]
 fn linux_reports_only_the_failed_admission_step_for_video() {
     let source = b"component App:\n  view:\n    video \"/clip.mp4\"\n";
     let manifest = br#"{"app":{"id":"org.Test.Movie","name":"Movie"}}"#;

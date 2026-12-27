@@ -21,7 +21,12 @@ struct ASAuthorization { let credential: Any }
   weak var presentationContextProvider: (any ASAuthorizationControllerPresentationContextProviding)?
 
   init(authorizationRequests: [ASAuthorizationRequest]) {}
+  var immediate = false
   func performRequests() { Self.open.append(self) }
+  func performRequests(options: AuthenticationServices.ASAuthorizationController.RequestOptions) {
+    immediate = options == .preferImmediatelyAvailableCredentials
+    Self.open.append(self)
+  }
   func cancel() { Self.open.removeAll { $0 === self } }
 }
 
@@ -114,6 +119,26 @@ final class LAContext {
       precondition(context.invalidated)
       precondition(answer == PasskeyCapabilities(deviceSecure: secure))
     }
+    let args = ExactPasskeys_SignalCurrentUserDetailsArgs(
+      displayName: nil, name: "new-login", rpId: "example.org", userId: "AQID")
+    let sent = await ExactPasskeysModule.update(args) { domain, handle, login in
+      check(domain == "example.org" && handle == Data([1, 2, 3]) && login == "new-login")
+    }
+    check(sent.status == .submitted)
+    let refused = await ExactPasskeysModule.update(args) { _, _, _ in
+      throw ASAuthorizationError(.failed)
+    }
+    check(refused.status == .refused)
+    let nowhere = ExactPasskeys_SignalCurrentUserDetailsArgs(
+      displayName: nil, name: "new-login", rpId: " ", userId: "AQID")
+    let blank = await ExactPasskeysModule.update(nowhere) { _, _, _ in fatalError("blank domain") }
+    check(blank.status == .refused)
+    let both = ExactPasskeys_SignalCurrentUserDetailsArgs(
+      displayName: "New name", name: "new-login", rpId: "example.org", userId: "AQID")
+    let unsupported = await ExactPasskeysModule.update(both) { _, _, _ in
+      fatalError("lost displayName")
+    }
+    check(unsupported.status == .unknown)
     if #available(macOS 15, *) { try await Ceremonies.run() }
   }
 }
@@ -318,21 +343,25 @@ enum Ceremonies {
             userInfo: [NSLocalizedDescriptionKey: "Not associated with domain example.org"]))
       }
     }
-    for (code, status) in [(1001, .cancelled), (1006, .exists), (1010, .unsupported)]
+    for (code, status) in [
+      (1001, .cancelled), (1006, .exists), (1010, .unsupported), (1004, .refused), (1000, .unknown),
+      (1005, .unknown),
+    ]
       as [(Int, PasskeyStatus)]
     {
       let result = try fail(code)
       check(result.status == status && result.credential == nil && result.message == nil)
+      check(result.failure?.code == String(code) && result.prf == nil)
     }
-    let refused = try fail(1004)
-    check(refused.status == .refused && refused.message!.contains("example.org"))
-    do {
-      _ = try fail(1000)
-      fatalError("an unknown error became data")
-    } catch let error as ASAuthorizationError { check(error.code == .unknown) }
+    let foreign = PasskeyResult(NSError(domain: "private", code: 1001))
+    check(foreign.status == .unknown && foreign.failure == nil)
 
     let left = try Ceremony(signIn(), in: NSWindow(), prf: false) { _ in }
     left.start()
+    check(!ASAuthorizationController.open.last!.immediate)
+    left.stop()
+    left.start(immediate: true)
+    check(ASAuthorizationController.open.last!.immediate)
     left.stop()
     check(ASAuthorizationController.open.isEmpty, "a retired call kept its sheet")
   }

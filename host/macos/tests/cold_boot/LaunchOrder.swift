@@ -246,6 +246,8 @@ final class SessionView: NSView {
     planData: Data, startURL: String, frame: NSRect, appHandle: UnsafeMutableRawPointer?,
     sessionId: UInt64, isPrimary: Bool, rooted: Bool
   ) {
+    // A rooted window starts with one tab.
+    precondition(isPrimary && !rooted, "the first window has only the tab it opened at")
     super.init(frame: frame)
   }
 

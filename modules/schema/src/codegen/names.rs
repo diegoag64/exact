@@ -128,6 +128,7 @@ const RUST: Host = Host {
         unsized use virtual where while yield
     ],
     conflicts: &[
+        (EnumProtocol, &["str"]),
         (OptionalType, &["Option"]),
         (ListType, &["Vec"]),
         (BytesType, &["Vec"]),

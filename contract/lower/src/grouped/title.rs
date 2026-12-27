@@ -96,13 +96,13 @@ pub(crate) enum Follow {
 }
 
 impl Follow {
-    /// UIKit's cells and the web's rows start the line at the title. On the Mac a `List` does and
-    /// a grouped `Form` does not: its line has the row's inset at both ends whatever leads the
-    /// row, also under SwiftUI's `listRowSeparatorLeading` (macOS 27.3). The other hosts draw no
-    /// separator.
+    /// UIKit's cells and the rows of the web and Linux start the line at the title. On the Mac a
+    /// `List` does and a grouped `Form` does not: its line has the row's inset at both ends
+    /// whatever leads the row, also under SwiftUI's `listRowSeparatorLeading` (macOS 27.3). The
+    /// other hosts draw no separator.
     pub(super) fn on(platform: Option<&str>, style: &str) -> Self {
         match platform {
-            None | Some("ios" | "web") => Self::Artwork,
+            None | Some("ios" | "linux" | "web") => Self::Artwork,
             Some("macos") if style == "plain" => Self::Leading,
             _ => Self::Never,
         }
@@ -205,10 +205,10 @@ mod tests {
     #[test]
     fn a_line_follows_the_title_where_the_platform_list_does() {
         for style in ["inset-grouped", "grouped", "plain"] {
-            for host in [None, Some("ios"), Some("web")] {
+            for host in [None, Some("ios"), Some("linux"), Some("web")] {
                 assert!(Follow::on(host, style) == Follow::Artwork, "{host:?}");
             }
-            for host in ["android", "linux", "windows"] {
+            for host in ["android", "windows"] {
                 assert!(Follow::on(Some(host), style) == Follow::Never, "{host}");
             }
             let list = Follow::on(Some("macos"), style) == Follow::Leading;

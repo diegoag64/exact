@@ -204,10 +204,10 @@ test "it stays":
   expect text "n" == "1"
 ```
 ### composing a screen
-One primary action: `buttonStyle="filled"`. Put `input(type="search")` in `header`, forms in `grouped-form`. Indent an empty list's `button` under `EmptyState:`.
+One main action: `buttonStyle="filled"`. Put `input(type="search")` in `header`, forms in `grouped-form`. Put an empty list's `button` in `EmptyState:`.
 ```contract
 use DoneMark from "exact:content"
-column(gap=16, padding=16):
+column(gap=8, padding=8):
   DoneMark(caption="Mon", done=true)
-  button("Log", buttonStyle="filled")
+  button("Log", popovertarget="log", buttonStyle="filled")
 ```

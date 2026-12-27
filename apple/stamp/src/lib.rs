@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod classify;
+pub mod drag_files;
 pub mod fs_confined;
 pub mod gesture;
 pub mod host_manifest;

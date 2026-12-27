@@ -1046,6 +1046,14 @@ impl ComputedStyle {
         })
     }
 
+    /// Whether this snap port or area has other scroll spacing than `old`.
+    #[cfg(exact_native)]
+    pub(crate) fn snap_respaced(&self, old: &Self) -> bool {
+        let spacing = [StylePropId::SCROLL_MARGIN, StylePropId::SCROLL_PADDING];
+        let mut edges = spacing.as_flattened().iter();
+        self.snap() != 0 && edges.any(|&edge| self.extension(edge) != old.extension(edge))
+    }
+
     /// Track stop changes even when the alignment and frame stay fixed.
     pub fn snap(&self) -> u8 {
         let keyword = |id| match self.extension(id) {

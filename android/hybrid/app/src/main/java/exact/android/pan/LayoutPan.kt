@@ -2,6 +2,8 @@ package exact.android
 
 import android.view.MotionEvent
 import android.view.VelocityTracker
+import kotlin.math.cos
+import kotlin.math.sin
 
 internal const val LAYOUT_PANS = true
 
@@ -19,14 +21,34 @@ internal class PanTarget(node: SceneNode, val policy: Int, val scrollCount: Int)
 
     fun enabled(scene: SceneState): Boolean {
         val node = scene.nodes[id] ?: return false
-        return node.motion?.policy == policy && !node.isDisabled && !node.isPointerNone
+        return node.motion?.policy?.and(63) == policy && !node.isDisabled && !node.isPointerNone
     }
 
     fun live(scene: SceneState, root: Int) =
         enabled(scene) && mounted(scene, root) && isCanvasTargetLive(scene, id, generation, root)
 }
 
+// Only the linear part matters. Translation moves the contact and the box together.
+internal class PanAxes(val a: Float, val b: Float, val c: Float, val d: Float)
+
 internal abstract class CanvasHitState {
+    var panAxes: PanAxes? = null
+
+    fun transformPan(gt: GestureTransform) {
+        val angle = gt.rotateDeg * (Math.PI / 180.0)
+        val cos = cos(angle).toFloat()
+        val sin = sin(angle).toFloat()
+        val p = panAxes
+        panAxes = if (p == null) {
+            PanAxes(cos * gt.scale, sin * gt.scale, -sin * gt.scaleY, cos * gt.scaleY)
+        } else {
+            PanAxes(
+                (p.a * cos + p.c * sin) * gt.scale, (p.b * cos + p.d * sin) * gt.scale,
+                (p.c * cos - p.a * sin) * gt.scaleY, (p.d * cos - p.b * sin) * gt.scaleY,
+            )
+        }
+    }
+
     internal var pans: ArrayList<PanTarget>? = null
     val hasPan get() = !pans.isNullOrEmpty()
 
@@ -45,11 +67,33 @@ internal abstract class CanvasHitState {
     }
 }
 
-internal fun includePan(hit: CanvasHitState, node: SceneNode, scrollCount: Int) {
+internal fun includePan(
+    hit: CanvasHitState, node: SceneNode, scrollCount: Int, x: Float, y: Float, height: Float,
+) {
     val policy = node.motion?.policy ?: 0
     if (policy and 4 != 0 && !node.isDisabled && !node.isPointerNone) {
+        if (policy ushr 8 != 0) {
+            val w = node.shownWidth
+            val m = hit.panAxes
+            // Project both sides of the contact onto each screen axis. The nearer
+            // extreme on that axis is an edge of the painted bounding box.
+            fun edge(a: Float, b: Float) =
+                (if (a >= 0) a * x else -a * (w - x)) + (if (b >= 0) b * y else -b * (height - y))
+            val left = if (m == null) x else edge(m.a, m.c)
+            val right = if (m == null) w - x else edge(-m.a, -m.c)
+            val top = if (m == null) y else edge(m.b, m.d)
+            val bottom = if (m == null) height - y else edge(-m.b, -m.d)
+            if (left < 0f || right < 0f || top < 0f || bottom < 0f) return
+            val distance = when ((policy ushr 6) and 3) {
+                0 -> left
+                1 -> right
+                2 -> top
+                else -> bottom
+            }
+            if (distance > Float.fromBits((policy ushr 8) shl 7)) return
+        }
         val targets = hit.pans ?: ArrayList<PanTarget>(1).also { hit.pans = it }
-        targets.add(PanTarget(node, policy, scrollCount))
+        targets.add(PanTarget(node, policy and 63, scrollCount))
     }
 }
 
@@ -74,16 +118,11 @@ internal fun CanvasHitResult.choosePan(scene: SceneState, root: Int, dx: Float, 
     }
 }
 
-internal fun hasLayoutPan(scene: SceneState, nodeId: Int, root: Int, dx: Float, dy: Float): Boolean {
-    val hit = CanvasHitResult(rootOverride = root)
-    var id = nodeId
-    for (depth in 0 until MAX_SCENE_DEPTH) {
-        val node = scene.nodes[id] ?: return false
-        hit.include(node)
-        if (id == root || node.parentId == 0 || node.isDialogRoot) break
-        id = node.parentId
-    }
-    return hit.choosePan(scene, root, dx, dy) != null
+// Keep the bands measured at DOWN when a publication moves the native view.
+internal fun CanvasHitResult.keepPanStart(down: CanvasHitResult): Boolean {
+    if (!sameScrollers(down)) return false
+    pans = down.pans
+    return true
 }
 
 // NativeEvent tags from scene/tables/scene.json.

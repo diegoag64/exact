@@ -16,7 +16,7 @@ pub fn linux_access(schema: &ModuleSchema) -> Result<LinuxAccess, String> {
         && schema
             .slices
             .iter()
-            .all(|s| matches!(s.name.as_str(), "local" | "dismiss"))
+            .all(|s| matches!(s.name.as_str(), "local" | "dismiss" | "badge"))
     {
         return Ok(LinuxAccess::Plain);
     }

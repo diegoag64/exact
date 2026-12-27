@@ -1,13 +1,28 @@
 pub const PACKAGE_ID: &str = "@exact/passkeys";
 pub const PROBE: &str = "getClientCapabilities";
 pub const CAPABILITIES: &str = "capabilities";
+pub const DETAILS: &str = "details";
+pub const SIGNAL: &str = "signalCurrentUserDetails";
 pub const CORE: &str = "core";
 pub const CREATE: &str = "create";
+pub const IMMEDIATE: &str = "preferImmediatelyAvailableCredentials";
 pub const GET: &str = "get";
+pub const SUPPORT: &str = "support";
 pub const SUPPORTED: &str = "isSupported";
-pub const CALLS: &[&str] = &[CREATE, GET, SUPPORTED];
+pub const CALLS: &[&str] = &[CREATE, GET];
 pub const GRANT: &str = "passkeys";
 pub const RP_ID: &str = "passkeys.rpId";
+
+pub fn name_refusal(host: &str, display_name: bool) -> Option<String> {
+    let remedy = match (host, display_name) {
+        ("ios" | "macos", true) => {
+            "Remove `displayName`. This system can update only the login name."
+        }
+        ("android" | "web", false) => "Supply `displayName` as well as the login name.",
+        _ => return None,
+    };
+    Some(format!("`{SIGNAL}` on `{host}`: {remedy}"))
+}
 
 /// The domain the app's passkeys belong to. WebAuthn's relying party identifier is a
 /// domain name, and a native app needs one that serves its association file over HTTPS.

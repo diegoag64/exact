@@ -4,12 +4,14 @@ import android.content.ClipData
 import android.os.TransactionTooLargeException
 import exact.android.ExactModuleContext
 
+@Suppress("UNUSED_PARAMETER")
 internal suspend fun writeHtml(
     context: ExactModuleContext,
     html: String,
     text: String?,
     sensitive: Boolean?,
     expiresIn: Double?,
+    localOnly: Boolean?,
 ): String {
     val clean = try {
         ExactClipboardSanitizer.sanitizeHtml(html.toByteArray())

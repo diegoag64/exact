@@ -85,7 +85,7 @@ internal inline fun Spanned.showPills(fills: Boolean, labels: Boolean) {}
 internal inline fun ExactCanvasView.drawSelectedPills(canvas: Canvas, node: SceneNode) = false
 internal inline fun ExactCanvasView.readyPills(layout: StaticLayout) {}
 internal inline fun ExactCanvasView.pressAtom(id: Int, atom: Atom, metaState: Int) {}
-internal inline fun CanvasHitResult.pressAtom(node: SceneNode, sx: Float, sy: Float, x: Float, y: Float) = false
+internal inline fun CanvasHitResult.pressAtom(node: SceneNode, sx: Float, sy: Float, x: Float, y: Float, height: Float) = false
 internal inline fun SceneState.describeAtoms(info: AccessibilityNodeInfo, node: SceneNode) {}
 internal inline fun SceneState.spokenPills(node: SceneNode): CharSequence? = null
 internal inline fun SceneState.atomNamed(node: SceneNode, action: Int): Pair<SceneNode, Atom>? = null

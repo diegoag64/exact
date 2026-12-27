@@ -50,6 +50,24 @@ pub(super) fn watch_size(
     report
 }
 
+/// Tell the worker where the window has scrolled its page, now and after each step.
+pub(super) fn follow_page(port: &ScrolledWindow, tx: &Sender<Action>) {
+    let axes = [port.hadjustment(), port.vadjustment()];
+    // The adjustments own these callbacks, so the callbacks hold them weakly.
+    let weak = [&axes[0], &axes[1]].map(|a| a.downgrade());
+    let tx = tx.clone();
+    let report = Rc::new(move || {
+        if let [Some(x), Some(y)] = [&weak[0], &weak[1]].map(|a| a.upgrade()) {
+            let _ = tx.send(Action::Page([x.value() as f32, y.value() as f32]));
+        }
+    });
+    report();
+    for axis in axes {
+        let report = report.clone();
+        axis.connect_value_changed(move |_| report());
+    }
+}
+
 // Each unmounted prefix or suffix is one spacer. At the real document
 // edges keep the list's own padding available for scrolling.
 pub(super) fn mounted_rows(scene: &exact_scene::Snapshot, children: &[u32]) -> Option<(i32, i32)> {

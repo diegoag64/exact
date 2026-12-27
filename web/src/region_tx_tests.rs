@@ -641,8 +641,8 @@ fn a_component_that_calls_a_route_change_keeps_the_routes_together() {
 /// `typeof` is safe.
 fn undefined_names(script: &str) -> Vec<String> {
     const BROWSER: &str = "AbortController Array Blob Boolean CSS Date Element Error Event \
-        Infinity JSON Map Math MouseEvent MutationObserver NaN Node Number Object Promise Request \
-        ResizeObserver Set String Symbol TextDecoder URL URLSearchParams WeakMap WeakSet \
+        Infinity Intl JSON Map Math MouseEvent MutationObserver NaN Node Number Object Promise \
+        Request ResizeObserver Set String Symbol TextDecoder URL URLSearchParams WeakMap WeakSet \
         addEventListener cancelAnimationFrame clearTimeout console crypto decodeURIComponent \
         document encodeURIComponent fetch getComputedStyle globalThis history innerHeight \
         innerWidth isFinite location matchMedia navigation navigator parseInt performance \

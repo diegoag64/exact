@@ -278,7 +278,7 @@ final class SnapChangesTest {
         while (wheel.shelf.getScrollY() < 60) {
             var step = MotionEvent.obtain(1L, 20, ACTION_SCROLL, 80, 80, 0);
             step.wheelForTest = -1;
-            if (!wheel.canvas.scrollByWheel$main(step, false)) throw new AssertionError("wheel step");
+            if (!CanvasScrollKt.scrollByWheel(wheel.canvas, step, false)) throw new AssertionError("wheel step");
         }
         wheel.expect(wheel.shelf.getScrollY());
         wheel.canvas.getWheelEnd$main().run();

@@ -478,12 +478,24 @@ splits only if it sends data or a request reads the route. A guard is asked
 before its page's view loads, so the browser requests no view that a guard
 refuses. The file of that view stays public. The first page of a tab loads
 when the tab first shows. A list that shows every tab at once needs all of
-them at the start. Shells with cookie sign-in, a drawing, a world, a height
-drag, a tool for the browser's assistant or no qualifying views keep one script. So do shells whose `outlet` has
-a guard that waits for a resource. So does an app whose own module or
-installed provider has code that can start a worker, run Wasm or `eval`, or
-load a script. An app with a live Markdown reader splits in that case too,
-because its page has the same policy without the split.
+them at the start.
+
+A client shell with cookie or browser sign-in can split too. If a guard
+refuses the open page after the login changes, that page closes at once. The
+page that the guard names fills in when its view arrives. Without
+`client_shell`, an app with sign-in never splits. If the build refuses it with
+`Publish without split regions`, set `client_shell` to `true`.
+
+Shells with a drawing, a world, a height drag, a tool for the browser's
+assistant or no qualifying views keep one script. So do shells whose `outlet`
+has a guard that waits for a resource, including one that reads
+`exactAccount()`. To split a shell with an account guard, draw each view under
+a direct comparison such as `if top(nav).name == "item":` instead of `outlet`.
+
+An app also keeps one script if its own module or installed provider has code
+that can start a worker, run Wasm or `eval`, or load a script. An app with a
+live Markdown reader splits in that case too, because its page has the same
+policy without the split.
 
 A shell that keeps one script loads it from the file `assets/session.<hash>.js`,
 named by its contents. Let browsers keep it for a year with
@@ -553,17 +565,22 @@ example, `/shop/bookmarks` before `/shop/:category` can coexist with
 `/guide/:slug` and its list of pages.
 
 For two patterns with captures to share URLs, omit static pages and use only
-ASCII letters, digits and `-._~` in every literal segment in the table. No path
-parameter in the table can have a type other than `string`. Find
+ASCII letters, digits and `-._~` in every literal segment in the table. The path
+parameters of both patterns must have type `string`. Find
 the first position where one pattern has a literal and the other has a capture.
 Declare the pattern with the literal first. It owns the shared URLs. For
 example, put `/studio/:id` before `/:ws/search` and `/:ws/studio/reports`
 before `/:ws/studio/:id`. Patterns that differ only in parameter names still fail.
 
+A route is chosen before its parameter types are read. Put `/new/:tab` before
+`/:id: uint/x`: in the other order `/new/x` would reach the second pattern and fail,
+because `new` is not a number. `exact check` names the route to declare first.
+
 `exact check` rejects `path("search", "studio")` because `/studio/search`
 opens the studio route. A value that is not a constant is checked when the app
 builds the path: with `code` equal to `"new"`, `path("note", code)` fails
-instead of opening another route.
+instead of opening another route. A page that another route lists in `pages=` is
+checked in the same way.
 
 The order needs no setting. In a table without typed parameters and redirects,
 `web_routes.reserved_literals` in `app.json` lets a web app use literals with
@@ -811,7 +828,8 @@ that zooms at the tapped point.
 
 A standalone publisher reads the motion module from the path in
 `EXACT_WEB_MOTION_WASM`. To build that module, run this command in the
-matching checkout. Add `--features tap-position` only if a `dblclick`
+matching checkout. Add `--features pinch` if the app has a `pinch` or
+`pinchrelease` action, or `--features tap-position` if only a `dblclick`
 action takes a `TapEvent`.
 
 ```sh
@@ -899,9 +917,10 @@ only while the login holds and checks again afterward. If the directory
 cannot open, the handle reports storage unavailable.
 
 The publisher refuses account endpoints off the account origin, `{secret:…}`
-headers, snapshots, split regions, fragments, embedding, `keep`,
-`event_streams` and a source that declares `Exact-Login`. Pages without
-account operations carry none of this runtime.
+headers, snapshots, fragments, embedding, `keep`, `event_streams` and a source
+that declares `Exact-Login`. It also refuses split regions, which
+[`client_shell`](#loading-client-routes) avoids. Pages without account
+operations carry none of this runtime.
 
 All cookie sessions use Web Locks and BroadcastChannel to coordinate the
 account POSTs. The session GET establishes an in-memory `Exact-Login` value.

@@ -40,6 +40,8 @@ public final class Rect {
     }
     public int width() { return right - left; }
     public int height() { return bottom - top; }
+    public float exactCenterX() { return (left + right) * 0.5f; }
+    public float exactCenterY() { return (top + bottom) * 0.5f; }
     public boolean isEmpty() { return left >= right || top >= bottom; }
 
     @Override

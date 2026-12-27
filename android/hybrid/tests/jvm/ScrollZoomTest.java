@@ -348,7 +348,7 @@ final class ScrollZoomTest {
         wheel.lift();
         var step = MotionEvent.obtain(1, wheel.now, ACTION_SCROLL, 100, 300, 0);
         step.wheelForTest = -60;
-        check(wheel.canvas.scrollByWheel$main(step, false), "wheel pans the zoomed photo");
+        check(CanvasScrollKt.scrollByWheel(wheel.canvas, step, false), "wheel pans the zoomed photo");
         wheel.shows("after the wheel", 2, 200, 360);
         wheel.resize(600, 400);
         wheel.shows("turn after the wheel", 2, 300, 240);

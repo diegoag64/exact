@@ -70,11 +70,28 @@ fn a_file_listed_under_one_host_is_in_that_app_alone() {
     fs::write(app.join("app.json"), manifest).unwrap();
     let plan = contract::compile(source).unwrap();
     let manifest = Manifest::read(&app).unwrap();
-    let missing = manifest.check_files(&app, "ios").unwrap_err();
+    let missing = |host: &str| manifest.check_files(&app, host).unwrap_err();
+    for host in ["ios", "web"] {
+        assert!(missing(host).contains("both.mp3"), "{}", missing(host));
+    }
+    // Only the app for Android needs this file, so the others build without it.
+    fs::write(app.join("assets/both.mp3"), "data").unwrap();
+    for host in ["ios", "macos", "web", "linux", "windows"] {
+        manifest.check_files(&app, host).unwrap();
+    }
     assert!(
-        missing.contains("assets/tape") || missing.contains("both.mp3"),
-        "{missing}"
+        missing("android").contains("one.png"),
+        "{}",
+        missing("android")
     );
+    let refused = manifest.check_assets(&app, "ios", &plan).unwrap_err();
+    assert!(refused.contains("`host.ios.assets`"), "{refused}");
+    // So is a file in a folder that is missing here.
+    fs::remove_dir(app.join("assets/tape")).unwrap();
+    let inside = contract::compile(&source.replace("one.png", "tape/1.png")).unwrap();
+    let refused = manifest.check_assets(&app, "ios", &inside).unwrap_err();
+    assert!(refused.contains("assets/tape/1.png"), "{refused}");
+    fs::create_dir(app.join("assets/tape")).unwrap();
     for file in files {
         fs::write(app.join(file), "data").unwrap();
     }

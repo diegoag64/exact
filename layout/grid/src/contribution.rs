@@ -385,11 +385,6 @@ impl GridFrame {
             );
             if shrinks {
                 sizes.min_content = limits[0];
-            } else if let Some(block) = parent.basis[1] {
-                sizes.max_content = sizes
-                    .max_content
-                    .min(block - margins)
-                    .max(sizes.min_content);
             }
             sizes
         } else if let Some(ratio) = column_ratio {

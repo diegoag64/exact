@@ -22,6 +22,9 @@ struct Request {
     source_map: bool,
     #[serde(default)]
     stateless_native: bool,
+    /// The sources share the retained realm of a `dataActor`.
+    #[serde(default)]
+    actor: bool,
     /// The names that `app.json` and the plan's request headers keep, given by a caller that
     /// links a secret store. Without them the bytecode cannot keep a secret.
     #[serde(default)]
@@ -67,7 +70,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let env = PublicEnv::for_app(request.settings, request.contract_reads);
     let result = if request.source_map {
-        native_product_with_map(&req, &env).map(|(product, map)| (product, Some(map)))
+        native_product_with_map(&req, &env, request.actor)
+            .map(|(product, map)| (product, Some(map)))
+    } else if request.actor {
+        native_product(&req, &env, true).map(|product| (product, None))
     } else if let (true, Some(reserved)) = (request.stateless_native, &request.reserved) {
         let reserved = Reservations {
             auth: reserved.auth.clone(),

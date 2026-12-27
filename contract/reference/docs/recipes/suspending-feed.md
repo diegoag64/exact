@@ -17,7 +17,6 @@ stream's `cancel()` method. Check that closing the gate releases the
 connection and reopening it creates a new one. If the service uses
 [single-use tickets](socket-ticket.md), request another ticket.
 
-**Linux and Windows** read both kinds of stream the same way. **Android**
-reads a server-sent stream and refuses a WebSocket source. The
+**Android, Linux and Windows** read both kinds of stream the same way. The
 Exact 2 `fetch` option `exactStream` cannot open a socket in an Exact 3
 named TypeScript source.

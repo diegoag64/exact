@@ -110,6 +110,68 @@ async function loads(page, text) {
   await page.getByRole('button', {name: text, exact: true}).waitFor();
 }
 
+const selfImports = {
+  alone: {
+    'modules/viewer/web/index.mjs': `globalThis.starts = (globalThis.starts ?? 0) + 1;
+export const word = "ready";
+const own = () => import("./index.mjs");
+const check = async () => (await own()) === (await own());
+`,
+  },
+  'beside other files': {
+    'modules/viewer/web/index.mjs': `import { entry, lazy } from "./other.mjs";
+globalThis.starts = (globalThis.starts ?? 0) + 1;
+export const word = "ready";
+const own = () => import("./index.mjs");
+const check = async () => {
+  const [self, other, late] = await Promise.all([own(), entry(), lazy()]);
+  return self === other && self === await late.entry() && late === await late.own();
+};
+`,
+    'modules/viewer/web/other.mjs': `export const entry = () => import("./index.mjs");
+export const lazy = () => import("./late.mjs");
+`,
+    'modules/viewer/web/late.mjs': `export const entry = () => import("./index.mjs");
+export const own = () => import("./late.mjs");
+`,
+  },
+};
+
+for (const [name, files] of Object.entries(selfImports)) for (const dev of [false, true])
+test(`a provider imports its own entry, ${name}, dev=${dev}`, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'exact-module-self-'));
+  const entry = 'modules/viewer/web/index.mjs', out = join(root, 'site');
+  const app = writeApp(root, {...viewer, ...files, [entry]: files[entry] + `
+export const roster = {"viewer-view": {view: class {
+  constructor({element}) {
+    const button = element.appendChild(document.createElement("button"));
+    button.textContent = "Load";
+    button.onclick = async () => {
+      const same = await check();
+      button.textContent = [(await own()).word, same, globalThis.starts].join(" ");
+    };
+  }
+}}};
+`});
+  let browser, server;
+  try {
+    const built = Bun.spawnSync([webPublisher(process.env.EXACT_WEB_PUBLISHER), '--static-web', 'build', app,
+      ...dev ? ['--dev'] : [], '--out', out, '--json']);
+    expect(built.exitCode, built.stdout.toString().slice(0, 1300)).toBe(0);
+    writeFileSync(out + '.json', built.stdout);
+    server = serveSite(out);
+    browser = await suiteBrowser();
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    await page.goto(server.url.href);
+    await loads(page, 'ready true 1');
+  } finally {
+    await browser?.close();
+    server?.stop(true);
+    rmSync(root, {recursive: true, force: true});
+  }
+}, 60000);
+
 for (const dev of [false, true]) test('a local view starts a worker of modules/web under a base path and from an older deployment, dev=' + dev, async () => {
   const root = mkdtempSync(join(tmpdir(), 'exact-module-url-'));
   const app = writeApp(root, viewer), site = join(root, 'site');

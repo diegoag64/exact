@@ -157,7 +157,7 @@ struct SnapAreas {
       guard let (edge, length) = Self.edges(vertical, port, visible) else { return projected }
       let low = vertical ? range.minY : range.minX
       let high = vertical ? range.maxY : range.maxX
-      let origin = dragOrigin.map { vertical ? $0.y : $0.x }
+      let origin = dragOrigin.map { max(low, min(high, vertical ? $0.y : $0.x)) }
       let way = port.mandatory != 0 ? (vertical ? flick.y : flick.x) : 0
       var ahead: CGFloat?
       var barrier: CGFloat?

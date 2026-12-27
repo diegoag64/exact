@@ -2111,7 +2111,8 @@
     {"id": 384, "name": "sliderThumbless", "kind": "bool", "_comment": "LLP 1258.001 D1. A range with appearance -exact-thumbless."},
     {"id": 385, "name": "keyboardAccessory", "kind": "str"},
     {"id": 387, "name": "listOnly", "kind": "bool", "_comment": "LLP 1172.001 E9. UICalendarSelectionSingleDateDelegate.dateSelection(_:canSelectDate:) limits dates to the enabled options of the input's list."},
-    {"id": 388, "name": "selectWheel", "kind": "bool", "_comment": "LLP 1172.001 E9. A select with appearance -exact-wheel."}
+    {"id": 388, "name": "selectWheel", "kind": "bool", "_comment": "LLP 1172.001 E9. A select with appearance -exact-wheel."},
+    {"id": 389, "name": "deferredGestureEdges", "kind": "int", "_comment": "LLP 1105. Physical screen edges in UIRectEdge order."}
   ],
   "_enums": "Wire discriminant is the 0-based index. An unknown discriminant is a typed decode rejection, never a fallback. refused: keywords the wire carries and the compiler refuses an author, because no presenter builds them (LLP 1043.000 §3 D1); `contract vocab` lists the others. No wire reads it, so it is outside the digest.",
   "enums": {

@@ -28,10 +28,22 @@ pub fn notebook_with(
     manifest: &str,
     tables: &[(&str, &str)],
 ) -> Result<Notebook, String> {
+    notebook_at("", source, manifest, tables)
+}
+
+/// The provider's endpoints and the addresses in the files begin with the path `mount`.
+pub fn notebook_at(
+    mount: &'static str,
+    source: &str,
+    manifest: &str,
+    tables: &[(&str, &str)],
+) -> Result<Notebook, String> {
     let project = tempfile::tempdir().map_err(|e| e.to_string())?;
     let root = project.path();
     let provider = TestIdp::spawn(IdpConfig {
         accounts: vec!["north".into(), "south".into()],
+        mount,
+        api_key: manifest.contains("tokenRequest").then_some("public-key"),
         allowed_callback_schemes: vec!["com.exact.notebookauth".into()],
         ..Default::default()
     })
@@ -41,8 +53,11 @@ pub fn notebook_with(
     for (name, source) in files.iter().chain(tables) {
         let path = root.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-        std::fs::write(path, source.replace("http://127.0.0.1:8787", issuer))
-            .map_err(|e| e.to_string())?;
+        let source = source
+            .replace("8787/oauth/", &format!("8787{mount}/oauth/"))
+            .replace("8787/api/", &format!("8787{mount}/api/"))
+            .replace("http://127.0.0.1:8787", issuer);
+        std::fs::write(path, source).map_err(|e| e.to_string())?;
     }
     let c = contract::compile_path_collection_mapped(&root.join("app.contract"))
         .map_err(|e| format!("{e:?}"))?;
@@ -63,6 +78,11 @@ pub fn notebook_with(
             scopes: auth.scopes,
             callback_uri: auth.callback,
             access_secret: auth.secret,
+            token_request: auth
+                .token_request
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|error| error.to_string())?,
         },
         envelope: c.envelope,
         read: CollectionPlan::decode_extended,

@@ -689,6 +689,18 @@ impl Animation {
     /// element's own, or `None` when the animation does not apply to it then.
     pub fn transform(&self, t: f64, underlying: &TransformList) -> Option<TransformList> {
         let (p, before) = self.directed(t)?;
+        self.with_transforms(underlying, |track, declared| {
+            let (from, to, eased) = segment(track, p, before);
+            declared.then(|| from.between(to, eased as f32))
+        })
+    }
+
+    /// [`Keyframes::with_track`] for the `transform` list.
+    fn with_transforms<R>(
+        &self,
+        underlying: &TransformList,
+        f: impl FnOnce(&[(f64, &Easing, &TransformList)], bool) -> R,
+    ) -> R {
         let rule = &self.keyframes;
         let mut track = vec![(0.0, &self.easing, underlying); rule.0.len() + 2];
         let (len, declared) = rule.fill_track_declared(
@@ -697,8 +709,7 @@ impl Animation {
             &self.easing,
             &mut track,
         );
-        let (from, to, eased) = segment(&track[..len], p, before);
-        declared.then(|| from.between(to, eased as f32))
+        f(&track[..len], declared)
     }
 
     /// The keyframe effect at directed progress `p` for one property, a

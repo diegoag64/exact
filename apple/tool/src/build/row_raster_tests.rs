@@ -215,6 +215,10 @@ fn worker_engine_disqualifies_incompatible_companion_features() {
         ..list()
     }));
     assert!(!worker(&SwiftHooks {
+        rust_queries: true,
+        ..list()
+    }));
+    assert!(!worker(&SwiftHooks {
         tier2_text: true,
         ..list()
     }));

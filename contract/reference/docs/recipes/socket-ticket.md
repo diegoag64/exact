@@ -205,10 +205,12 @@ If the service selects a subprotocol, add
 `header "Sec-WebSocket-Protocol" "graphql-transport-ws"` to `book`.
 If you request a subprotocol, the connection fails unless the server selects it.
 
-On iOS, macOS, Linux and Windows, `book` can have other `header` lines too, for example
-`header "X-Client" "{client}"` with the parameter `client`. An app with
-`event_streams` cannot have a sign-in, so a header cannot use `{secret:name}`.
-A browser cannot attach a header. `exact check web` refuses these lines.
+On iOS, macOS, Android, Linux and Windows, `book` can have other `header` lines
+too, for example `header "X-Client" "{client}"` with the parameter `client`.
+No host fills `{secret:name}` in a WebSocket header: iOS, macOS, Linux and
+Windows do not open WebSocket streams with sign-in, and Android refuses secret
+headers (`target-secret-header`). A browser cannot attach a header.
+`exact check web` refuses these lines.
 
 For a service you control, you can authenticate in the first JSON message.
 
@@ -218,9 +220,14 @@ A refresh of a declared stream sends the same URL again, which would reuse the
 ticket. Request a fresh ticket over authenticated HTTPS for each connection, consume it once
 on the server and redact it from logs.
 
-Release builds and `exact check web` require `wss:`. To test a loopback
-server over `ws:`, add a matching grant and make a development build. On the web,
-use `exact --static-web build . --dev --out dist`. On iOS and macOS, use
-`exact build ios --sdk simulator` or `exact build macos`. On Linux and Windows, use
-`exact dev linux` or `exact dev windows` and a numeric address such as `ws://127.0.0.1:8080`. A page with these declarations
-cannot be a fragment or use snapshots, and its app cannot use client navigation.
+Release builds, Android and `exact check` for the web, Linux or Windows require
+`wss:`. To test a loopback server over `ws:` on a host other than Android, add a
+matching grant and make a development build:
+
+- On the web, use `exact --static-web build . --dev --out dist`.
+- On iOS and macOS, use `exact build ios --sdk simulator` or `exact build macos`.
+- On Linux and Windows, use `exact dev linux` or `exact dev windows` and a
+  numeric address such as `ws://127.0.0.1:8080`.
+
+On the web, a page with these declarations cannot be a fragment or use
+snapshots, and its app cannot use client navigation.

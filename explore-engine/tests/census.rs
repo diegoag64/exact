@@ -26,6 +26,7 @@ const INPUTS: &[(&str, &[&str])] = &[
             "MousePress",
             "Native",
             "Observed",
+            "Pan",
             "Paste",
             "Pick",
             "Press",

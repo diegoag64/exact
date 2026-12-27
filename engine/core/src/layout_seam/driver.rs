@@ -699,6 +699,12 @@ pub trait LayoutDriver: core::any::Any {
         self.glyph_lines(id)
     }
 
+    /// Whether a line limit or an ellipsis leaves out part of this text in its settled box.
+    #[cfg(any(not(exact_core_product), exact_geometry_observers))]
+    fn cuts_text(&self, _id: SlotId) -> bool {
+        false
+    }
+
     /// Update the host font/typography environment revision so cached Tier-2
     /// `PreparedCore` and layout fragments re-measure on Dynamic Type / Bold Text
     /// / locale / font changes (`LLP 1186.004` D3).

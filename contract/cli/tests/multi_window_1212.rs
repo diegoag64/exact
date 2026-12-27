@@ -1168,3 +1168,75 @@ fn split_reader_records_are_private_to_the_plan() {
     assert!(bindings.contains("pub struct Size"));
     assert!(!bindings.contains("splitCollapsed"));
 }
+
+#[test]
+fn only_opposite_guards_break_a_redirect_cycle() {
+    let refusal = |diary: &str, login: &str, signed_in: &str| {
+        let app = format!(
+            r#"routes nav:
+  diary "/"
+    when {diary} else redirect login
+  login "/login"
+    when {login} else redirect diary
+component App:
+  state token = ""
+  derive signedIn = {signed_in}
+  view:
+    text top(nav).name
+"#
+        );
+        contract::compile(&app).err().map(|e| e.id.to_string())
+    };
+    let token = "token != \"\"";
+    let cycle = Some("route-guard-cycle".to_string());
+    for (diary, login) in [
+        ("signedIn", "!signedIn"),
+        ("!signedIn", "signedIn"),
+        ("token != \"\"", "token == \"\""),
+    ] {
+        assert_eq!(refusal(diary, login, token), None, "{diary} and {login}");
+        // The redirect changes what the guards read.
+        let reads_router = "top(nav).name == \"diary\"";
+        if !diary.contains("token") {
+            assert_eq!(refusal(diary, login, reads_router), cycle, "{diary}");
+        }
+    }
+    for (diary, login) in [
+        ("signedIn", "signedIn"),
+        ("signedIn", "token == \"b\""),
+        ("signedIn && token != \"b\"", "!signedIn"),
+    ] {
+        assert_eq!(refusal(diary, login, token), cycle, "{diary} and {login}");
+    }
+}
+
+/// `/a` and `/b` are opposites. The way back to `/a` over `/c` is not blocked by them.
+#[test]
+fn a_cycle_beside_opposite_guards_is_refused() {
+    let app = |last: &str| {
+        format!(
+            r#"routes nav:
+  home "/"
+  a "/a"
+    when x else redirect b
+  b "/b"
+    when !x else redirect a
+    c "/b/c"
+      when y else redirect {last}
+  d "/d"
+    when z else redirect c
+component App:
+  state x = false
+  state y = false
+  state z = false
+  view:
+    text top(nav).name
+"#
+        )
+    };
+    assert!(contract::compile(&app("home")).is_ok());
+    assert_eq!(
+        contract::compile(&app("d")).unwrap_err().id,
+        "route-guard-cycle"
+    );
+}

@@ -52,6 +52,41 @@ fn another_choice_of_cues_reaches_the_drag_that_goes_on() {
 }
 
 #[test]
+fn the_fingers_of_a_frame_report_one_scale_and_a_pinch_that_is_taken_away_ends_at_one() {
+    use exact_motion::gesture::{COMMIT_WIRE_PINCH as MOVES, COMMIT_WIRE_PINCH_RELEASE as ENDS};
+    let held = || {
+        let mut s = HybridGestureSession::new(8.);
+        assert_ne!(s.register_dsl(1, "pinch(min-delta=0.05)"), 0);
+        s.step_pointer(1, 0, -50., 0., 0., 100., 100., &[1]);
+        s.step_pointer(2, 0, 50., 0., 0., 100., 100., &[1]);
+        s
+    };
+    let heard = |s: &mut HybridGestureSession| -> Vec<_> {
+        s.take_commits()
+            .iter()
+            .map(|c| (c.wire_id(), c.format_payload()))
+            .collect()
+    };
+    let frame = |s: &mut HybridGestureSession, by: f64, time| {
+        s.step_pointer(1, 1, -50. - by, 0., time, 100., 100., &[]);
+        s.step_pointer(2, 1, 50. + by, 0., time, 100., 100., &[]);
+        heard(s)
+    };
+    for (phase, end) in [(2, "2,0,0"), (3, "1,0,0")] {
+        let mut s = held();
+        assert_eq!(frame(&mut s, 2., 0.1), []);
+        assert_eq!(frame(&mut s, 25., 0.2), [(MOVES, "1.5,0,0".into())]);
+        assert_eq!(frame(&mut s, 50., 0.3), [(MOVES, "2,0,0".into())]);
+        s.step_pointer(2, phase, 100., 0., 0.4, 100., 100., &[]);
+        assert_eq!(heard(&mut s), [(ENDS, end.into())]);
+    }
+    let mut s = held();
+    frame(&mut s, 25., 0.1);
+    s.detach_node(1);
+    assert_eq!(heard(&mut s), [(ENDS, "1,0,0".into())]);
+}
+
+#[test]
 fn named_height_uses_the_last_position_and_returns_on_no_write() {
     let mut s = HybridGestureSession::new(8.0);
     assert_ne!(s.register_height_handle(9), 0);

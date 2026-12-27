@@ -28,7 +28,7 @@ impl Intrinsic {
     ) -> Result<Self, UnitDiagnostic> {
         let space = input.content_space();
         let style = ctx.tree.style(node);
-        let c = Container::new(style, &space, ctx.tree.calc_table())?;
+        let c = Container::new(style, &space, ctx.tree.calc_table())?.on_page(ctx.tree, node);
         input.max_content_only &= c.main == 1
             || style.flex_wrap == FlexWrap::Nowrap
             || !has_negative_margin(ctx.tree, ctx.tree.children(node));

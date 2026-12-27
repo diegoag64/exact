@@ -39,7 +39,10 @@ pub struct GrantedCapabilities {
 pub enum Disposition {
     AdmittedGuardedProbe,
     AdmittedBridgedE14,
-    AdmittedLazyTrap,
+    /// `grant` is the line in `grants` that admits the call, if one does.
+    AdmittedLazyTrap {
+        grant: Option<&'static str>,
+    },
     Refused,
 }
 
@@ -846,10 +849,14 @@ fn inspect(
                 );
 
             // The scan above takes the body of a method for a block.
+            // A package gets no trap in a function that runs as the package loads, because the
+            // throw would stop the app before it starts.
             let in_function = || {
-                in_fn
-                    || origin == ModuleOrigin::NodeModules
-                        && bundle.locals().function_reads.contains(&(base + tok.start))
+                if origin == ModuleOrigin::AppAuthored {
+                    return in_fn;
+                }
+                let (at, locals) = (base + tok.start, bundle.locals());
+                (in_fn || locals.function_reads.contains(&at)) && !locals.load_reads.contains(&at)
             };
             let mut bridge = |symbol, byte_end, reason| {
                 report.bridged_e14.push(Finding {
@@ -899,6 +906,8 @@ fn inspect(
                 {
                     bridge(sym, end, "bridged E14 deterministic crypto under grant");
                 } else {
+                    let granted = digest.is_some()
+                        || matches!(sym.as_str(), "crypto.getRandomValues" | "crypto.randomUUID");
                     record_ungranted(
                         &mut report,
                         sym,
@@ -907,6 +916,7 @@ fn inspect(
                         end,
                         origin,
                         !assign_lhs && in_function(),
+                        granted.then_some("crypto.random"),
                         is_shorthand,
                         "crypto grant missing or unresolved crypto alias/access",
                     );
@@ -941,6 +951,7 @@ fn inspect(
                         end,
                         origin,
                         !assign_lhs && in_function(),
+                        Some("clock"),
                         is_shorthand,
                         "ungranted Date clock access or alias",
                     );
@@ -953,6 +964,11 @@ fn inspect(
             // an unchecked `random`.
             if name_str == "Math" {
                 let static_mem = static_member_after(&tokens, i);
+                // Only a stateless build finds these calls, so no other output names the grant.
+                let random_call = || {
+                    let locals = bundle.locals.get();
+                    locals.is_some_and(|p| p.random_calls.contains(&(base + tok.start)))
+                };
                 match static_mem {
                     Some((ref prop, ni, _))
                         if !is_assignment_target(&tokens, i, ni) && is_safe_math_member(prop) =>
@@ -964,10 +980,7 @@ fn inspect(
                         if prop == "random"
                             && origin == ModuleOrigin::NodeModules
                             && grants.crypto_random
-                            && bundle
-                                .locals
-                                .get()
-                                .is_some_and(|p| p.random_calls.contains(&(base + tok.start))) =>
+                            && random_call() =>
                     {
                         bridge(
                             "Math.random".into(),
@@ -995,6 +1008,7 @@ fn inspect(
                     }
                     Some((prop, ni, e)) => {
                         let assign_lhs = is_assignment_target(&tokens, i, ni);
+                        let granted = origin == ModuleOrigin::NodeModules && random_call();
                         record_ungranted(
                             &mut report,
                             format!("Math.{prop}"),
@@ -1003,8 +1017,13 @@ fn inspect(
                             e,
                             origin,
                             !assign_lhs && in_function(),
+                            granted.then_some("crypto.random"),
                             false,
-                            "non-allowlisted Math member (random or alias-exposing inherited method)",
+                            if granted {
+                                "this call in a package needs the `crypto.random` grant"
+                            } else {
+                                "non-allowlisted Math member (random or alias-exposing inherited method)"
+                            },
                         );
                         i = ni;
                         continue;
@@ -1019,6 +1038,7 @@ fn inspect(
                             tok.end,
                             origin,
                             !bare_assign_lhs && in_function(),
+                            None,
                             is_shorthand,
                             "unresolved Math alias or dynamic computed access",
                         );
@@ -1045,6 +1065,7 @@ fn inspect(
                         tok.end,
                         origin,
                         !bare_assign_lhs && (absent_member || in_function()),
+                        None,
                         is_shorthand,
                         "ungranted setTimeout",
                     );
@@ -1071,6 +1092,7 @@ fn inspect(
                     !bare_assign_lhs
                         && !(i > 0 && tokens[i - 1].kind == TokKind::Spread)
                         && (absent_member || in_function()),
+                    None,
                     is_shorthand,
                     "foreign host or nondeterministic global",
                 );
@@ -1086,7 +1108,8 @@ fn inspect(
 /// Runs admission and rewrites any admitted `node_modules` lazy-trap sites to explicit
 /// throws so emitted bundles never retain unrewritten forbidden globals, preserving
 /// valid syntax for shorthand object properties. A trap throws the `ReferenceError`
-/// that a read of an absent global raises, with a message that names the global.
+/// that a read of an absent global raises, with a message that names the global and the
+/// grant that admits the call.
 pub fn admit_and_rewrite_traps(
     src: &str,
     origin: ModuleOrigin,
@@ -1120,7 +1143,13 @@ fn rewrite<'a>(src: &'a str, report: &AdmissionReport) -> Cow<'a, str> {
                 _ => rewritten.push(ch),
             }
         }
-        rewritten.push_str("`\")}()");
+        rewritten.push('`');
+        if let Disposition::AdmittedLazyTrap { grant: Some(grant) } = trap.disposition {
+            rewritten.push_str(" without the `");
+            rewritten.push_str(grant);
+            rewritten.push_str("` grant");
+        }
+        rewritten.push_str("\")}()");
         cursor = trap.byte_end;
     }
     rewritten.push_str(&src[cursor..]);
@@ -1129,7 +1158,7 @@ fn rewrite<'a>(src: &'a str, report: &AdmissionReport) -> Cow<'a, str> {
 
 /// Whether a statement can end after this token. The words excluded here take the
 /// `typeof` that follows them as their operand or type.
-fn ends_operand(kind: &TokKind<'_>) -> bool {
+pub(crate) fn ends_operand(kind: &TokKind<'_>) -> bool {
     use TokKind::*;
     match kind {
         Num | Str(_) | Regex | RParen | RBracket | TemplateEnd | PostfixUpdate => true,
@@ -1236,6 +1265,7 @@ fn record_ungranted(
     byte_end: usize,
     origin: ModuleOrigin,
     trappable: bool,
+    grant: Option<&'static str>,
     shorthand_key: bool,
     reason: &'static str,
 ) {
@@ -1248,7 +1278,7 @@ fn record_ungranted(
                 byte_end,
                 in_function: true,
                 shorthand_key,
-                disposition: Disposition::AdmittedLazyTrap,
+                disposition: Disposition::AdmittedLazyTrap { grant },
                 reason: "replaced by a throw that names the global",
             });
         }

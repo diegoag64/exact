@@ -116,6 +116,7 @@ mod height_binding;
 mod icon_forms;
 mod icon_menu;
 mod icon_path_readers;
+mod idle_button;
 mod image_data;
 mod inference_order;
 mod input_labels;

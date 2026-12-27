@@ -30,6 +30,7 @@ class Bitmap(val width: Int, val height: Int) {
     /** The text drawn on it and its color. */
     var said = ""
     var ink = 0
+    var fade: RadialGradient? = null
     var density = 0
     fun getScaledWidth(metrics: DisplayMetrics) = width * 320 / density
     fun getScaledHeight(metrics: DisplayMetrics) = height * 320 / density
@@ -43,10 +44,17 @@ class RectF(@JvmField val left: Float, @JvmField val top: Float, @JvmField val r
 
 class Typeface { companion object { @JvmField val DEFAULT_BOLD = Typeface() } }
 
+open class Shader { enum class TileMode { CLAMP } }
+
+data class RadialGradient(
+    val x: Float, val y: Float, val radius: Float, val center: Int, val edge: Int, val mode: Shader.TileMode,
+) : Shader()
+
 class Paint(flags: Int) {
     enum class Align { CENTER }
     companion object { const val ANTI_ALIAS_FLAG = 1 }
     var color = 0
+    var shader: Shader? = null
     var textSize = 0f
     var textAlign: Align? = null
     var typeface: Typeface? = null
@@ -55,6 +63,12 @@ class Paint(flags: Int) {
 }
 
 class Canvas(private val bitmap: Bitmap) {
+    fun drawArc(rect: RectF, start: Float, sweep: Float, center: Boolean, paint: Paint) {
+        bitmap.said = "$start $sweep"
+        bitmap.ink = paint.color
+        bitmap.fade = paint.shader as? RadialGradient
+    }
+
     fun drawText(text: String, x: Float, y: Float, paint: Paint) {
         bitmap.said = text
         bitmap.ink = paint.color

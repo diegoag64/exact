@@ -4,6 +4,12 @@ use super::*;
 mod caret;
 #[path = "length.rs"]
 mod length;
+#[cfg(feature = "commands")]
+#[path = "ranges.rs"]
+mod ranges;
+#[cfg(feature = "commands")]
+#[path = "selection.rs"]
+mod selection;
 #[path = "sideways.rs"]
 mod sideways;
 
@@ -749,11 +755,9 @@ fn seeded_text_commands_follow_the_live_selection_once() {
         native.apply(c, 0, &mut Default::default());
         let window = Window::new();
         window.set_child(Some(&native.widget));
-        let editors = native::Editors::watch(&window, tx);
+        let editors = native::Editors::watch(&window, tx.clone());
         editors.register(&native);
         window.present();
-        // Without the focus a window on Wayland loses the primary selection, and GTK then
-        // collapses the selection of a text view.
         semantics::wait_for_focus(&window);
         let body = native::editor(&native.widget);
         let line = native
@@ -778,15 +782,16 @@ fn seeded_text_commands_follow_the_live_selection_once() {
             mount(
                 &widgets,
                 &editors,
-                bind(std::mem::take(&mut frame.aim), &frame.controls, false),
+                bind(std::mem::take(&mut frame.aim), &frame.controls, false, &tx),
                 frame.edit,
+                &tx,
             )
         };
         use crate::host::Aimed;
         use exact_core_engine::EditorCommand;
         let select = || Aimed::Edit(EditorCommand::Select);
         let requested = || vec![(field_target.node, select())];
-        assert!(bind(requested(), &first.controls, true).is_empty());
+        assert!(bind(requested(), &first.controls, true, &tx).is_empty());
         for stale in [
             Target {
                 visit: field_target.visit + 1,
@@ -797,7 +802,7 @@ fn seeded_text_commands_follow_the_live_selection_once() {
                 ..field_target
             },
         ] {
-            assert!(mount(&widgets, &editors, vec![(stale, select())], 0).is_empty());
+            assert!(mount(&widgets, &editors, vec![(stale, select())], 0, &tx).is_empty());
         }
         let mut batch = requests(&mut first);
         let overdue = requests(&mut second);
@@ -815,6 +820,7 @@ fn seeded_text_commands_follow_the_live_selection_once() {
                 &editors,
                 vec![(field_target, Aimed::Edit(command))],
                 0,
+                &tx,
             ));
             assert_eq!(selection(), (2, 1));
             assert_eq!(serial.get(), 0);
@@ -822,6 +828,7 @@ fn seeded_text_commands_follow_the_live_selection_once() {
         rejected(EditorCommand::Range {
             offsets: [2, 3],
             backward: false,
+            ticket: 0,
         });
         editor.emit_by_name::<()>("preedit-changed", &[&"木"]);
         rejected(EditorCommand::Select);
@@ -914,6 +921,7 @@ fn seeded_text_commands_follow_the_live_selection_once() {
                     &editors,
                     vec![(field_target, Aimed::Edit(command))],
                     serial.get(),
+                    &tx,
                 ));
             };
             text.set_max_length(6);

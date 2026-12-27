@@ -178,11 +178,20 @@ fn seeded_linux_account_requires_matching_authority_before_output() {
         "../../../contract/tests/fixtures/account/password-auth.json"
     ))
     .unwrap();
+    let mut service = password.clone();
+    service["auth"]["tokenRequest"] = serde_json::json!({
+        "format": "json", "headers": {"apikey": "k"}, "usernameField": "email", "subjectField": "user.id",
+    });
+    let service = service.to_string();
     let password = password.to_string();
     let cases = [
+        (service.replace("apikey", "Authorization"), false),
+        (service.replace("\"json\"", "\"xml\""), false),
+        (service, true),
         (manifest.to_string(), true),
         (password.clone(), true),
-        (password.replace("/oauth/token", "/token"), false),
+        (password.replace("/oauth/token", "/token"), true),
+        (password.replace("8787/oauth/token", "8788/token"), false),
         (manifest.replace(":/oauth", ":/other"), false),
         (manifest.replace("auth.access_token", "wrong.key"), false),
         (manifest.replace("127.0.0.1:8787", "127.0.0.1:8788"), false),
@@ -505,6 +514,12 @@ fn seeded_linux_rust_answers_require_the_current_inputs() {
     )
     .unwrap();
     files.push(("rust/answers.json", &raw));
+    let (android, _) = run("exact check android", &files);
+    assert!(
+        super::finding(&android, "rust.module.package").is_none(),
+        "{:?}",
+        android.findings
+    );
     let (answer, dir) = run("exact check linux", &files);
     assert_eq!(answer.exit_code, 0, "{:?}", answer.findings);
     assert!(!dir.0.join("target").exists());

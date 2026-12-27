@@ -510,7 +510,7 @@ fn row_path_captures_match<S: AsRef<str>>(row: &Route<'_>, segments: &[S]) -> bo
         };
         match p.kind {
             Kind::Text => valid_path_text(seg.as_ref()),
-            kind => crate::codec::parse_kind_borrowed(kind, seg.as_ref()).is_ok(),
+            kind => kind.admits(seg.as_ref()),
         }
     })
 }
@@ -527,20 +527,10 @@ fn contract_identifier(s: &str) -> bool {
                 || b == b'-' && s.as_bytes().get(i + 1).is_some_and(u8::is_ascii_alphabetic)
         })
 }
-fn literal_matches_kind(lit: &str, kind: Kind<'_>) -> bool {
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    match kind {
-        Kind::Text => true,
-        Kind::SafeInt => {
-            digits(lit.strip_prefix('-').unwrap_or(lit))
-                && lit
-                    .parse::<i64>()
-                    .is_ok_and(|n| n.unsigned_abs() <= SAFE_INT_MAX)
-        }
-        Kind::Uint => digits(lit) && lit.parse::<u64>().is_ok(),
-        Kind::SafeUint => digits(lit) && lit.parse::<u64>().is_ok_and(|n| n <= SAFE_INT_MAX),
-        Kind::Bool => matches!(lit, "true" | "false"),
-        Kind::Enum(variants) => variants.contains(&lit),
+impl Kind<'_> {
+    /// Whether the codec reads `text` as a value of this kind.
+    pub fn admits(self, text: &str) -> bool {
+        crate::codec::parse_kind_borrowed(self, text).is_ok()
     }
 }
 
@@ -554,10 +544,12 @@ pub struct PathPattern<'a> {
 
 /// Check declared open URL patterns in source order. Of two rows that match one URL, the
 /// earlier owns it, and must hold the literal at the first position where one row has a
-/// literal and the other a capture (LLP 1172.011 §1). Returns whether any rows share a URL.
+/// literal and the other a capture (LLP 1172.011 §1). The other routers choose a row by shape
+/// before they read a type, so of two rows that only their types separate, the shape of the earlier
+/// must match no URL of the later. Returns whether any rows share a URL.
 pub fn check_path_patterns(rows: &[PathPattern<'_>]) -> Result<bool, Refusal> {
     if !rows.iter().any(|r| r.pattern.contains('%')) {
-        return index_patterns(rows, |row| *row, |_| true, |_, _| {});
+        return index_patterns(rows, |row| *row, |_| true, true, |_, _| {});
     }
     let mut keys = Vec::with_capacity(rows.len());
     for &row in rows {
@@ -570,6 +562,7 @@ pub fn check_path_patterns(rows: &[PathPattern<'_>]) -> Result<bool, Refusal> {
             ..*row
         },
         |_| true,
+        true,
         |_, _| {},
     )
 }
@@ -612,12 +605,12 @@ fn segment_overlaps(a: PathPattern<'_>, sx: &str, b: PathPattern<'_>, sy: &str) 
             .params
             .iter()
             .find(|p| p.name == name)
-            .is_none_or(|p| literal_matches_kind(&literal(sy), p.kind)),
+            .is_none_or(|p| p.kind.admits(&literal(sy))),
         (None, Some(name)) => b
             .params
             .iter()
             .find(|p| p.name == name)
-            .is_none_or(|p| literal_matches_kind(&literal(sx), p.kind)),
+            .is_none_or(|p| p.kind.admits(&literal(sx))),
         (Some(na), Some(nb)) => match (
             a.params.iter().find(|p| p.name == na).map(|p| p.kind),
             b.params.iter().find(|p| p.name == nb).map(|p| p.kind),
@@ -684,16 +677,20 @@ fn index_patterns<'a, T>(
     rows: &'a [T],
     pattern_of: impl Fn(&'a T) -> PathPattern<'a>,
     open: impl Fn(&T) -> bool,
+    by_shape: bool,
     mut accepted: impl FnMut(usize, usize),
 ) -> Result<bool, Refusal> {
-    // Two rows with captures have one order only in a table of plain literals and text captures.
-    let ordered = core::cell::LazyCell::new(|| {
-        rows.iter().map(&pattern_of).all(|r| {
-            let captured = |name: &str| parts(r.pattern).any(|s| s.strip_prefix(':') == Some(name));
-            let text = |p: &Param<'_>| p.kind == Kind::Text || !captured(p.name);
-            r.params.iter().all(text) && plain_pattern(r.pattern)
-        })
+    // Two rows with captures have one order only if their captures are text and every literal
+    // of the table is plain.
+    let plain = core::cell::LazyCell::new(|| {
+        let mut patterns = rows.iter().map(|r| pattern_of(r).pattern);
+        patterns.all(plain_pattern)
     });
+    let text = |r: PathPattern<'_>| {
+        let captured = |name: &str| parts(r.pattern).any(|s| s.strip_prefix(':') == Some(name));
+        let mut params = r.params.iter();
+        params.all(|p| p.kind == Kind::Text || !captured(p.name))
+    };
     let mut shapes = Shapes::default();
     let mut shared = false;
     for (i, item) in rows.iter().enumerate() {
@@ -714,15 +711,24 @@ fn index_patterns<'a, T>(
             let captures = |p: &&str| p.starts_with(':');
             for earlier in rows[..i].iter().filter(|b| open(b)).map(&pattern_of) {
                 let first: Vec<_> = parts(earlier.pattern).collect();
-                let mut segments = pattern.iter().zip(&first);
-                if first.len() != pattern.len()
-                    || !segments.all(|(sx, sy)| segment_overlaps(row, sx, earlier, sy))
-                {
+                let segments = || pattern.iter().zip(&first);
+                let shape = |(x, y): (&&str, &&str)| captures(x) || captures(y) || x == y;
+                if first.len() != pattern.len() || !segments().all(shape) {
+                    continue;
+                }
+                if !segments().all(|(x, y)| segment_overlaps(row, x, earlier, y)) {
+                    let admits = |(x, y): (&&str, &&str)| {
+                        !captures(x) || captures(y) || segment_overlaps(row, x, earlier, y)
+                    };
+                    if by_shape && segments().all(admits) {
+                        return Err(invalid_table(row.name));
+                    }
                     continue;
                 }
                 // The first unequal bit is the edge the trie tries first.
                 let literal_first = first.iter().map(captures).lt(pattern.iter().map(captures));
-                if !literal_first || first.iter().any(captures) && !*ordered {
+                let ordered = || text(row) && text(earlier) && *plain;
+                if !literal_first || first.iter().any(captures) && !ordered() {
                     return Err(invalid_table(row.name));
                 }
                 shared = true;
@@ -883,6 +889,7 @@ impl<'a> Routes<'a> {
                 params: row.params,
             },
             |(row, _)| !pages.contains_key(row.name),
+            false,
             |i, _visits| {
                 #[cfg(debug_assertions)]
                 {

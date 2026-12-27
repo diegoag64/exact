@@ -66,6 +66,8 @@ pub(crate) fn folder(app: &App) -> Result<PathBuf, String> {
 /// it keeps on this computer.
 #[derive(Default)]
 pub struct Standard {
+    #[cfg(feature = "surfaces")]
+    surface: Option<std::sync::Arc<std::fs::File>>,
     #[cfg(feature = "standard")]
     pub artwork: Option<std::sync::Arc<exact_windows::Artwork>>,
     /// The font files that the plan declares.
@@ -171,6 +173,11 @@ impl Calls for Standard {
 }
 
 impl Sources for Standard {
+    #[cfg(feature = "surfaces")]
+    fn surface_library(&self) -> Option<std::sync::Arc<std::fs::File>> {
+        self.surface.clone()
+    }
+
     const NAMES: &'static [&'static str] = &[];
     const DATA: bool = true;
 
@@ -261,6 +268,8 @@ pub fn check_linked(
 ) -> Result<(App, Plan, Standard), String> {
     let (app, plan, _art) = exact_windows_api::decode(bytes, runner)?;
     let mut page = Standard {
+        #[cfg(feature = "surfaces")]
+        surface: None,
         #[cfg(feature = "standard")]
         artwork: match exact_windows::Artwork::needed(&plan) {
             true => Some(

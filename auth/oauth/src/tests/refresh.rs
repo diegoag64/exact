@@ -18,6 +18,7 @@ fn config(idp: &TestIdp) -> AuthConfig {
         scopes: Vec::new(),
         callback_uri: "notes://login/callback".into(),
         access_secret: "auth.access_token".into(),
+        token_request: None,
     }
 }
 

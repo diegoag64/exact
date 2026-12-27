@@ -79,13 +79,22 @@ impl Load {
                 }
                 Err(error) => Loaded::Failed(error),
             },
-            Some(bytes) => match api::still(&bytes, self.cover) {
-                Ok(still) => {
-                    let again = still.more.then_some(bytes);
-                    Loaded::Ready(still.raster, still.natural, again)
+            Some(bytes) => {
+                #[cfg(feature = "providers")]
+                let still = match api::own_file(self.source.trim_start_matches(raster::ICON)) {
+                    true => api::own_still(&bytes, self.cover),
+                    false => api::still(&bytes, self.cover),
+                };
+                #[cfg(not(feature = "providers"))]
+                let still = api::still(&bytes, self.cover);
+                match still {
+                    Ok(still) => {
+                        let again = still.more.then_some(bytes);
+                        Loaded::Ready(still.raster, still.natural, again)
+                    }
+                    Err(error) => Loaded::Failed(error),
                 }
-                Err(error) => Loaded::Failed(error),
-            },
+            }
             None => Loaded::failed(),
         };
         if let (true, Loaded::Failed(error) | Loaded::Undecoded(error)) = (read, &image) {

@@ -250,7 +250,14 @@ struct Tab {
 
 impl Tab {
     fn new(app: Rc<App>, address: &str, sandbox: &str) -> Self {
-        Self::open(app, address, Page::Web(sandbox.into()))
+        Self::open(
+            app,
+            address,
+            Page::Web {
+                sandbox: sandbox.into(),
+                listens: true,
+            },
+        )
     }
 
     fn open(app: Rc<App>, address: &str, page: Page) -> Self {
@@ -376,11 +383,24 @@ fn answer(mut stream: std::net::TcpStream, port: u16, seen: &Asked) {
         let _ = write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://localhost:{port}/raced\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
     }
+    let status = match path.as_str() {
+        "/missing" => "404 Not Found",
+        _ => "200 OK",
+    };
+    let slow = path == "/slow";
+    if path == "/late" {
+        std::thread::sleep(Duration::from_millis(500));
+    }
     seen.lock().unwrap().push((path, head));
+    if slow {
+        // Keep the page waiting until it goes away.
+        let _ = stream.read(&mut [0]);
+        return;
+    }
     let length = body.len();
     let _ = write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: seen=1; Max-Age=600\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nSet-Cookie: seen=1; Max-Age=600\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
     );
 }
 
@@ -506,6 +526,207 @@ fn seeded_a_web_page_stays_at_its_address_and_in_its_sandbox() {
     });
 }
 
+/// What a page has told the app since the last call. Of changes in a row only the last counts.
+fn told(tab: &Tab, trail: &mut Vec<String>) {
+    for action in tab.actions.try_iter() {
+        let line = match action {
+            Action::Approve(_, answer) => {
+                let _ = answer.send(true);
+                continue;
+            }
+            Action::Measured(_) => "load".to_owned(),
+            Action::Message(message) => {
+                let Said::Moved(told) = message.said else {
+                    continue;
+                };
+                let told = told.lock().unwrap().take().unwrap();
+                let ways = [(told.back, "<"), (told.forward, ">"), (told.loading, "~")];
+                let ways = ways.map(|(on, sign)| if on { sign } else { "" }).concat();
+                let more = [&told.destination, told.error].concat();
+                let (event, url) = (told.event.name(), &told.url);
+                format!("{event} {url} {ways} {more}").trim_end().to_owned()
+            }
+            _ => continue,
+        };
+        let change = |line: &String| line.starts_with("currententrychange");
+        if change(&line) && trail.last().is_some_and(change) {
+            trail.pop();
+        }
+        trail.push(line);
+    }
+}
+
+#[gtk4::test]
+#[ignore = "requires an isolated X11 display with xdotool and WebKitGTK 6"]
+fn seeded_an_app_moves_a_web_page_and_hears_where_it_goes() {
+    let (home, asked) = server();
+    let away = home.replace("127.0.0.1", "localhost");
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let list = opened.clone();
+    let app = Rc::new(App {
+        browse: Box::new(move |address| list.borrow_mut().push(address.to_owned())),
+        ..App::new(None)
+    });
+    let times = |path: &str| {
+        let asked = asked.lock().unwrap();
+        asked.iter().filter(|(at, _)| at == path).count()
+    };
+    let went = |path: &str| times(path) > 0;
+    glib::MainContext::default().block_on(async {
+        let mut tab = Tab::new(app.clone(), &format!("{home}/first"), "allow-scripts");
+        let trail = RefCell::new(Vec::new());
+        // The events up to the one that ends a step.
+        let hears = async |tab: &Tab, expected: &[&str]| {
+            let start = Instant::now();
+            loop {
+                told(tab, &mut trail.borrow_mut());
+                let ends = |line: &String| {
+                    line.starts_with("navigatesuccess") || line.starts_with("navigateerror")
+                };
+                if trail.borrow().last().is_some_and(ends) {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10), "{trail:?}");
+                glib::timeout_future(Duration::from_millis(20)).await;
+            }
+            // Nothing follows the end.
+            glib::timeout_future(Duration::from_millis(200)).await;
+            told(tab, &mut trail.borrow_mut());
+            let heard = trail.take().into_iter();
+            let heard = heard.map(|line| line.replace(&home, "HOME").replace(&away, "AWAY"));
+            assert_eq!(heard.collect::<Vec<_>>(), expected);
+        };
+        let arrives = |at: &str, ways: &str| {
+            [
+                format!("currententrychange {at} {ways}~"),
+                "load".into(),
+                format!("navigatesuccess {at} {ways}").trim_end().to_owned(),
+            ]
+        };
+        macro_rules! arrives {
+            ($at:expr, $ways:expr) => {
+                let lines = arrives($at, $ways);
+                hears(&tab, &lines.each_ref().map(String::as_str)).await;
+            };
+        }
+        let fails =
+            |at: &str, ways: &str, error: &str| format!("navigateerror {at} {ways} {error}");
+
+        arrives!("HOME/first", "");
+        tab.mount.ask(Ask::Navigate(format!("{away}/second")));
+        arrives!("AWAY/second", "<");
+        tab.mount.ask(Ask::Traverse(-1));
+        arrives!("HOME/first", ">");
+        assert_eq!(tab.address(), format!("{home}/first"));
+        // The page from the history is bound to its own site again.
+        let press = async |tab: &Tab, y: f32| {
+            input(&tab.window, Some((&tab.view(), 20., y)), &["click", "1"]).await;
+        };
+        press(&tab, 50.).await;
+        until("a link out of the page from the history", || {
+            !opened.borrow().is_empty()
+        })
+        .await;
+        assert_eq!(opened.take(), [format!("{away}/other")]);
+
+        // What cannot be reached leaves the page and its history as they are.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed = format!("http://{}/", port.local_addr().unwrap());
+        drop(port);
+        for (ask, error) in [
+            (Ask::Refused, "NotSupportedError"),
+            (Ask::Traverse(-1), "InvalidStateError"),
+            (Ask::Navigate(closed), "NetworkError"),
+        ] {
+            tab.mount.ask(ask);
+            hears(&tab, &[&fails("HOME/first", ">", error)]).await;
+            assert_eq!(tab.address(), format!("{home}/first"));
+        }
+        tab.mount.ask(Ask::Navigate(format!("{away}/slow")));
+        until("a slow page", || went("/slow")).await;
+        tab.mount.ask(Ask::Stop);
+        hears(&tab, &[&fails("HOME/first", ">", "AbortError")]).await;
+        // Stopped before it starts.
+        tab.mount.ask(Ask::Navigate(format!("{away}/never")));
+        tab.mount.ask(Ask::Stop);
+        hears(&tab, &[&fails("HOME/first", ">", "AbortError")]).await;
+        assert_eq!(tab.address(), format!("{home}/first"));
+        // Another one takes the place of a page that has started, which then has no end.
+        tab.mount.ask(Ask::Navigate(format!("{away}/slow")));
+        until("a second slow page", || times("/slow") == 2).await;
+        tab.mount.ask(Ask::Traverse(1));
+        arrives!("AWAY/second", "<");
+        // The page can go back too, and is then bound to the site that it left before.
+        tab.run("history.back(), 1").await;
+        arrives!("HOME/first", ">");
+
+        // The page is still bound to its site, and only a link inside it is one to follow.
+        press(&tab, 50.).await;
+        until("a link that leaves", || !opened.borrow().is_empty()).await;
+        assert_eq!(opened.take(), [format!("{away}/other")]);
+        press(&tab, 150.).await;
+        let mut lines = vec![format!("navigate HOME/first > {home}/next").replace(&home, "HOME")];
+        lines.extend(arrives("HOME/next", "<"));
+        hears(&tab, &Vec::from_iter(lines.iter().map(String::as_str))).await;
+
+        // A server can send the page on, and the page then stays there.
+        tab.mount.ask(Ask::Navigate(format!("{home}/go")));
+        arrives!("AWAY/raced", "<");
+        tab.mount.ask(Ask::Navigate(format!("{home}/leave")));
+        arrives!("HOME/leave", "<");
+        assert!(!went("/left"), "the other site had a request");
+        tab.mount.ask(Ask::Navigate(format!("{home}/leave#end")));
+        until("a place in the page", || {
+            told(&tab, &mut trail.borrow_mut());
+            tab.address().ends_with("#end") && !trail.borrow().is_empty()
+        })
+        .await;
+        let place = format!("currententrychange {home}/leave#end <");
+        assert_eq!(trail.take(), [place]);
+
+        // The page gets nowhere while one from another site is on its way for the app.
+        const LEAVE: &str = "setInterval(() => document.links[0].click(), 20)";
+        tab.run(LEAVE).await;
+        tab.mount.ask(Ask::Navigate(format!("{away}/late")));
+        arrives!("AWAY/late", "<");
+        assert!(!went("/other"), "the other site had a request");
+        // Its own link takes the place of one from the same site, and it can go on from there.
+        tab.mount.ask(Ask::Navigate(format!("{away}/slow")));
+        until("a third slow page", || times("/slow") == 3).await;
+        tab.run("document.links[1].click(), 1").await;
+        until("the link", || {
+            told(&tab, &mut trail.borrow_mut());
+            let last = trail.borrow().last().cloned();
+            last.is_some_and(|line| line.starts_with("navigatesuccess"))
+        })
+        .await;
+        let mut lines = vec![
+            fails("AWAY/late", "<", "AbortError"),
+            "navigate AWAY/late < AWAY/next".into(),
+        ];
+        lines.extend(arrives("AWAY/next", "<"));
+        hears(&tab, &Vec::from_iter(lines.iter().map(String::as_str))).await;
+        tab.mount.ask(Ask::Navigate(format!("{home}/missing")));
+        let missing = "currententrychange HOME/missing <~";
+        hears(
+            &tab,
+            &[missing, &fails("HOME/missing", "<", "NetworkError")],
+        )
+        .await;
+        tab.mount.ask(Ask::Navigate("about:blank".into()));
+        arrives!("about:blank", "<");
+
+        // The history ends with the page, and the app can start another one.
+        terminate(&tab);
+        hears(&tab, &[&fails("about:blank", "", "crashed")]).await;
+        tab.mount.ask(Ask::Traverse(-1));
+        hears(&tab, &[&fails("about:blank", "", "InvalidStateError")]).await;
+        tab.mount.ask(Ask::Navigate(format!("{away}/second")));
+        arrives!("AWAY/second", "");
+        tab.window.destroy();
+    });
+}
+
 #[gtk4::test]
 #[ignore = "requires an isolated X11 display with xdotool and WebKitGTK 6"]
 fn seeded_a_document_hears_a_text_with_every_character() {
@@ -520,7 +741,10 @@ fn seeded_a_document_hears_a_text_with_every_character() {
         for action in tab.actions.try_iter() {
             match action {
                 Action::Approve(_, answer) => drop(answer.send(true)),
-                Action::Message(message) => heard = message.text,
+                Action::Message(message) => match message.said {
+                    Said::Text(text) => heard = text,
+                    Said::Moved(_) => {}
+                },
                 _ => {}
             }
         }
@@ -687,6 +911,16 @@ fn seeded_a_web_page_sends_forms_and_opens_windows_only_when_its_sandbox_says_so
     });
 }
 
+/// End the process of a page. WebKit reports that as it does a crash.
+fn terminate(tab: &Tab) {
+    unsafe {
+        type End = unsafe extern "C" fn(*mut glib::gobject_ffi::GObject);
+        let library = libloading::Library::new(tab.mount.app.library).unwrap();
+        let end = library.get::<End>(b"webkit_web_view_terminate_web_process\0");
+        end.unwrap()(tab.view().upcast_ref::<glib::Object>().as_ptr());
+    }
+}
+
 #[gtk4::test]
 #[ignore = "requires an isolated X11 display with WebKitGTK 6"]
 fn seeded_a_document_ends_its_messages_once() {
@@ -705,21 +939,14 @@ fn seeded_a_document_ends_its_messages_once() {
             match action {
                 Action::Approve(_, answer) => drop(answer.send(true)),
                 Action::Message(message) if message.active.upgrade().is_some() => {
-                    heard
-                        .borrow_mut()
-                        .push(message.text.unwrap_or("closed".into()));
+                    if let Said::Text(text) = message.said {
+                        heard.borrow_mut().push(text.unwrap_or("closed".into()));
+                    }
                 }
                 _ => {}
             }
         }
         heard.borrow().join(" ")
-    };
-    // WebKit reports the end of the process as it does a crash.
-    let end = |tab: &Tab| unsafe {
-        type End = unsafe extern "C" fn(*mut glib::gobject_ffi::GObject);
-        let library = libloading::Library::new(tab.mount.app.library).unwrap();
-        let end = library.get::<End>(b"webkit_web_view_terminate_web_process\0");
-        end.unwrap()(tab.view().upcast_ref::<glib::Object>().as_ptr());
     };
     let refused = |tab: &Tab| tab.view().is::<Label>();
     glib::MainContext::default().block_on(async {
@@ -730,7 +957,7 @@ fn seeded_a_document_ends_its_messages_once() {
         tab.mount.ask(Ask::Post("end".into()));
         assert_eq!(tab.run("1").await, Some(1.));
         assert_eq!(hear(&tab), "ready last closed");
-        end(&tab);
+        terminate(&tab);
         until("the refusal", || refused(&tab)).await;
         assert_eq!(hear(&tab), "ready last closed");
 
@@ -739,7 +966,7 @@ fn seeded_a_document_ends_its_messages_once() {
             hear(&tab) == "ready last closed ready"
         })
         .await;
-        end(&tab);
+        terminate(&tab);
         until("the end of the process", || {
             hear(&tab) == "ready last closed ready closed"
         })
@@ -840,6 +1067,22 @@ fn seeded_a_secure_page_is_not_sent_on_to_a_plain_address() {
         assert_eq!((tab.loads(), went.len()), (0, 0), "{went:?}");
         let label = tab.view().downcast::<Label>().unwrap();
         assert_eq!(label.text(), FAILED);
+        tab.window.destroy();
+
+        // An address of the app is held to the same, and the page before it stays.
+        let mut tab = Tab::new(app.clone(), &format!("{home}/first"), "allow-same-origin");
+        until("a plain page", || tab.loads() == 1).await;
+        tab.mount.ask(Ask::Navigate(address));
+        let mut trail = Vec::new();
+        until("the refusal", || {
+            told(&tab, &mut trail);
+            !trail.is_empty()
+        })
+        .await;
+        let refused = format!("navigateerror {home}/first  NetworkError");
+        assert_eq!(trail, [refused]);
+        assert_eq!(tab.address(), format!("{home}/first"));
+        assert_eq!(asked.lock().unwrap().len(), 1);
         tab.window.destroy();
     });
 }

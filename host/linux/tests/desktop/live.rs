@@ -91,8 +91,16 @@ fn seeded_live_queries_bind_the_sibling_plan_and_provider() {
     let app = live::describe(root.path(), &plain, false, "sample").unwrap();
     assert_eq!(app.provider(&plain), Provider::Queries);
     let context = compile(&SOURCE.replace("press=increment", "contextmenu=increment"));
-    let refusal = live::describe(root.path(), &context, false, "sample").unwrap_err();
-    assert!(refusal.contains("context menus"), "{refusal}");
+    let mut app = live::describe(root.path(), &context, false, "sample").unwrap();
+    assert_eq!(app.provider(&context), Provider::Queries);
+    let worker = root.path().join(live::FILE);
+    std::fs::write(&worker, b"worker").unwrap();
+    live::seal(&mut app, &context, &worker).unwrap();
+    let bytes = encode(&app, &context).unwrap();
+    live::decode(&bytes, &worker, Provider::Queries).unwrap();
+    assert!(live::decode(&bytes, &worker, Provider::TimedQueries).is_err());
+    assert!(exact_linux_api::context_part(&app, &context));
+    assert!(!exact_linux_api::context_part(&app, &plain));
     let item =
         compile(&SOURCE.replace("press=increment", "-exact-menu=\"status\" press=increment"));
     let refusal = live::describe(root.path(), &item, false, "sample").unwrap_err();

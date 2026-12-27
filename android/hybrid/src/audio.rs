@@ -66,6 +66,8 @@ impl crate::Session {
                 media.flags | covered | heard,
                 audio.volume.to_bits(),
                 audio.rate.to_bits(),
+                #[cfg(exact_media_seek)]
+                media.position.to_bits(),
                 src.len() as u32,
             ] {
                 list.extend(word.to_le_bytes());

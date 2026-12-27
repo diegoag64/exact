@@ -2,7 +2,7 @@
 //! Style puts its content in the document's flow, so the window scrolls it. The session only
 //! reads which box is the page.
 use crate::census::Census;
-use crate::control_emission::{optional, pick, select_template};
+use crate::control_emission::{choose, optional, pick, select_template};
 use crate::mode::{ancestry, dom_parent, parent};
 use crate::plan::{bindings, first_prop, first_style, scalar_literal, Plan};
 use crate::projection::{nodes::plan_element, props::SCRIPT_ROOT, Page};
@@ -22,6 +22,7 @@ macro_rules! page {
     };
 }
 const PAGE: &str = page!();
+const UNCOVERED: &str = ":not([data-route-pane=\"\"][inert] *,[data-route-modal] *)";
 
 // The boxes around the page grow with it. A covered page keeps the window's size, so that it adds
 // nothing to the document and its own boxes keep their places.
@@ -225,13 +226,37 @@ fn says_header(plan: &Plan, node: &NodesRow) -> bool {
     plan_element(plan, node).is_ok_and(|(tag, _)| tag == "header")
 }
 
-/// The listener of a plan whose page has a `scroll` or `scrollend` handler.
-pub(crate) fn events(plan: &exact_plan::Plan) -> String {
-    let heard = sites(plan).any(|(_, node)| {
-        let hears = |kind| crate::events::handles(plan, &node, kind);
-        hears(EventKind::Scroll) || hears(EventKind::Scrollend)
-    });
-    pick(heard, include_str!("page-events.js")).replace("$page", PAGE)
+pub(crate) fn hears(plan: &exact_plan::Plan, node: &NodesRow) -> bool {
+    let hears = |kind| crate::events::handles(plan, node, kind);
+    hears(EventKind::Scroll) || hears(EventKind::Scrollend)
+}
+
+/// The listener of a plan where a page, or a `list` that grows with it, hears `scroll` or
+/// `scrollend`, and the condition under which an element needs it. A list reports the row at its
+/// top itself.
+pub(crate) fn events(
+    plan: &exact_plan::Plan,
+    list: bool,
+    after_scroll: bool,
+) -> Option<(String, String)> {
+    let page = sites(plan).any(|(_, node)| hears(plan, &node));
+    let taken = [
+        (page, "n.hasAttribute('data-exact-scroll-document')"),
+        (
+            list,
+            "(s=>s&&s.port!==n&&!(s.scrollRecord&&row.event[0]==='scroll'))(windowLists.get(n))",
+        ),
+    ];
+    let taken: Vec<_> = taken
+        .iter()
+        .filter_map(|&(on, test)| on.then_some(test))
+        .collect();
+    (!taken.is_empty()).then(|| {
+        let source = select_template(include_str!("page-events.js"), "after-scroll", after_scroll);
+        // What a visit covers does not follow the window, whether it is a page or a list.
+        let source = source.replace("$page", choose(list, UNCOVERED, PAGE));
+        (source, taken.join("||"))
+    })
 }
 
 fn is_header(plan: &Plan, node: &NodesRow) -> bool {

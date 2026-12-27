@@ -111,6 +111,7 @@ pub struct Node {
     pub image_url: String,
     pub object_fit: u8,
     pub placeholder: String,
+    pub interest: u32,
     pub description: String,
     pub picker: Option<(u8, i32, i32)>,
     /// Whether a time has a date, its bounds and its step.
@@ -148,6 +149,8 @@ pub struct Audio {
     pub flags: u32,
     pub volume: f32,
     pub rate: f32,
+    #[cfg(exact_media_seek)]
+    pub position: f32,
     pub src: String,
     #[cfg(exact_audio_level)]
     pub id: String,
@@ -539,6 +542,13 @@ impl Mirror {
                     has_hints = r.u8();
                     set
                 });
+                node.interest = if has_hints == 0x2d {
+                    let id = r.u32();
+                    has_hints = r.u8();
+                    id
+                } else {
+                    0
+                };
                 node.description = String::new();
                 if has_hints == 0x2c {
                     node.description = r.string();
@@ -796,6 +806,8 @@ impl Mirror {
                         flags: r.u32(),
                         volume: r.f32(),
                         rate: r.f32(),
+                        #[cfg(exact_media_seek)]
+                        position: r.f32(),
                         src: r.string(),
                         #[cfg(exact_audio_level)]
                         id: r.string(),

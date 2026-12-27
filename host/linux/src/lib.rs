@@ -70,6 +70,12 @@ mod reads;
 mod shaped;
 #[cfg(any(feature = "pointing", all(target_os = "linux", feature = "desktop")))]
 mod snap;
+#[cfg(any(
+    feature = "app-surfaces",
+    all(target_os = "linux", feature = "surfaces")
+))]
+#[path = "desktop/surface/thread.rs"]
+pub mod surface_worker;
 #[cfg(feature = "loopback")]
 pub use reads::Loopback;
 #[cfg(feature = "loopback-stream")]

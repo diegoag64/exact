@@ -1,6 +1,7 @@
 // Runs the clipboard adapter's sanitizer seam (`exactClipboardSanitize` in
-// `ExactClipboard.swift`) over a cases file and reports every answer that differs.
+// `Sanitizer.swift`) over a cases file and reports every answer that differs.
 // Each line: `html|png <input hex> =<output hex>` or `html|png <input hex> !<wire code>`.
+// `link <address hex> =` or `link <address hex> !INVALID_URL` asks `Address.swift`.
 // An HTML line can end with a fourth field, the expected plain text as =<hex>.
 // Prints `ran <n> mismatches <m>` and exits nonzero on any mismatch.
 
@@ -64,6 +65,15 @@ var mismatches = 0
 for line in cases.split(separator: "\n") {
   let fields = line.split(separator: " ", omittingEmptySubsequences: false)
   let input = bytes(fromHex: fields[1])
+  if fields[0] == "link" {
+    let url = String(decoding: input, as: UTF8.self)
+    ran += 1
+    if exactClipboardIsAddress(url) != (fields[2] == "=") {
+      mismatches += 1
+      print("case \(ran) (link): \(url)")
+    }
+    continue
+  }
   let result =
     fields[0] == "html"
     ? exactClipboardSanitize(input, with: exact_clipboard_sanitize_html)

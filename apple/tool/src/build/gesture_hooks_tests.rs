@@ -525,6 +525,12 @@ fn only_a_press_that_reads_the_record_links_the_touch_sample() {
         ("e: MouseEvent", "1", false),
         ("e: MouseEvent", "e.clientX", true),
         ("e: MouseEvent", "e.offsetY", true),
+        ("e: MouseEvent", r#"e.pointerType == "touch" ? 1 : 0"#, true),
+        (
+            "e: MouseEvent",
+            r#"e.getModifierState("CapsLock") ? 1 : 0"#,
+            true,
+        ),
     ] {
         let plan = contract::compile(&format!(
             "component App:\n  state y = 0\n  action pick({params}):\n    y = {value}\n  view:\n    button \"Chart\" press=pick\n"
@@ -533,12 +539,20 @@ fn only_a_press_that_reads_the_record_links_the_touch_sample() {
             button: true,
             ..Default::default()
         };
-        hooks.press_detail = plan.reads_mouse_record();
+        hooks.select_event_fields(&plan, false);
         let mut links = String::new();
         hooks.emit(&mut links);
         assert_eq!(links.contains("touch.location(in: control)"), reads);
         assert_eq!(links.contains("event.allTouches"), reads);
         assert_eq!(links.contains("override func accessibilityActivate"), reads);
+        assert_eq!(
+            links.contains("let sendsPressPointer = true"),
+            value.contains("pointerType")
+        );
+        assert_eq!(
+            links.contains("let sendsPressCaps = true"),
+            value.contains("CapsLock")
+        );
         if !reads {
             assert_eq!(&links, plain.get_or_insert_with(|| links.clone()));
         }

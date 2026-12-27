@@ -593,13 +593,14 @@ impl<const SELECT: u32> PublicationState<SELECT> {
         scene: Scene,
         generation: u32,
         sites: publication::Sites<SELECT>,
+        _plan: &exact_plan::Plan,
         _used: &exact_core_plan::Counts,
     ) -> Self {
         Self {
             scene,
             generation,
             #[cfg(not(exact_core_no_std))]
-            moves: crate::terminal_motion::declared(_used),
+            moves: crate::terminal_motion::declared(_plan, _used),
             #[cfg(not(exact_core_no_std))]
             fades: _used.contains_key("style.opacity"),
             sites,

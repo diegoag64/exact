@@ -5,8 +5,15 @@ import android.content.ClipboardManager
 import android.os.TransactionTooLargeException
 import exact.android.ExactModuleContext
 
-internal suspend fun writeText(context: ExactModuleContext, text: String, sensitive: Boolean?, expiresIn: Double?) =
-    write(context, ClipData.newPlainText("exact-clipboard", text), sensitive, expiresIn)
+/** Android itself sends a clip to no other device, so it needs no `localOnly`. */
+@Suppress("UNUSED_PARAMETER")
+internal suspend fun writeText(
+    context: ExactModuleContext,
+    text: String,
+    sensitive: Boolean?,
+    expiresIn: Double?,
+    localOnly: Boolean?,
+) = write(context, ClipData.newPlainText("exact-clipboard", text), sensitive, expiresIn)
 
 /** Runs on the worker: the system call waits for another process. */
 internal fun write(context: ExactModuleContext, clip: ClipData, sensitive: Boolean?, expiresIn: Double?) {

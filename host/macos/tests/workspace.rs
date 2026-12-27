@@ -317,6 +317,25 @@ fn run_swift(dir: &std::path::Path, sources: &[&str]) {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "opens an AppKit window and reads the selected row's accessibility cells"]
+fn workspace_count_has_one_accessible_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.swift");
+    std::fs::write(
+        &main,
+        [
+            include_str!("WorkspaceCount.swift"),
+            include_str!("../swift/WorkspaceList.swift"),
+            include_str!("../swift/WorkspaceCount.swift"),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    run_swift(dir.path(), &[main.to_str().unwrap()]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "executes the native Swift rules without a window server"]
 fn seeded_workspace_native_rules() {
     let dir = tempfile::tempdir().unwrap();

@@ -186,6 +186,8 @@ impl LayoutDriver for TerminalLayoutDriver {
             text: &TextSource,
             emit: &mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
         ) -> Result<DriverStats, CoreFault>;
+        #[cfg(any(not(exact_core_product), exact_geometry_observers))]
+        fn cuts_text(&self, id: SlotId) -> bool;
         fn set_text_runs(&mut self, id: SlotId, runs: Option<Box<[OwnedTextRun]>>) -> Result<(), CoreFault>;
         fn set_intrinsic_size(&mut self, id: SlotId, size: Option<(f32, f32)>) -> Result<(), CoreFault>;
         #[cfg(any(not(exact_core_product), exact_native))]

@@ -168,12 +168,24 @@ fn app_owned_native_view_bundles_modules_web_and_refuses_missing_module() {
 fn passkeys_link_only_the_requested_operations() {
     let apps =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../modules/packages/passkeys/tests");
-    for (name, probe) in [("signing", false), ("probe", true)] {
+    for (name, probe) in [
+        ("signing", false),
+        ("probe", true),
+        ("details", false),
+        ("support", false),
+    ] {
         let out = tempfile::tempdir().unwrap();
         crate::tests::publish(&apps.join(name), out.path());
         let path = addressed(out.path(), "exact-pkg/passkeys/*/passkeys.mjs").unwrap();
         let script = std::fs::read_to_string(path).unwrap();
         assert_eq!(script.contains("getClientCapabilities"), probe);
-        assert_eq!(script.contains("ceremony"), !probe);
+        assert_eq!(script.contains("ceremony"), name == "signing");
+        assert_eq!(script.contains("isSupported"), name == "support");
+        assert_eq!(script.contains("NotAllowedError"), name == "signing");
+        assert!(!script.contains("immediateGet"));
+        assert_eq!(
+            script.contains("signalCurrentUserDetails"),
+            name == "details"
+        );
     }
 }

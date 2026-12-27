@@ -121,7 +121,8 @@ verbs = 57 # Serve editor sessions over LSP (LLP 1209.009 D3).
 # +51 covers the app folder that `check`, `test` and `verify` take.
 # The LSP command adds 435 bytes for its help page and list entry (LLP 1209.009 D3).
 # +135 names the platforms that `test --target` takes (LLP 1172.025 A4).
-help_bytes = 51400
+# +250 covers `--target` on `open` and `verify` (LLP 1172.025 A4).
+help_bytes = 51650
 
 [[flag]]
 name = "json"
@@ -614,6 +615,9 @@ handler = "exact_session::cli::open"
 flags = [
   { name = "handle", help = "Read the handle with exact wait." },
   { name = "live", help = "Use device time on iOS Simulator. Disables clock, edits and replay." },
+]
+args = [
+    { name = "target", type = "string", required = false, omit_if_absent = true, help = "Without a host, run as ios, macos, tvos, android, web, linux or windows." },
 ]
 hosts = ["web", "ios"]
 engine = true
@@ -2134,6 +2138,7 @@ args = [
     { name = "depth", type = "integer", required = false, min = 0, max = 32, help = "Max inputs after open (default 6)." },
     { name = "states", type = "integer", required = false, min = 1, max = 100000, help = "Max states (default 400)." },
     { name = "merge", type = "string", required = false, help = "key (default), exact-state or path." },
+    { name = "target", type = "string", required = false, omit_if_absent = true, help = "Run as ios, macos, tvos, android, web, linux or windows." },
 ]
 side_effects = ["writes-files", "spawns"]
 progress = "events"
@@ -2168,6 +2173,7 @@ verification = '''
       "required": ["app", "scope", "execution", "coverage", "verdict", "world", "claims"],
       "properties": {
         "app": { "type": "string" },
+        "platform": { "type": "string", "description": "The platform that --target names." },
         "scope": { "enum": ["hostless"] },
         "execution": { "enum": ["zero-defects", "failed"], "description": "Whether any claim was falsified." },
         "coverage": { "enum": ["complete", "incomplete"], "description": "`incomplete` when a claim is unknown. A claim that is not proven leaves it `complete`." },

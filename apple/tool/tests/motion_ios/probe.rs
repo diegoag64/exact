@@ -1264,6 +1264,10 @@ MainActor.assumeIsolated {{ runProbe() }}
                 .to_str()
                 .unwrap(),
             repo_root()
+                .join("apple/motion/ViewTimeline.swift")
+                .to_str()
+                .unwrap(),
+            repo_root()
                 .join("apple/motion/DragTimeline.swift")
                 .to_str()
                 .unwrap(),

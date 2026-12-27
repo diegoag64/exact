@@ -20,8 +20,8 @@ use exact_module_door::{
     Binding, CallOrigin, DoorError, ModuleDoor, PermissionState, SessionGrants, PROTOCOL_VIOLATION,
 };
 use exact_module_doubles::{
-    bounded_reorder_schedules, L1Reducer, L1SessionHost, ProtocolCoverage, ReducerEffect,
-    ReducerInput, ReducerState, StepEnv, MAX_REORDER,
+    bounded_reorder_schedules, qualify_double, L1Reducer, L1SessionHost, ProtocolCoverage,
+    QualifiedDouble, RecordedCall, ReducerEffect, ReducerInput, ReducerState, StepEnv, MAX_REORDER,
 };
 use exact_module_schema::{
     ContentionPolicy, ExecutionAffinity, FieldDecl, ModuleKind, ModuleSchema, OperationDecl,
@@ -142,6 +142,11 @@ impl L1Reducer for MockEchoReducer {
         match input {
             ReducerInput::Call { request_id, args, .. } => {
                 let req_id = args.get("id").and_then(Json::as_str).unwrap_or("unknown").to_string();
+                if req_id == "secret" {
+                    let result = Err("PermDenied".into());
+                    let refusal = ReducerEffect::Reply { request_id: *request_id, result };
+                    return (state.clone(), vec![refusal]);
+                }
                 let reply_id =
                     if self.corrupt_reply_id { format!("{req_id}-CORRUPT") } else { req_id };
                 (
@@ -155,6 +160,31 @@ impl L1Reducer for MockEchoReducer {
             _ => (state.clone(), vec![]),
         }
     }
+}
+
+/// The demo's double, compared with a recorded item and a recorded refusal.
+fn qualified_demo() -> QualifiedDouble {
+    let schema = demo_schema();
+    let call = |id: &str, reply| RecordedCall {
+        operation: "fetchItem".into(),
+        args: BTreeMap::from([("id".into(), json!(id))]),
+        reply,
+    };
+    let fixture = [
+        call("item-42", Ok(json!({ "id": "item-42", "ok": true }))),
+        call("secret", Err("PermDenied".into())),
+    ];
+    let open = |binding| {
+        let grants = SessionGrants::default();
+        let mut door =
+            ModuleDoor::new(1, 1, Target::Ios, vec![schema.clone()], grants, false).unwrap();
+        let slices = BTreeSet::from(["core".into()]);
+        door.bind_package("local/demo", "default", binding, slices, true, PermissionState::Granted)
+            .unwrap();
+        door
+    };
+    let reducer = MockEchoReducer { corrupt_reply_id: false };
+    qualify_double(&schema, "default", reducer, &fixture, open).unwrap()
 }
 
 #[test]
@@ -278,9 +308,9 @@ fn d4_relational_response_predicates_protocol_violation_and_conditional_receipts
     assert!(scheds.contains(&vec!["a", "a", "b", "c"]), "duplicate covered");
 
     // 5. Conditional receipt assumptions + a `not modeled` line for a package without a double.
-    let reached = BTreeSet::from(["local/demo".to_string()]);
-    let modeled =
-        BTreeMap::from([("local/demo".to_string(), ("1.0.0".to_string(), Binding::Double))]);
+    let calls = |package: &str| (package.to_string(), BTreeSet::from(["fetchItem".to_string()]));
+    let reached = BTreeMap::from([calls("local/demo")]);
+    let modeled = [qualified_demo()];
     let cov_ok = ProtocolCoverage::evaluate(&reached, &modeled);
     assert!(cov_ok.coverage_complete);
     assert_eq!(
@@ -288,7 +318,7 @@ fn d4_relational_response_predicates_protocol_violation_and_conditional_receipts
         vec!["verified assuming protocol local/demo@1.0.0 (double)".to_string()]
     );
 
-    let reached_missing = BTreeSet::from(["local/demo".to_string(), "local/unmodeled".to_string()]);
+    let reached_missing = BTreeMap::from([calls("local/demo"), calls("local/unmodeled")]);
     let cov_inc = ProtocolCoverage::evaluate(&reached_missing, &modeled);
     assert!(!cov_inc.coverage_complete);
     assert!(cov_inc
@@ -742,10 +772,7 @@ component Counter
     let r_proto = exact_session_verify::verify(
         &web_app,
         &exact_session_verify::Options {
-            modeled_protocols: BTreeMap::from([(
-                "local/demo".into(),
-                ("1.0.0".into(), Binding::Double),
-            )]),
+            modeled_protocols: vec![qualified_demo()],
             ..Default::default()
         },
         exact_session::built_carrier(),

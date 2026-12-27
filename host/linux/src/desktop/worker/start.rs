@@ -130,6 +130,11 @@ pub(in crate::desktop) fn work_session<const MOTION: bool, H: Http>(
         links,
         Box::new(measure.unwrap_or_else(|| font.measurer())),
     )?;
+    #[cfg(feature = "commands")]
+    if exact_core_plan::uses_range_frame(host.engine.plan()) {
+        let reader = native::ranges::reader(channels.frames.clone());
+        host.engine.read_ranges(reader);
+    }
     #[cfg(feature = "activities")]
     {
         host.activities = activities;

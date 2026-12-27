@@ -265,6 +265,14 @@ Two readers use the list:
   does not arise. The first stays until each host adds the outer run's line height both where it measures and
   where it draws.
 
+## Vertical text
+
+- `height: 50%` on vertical text in an automatic block that is an item of a column or of a grid 200px high: Chromium
+  gives half of the page's height. Exact and Firefox give a quarter, since the item's own height, half of the page's,
+  is definite once it is laid out (CSS Flexbox §9.8).
+- In an automatic block in a scroller 200px high, Exact and Chromium give such text half of the page's height. Firefox
+  gives 100px, and CSS Writing Modes 4 §7.3.1 agrees with it: the nearest scrollport counts before the page.
+
 ## Tables
 
 - A box that is narrower than the caption around it stands at the caption's start. Chromium centers it,

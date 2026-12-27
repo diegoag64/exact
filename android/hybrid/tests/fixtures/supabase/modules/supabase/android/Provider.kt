@@ -74,6 +74,12 @@ private val ExactModuleContext.pickedPhotos
 suspend fun openSession(context: ExactModuleContext, createAfterSignOut: Boolean): String =
     context.withSession { open(createAfterSignOut) }
 
+suspend fun renewSession(context: ExactModuleContext, login: String): Boolean =
+    context.request(login) { true }
+
+suspend fun linkApple(context: ExactModuleContext, login: String, idToken: String, nonce: String): Boolean =
+    context.withSession { api -> link(login) { tokens, started -> api.linkApple(tokens.access, idToken, nonce, started) } }
+
 suspend fun signOut(context: ExactModuleContext, login: String): Boolean = context.withSession {
     signOut(login).also { context.pickedPhotos.deleteRecursively() }
 }

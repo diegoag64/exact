@@ -11,6 +11,7 @@ fn settings() -> AuthConfig {
         scopes: Vec::new(),
         callback_uri: "fixture://login/callback".into(),
         access_secret: "auth.access".into(),
+        token_request: None,
     }
 }
 

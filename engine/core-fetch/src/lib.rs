@@ -121,6 +121,9 @@ fn request(
     let mut body = Vec::new();
     let encoding = plan.str(row.body);
     if !encoding.is_empty() {
+        if !exact_core_data::REQUEST_BODIES {
+            return Err(Failure::new("refused", "fetches.body-unlinked", ""));
+        }
         let signature = &plan.sources[row.source.0 as usize];
         let mut shapes = PlanShapes::new(plan);
         let mut vars = Vec::with_capacity(args.len().min(row.params.len as usize));

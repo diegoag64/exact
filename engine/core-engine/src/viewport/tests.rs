@@ -81,6 +81,7 @@ fn measure_points_forwards_multi_run_styled_spans_to_styled_platform() {
         single_line_field: false,
         bare_field: false,
         markdown: false,
+        transform: 0,
         white_space: 0,
         text_overflow: 0,
         face: TextFace::default(),
@@ -101,6 +102,25 @@ fn measure_points_forwards_multi_run_styled_spans_to_styled_platform() {
     };
     f(&markup);
     assert_eq!(log.borrow().runs[0].0, "Hello");
+    f(&TextRequest {
+        text: "Q&amp;A",
+        transform: 1,
+        ..markup
+    });
+    assert_eq!(log.borrow().runs[0].0, "Q&A");
+    // A word goes on in the next run: a sigma is final and a letter first only at its ends.
+    for (text, transform, shown) in [
+        ("Α**Σ**Α", 2, "ασα"),
+        ("**ΑΣ**Α ΑΣ", 2, "ασα ας"),
+        ("un**do** don'**t**", 3, "Undo Don't"),
+    ] {
+        f(&TextRequest {
+            text,
+            transform,
+            ..markup
+        });
+        assert_eq!(log.borrow().runs[0].0, shown);
+    }
     let plain = measure_points::<0>(Box::new(SpyPlatform(Rc::clone(&log))));
     plain(&markup);
     assert_eq!(log.borrow().runs[0].0, markup.text);

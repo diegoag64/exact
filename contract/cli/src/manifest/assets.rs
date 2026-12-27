@@ -3,6 +3,7 @@
 use super::Manifest;
 use exact_plan::Plan;
 use std::collections::BTreeSet;
+use std::io::ErrorKind;
 use std::path::Path;
 
 fn walk(app: &Path, path: &str, files: &mut BTreeSet<String>) -> std::io::Result<()> {
@@ -26,28 +27,44 @@ fn walk(app: &Path, path: &str, files: &mut BTreeSet<String>) -> std::io::Result
     Ok(())
 }
 
+fn listed(list: &serde_json::Value) -> impl Iterator<Item = &str> {
+    let paths = list.as_array().into_iter().flatten();
+    paths.filter_map(|path| path.as_str())
+}
+
+fn unreadable(path: &str, error: std::io::Error) -> String {
+    format!("app.json: `assets` lists {path:?}, which cannot be read: {error}")
+}
+
 impl Manifest {
     /// The files that `assets` and `host.<host>.assets` list, such as `assets/word.wav`, with
     /// those of each listed folder.
     pub fn assets(&self, app_dir: &Path, host: &str) -> Result<BTreeSet<String>, String> {
         let mut files = BTreeSet::new();
-        let lists = [&self.json["assets"], &self.json["host"][host]["assets"]];
-        let listed = lists.into_iter().filter_map(|list| list.as_array());
-        for path in listed.flatten().filter_map(|path| path.as_str()) {
-            walk(app_dir, path, &mut files).map_err(|e| {
-                format!("app.json: `assets` lists {path:?}, which cannot be read: {e}")
-            })?;
+        for list in [&self.json["assets"], &self.json["host"][host]["assets"]] {
+            for path in listed(list) {
+                walk(app_dir, path, &mut files).map_err(|e| unreadable(path, e))?;
+            }
         }
         Ok(files)
     }
 
-    /// The files that `assets` lists only under other hosts. This host's app does not hold them.
+    /// The files that `assets` lists only under other hosts. This host's app does not hold them, so
+    /// one can be missing. It then stands here as listed.
     pub fn omitted_assets(&self, app_dir: &Path, host: &str) -> Result<BTreeSet<String>, String> {
+        let own = self.assets(app_dir, host)?;
         let mut files = BTreeSet::new();
-        for other in self.json["host"].as_object().into_iter().flatten() {
-            files.append(&mut self.assets(app_dir, other.0)?);
+        for (_, other) in self.json["host"].as_object().into_iter().flatten() {
+            for path in listed(&other["assets"]) {
+                match walk(app_dir, path, &mut files) {
+                    Err(e) if e.kind() == ErrorKind::NotFound => {
+                        files.insert(path.into());
+                    }
+                    walked => walked.map_err(|e| unreadable(path, e))?,
+                }
+            }
         }
-        Ok(&files - &self.assets(app_dir, host)?)
+        Ok(&files - &own)
     }
 
     /// Refuse a plan that names a file which the app for `host` leaves out. The other hosts package
@@ -57,8 +74,13 @@ impl Manifest {
             "ios" | "macos" | "android" => self.omitted_assets(app_dir, host)?,
             _ => return Ok(()),
         };
-        let mut names = plan.strings.iter();
-        match names.find(|name| omitted.contains(name.trim_start_matches("./"))) {
+        // A listed folder that is missing here stands for the files in it.
+        let left_out = |name: &str| {
+            let path = Path::new(name.trim_start_matches("./"));
+            let mut entries = path.ancestors().filter_map(Path::to_str);
+            entries.any(|entry| omitted.contains(entry))
+        };
+        match plan.strings.iter().find(|name| left_out(name)) {
             Some(name) => Err(format!("app.json: only other hosts list {name:?} in `assets`, and the {host} app uses it. List it in `host.{host}.assets` too, or move it to `assets`")),
             None => Ok(()),
         }

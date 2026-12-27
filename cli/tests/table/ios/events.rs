@@ -59,7 +59,7 @@ fn linux_and_windows_refuse_compositionstart() {
 }
 
 #[test]
-fn pointercancel_needs_the_web_android_windows_or_a_range_on_linux() {
+fn pointercancel_on_a_range_and_linux_limits() {
     let app = |handles: &str, around: &str| {
         format!(
             r#"component App:
@@ -93,14 +93,7 @@ fn pointercancel_needs_the_web_android_windows_or_a_range_on_linux() {
     };
     for host in ["web", "linux", "macos", "ios", "android", "windows"] {
         let (admitted, text) = check(host, &app(press, "gap=0"));
-        assert_eq!(
-            admitted,
-            matches!(host, "web" | "linux" | "android" | "windows"),
-            "{host} {text}"
-        );
-        for part in ["pointercancel", "the value from its last `change`"] {
-            assert_eq!(text.contains(part), !admitted, "{host} {text}");
-        }
+        assert!(admitted, "{host} {text}");
     }
     let (admitted, text) = check("linux", &app("", press));
     assert!(!admitted && text.contains("only on an `input`"), "{text}");
@@ -297,7 +290,7 @@ fn a_pan_with_a_condition_on_web_and_apple() {
 }
 
 #[test]
-fn a_pan_that_starts_at_one_side_needs_the_web() {
+fn a_pan_that_starts_at_one_side() {
     let check = |host: &str, start: &str| {
         let source = format!(
             r#"component App:
@@ -320,22 +313,10 @@ fn a_pan_that_starts_at_one_side_needs_the_web() {
     };
     let side = r#""inline-start 20px""#;
     let choice = r#"(open ? "auto" : "right 20.5px")"#;
-    for start in [side, choice, r#""auto""#] {
-        let findings = check("web", start);
-        assert!(findings.is_empty(), "{start} {findings:?}");
-    }
-    for host in ["ios", "macos", "android"] {
-        for start in [r#""auto""#, r#"(open ? "auto" : "auto")"#] {
-            assert!(check(host, start).is_empty(), "{host} {start}");
-        }
-        for start in [side, choice] {
+    for host in ["web", "ios", "macos", "android"] {
+        for start in [side, choice, r#""auto""#, r#"(open ? "auto" : "auto")"#] {
             let findings = check(host, start);
-            assert_eq!(findings.len(), 1, "{host} {findings:?}");
-            let message = &findings[0].message;
-            assert!(
-                message.contains("Remove `-exact-pan-start` and put `pan` on a narrow box"),
-                "{host} {message}"
-            );
+            assert!(findings.is_empty(), "{host} {start} {findings:?}");
         }
     }
     let named = |host: &str| {

@@ -260,6 +260,7 @@ fn an_ios_account_app_that_can_open_another_window_shares_its_origin() {
             access_options: false,
             access_focus: false,
             press_detail: false,
+            pointer_events: false,
             context_events: false,
             apple_backdrop: false,
             popover_side: false,
@@ -268,8 +269,18 @@ fn an_ios_account_app_that_can_open_another_window_shares_its_origin() {
             live_options: false,
         };
         let target = catalogue::target(true);
+        let (_, dev) =
+            delivery::archive_command(target, "account-origin", Some(archive), true).unwrap();
         let (_, archive) =
             delivery::archive_command(target, "account-origin", Some(archive), false).unwrap();
+        for (args, development) in [(&dev, true), (&archive, false)] {
+            let dir = args.iter().position(|arg| arg == "--target-dir").unwrap() + 1;
+            assert_eq!(args[dir].contains("-development"), development);
+            assert_eq!(
+                args.iter().any(|arg| arg.contains("exact_layout_pan")),
+                development
+            );
+        }
         let (mut header, mut swift, mut sources) = Default::default();
         startup(
             &mut header,
@@ -859,6 +870,7 @@ fn account_origin_refuses_client_id_newline_injection_and_bundled_ibc() {
             scopes: vec!["openid".into()],
             callback: "com.exact.notebook:/oauth".into(),
             secret: "auth.access_token".into(),
+            token_request: None,
         };
         assert!(
             record(&direct, &[]).is_err(),
@@ -1316,4 +1328,113 @@ fn account_origin_keeps_the_authored_profile_photo() -> Result<()> {
         swift_link::select_opt_in_hosts(&plan, dir, false, false, false, &mut Vec::new(), &own)?;
     assert!(!hosts.remote_tab_icons && !hosts.native_tab_bar);
     Ok(())
+}
+
+#[test]
+fn an_account_origin_carries_each_stream_format() {
+    for (address, accept, format) in [
+        ("https://feed.example", "", "0"),
+        (
+            "https://feed.example",
+            "  header \"Accept\" \"application/x-ndjson\"\n",
+            "1",
+        ),
+        ("wss://feed.example", "", "socket"),
+    ] {
+        let app = account_app_with(&[
+            ("http://127.0.0.1:8787/api/me", address),
+            (
+                "  header \"Authorization\"",
+                &format!("{accept}  header \"Authorization\""),
+            ),
+            (
+                "  action signIn:",
+                "  action record:\n    draft = profile.subject\n  action signIn:",
+            ),
+        ]);
+        edit_manifest(
+            app.path(),
+            "event_streams",
+            serde_json::json!({"profile":{"on_event":"record"}}),
+        );
+        if format == "socket" {
+            edit_manifest(
+                app.path(),
+                "grants",
+                serde_json::json!(["net.websocket wss://feed.example"]),
+            );
+        }
+        let manifest = contract::Manifest::read(app.path()).unwrap();
+        let action = BuildAction::LinkPath {
+            core: true,
+            out: None,
+        };
+        let (own, admitted) =
+            admit(app.path(), &manifest, action, Options::release(false)).unwrap();
+        let origin = admitted.origin.unwrap();
+        assert!(!own.is_core() && origin.account.is_some());
+        assert_eq!(
+            origin.account_streams,
+            format!("profile record - - 60000 0 {format}")
+        );
+    }
+}
+
+#[test]
+fn account_archive_folders_distinguish_stream_rows_on_both_hosts() {
+    let app = account_app(true);
+    let dir = app.path();
+    let (_, origin) = origin::compile_for_build(
+        None,
+        &dir.join("app.contract"),
+        origin::Target::Standalone(dir, false),
+        false,
+        |errors| contract::format_compile_errors(&errors).into(),
+    )
+    .unwrap();
+    let mut origin = origin.unwrap();
+    let mut folders = |rows: &str| {
+        origin.account_streams = rows.into();
+        let archive =
+            origin_product::account_archive("rust", origin.archive, &origin, &Default::default());
+        let (_, args) = delivery::archive_command(
+            catalogue::target(true),
+            "account-origin",
+            Some(archive),
+            false,
+        )
+        .unwrap();
+        let at = args.iter().position(|s| s == "--target-dir").unwrap();
+        let ios = PathBuf::from(&args[at + 1]);
+        let plan = CoreArchivePlan {
+            piece: "account-origin".into(),
+            catalogue: "rust".into(),
+            event_streams: rows.into(),
+            ..Default::default()
+        };
+        let mac = origin_product::target_directory(
+            dir,
+            origin.archive.collection,
+            false,
+            &plan,
+            &origin_product::target_flags(&plan),
+        );
+        [ios, mac]
+    };
+    let choices = [
+        "",
+        "profile record - - 60000 0 0",
+        "profile record - - 60000 1 0",
+        "profile record - - 60000 0 socket",
+    ];
+    let paths = choices.map(&mut folders);
+    assert_eq!(paths, choices.map(folders));
+    let distinct = [0, 1].map(|host| {
+        paths
+            .iter()
+            .map(|pair| &pair[host])
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    });
+    assert_eq!(distinct, [choices.len(); 2], "{paths:?}");
 }

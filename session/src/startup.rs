@@ -42,13 +42,27 @@ pub fn start_app_verifying(
     carrying: impl Into<AppCarriers>,
     verifier: Option<Verifier>,
 ) -> Result<Started, String> {
+    start_app_for(dir, app, hosts, carrying, verifier, None)
+}
+
+/// [`start_app_verifying`], running as `platform` when it names one.
+pub fn start_app_for(
+    dir: &Path,
+    app: &Path,
+    hosts: Hosts,
+    carrying: impl Into<AppCarriers>,
+    verifier: Option<Verifier>,
+    platform: Option<&'static str>,
+) -> Result<Started, String> {
+    let mode = CompileMode::development(platform);
     begin_prepared(Some(app), dir, hosts, move |app| {
         let app = app.expect("app session");
         let mut carriers = carrying.into();
         carriers.select(app)?;
-        let plan = prepare(app, None, CompileMode::Development, &carriers, None)?;
+        let plan = prepare(app, None, mode, &carriers, None)?;
         Ok(move |mut begun: Begun, ready| {
             begun.verifier = verifier;
+            begun.compile_mode = mode;
             let local = development(&begun, carriers, plan);
             begun.started(ready, local);
         })
@@ -221,10 +235,10 @@ fn process(
         AppPlan::Collection(mut prepared) => {
             prepared.offline_images = build.offline_images;
             let start = carriers.origin.ok_or(carried::COLLECTION_LINK)?;
-            return start(begun, &app, prepared, carriers);
+            return start(begun, &app, prepared, carriers, build);
         }
     };
-    if !matches!(mode, CompileMode::Authored) {
+    if !mode.is_authored() {
         map.admit_hostless_calls()?;
     }
     let read = || SourceSites::read(&plan, &map);

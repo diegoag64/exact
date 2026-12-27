@@ -26,14 +26,19 @@ class ScenePickerButton: UIButton {
     owner.present(panel, animated: true)
   }
 
+  func recipient(_ target: NativeTarget) -> SessionView? {
+    let id = target.target.node
+    guard let host, host.views[id] === self, isEnabled, window != nil,
+      stillOwns(target, in: host, at: id)
+    else { return nil }
+    return host
+  }
+
   @discardableResult func deliver(
     _ target: NativeTarget, _ payload: String,
     events: [SceneNativeEvent] = [.controlinput, .controlchange]
   ) -> Bool {
-    let id = target.target.node
-    guard let host, host.views[id] === self, isEnabled, window != nil,
-      stillOwns(target, in: host, at: id)
-    else { return false }
+    guard let host = recipient(target) else { return false }
     // Queue the entire selection before either action can redraw.
     let runs = events.count { host.postNativeInput(target, $0, value: payload) }
     let chosen = events.contains(.controlchange)

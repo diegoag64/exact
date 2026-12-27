@@ -17,7 +17,8 @@ const modes = ['release', 'development'];
 const failures = ['failure-local', 'failure-late', 'failure-kept', 'failure-keyed', 'failure-refresh', 'failure-viewport'];
 const fixtures = ['interaction', 'popover', 'route', 'admitted', 'delivery', 'scalar-delivery', 'handoff', 'handoff-literal',
   'dialog-cache', 'dialog-rows', 'dialog-scope', 'dialog-next', 'dialog-mounted', 'dialog-order', 'dialog-clock', 'leaving',
-  'leaving-large', 'leaving-viewport', 'leaving-split', 'leaving-range', ...failures];
+  'leaving-large', 'leaving-viewport', 'leaving-split', 'leaving-range', 'leaving-window',
+  'leaving-window-viewport', 'leaving-route', 'leaving-media', 'leaving-pane', ...failures];
 const sites = new Map();
 const caseIds = new Set();
 let browser, temp;
@@ -931,7 +932,8 @@ add('releaseDialogs clock throw after reconcileDialogs rolls back modal', 'popov
     document.body.append(pop);
     pop.showPopover();
     if (!pop.matches(':popover-open')) throw Error('Expected open auto popover');
-    // Force /*clock.release*/ (which runs AFTER commitView() and reconcileDialogs()) to throw.
+    // Move the deadline so the clock schedules a new timer after reconciling the dialogs.
+    globalThis.clockNow = 1;
     globalThis.refuseClock = true;
   });
   const verdict = await press(page, 'reveal');

@@ -111,9 +111,8 @@ pub fn frames(given: Given, scale: u32, rate: f32, seconds: f64, rows: Rows) {
         }
         let down = -(at * f64::from(scale)).round() as i32;
         let node = list.node;
-        let plan = host.refresh(&mut tiles, [255; 3], |of| {
-            [0, if of == node { down } else { 0 }]
-        });
+        let scrolled = |of| [0, if of == node { down } else { 0 }];
+        let plan = host.refresh(&mut tiles, Some([255; 3]), scrolled, |_| None, &[]);
         workers.serve(plan.wanted, |key, pixels| tiles.give(key, pixels));
         if begun.is_some() {
             late += usize::from(plan.late);

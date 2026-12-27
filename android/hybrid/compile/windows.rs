@@ -28,6 +28,7 @@ pub(crate) struct Features {
     swipe_rows: bool,
     tile_reorder: bool,
     snap_changes: bool,
+    pinch: bool,
     pointer_events: bool,
     key_routes: bool,
     key_shortcuts: bool,
@@ -76,6 +77,7 @@ pub(crate) struct Features {
     exits: bool,
     press: bool,
     hover: bool,
+    interest: bool,
     invokers: bool,
     access_actions: bool,
     access_sets: bool,
@@ -130,6 +132,7 @@ impl Features {
             plan.reads_event_facts()
                 .then_some("--cfg=exact_event_facts"),
         );
+        flags.extend(link::plan_uses_resize(plan).then_some("--cfg=exact_geometry_observers"));
         let swipe_rows = exact_core_plan::swipes::has_delete_rows(plan);
         flags.extend(swipe_rows.then_some("--cfg=exact_swipe_rows"));
         let swipe_toggles = exact_core_plan::presentation::has_swipe_toggles(plan);
@@ -177,6 +180,8 @@ impl Features {
         flags.extend(tile_reorder.then_some("--cfg=exact_tile_reorder"));
         let snap_changes = exact_core_plan::snap_changes(plan);
         flags.extend(snap_changes.then_some("--cfg=exact_snap_changes"));
+        let pinch = exact_core_plan::pinches(plan);
+        flags.extend(pinch.then_some("--cfg=exact_pinch"));
         let pointer_events = exact_core_plan::pointer_events(plan);
         flags.extend(pointer_events.then_some("--cfg=exact_pointer_events"));
         let key_routes = exact_core_plan::routes_keys(plan);
@@ -196,6 +201,7 @@ impl Features {
             swipe_rows,
             tile_reorder,
             snap_changes,
+            pinch,
             pointer_events,
             key_routes,
             key_shortcuts: exact_core_plan::key_shortcuts(plan),
@@ -207,7 +213,8 @@ impl Features {
             tap_positions: plan.uses_tap_positions()
                 || plan.reads_mouse_record()
                 || context
-                || pointer_events,
+                || pointer_events
+                || pinch,
             images,
             image_sizes,
             image_data: images && contract::uses_image_data(plan),
@@ -246,7 +253,9 @@ impl Features {
             exits,
             press: link::plan_uses_press_feedback(plan),
             hover,
-            invokers: exact_core_plan::access_actions(plan),
+            interest: exact_core_plan::interest_hints(plan),
+            invokers: exact_core_plan::access_actions(plan)
+                || exact_core_plan::interest_hints(plan),
             access_actions: exact_core_plan::swipes::android_actions(plan),
             access_sets: exact_core_plan::access_sets(plan),
             button_value: exact_core_plan::button_value(plan),
@@ -354,6 +363,7 @@ impl Features {
             (self.swipe_rows, "scroll", "SwipeRows"),
             (self.tile_reorder, "gestures", "TileReorder"),
             (self.snap_changes, "scroll", "SnapChanges"),
+            (self.pinch, "gestures", "Pinches"),
             (self.pointer_events, "press", "PointerInput"),
             (self.pull_refresh, "scroll", "PullRefresh"),
             (self.scroll_zoom, "scroll", "ScrollZoom"),
@@ -375,6 +385,7 @@ impl Features {
             (self.access_actions, "press", "ElementActions"),
             (self.access_sets, "controls", "AccessSets"),
             (self.button_value, "controls", "ButtonValue"),
+            (self.interest, "controls", "Interest"),
             (self.descriptions, "controls", "Description"),
             (self.gradients, "gradients", "ExactGradients"),
             (self.atoms, "atoms", "Atoms"),
@@ -658,6 +669,7 @@ pub(crate) fn compile_rust(
         (features.viewport_scheme, "--cfg=exact_viewport_scheme"),
         (features.set_scheme, "--cfg=exact_app_scheme"),
         (features.child_order, "--cfg=exact_android_child_order"),
+        (features.interest, "--cfg=exact_interest"),
         (features.invokers, "--cfg=exact_invokers"),
         (features.access_actions, "--cfg=exact_access_actions"),
         (features.access_sets, "--cfg=exact_access_sets"),

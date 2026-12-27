@@ -320,7 +320,7 @@ fn only_a_selection_that_names_an_action_links_its_answer() {
         (AdmissionHost::UIKit, true),
         (AdmissionHost::Portable, false),
         (AdmissionHost::AndroidCanvas, false),
-        (AdmissionHost::Gtk, false),
+        (AdmissionHost::Gtk, true),
     ] {
         let report = exact_core_link::DYNAMIC
             .admit_on(host, &plan, |_, _| {})

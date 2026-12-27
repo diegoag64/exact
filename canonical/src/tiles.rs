@@ -47,6 +47,8 @@ pub struct Layer {
     pub offset: [i32; 2],
     /// The left, top, right and bottom of what shows of it, on the screen.
     pub clip: [i32; 4],
+    /// How many of [`Page::apart`] it is over. It is under the views of the others.
+    pub over: usize,
     /// A box on the screen whose corners cut it too. Those that are round have one radius.
     pub round: Option<Shape>,
     pub tiles: Vec<Tile>,
@@ -133,6 +135,7 @@ struct Plane {
     key: LayerKey,
     /// The group of the scroller that moves it.
     scroller: Option<usize>,
+    over: usize,
     instances: Range<u32>,
     chunks: Range<usize>,
     /// The box around what it draws.
@@ -166,7 +169,7 @@ struct Cell {
 pub struct Tiles {
     renderer: Renderer,
     size: Size,
-    background: [u8; 3],
+    background: Option<[u8; 3]>,
     planes: Vec<Plane>,
     /// The page's groups within their layers, where a layer's scroller moves and cuts nothing.
     groups: Vec<Group>,
@@ -213,7 +216,7 @@ impl Tiles {
                 width: 0,
                 height: 0,
             },
-            background: [0; 3],
+            background: None,
             planes: vec![],
             groups: vec![],
             placed: vec![],
@@ -250,13 +253,14 @@ impl Tiles {
         self.done = self.done.max(frame);
     }
 
-    /// What to draw and show for this refresh. `scrolled` gives how far, in device pixels, a
+    /// What to draw and show for this refresh, over `background` or over what is behind the page.
+    /// `scrolled` gives how far, in device pixels, a
     /// node's content has moved right and down. `target` gives a texture of a size to draw into,
     /// of the renderer's format.
     pub fn plan(
         &mut self,
         size: Size,
-        background: [u8; 3],
+        background: Option<[u8; 3]>,
         scrolled: impl Fn(u32) -> [i32; 2],
         mut target: impl FnMut([u32; 2]) -> Handle<TextureView>,
     ) -> Plan {
@@ -392,7 +396,7 @@ impl Tiles {
     fn split(
         &mut self,
         size: Size,
-        background: [u8; 3],
+        background: Option<[u8; 3]>,
         window: &[Placed],
         scrolled: impl Fn(u32) -> [i32; 2],
     ) {
@@ -440,9 +444,13 @@ impl Tiles {
 
     /// The colour behind all that shows of a plane, if it is one opaque colour.
     fn behind(&self, index: usize, window: &[Placed]) -> Option<[u8; 3]> {
-        let below = &self.planes[..index];
+        // A view that is between two planes can show anything.
+        let over = self.planes[index].over;
+        let first = self.planes.iter().position(|plane| plane.over == over)?;
+        let below = &self.planes[first..index];
+        let background = self.background.filter(|_| over == 0);
         let Some(scroller) = self.planes[index].scroller else {
-            return below.is_empty().then_some(self.background);
+            return background.filter(|_| below.is_empty());
         };
         // A colour in the tiles too would cover part of the border at the round corners.
         if window[scroller].round != 0 {
@@ -460,7 +468,10 @@ impl Tiles {
                 && window[cover.group].round == 0
                 && shown(cover.edges, window[cover.group], clip) == clip
         });
-        let (from, colour) = cover.map_or((0, self.background), |it| (it.end, it.colour));
+        let (from, colour) = match cover {
+            Some(cover) => (cover.end, cover.colour),
+            None => (0, background?),
+        };
         let clear = below.iter().all(|plane| {
             let covered = plane.instances.end <= from;
             covered
@@ -505,6 +516,7 @@ impl Tiles {
             key: plane.key,
             offset,
             clip,
+            over: plane.over,
             round,
             tiles: vec![],
         };
@@ -746,7 +758,7 @@ fn planes(renderer: &Renderer, window: &[Placed]) -> Vec<Plane> {
     for (at, chunk) in renderer.chunks.iter().enumerate() {
         let scroller = scroller(&renderer.groups, window, chunk.mover);
         match out.last_mut() {
-            Some(last) if last.scroller == scroller => {
+            Some(last) if (last.scroller, last.over) == (scroller, chunk.over) => {
                 last.chunks.end = at + 1;
                 last.instances.end = chunk.instances.end;
             }
@@ -756,6 +768,7 @@ fn planes(renderer: &Renderer, window: &[Placed]) -> Vec<Plane> {
                 out.push(Plane {
                     key: LayerKey { node, nth },
                     scroller,
+                    over: chunk.over,
                     instances: chunk.instances.clone(),
                     chunks: at..at + 1,
                     bounds: [0.; 4],
@@ -765,12 +778,22 @@ fn planes(renderer: &Renderer, window: &[Placed]) -> Vec<Plane> {
         }
     }
     if out.len() > LAYERS {
-        let last = out.pop().expect("more than one");
-        out.truncate(1);
-        out[0].key = LayerKey { node: 0, nth: 0 };
-        out[0].scroller = None;
-        out[0].instances.end = last.instances.end;
-        out[0].chunks.end = last.chunks.end;
+        let mut whole: Vec<Plane> = vec![];
+        for plane in out {
+            let nth = whole.len() as u32;
+            match whole.last_mut() {
+                Some(last) if last.over == plane.over => {
+                    last.instances.end = plane.instances.end;
+                    last.chunks.end = plane.chunks.end;
+                }
+                _ => whole.push(Plane {
+                    key: LayerKey { node: 0, nth },
+                    scroller: None,
+                    ..plane
+                }),
+            }
+        }
+        return whole;
     }
     out
 }

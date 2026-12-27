@@ -93,7 +93,7 @@ final class MacAreaView: MacPasteBase {
     let files = PastedFiles(
       under: FileManager.default.temporaryDirectory
         .appendingPathComponent(Bundle.main.bundleIdentifier ?? ""))
-    let report = { @MainActor [weak host] (paths: [String]?) in
+    let report = { @MainActor [weak host] (paths: [PastedFile]?) in
       guard let paths else {
         NSSound.beep()
         return false
@@ -137,7 +137,7 @@ final class MacAreaView: MacPasteBase {
 
   nonisolated private static func copy(
     _ sources: [Source], to files: PastedFiles
-  ) throws -> [String] {
+  ) throws -> [PastedFile] {
     try sources.enumerated().map { index, source in
       switch source {
       case .file(let url):
@@ -155,7 +155,7 @@ final class MacAreaView: MacPasteBase {
 
 extension SessionView {
   fileprivate func post(
-    paste text: String, _ html: PasteHTML, files: [String], to field: ExactSceneNode
+    paste text: String, _ html: PasteHTML, files: [PastedFile], to field: ExactSceneNode
   ) -> Bool {
     guard let session, let snapshot, let node = snapshot.node(field.node),
       node.generation == field.generation, acceptsMacEditor(node, snapshot),
@@ -164,7 +164,7 @@ extension SessionView {
         ExactSceneTarget(
           revision: snapshot.header.revision, node: node.node, generation: node.generation),
         SceneNativeEvent.paste.rawValue, html.request,
-        files.joined(separator: "\n") + "\0" + html.payload(text), snapshot, requireRun: true)
+        PastedFile.payload(files, html.payload(text)), snapshot, requireRun: true)
     else { return false }
     take()
     return true

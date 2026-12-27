@@ -394,7 +394,11 @@ fn columns(text: &str, span: Span) -> Result<[Expr; 2], LowerError> {
                     span,
                 );
             }
-        } else if !word.ends_with('%') && width.is_none() {
+        } else if !word.ends_with('%')
+            // Only a length of zero needs no unit (CSS Values 4 §6).
+            && exact_num::css_f64(word).is_none_or(|n| n == 0.0)
+            && width.is_none()
+        {
             width = Some(
                 match exact_num::css_f64(lower.strip_suffix("px").unwrap_or(&lower)) {
                     Some(n) if n >= 0.0 => Expr::Number(n, span),
@@ -423,7 +427,8 @@ fn columns(text: &str, span: Span) -> Result<[Expr; 2], LowerError> {
 
 // `column-count` or `column-rule-width` as a literal: its row's number.
 fn columns_longhand(name: &str, text: &str, span: Span) -> Result<Expr, LowerError> {
-    let word = text.trim().to_ascii_lowercase();
+    let word = text.trim_matches(|c: char| c.is_ascii_whitespace());
+    let word = word.to_ascii_lowercase();
     let n = match (name, word.as_str()) {
         ("column-count", "auto") => Some(0.0),
         ("column-count", _) => word.parse::<u16>().ok().filter(|n| *n > 0).map(f64::from),
@@ -825,14 +830,14 @@ pub(crate) fn check_text_box(
     let (mut trim, mut count, mut width, mut display) = (None, None, None, None);
     let (mut markup, mut hyphens, mut balance, mut overflow, mut clamp) =
         (None, None, None, None, None);
+    let is = |s: &str, word: &str| s.trim().eq_ignore_ascii_case(word);
     for a in attrs {
         let values = literals(&a.value);
         // `unset` clears a row to its initial value, as a choice that declares nothing does
         let may = |does: &dyn Fn(&str, Span) -> bool| {
-            values.as_ref().is_none_or(|v| {
-                v.iter()
-                    .any(|&(s, span)| !s.trim().eq_ignore_ascii_case("unset") && does(s, span))
-            })
+            values
+                .as_ref()
+                .is_none_or(|v| v.iter().any(|&(s, span)| !is(s, "unset") && does(s, span)))
         };
         let number = |w: &str| w.parse::<f64>().is_ok();
         let words = |s: &str, count: bool| {
@@ -840,33 +845,30 @@ pub(crate) fn check_text_box(
                 .any(|w| !w.eq_ignore_ascii_case("auto") && number(w) == count)
         };
         match a.name.as_str() {
-            "markup" => markup = may(&|s, _| s.trim() == "markdown").then_some(a),
-            "hyphens" => hyphens = may(&|s, _| s.trim() == "auto").then_some(a),
-            "text-wrap" | "text-wrap-style" => {
-                balance = may(&|s, _| s.trim() == "balance").then_some(a)
-            }
-            "text-overflow" => overflow = may(&|s, _| s.trim() != "clip").then_some(a),
+            "markup" => markup = may(&|s, _| is(s, "markdown")).then_some(a),
+            "hyphens" => hyphens = may(&|s, _| is(s, "auto")).then_some(a),
+            "text-wrap" | "text-wrap-style" => balance = may(&|s, _| is(s, "balance")).then_some(a),
+            "text-overflow" => overflow = may(&|s, _| !is(s, "clip")).then_some(a),
             "line-clamp" if vertical => clamp = may_clamp(&a.value).then_some(a),
             "text-box" => {
                 trim =
                     may(&|s, span| text_box("text-box", s, span).map_or(true, |[t, _]| t != "none"))
                         .then_some(a)
             }
-            "text-box-trim" => trim = may(&|s, _| s.trim() != "none").then_some(a),
+            "text-box-trim" => trim = may(&|s, _| !is(s, "none")).then_some(a),
             "columns" => {
                 count = may(&|s, _| words(s, true)).then_some(a);
                 width = may(&|s, _| words(s, false)).then_some(a);
             }
-            "column-count" => {
-                count = may(&|s, _| !s.trim().eq_ignore_ascii_case("auto")).then_some(a)
-            }
-            "column-width" => width = may(&|s, _| s.trim() != "auto").then_some(a),
+            "column-count" => count = may(&|s, _| !is(s, "auto")).then_some(a),
+            "column-width" => width = may(&|s, _| !is(s, "auto")).then_some(a),
             "display" => {
                 display = may(&|s, _| {
+                    let one_of = |words: &[&str]| words.iter().any(|word| is(s, word));
                     if vertical {
-                        !matches!(s.trim(), "block" | "none" | "")
+                        !one_of(&["block", "none", ""])
                     } else {
-                        matches!(s.trim(), "flex" | "grid" | "inline-flex" | "inline-grid")
+                        one_of(&["flex", "grid", "inline-flex", "inline-grid"])
                     }
                 })
                 .then_some(a)

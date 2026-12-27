@@ -387,6 +387,7 @@ import UIKit
     _ desired: [(group: UInt32, outlet: UInt32)], above presenter: UIViewController?,
     animated: Bool = false,
     make: (Int, UINavigationController?) -> UINavigationController,
+    onPresented: () -> Void = {},
     onDisplaced: (@MainActor (UInt32, UINavigationController) -> Void)? = nil,
     onSettled: (@MainActor () -> Void)? = nil,
     retry: @escaping @MainActor () -> Void
@@ -458,6 +459,7 @@ import UIKit
           desired[index...].map(\.group).forEach(keep)
           break
         }
+        onPresented()
       }
       navigation[item.group] = nav
       outlets[item.group] = item.outlet

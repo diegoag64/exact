@@ -280,6 +280,9 @@ pub(super) fn add_sources(
                         target.as_str(),
                         target.as_str()
                     );
+                    if slug == "fit-caption" && schema.views.iter().any(|view| view.name == "fit-caption") {
+                        reason += r#". For a fixed caption, use `text "24" aria-hidden=true` and keep the full name on the column."#;
+                    }
                     let reads = schema.views.iter().any(|view| view.name == "reading-text");
                     if slug == "reading-text" && reads && target != Target::Web {
                         reason += ". `exact module install` has one for the web. On this host, show the sentence in a `text` without its readings.";

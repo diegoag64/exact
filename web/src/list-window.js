@@ -47,6 +47,7 @@ function windowRows(node,row){
     /*either-port{*/if(port!==node)observer.observe(rail);/*}else{*//*document-port{*/observer.observe(rail);/*}else{*//*}document-port*//*}either-port*/
     /*pins{*//*either-pins{*/if(row.windowPins){node._windowPins=true;/*}else{*//*}either-pins*/node.addEventListener('focusout',queue,{signal});document.addEventListener('selectionchange',queue,{signal});/*either-pins{*/}/*}else{*//*}either-pins*//*}else{*//*}pins*/
   }
+  /*held-rows{*/if(gone&&state.row&&!gone.lists?.has(state))(gone.lists??=new Map()).set(state,state.refused||state.row);state.refused=null;state.row=row;/*}else{*//*}held-rows*/
   /*widgets{*/if(state.widget){
     state.rail._windowSize=rows.length;
     if(state.widget==='grid'&&!Object.hasOwn(row.attrs,'aria-rowcount')&&node.getAttribute('aria-rowcount')!==String(rows.length))
@@ -79,6 +80,7 @@ function windowRows(node,row){
 function windowRemoveSlot(state,i,slot){
   if(!slot)return;
   /*work{*/const work=state.node.windowRowWork;work.positions++;work.removed++;/*}else{*//*}work*/
+  /*held-rows{*/if(gone){state.observer?.unobserve(slot);windowLeave(slot);state.slots.delete(i);state.kept=true;return;}/*}else{*//*}held-rows*/
   /*lazy-scopes{*/if(slot._windowScope){scopeRetire(slot._windowScope,null);slot._windowScope=null;}/*}else{*//*}lazy-scopes*/patch(slot,[]);
   /*measured{*/state.observer?.unobserve(slot);/*}else{*//*}measured*/
   slot.remove();
@@ -97,10 +99,10 @@ function windowRemoveSlot(state,i,slot){
   }
   if(pinned)wanted.sort((a,b)=>a-b);
   const before=observer&&new Set(slots.values());
-  patch(rail,wanted.map(i=>windowSlot(state,i)));
-  slots.clear();
+  /*held-rows{*/patchSlots/*}else{*/patch/*}held-rows*/(rail,wanted.map(i=>windowSlot(state,i)));
+  slots.clear();/*held-rows{*/const placed=[...rail.children].filter(n=>!gone?.has(n));/*}else{*//*}held-rows*/
   wanted.forEach((i,j)=>{
-    const slot=rail.children[j];
+    const slot=/*held-rows{*/placed[j]/*}else{*/rail.children[j]/*}held-rows*/;
     slots.set(i,slot);
     if(before&&!before.delete(slot))observer.observe(slot);
   });
@@ -108,7 +110,7 @@ function windowRemoveSlot(state,i,slot){
 }
 function windowPatchItem(slot,row){
   /*lazy{*/row=windowResolve(slot,row);/*}else{*//*}lazy*/if(slot._windowItem===row)return;
-  patch(slot,[row]);
+  /*held-rows{*/slot._windowItem=null;patchSlots/*}else{*/patch/*}held-rows*/(slot,[row]);
   slot._windowItem=row;
 }
 /*}else{*//*}patch-items*/function windowOutside(first,end,keepFirst,keepEnd,visit){
@@ -139,6 +141,7 @@ function windowSlotStyle(top,slot){
     style:windowSlotStyle(state.offsetAt(i))},/*either-items{*/...(state.patchItems?{/*}else{*//*}either-items*//*patch-items{*/windowItem:row/*}else{*//*}patch-items*//*either-items{*/}:{/*}else{*//*}either-items*//*literal-items{*/children:[/*lazy{*/windowResolve(null,row)/*}else{*/row/*}lazy*/]/*}else{*//*}literal-items*//*either-items{*/})/*}else{*//*}either-items*/};
 }
 function windowBand(node,state/*fragments{*/,landing/*}else{*//*}fragments*//*measured{*/,placing/*}else{*//*}measured*/){
+  /*held-rows{*/if(state.refused)windowRows(node,state.refused);/*}else{*//*}held-rows*/
   const {rail,port,slots,next:rows,rowAt,offsetAt}=state;
   if(!node.isConnected/*keep{*/&&!state.requestPins/*}else{*//*}keep*/)return;
   /*covered{*/if(state.covered=node.closest('[data-route-pane=""][inert]'))return;/*}else{*//*}covered*/
@@ -147,7 +150,7 @@ function windowBand(node,state/*fragments{*/,landing/*}else{*//*}fragments*//*me
   /*work{*/const windowWork=node.windowRowWork;windowWork.frames++;windowWork.reads+=2;/*}else{*//*}work*/
   if(!height/*keep{*/&&!state.requestPins/*}else{*//*}keep*//*either-port{*/||rect&&!rect.width&&!rect.height/*}else{*//*document-port{*/||!rect.width&&!rect.height/*}else{*//*}document-port*//*}either-port*/)return;
   /*measured-end{*/state.scrolling??(state.y=port.scrollTop);if(!placing/*fragments{*/&&landing===undefined/*}else{*//*}fragments*/&&state.a){/*work{*/windowWork.endObservations=(windowWork.endObservations??0)+1;/*}else{*//*}work*/if(state.a.h!==height)state.a=null;}/*}else{*//*}measured-end*/const previous=state.rows;
-  let offset=actual,changed=previous!==rows;
+  let offset=actual,changed=previous!==rows/*held-rows{*/||state.kept===true/*}else{*//*}held-rows*/;
   /*window-kept{*/if(state.savedPixel!==undefined&&(changed||state.savedPixel!==port.scrollTop))state.savedPixel=undefined;/*}else{*//*}window-kept*/
   /*start{*/let at=rowAt(actual),paged;
   // `reachstart` brings rows in front of the reader's, or behind one that leads the list. They
@@ -210,15 +213,15 @@ if(i>=0)offset+=offsetAt(i)-top;/*}recorded*//*}window-kept*/
   if(!changed&&first===state.first&&end===state.end/*pinned{*/&&pins.join()===state.pins?.join()/*}else{*//*}pinned*//*measured{*/&&/*fragments{*/(landing!==undefined||/*}else{*//*}fragments*/offset===actual/*fragments{*/)/*}else{*//*}fragments*//*}else{*//*}measured*/)return;
   const leave=i=>{
     /*pinned{*/if(pins.includes(i))return;/*}else{*//*}pinned*/
-    /*recycle{*/const s=slots.get(i);if(s&&/*either-recycle{*/state.recycle&&/*}else{*//*}either-recycle*/s.firstElementChild){/*work{*/const work=state.node.windowRowWork;work.positions++;work.removed++;/*}else{*//*}work*//*lazy-scopes{*/if(s._windowScope){scopeRetire(s._windowScope,null);s._windowScope=null;}/*}else{*//*}lazy-scopes*//*measured{*/state.observer?.unobserve(s);/*}else{*//*}measured*/s.remove();slots.delete(i);s._windowItem=null;windowClearStub(state.rows?.[i]);state.pool.push(s);}else windowRemoveSlot(state,i,s);/*}else{*/windowRemoveSlot(state,i,slots.get(i));/*}recycle*/
+    /*recycle{*/const s=slots.get(i);if(s&&/*held-rows{*/!gone&&/*}else{*//*}held-rows*//*either-recycle{*/state.recycle&&/*}else{*//*}either-recycle*/s.firstElementChild){/*work{*/const work=state.node.windowRowWork;work.positions++;work.removed++;/*}else{*//*}work*//*lazy-scopes{*/if(s._windowScope){scopeRetire(s._windowScope,null);s._windowScope=null;}/*}else{*//*}lazy-scopes*//*measured{*/state.observer?.unobserve(s);/*}else{*//*}measured*/s.remove();slots.delete(i);s._windowItem=null;windowClearStub(state.rows?.[i]);state.pool.push(s);}else windowRemoveSlot(state,i,s);/*}else{*/windowRemoveSlot(state,i,slots.get(i));/*}recycle*/
   };
   if(changed){
     const wanted=Array.from({length:end-first},(_,i)=>first+i)/*pinned{*/.concat(pins).sort((a,b)=>a-b)/*}else{*//*}pinned*/;
-    patch(rail,wanted.map(i=>windowSlot(state,i)));
-    /*measured{*/for(const slot of slots.values())if(slot.parentElement!==rail)state.observer?.unobserve(slot);/*}else{*//*}measured*/
-    slots.clear();
+    /*held-rows{*/state.kept=false;patchSlots/*}else{*/patch/*}held-rows*/(rail,wanted.map(i=>windowSlot(state,i)));
+    /*measured{*/for(const slot of slots.values())if(slot.parentElement!==rail/*held-rows{*/||gone?.has(slot)/*}else{*//*}held-rows*/)state.observer?.unobserve(slot);/*}else{*//*}measured*/
+    slots.clear();/*held-rows{*/const placed=[...rail.children].filter(n=>!gone?.has(n));/*}else{*//*}held-rows*/
     wanted.forEach((i,j)=>{
-      const slot=rail.children[j];
+      const slot=/*held-rows{*/placed[j]/*}else{*/rail.children[j]/*}held-rows*/;
       slots.set(i,slot);
       /*measured{*/state.observer?.observe(slot);/*}else{*//*}measured*/
     });

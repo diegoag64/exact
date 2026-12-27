@@ -40,7 +40,13 @@ shortcut-menu = []
 pointer-events = []
 # A secondary click as an input with writes, for a window that shows a collection.
 context-input = ["exact-engine-api/context-input"]
+# The marks of grouped rows, for a host that draws the lines between them.
+row-lines = []
+# `intersect` from a host that keeps no geometry of its own.
+intersections = ["exact-core-plan/intersections", "exact-engine-api/intersect-input"]
 dialog-facts = []
+# Each Markdown text with its styled runs, for a host that draws its paragraphs in cells.
+markdown-pieces = []
 web-links = ["exact-core-plan/web-links"]
 kept-window = ["exact-core-plan/kept-window"]
 full-screen = ["exact-core-plan/full-screen"]

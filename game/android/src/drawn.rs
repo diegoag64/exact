@@ -4,12 +4,13 @@ use crate::host::{AndroidFrameHost, PlatformClocks};
 use crate::pump::{Lease, Pump};
 use crate::vulkan::{Owner, VulkanSurface, CAPABILITIES};
 use exact_android_shell::android::{Boot, NativeWindow, Product};
+use exact_android_shell::Drawn as Canvas;
 use exact_android_shell::FrameHandle;
 use exact_game_host::{Made, Refusal, WallTime};
 use exact_game_hosted::DeviceEvent;
 use exact_game_mount::{channel, FrameExecutor, Launch, Mount};
 use exact_gpu_device::NoticeWake;
-use exact_gpu_surface::{Boxes, Link, Surface};
+use exact_gpu_surface::Surface;
 use exact_gpu_vulkan::{AndroidWindow, VulkanFrameExecutor};
 use std::marker::PhantomData;
 
@@ -17,18 +18,19 @@ use std::marker::PhantomData;
 pub struct Drawn {
     pub name: &'static str,
     /// [`make`] for the row's type and the shaders baked for it.
-    pub make: fn(&'static str, NoticeWake, Link) -> Result<Made<DeviceEvent>, Refusal>,
+    pub make: fn(&'static str, NoticeWake, Canvas) -> Result<Made<DeviceEvent>, Refusal>,
 }
 
-/// Makes a row's surface with the shaders that the build baked for it. `Cx::glyphs` draws each
-/// cluster as a box, for nothing gives a surface Android's fonts yet.
+/// Makes a row's surface with the shaders that the build baked for it.
 pub fn make<S: Surface + 'static>(
     name: &'static str,
     shaders: &'static [u8],
     wake: NoticeWake,
-    link: Link,
+    canvas: Canvas,
 ) -> Result<Made<DeviceEvent>, Refusal> {
-    exact_game_surface::make::<S, _>(name, Some(shaders), wake, link, || Box::new(Boxes))
+    exact_game_surface::make::<S, _>(name, Some(shaders), wake, canvas.link.clone(), move || {
+        canvas.glyphs()
+    })
 }
 
 /// What a library registers: its surfaces and its native calls, as [`Library`](crate::Library)
@@ -80,8 +82,8 @@ fn run<L: Surfaces>(boot: Boot, frame: &mut FrameHandle<NativeWindow>) -> Result
         boot.clock,
     );
     let make = {
-        let (wake, link) = (notices.wake(), drawn.link.clone());
-        move |_: &str, _: Option<&[u8]>, _: WallTime| (row.make)(row.name, wake, link)
+        let (wake, canvas) = (notices.wake(), drawn.clone());
+        move |_: &str, _: Option<&[u8]>, _: WallTime| (row.make)(row.name, wake, canvas)
     };
     let launch = Launch {
         make,

@@ -187,11 +187,27 @@ fn exact_holds_the_session_mode() {
 /// The first line of a session opened for the app with this `app.json` and `app.contract`.
 #[cfg(unix)]
 fn started(manifest: &str, source: &str, host: Option<&str>) -> String {
+    started_with(&[], manifest, source, host)
+}
+
+/// `started` for an app that also has `files`.
+#[cfg(unix)]
+fn started_with(
+    files: &[(&str, &str)],
+    manifest: &str,
+    source: &str,
+    host: Option<&str>,
+) -> String {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path().join("app");
     std::fs::create_dir(&app).unwrap();
     std::fs::write(app.join("app.json"), manifest).unwrap();
     std::fs::write(app.join("app.contract"), source).unwrap();
+    for (name, text) in files {
+        let path = app.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
     let dir = tmp.path().join("s");
     let mut child = Command::new(env!("CARGO_BIN_EXE_exact"))
         .arg("--session")
@@ -213,26 +229,37 @@ fn started(manifest: &str, source: &str, host: Option<&str>) -> String {
 #[test]
 #[cfg(unix)]
 fn a_refused_package_call_names_its_function_and_line() {
-    let refusal = started(
-        r#"{"app":{"id":"example.sign","name":"Sign"},"packages":["@exact/auth-session"]}"#,
-        r#"use openAuthSession, AuthResult from "@exact/auth-session"
+    let package = r#"{"name":"meter","exports":"./exact.json"}"#;
+    let interface = r#"{"kind":"interface","name":"meter","shapes":{"Reading":{"label":"string"}},"names":[{"send":"inspect","answers":"Reading"}]}"#;
+    let refusal = started_with(
+        &[
+            (
+                "package.json",
+                r#"{"name":"reading","dependencies":{"meter":"1.0.0"}}"#,
+            ),
+            ("node_modules/meter/package.json", package),
+            ("node_modules/meter/exact.json", interface),
+        ],
+        r#"{"app":{"id":"example.reading","name":"Reading"},"packages":["meter"]}"#,
+        r#"use Reading, inspect from "meter"
 
 component App:
-  mutation signed as shape AuthResult
-  action signIn:
-    send signed = openAuthSession(url="https://a.test/x", callback="https://app.test/cb", state="s")
+  mutation result as shape Reading
+  action read:
+    send result = inspect()
   view:
-    button "Sign in" press=signIn
+    button "Read" press=read
 "#,
         None,
     );
     for said in [
-        "the call to `openAuthSession` from `@exact/auth-session` (app.contract:6)",
+        "the call to `inspect` from `meter` (app.contract:6)",
         "in a browser with `exact open web /`",
-        "`answer call`",
     ] {
         assert!(refusal.contains(said), "{refusal}");
     }
+    // `exact test` answers the calls of Exact packages alone.
+    assert!(!refusal.contains("answer call"), "{refusal}");
     for key in ["modules.send", "send.modules", "completion.modules"] {
         assert!(!refusal.contains(key), "{refusal}");
     }

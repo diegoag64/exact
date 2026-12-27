@@ -1236,7 +1236,9 @@ impl WorkerSession {
             Event::Native { kind, .. } => match kind {
                 exact_scene::NativeEvent::IntrinsicSize => true,
                 #[cfg(exact_geometry_observers)]
-                exact_scene::NativeEvent::Resize | exact_scene::NativeEvent::Intersect => true,
+                exact_scene::NativeEvent::Resize
+                | exact_scene::NativeEvent::Intersect
+                | exact_scene::NativeEvent::Truncation => true,
                 _ => false,
             },
             _ => false,

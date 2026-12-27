@@ -800,3 +800,60 @@ component App:
         );
     }
 }
+
+#[test]
+fn account_streams_require_both_auth_and_an_account_partition() {
+    let app = TempDir::new().unwrap();
+    let dir = app.path();
+    let source = r#"type Note = { id: string }
+collection notes: Note key id origin:
+  order (id)
+source updates() -> string:
+  url "https://example.test/updates"
+component App:
+  resource value = updates() as shape string else empty()
+  state count = 0
+  action record:
+    count = count + 1
+  view:
+    column:
+      text `${count} ${value}`
+      list virtualized=true height=384 estimated-item-height=48:
+        for note in notes:
+          row height=48:
+            text note.id
+"#;
+    fs::write(dir.join("app.contract"), source).unwrap();
+
+    let notes: serde_json::Value =
+        serde_json::from_str(include_str!("../../../apps/notes/release/app.json")).unwrap();
+    for auth in [serde_json::Value::Null, notes["auth"].clone()] {
+        let manifest = serde_json::json!({
+            "app": {"id": "dev.exact.live", "name": "Live"},
+            "auth": auth,
+            "event_streams": {"value": {"on_event": "record"}}
+        });
+        fs::write(dir.join("app.json"), manifest.to_string()).unwrap();
+        for (command, why) in [
+            ("check ios", "requires an account partition"),
+            (
+                "build ios --plan --sdk simulator",
+                "requires an account partition",
+            ),
+            ("check macos", "event_streams needs"),
+            ("build macos --plan", "event_streams needs"),
+        ] {
+            let run = mobile(dir, command, false);
+            let why = if auth.is_null() {
+                "auth must be an object"
+            } else {
+                why
+            };
+            assert_eq!(run["exit_code"], 1, "{command}: {run}");
+            assert!(
+                run["findings"].to_string().contains(why),
+                "{command}: {run}"
+            );
+        }
+    }
+}

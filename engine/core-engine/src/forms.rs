@@ -5,10 +5,9 @@ use exact_core::SmallSort;
 /// The only import failure a handler receives. Keep provider URLs and system errors private.
 #[cfg(any(
     feature = "form-controls",
-    all(
-        exact_host_appkit,
-        any(not(exact_core_product), exact_file_input, exact_mac_file_drops)
-    )
+    not(exact_core_product),
+    exact_file_error,
+    all(exact_host_appkit, exact_mac_file_drops)
 ))]
 pub(crate) const COPY_FAILED: &str = "copy-failed";
 

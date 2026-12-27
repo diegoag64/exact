@@ -20,6 +20,7 @@ fn target(step: &Step) -> Option<&str> {
         | Step::Tap { target, .. }
         | Step::TapRefusal { target, .. }
         | Step::Clipboard { target, .. }
+        | Step::Emit { target, .. }
         | Step::Key { target, .. }
         | Step::Type { target, .. }
         | Step::TypeRefusal { target, .. } => Some(target),
@@ -105,6 +106,7 @@ pub(super) fn post(client: &Client, step: &Step, event: Event, wait: bool) -> Re
                 "picking several files on {target:?} requires multiple=true"
             ))
         }
+        (Step::Emit { .. }, Answer::Verdict(verdict)) => Err(emit::refusal(client, verdict)?),
         // Only a refused commit ties a recorded cause to this input.
         (_, Answer::Verdict(Verdict::CommitRefused)) => Err(match refusal_cause(client)? {
             Some(cause) => format!("{} ({cause})", refused()),

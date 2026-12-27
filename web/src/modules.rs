@@ -336,8 +336,17 @@ impl Modules {
                     } else if pkg == exact_module_schema::local::passkeys::PACKAGE_ID {
                         use exact_module_schema::local::passkeys;
                         let source = std::str::from_utf8(bytes).unwrap();
+                        let source =
+                            select_template(source, passkeys::SUPPORT, calls(passkeys::SUPPORTED));
                         let core = passkeys::CALLS.iter().any(|name| calls(name));
-                        let source = select_template(source, passkeys::CORE, core);
+                        let source = select_template(
+                            &source,
+                            "immediate",
+                            exact_module_schema::local::immediate_passkeys(plan),
+                        );
+                        let source = select_template(&source, passkeys::CORE, core);
+                        let source =
+                            select_template(&source, passkeys::DETAILS, calls(passkeys::SIGNAL));
                         select_template(&source, passkeys::CAPABILITIES, calls(passkeys::PROBE))
                             .into_bytes()
                     } else if pkg == CLIPBOARD {
@@ -394,12 +403,14 @@ impl Modules {
             });
 
         let shares_files = trusted && crate::outbound::shares_files(plan);
+        let saves_file = trusted && crate::commands::saves_file(plan);
 
         let account = crate::admission::auth::declared(plan);
         let mut account_sources = false;
         let mut account_named = false;
         let needs_app = if account {
             shares_files
+                || saves_file
                 || trusted && (file_picker || !crate::app_data::source_names(plan).is_empty())
         } else {
             manifest.get("modules").is_some()
@@ -429,10 +440,9 @@ impl Modules {
             }
         } else if trusted && app.join("app.ts").is_file() {
             let (text, names) = crate::app_data::types::signatures(plan, map)?;
-            if file_picker || shares_files || !names.is_empty() {
+            if file_picker || shares_files || saves_file || !names.is_empty() {
                 account_sources = account;
                 account_named = account;
-                let saves_file = crate::commands::reaches_command(plan, "saveFile");
                 let handlers: Vec<_> = [
                     (file_picker, "pickFiles"),
                     (saves_file, "saveFile"),

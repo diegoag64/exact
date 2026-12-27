@@ -43,6 +43,7 @@ fn config(idp: &TestIdp) -> AuthConfig {
         scopes: vec!["profile".into(), "offline_access".into()],
         callback_uri: "notes://login/callback?from=fixture".into(),
         access_secret: ACCESS.into(),
+        token_request: None,
     }
 }
 

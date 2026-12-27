@@ -1,6 +1,8 @@
 //! What a route passes to its component is checked against the prop that takes
 //! it, and a query default against its parameter's type (LLP 1212 D2).
 
+use super::diagnostics::App as TempApp;
+use exact_plan::Opcode;
 use std::path::Path;
 
 const ID: &str = "route-param-type";
@@ -444,4 +446,78 @@ component Home:
     );
     dir.write("app.contract", &source.replace("a b", "a%20b"));
     assert!(contract::check_path(&path).ok);
+}
+
+/// The router drops an undeclared name that begins with `_`, so no route can declare one
+/// (LLP 1172.007 E10). A page set and a parameter elsewhere change nothing.
+#[test]
+fn a_query_parameter_cannot_take_a_name_of_the_router() {
+    let source = |query: &str, read: &str, rest: &str| {
+        format!("routes nav:\n  home \"/\"{query}\n{rest}component App:\n  view:\n    text `${{searchParam(top(nav), \"{read}\")}}`\n")
+    };
+    for rest in ["", "  item \"/items/:id\"\n"] {
+        assert_eq!(refusals(&source(" ?gl", "gl", rest)), []);
+        for (name, query, read) in [("_gl", " ?_gl", "gl"), ("_context", "", "_context")] {
+            let refused = refusals(&source(query, read, rest));
+            assert_eq!(refused.len(), 1, "{refused:?}");
+            assert_eq!(refused[0].0, "route-pattern");
+            assert!(refused[0].1.contains(&format!("cannot be named `{name}`")));
+        }
+    }
+}
+
+/// A path is a URL once it is built, so its value must not name a page that another route lists.
+#[test]
+fn a_named_path_cannot_open_a_listed_page_of_another_route() {
+    let app = TempApp::new("listed-owner");
+    app.write(
+        "app.json",
+        r#"{"app":{"id":"dev.exact.shop","name":"Shop"}}"#,
+    );
+    let count = |kind: &str, value: &str| {
+        let path = app.write(
+            "app.contract",
+            &format!(
+                r#"routes nav:
+  home "/"
+  guide "/items/:slug" render=build pages=["intro", "a b"]
+  item "/items/:id{kind}"
+component App:
+  state id = "zed"
+  state number = 5
+  action open:
+    nav = push(nav, path("item", {value}))
+  view:
+    button top(nav).name press=open
+"#
+            ),
+        );
+        let report = contract::check_path(&path);
+        let error = report.diagnostics.into_iter().next().map(|d| d.error);
+        match contract::compile_path_mapped_with_omissions(&path, false) {
+            Ok((plan, _)) => {
+                assert_eq!(error, None, "{value}");
+                let ops = (plan.actions.iter())
+                    .flat_map(|a| crate::exact_runner::vm::instructions(plan.code(a.body)));
+                Ok(ops
+                    .filter(|op| op.as_ref().unwrap().op == Opcode::JumpIfFalse)
+                    .count())
+            }
+            Err(errors) => {
+                assert_eq!(error.as_ref(), Some(&errors[0]), "{value}");
+                Err(errors[0].message.clone())
+            }
+        }
+    };
+    let tests = |value: &str| count("", value);
+    assert_eq!(tests(r#""other""#), Ok(0));
+    assert_eq!(tests("id"), Ok(2), "one test for each listed page");
+    assert_eq!(count(": uint", "number"), Ok(0), "no number names a page");
+    for (value, url) in [("intro", "/items/intro"), ("a b", "/items/a%20b")] {
+        let why = tests(&format!("{value:?}")).unwrap_err();
+        assert!(
+            why.contains(&format!("{url} is reserved for guide")),
+            "{why}"
+        );
+    }
 }

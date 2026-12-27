@@ -1234,7 +1234,8 @@ fn macos_wave6_dogfood_regressions_hold() {
     assert!(field.contains("colour ?? (dark ? macAreaDark : macAreaLight)"));
     assert!(input.contains("if modalOpen && (event.keyCode == 53"));
     assert!(input.contains("requestCloseTopmostAppDialog(self)"));
-    assert!(input.contains("var current = activeFocusedMacNodeId()"));
+    assert!(input.contains("var current = macKeyNode"));
+    assert!(input.contains("?? activeFocusedMacNodeId()"));
     assert!(session.contains("if let fid = macFieldNodeId(v)"));
     assert!(input.contains("node.width > 0 || node.height > 0 || isAppToolbarChromeNode("));
     assert!(dialogs.contains("func requestCloseTopmost()"));

@@ -165,6 +165,9 @@ pub(super) struct FieldEdit {
     pub(super) marked: Cell<bool>,
     pub(super) settling: Cell<bool>,
     deferred: Cell<bool>,
+    /// Whether the text view leaves the primary selection alone.
+    #[cfg(feature = "commands")]
+    pub(super) apart: Cell<bool>,
     pub(super) selection: Cell<u64>,
 }
 
@@ -181,6 +184,8 @@ impl FieldEdit {
             marked: Cell::default(),
             settling: Cell::default(),
             deferred: Cell::default(),
+            #[cfg(feature = "commands")]
+            apart: Cell::default(),
             selection: Cell::default(),
         })
     }

@@ -4,7 +4,7 @@ import AppKit
 // focus has moved.
 @MainActor final class MacHeldKeys {
   private weak var host: SessionView?
-  private var held: [UInt16: (owner: ExactSceneTarget, press: NSEvent)] = [:]
+  private var held: [UInt16: (owner: ExactSceneTarget, press: NSEvent, focus: MacKeyFocus)] = [:]
   private var waiting: [(event: NSEvent, modifiers: NSEvent.ModifierFlags?)] = []
   private var observers: [NSObjectProtocol] = []
 
@@ -15,7 +15,7 @@ import AppKit
       if old.owner.node == owner.node, old.owner.generation == owner.generation { return }
       send(event)
     }
-    held[event.keyCode] = (owner, event)
+    held[event.keyCode] = (owner, event, host.macKeyFocus)
     self.host = host
     guard observers.isEmpty else { return }
     // AppKit sends the release to the app that is active then.
@@ -76,13 +76,14 @@ import AppKit
   }
 
   private func send(_ event: NSEvent, _ modifiers: NSEvent.ModifierFlags? = nil) {
-    guard let owner = held.removeValue(forKey: event.keyCode)?.owner, let host,
+    guard case (let owner, _, let focus)? = held.removeValue(forKey: event.keyCode), let host,
       let session = host.session, let snapshot = host.snapshot,
       snapshot.node(owner.node)?.generation == owner.generation
     else { return }
     let target = ExactSceneTarget(
       revision: snapshot.header.revision, node: owner.node, generation: owner.generation)
-    let value = macKeyboardPayload(event, composing: false, up: true, held: modifiers)
+    let value = macKeyboardPayload(
+      focus, owner.node, event, composing: false, up: true, held: modifiers)
     if postAppNativeEvent(session, target, 6, value, snapshot) { host.take() }
   }
 

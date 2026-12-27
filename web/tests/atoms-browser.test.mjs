@@ -74,8 +74,12 @@ for(const markdown of [false,true])test('atom faces preserve the source selectio
       button "Clear" press=clear
       button "Show" press=edit(draft)
 `,async(page,field,activate,app)=>{
-    // The Apple hosts draw atoms and refuse only the selection reader of this field.
-    const refusals={ios:/handlers\.event\.select/,macos:/handlers\.event\.select/,android:/remove `atoms`/i,linux:/remove `atoms`/i};
+    const selection=/handlers\.event\.select/;
+    const refusals={
+      ios:selection,macos:selection,
+      android:markdown?/draws the atoms of a plain `textarea`/:selection,
+      linux:/remove `atoms`/i,
+    };
     for(const [host,refusal] of Object.entries(refusals)){
       const checked=Bun.spawnSync([cli,'check',host,'--json'],{cwd:app});
       expect(checked.exitCode).toBe(1);

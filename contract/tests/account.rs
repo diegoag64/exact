@@ -1257,6 +1257,22 @@ fn a_password_sign_in_is_admitted_on_linux_and_refused_by_name_elsewhere() {
         Default::default()
     );
     assert_eq!(auth.secret, "auth.access_token");
+    let mut service = manifest.clone();
+    let request = json!({"format": "json", "headers": {"apikey": "k"}, "subjectField": "user.id"});
+    service["auth"]["tokenRequest"] = request.clone();
+    let service = App::new("password-service", SOURCE, Some(&service.to_string()));
+    let read_service = Manifest::read(&service.0).unwrap();
+    assert_eq!(
+        read_service.auth().unwrap().unwrap().token_request,
+        Some(request.clone())
+    );
+    let mut browser: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+    browser["auth"]["tokenRequest"] = request;
+    let browser = Manifest {
+        json: browser,
+        ..Default::default()
+    };
+    assert!(browser.auth().unwrap_err().contains("auth.tokenRequest"));
 
     let compiled = compile_path_collection_mapped(&app.source()).unwrap();
     let plan = CollectionPlan::decode_with_account(

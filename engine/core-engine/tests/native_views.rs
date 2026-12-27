@@ -1118,15 +1118,18 @@ fn native_view_uses_reported_size_only_on_the_current_mount_and_auto_axes() {
 }
 
 #[test]
-fn file_cancel_and_switch_press_need_no_carried_properties() {
+fn file_listeners_and_switch_press_need_no_carried_properties() {
     let plan = contract::compile(
         r#"component App:
   state cancelled = false
   action stop:
     cancelled = true
+  action failed(message: string):
+    cancelled = false
   view:
     column:
       input type="file" cancel=stop aria-label="Import"
+      input type="file" error=failed aria-label="Retry"
       input type="checkbox" switch press=stop aria-label="Stop"
       input type="checkbox" switch aria-label="Unbound"
 "#,
@@ -1158,6 +1161,7 @@ fn file_cancel_and_switch_press_need_no_carried_properties() {
         controls.collect::<Vec<_>>(),
         [
             (Kind::File, Some(64)),
+            (Kind::File, Some(256)),
             (Kind::Switch, Some(128)),
             (Kind::Switch, None),
         ]
@@ -1172,6 +1176,8 @@ fn file_picker_cancels_only_on_the_original_mount_and_preserves_selection_order(
   state replaced = false
   action cancelled:
     log = log + "cancel "
+  action failed(message: string):
+    log = log + message + " "
   action preview(files: Picked[]):
     log = log + files.map(f => f.name).join(",")
   action picked(files: Picked[]):
@@ -1181,9 +1187,9 @@ fn file_picker_cancels_only_on_the_original_mount_and_preserves_selection_order(
     column:
       input type="file" multiple change=picked aria-label="Upload" testId="plain"
       if replaced:
-        input type="file" cancel=cancelled aria-label="New draft" testId="replacement"
+        input type="file" cancel=cancelled error=failed aria-label="New draft" testId="replacement"
       else:
-        input type="file" accept="image/*" multiple input=preview change=picked cancel=cancelled aria-label="Choose Photos" testId="files"
+        input type="file" accept="image/*" multiple input=preview change=picked cancel=cancelled error=failed aria-label="Choose Photos" testId="files"
       text log testId="log"
 "#).unwrap();
     let mut engine = CoreEngine::new(
@@ -1216,7 +1222,7 @@ fn file_picker_cancels_only_on_the_original_mount_and_preserves_selection_order(
     assert_eq!(scene.row::<exact_scene::Text>(file).unwrap().1, "image/*");
     let flags = |id| scene.row::<exact_scene::FormControl>(id).unwrap().0.flags;
     assert_eq!(flags(find("plain")), 32);
-    assert_eq!(flags(file), 32 | 64);
+    assert_eq!(flags(file), 32 | 64 | 256);
     let target = Target::new(scene.header.revision, file, node.generation);
     let post = |engine: &mut CoreEngine, target: Target, kind, value: &str| {
         let event = Event::Native {
@@ -1243,6 +1249,15 @@ fn file_picker_cancels_only_on_the_original_mount_and_preserves_selection_order(
     assert_eq!(engine.run(), Verdict::Accepted);
     apply_next(&mut engine, &mut scene);
     assert_eq!(scene.row::<exact_scene::Text>(log).unwrap().1, "cancel ");
+    post(&mut engine, target, NativeEvent::FileError, "private.txt");
+    assert_eq!(engine.run(), Verdict::AppRefused);
+    post(&mut engine, target, NativeEvent::FileError, "");
+    assert_eq!(engine.run(), Verdict::Accepted);
+    apply_next(&mut engine, &mut scene);
+    assert_eq!(
+        scene.row::<exact_scene::Text>(log).unwrap().1,
+        "cancel copy-failed "
+    );
     let wire = [
         "app:/tmp/picked/a/0",
         "one.png",
@@ -1263,10 +1278,12 @@ fn file_picker_cancels_only_on_the_original_mount_and_preserves_selection_order(
     }
     post(&mut engine, target, NativeEvent::FileCancel, "");
     assert_eq!(engine.run(), Verdict::Dropped);
+    post(&mut engine, target, NativeEvent::FileError, "");
+    assert_eq!(engine.run(), Verdict::Dropped);
     assert!(engine.take_revision().unwrap().is_none());
     assert_eq!(
         scene.row::<exact_scene::Text>(log).unwrap().1,
-        "cancel one.png,two.jpg app:/tmp/picked/a/0 image/png 15,app:/tmp/picked/a/1 image/jpeg 24"
+        "cancel copy-failed one.png,two.jpg app:/tmp/picked/a/0 image/png 15,app:/tmp/picked/a/1 image/jpeg 24"
     );
 }
 

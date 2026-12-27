@@ -26,7 +26,7 @@ fn a_library_without_the_player_refuses_audio() {
 
 #[cfg(all(exact_native, exact_audio))]
 #[test]
-fn the_player_takes_each_handler_and_no_position() {
+fn the_player_takes_each_handler_and_a_time_with_its_reader() {
     let app = |rest: &str| {
         boot(&format!(
             "component App\n  state at = 0\n  action moved(t: number)\n    at = t\n  action failed(message: string)\n    at = 1\n  view\n    audio \"assets/song.mp3\" {rest}\n"
@@ -41,8 +41,13 @@ fn the_player_takes_each_handler_and_no_position() {
     ] {
         assert_eq!(app(rest), Ok(()), "{rest}");
     }
-    let error = app("currentTime=at").unwrap_err();
-    assert!(error.contains("node.Audio"), "{error}");
+    #[cfg(exact_media_seek)]
+    assert_eq!(app("currentTime=at"), Ok(()));
+    #[cfg(not(exact_media_seek))]
+    {
+        let error = app("currentTime=at").unwrap_err();
+        assert!(error.contains("exact_media_seek"), "{error}");
+    }
 }
 
 #[cfg(all(exact_native, exact_audio))]
@@ -529,6 +534,37 @@ fn each_run_of_fast_seek_sends_its_move() {
     // The node that moves with it would otherwise take the short form of a frame.
     let all = [(song.node, 5000), (ping.node, 0), (song.node, 1500)];
     assert_eq!(press("both", 30), all);
+}
+
+#[cfg(all(exact_native, exact_audio, exact_media_seek))]
+#[test]
+fn a_bound_time_reaches_the_sound() {
+    let mut session = boot(
+        r#"component App
+  state at = 3
+  action later
+    at = 12.5
+  view
+    column width="100%" height="100%"
+      audio "assets/song.mp3" paused=true currentTime=at
+      audio "assets/ping.mp3"
+      button press=later testId="later"
+        text "Later"
+"#,
+    )
+    .unwrap();
+    let mut mirror = wire::Mirror::default();
+    let times = |list: Option<Vec<wire::Audio>>| {
+        let list = list.expect("the list carries the time");
+        [list[0].position, list[1].position]
+    };
+    let first = mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(times(first.audio), [3.0, -1.0]);
+    let button = mirror.by_test_id("later").unwrap();
+    let generation = mirror.nodes[&button].generation;
+    assert!(session.press(mirror.revision, button, generation, 10));
+    let next = mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(times(next.audio), [12.5, -1.0]);
 }
 
 /// A build tool that leaves the reader out of an app gets an error, not a button that does nothing.

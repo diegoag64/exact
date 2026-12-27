@@ -55,6 +55,36 @@ pub(crate) fn text_menu_needs_caller(
         })
 }
 
+/// The component whose text menu costs the call at `call` its frame, with the component called.
+pub(crate) fn text_menu_at<'a>(
+    file: &'a contract_syntax::File,
+    types: &contract_types::Types,
+    call: Span,
+) -> Option<(&'a Component, &'a Component)> {
+    let named = |name: &str| file.components.iter().position(|c| c.name == name);
+    let mut calls = file.components.iter().flat_map(|c| Node::walk(&c.view));
+    let target = calls.find_map(|n| match n {
+        Node::Use { name, span, .. } if *span == call => named(name),
+        _ => None,
+    })?;
+    let styles = file.styles.iter();
+    let styles = styles.map(|s| (s.name.as_str(), s.attrs.as_slice()));
+    let styles: BTreeMap<_, _> = styles.collect();
+    let (mut seen, mut pending) = (BTreeSet::new(), vec![target]);
+    while let Some(i) = pending.pop() {
+        let c = &file.components[i];
+        if !seen.insert(i) {
+            continue;
+        }
+        if text_menu_needs_caller(c, types.components.get(i)?, &styles) {
+            return Some((c, &file.components[target]));
+        }
+        let children = crate::components_frames::direct_use_targets(c);
+        pending.extend(children.into_iter().filter_map(named));
+    }
+    None
+}
+
 pub(crate) fn shared_inputs<'a>(
     c: &'a Component,
     types: &contract_types::ComponentTypes,
@@ -176,6 +206,8 @@ pub(crate) fn shared_inputs<'a>(
                 _ => continue,
             }
             let syntax = values::style_syntax(&target);
+            let drawing =
+                |tag| tag == "svg" || crate::components_frames::SVG_INNER_TAGS.contains(&tag);
             if (syntax != values::StyleSyntax::Value || !props.is_empty())
                 && operands().any(|e| matches!(e, Expr::Ident(..)))
             {
@@ -203,6 +235,9 @@ pub(crate) fn shared_inputs<'a>(
                 if !number_props {
                     if is_number() {
                         inputs.number_within = true;
+                    } else if !strict && read.is_some() && !drawing(tag) {
+                        // Each call checks the strings that it supplies.
+                        continue;
                     } else if let (AttrTarget::Styles(rows), Some(_)) = (&target, read) {
                         let prop = crate::components_svg_tint::direct_svg_tint_prop(
                             tag, a, rows, &props, &derives,

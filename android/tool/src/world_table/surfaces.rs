@@ -83,8 +83,25 @@ pub(crate) fn check(workspace: Option<&Path>, app: &Path, plan: &exact_plan::Pla
 /// [`declared`], once the plan's canvases agree with it.
 pub(crate) fn admit(app: &serde_json::Value, plan: &exact_plan::Plan) -> Result<Rows> {
     let rows = declared(app)?;
-    let refusals = shared::canvas_refusals(plan, &rows);
-    refusals.into_iter().next().map_or(Ok(rows), Err)
+    if let Some(why) = shared::canvas_refusals(plan, &rows).into_iter().next() {
+        return Err(why);
+    }
+    if !rows.is_empty() {
+        use exact_core_plan::{ancestor_nodes, literal_text, vocab::PropId};
+        for node in plan.nodes.iter() {
+            let Some(id) = node.surface else { continue };
+            if ancestor_nodes(plan, node.parent, node.arm)
+                .into_iter()
+                .any(|parent| {
+                    literal_text(plan, &plan.node(parent), PropId::SemanticTag) == Some("dialog")
+                })
+            {
+                let name = plan.str(plan.surface(id).name);
+                bail!("Android cannot draw surface {name:?} in a dialog or sheet. Move its canvas to the main page.");
+            }
+        }
+    }
+    Ok(rows)
 }
 
 /// Writes the crate of the app's surface library, and answers whether the app declares any.

@@ -11,6 +11,7 @@ description = "Opt-in Apple account-origin link unit: the account door over the 
 doctest = false
 
 [features]
+account-streams = ["exact-auth-door/stream-retirement", "exact-apple-session/event-streams"]
 app-sources = ["dep:exact-js-ibex"]
 account-files = ["app-sources", "dep:base64"]
 # The C entries show each window of an app with several (LLP 1172.009.001).

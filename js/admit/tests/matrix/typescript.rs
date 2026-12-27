@@ -301,3 +301,34 @@ fn seeded_typescript_local_names_must_exist_at_run_time() {
         }
     }
 }
+
+#[test]
+fn seeded_an_asserted_type_guards_no_read() {
+    let symbols = |src: &str| {
+        let report = admit_source(src, ModuleOrigin::AppAuthored, Default::default());
+        report
+            .findings
+            .iter()
+            .map(|finding| finding.symbol.clone())
+            .collect::<Vec<_>>()
+    };
+    for operator in ["as", "satisfies"] {
+        for operand in ["x", "x()", "x[0]", "'x'", "1", "`x`", "{}"] {
+            let body = format!(
+                "({operand} {operator} () => typeof navigator !== \"undefined\" && navigator.x)"
+            );
+            for parameter in ["x", "x: any"] {
+                let src = format!("export const y = ({parameter}) => {body};");
+                assert_eq!(symbols(&src), ["navigator"], "{src}");
+            }
+        }
+    }
+    for src in [
+        "export const y = (x) => x as window;",
+        "export const y = () => typeof navigator !== \"undefined\" && navigator.x;",
+        "import { x as y } from 'a'; export { y as z }; export const n = typeof navigator !== \"undefined\" && navigator.x;",
+        "import * as y from 'a'; import b, { default as c } from 'a'; export * as d from 'a';",
+    ] {
+        assert_eq!(symbols(src), [""; 0], "{src}");
+    }
+}

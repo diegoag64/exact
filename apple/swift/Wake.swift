@@ -2,7 +2,8 @@ import UIKit
 
 // One timer posts the clock reading for the engine's deadline (LLP 1172.005 E1).
 // The leeway is the declared tolerance or a tenth of the wait.
-func hostNow() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000 }
+/// The session's clock. It counts the time that the device sleeps; a timer's clock does not.
+func hostNow() -> Double { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000 }
 private func clampedUptimeNanoseconds(_ ms: Double) -> UInt64 {
   guard ms.isFinite, ms > 0 else { return ms.isInfinite && ms > 0 ? UInt64.max : 0 }
   let ns = (ms * 1_000_000).rounded(.up)
@@ -31,6 +32,18 @@ final class Wake {
   private(set) var wakes = 0
   /// Whether the session clock is the device's. The development host's seek clock never is.
   var live = false
+  private weak var host: SessionView?
+  init() {
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(returned), name: UIScene.willEnterForegroundNotification,
+      object: nil)
+  }
+  /// An armed timer did not count the time asleep.
+  @objc private func returned() {
+    guard armedAt != nil, let host else { return }
+    cancel()
+    rearm(host)
+  }
   func rearm(_ host: SessionView) {
     guard live, let session = host.session else { return cancel() }
     var at = 0.0
@@ -76,8 +89,10 @@ final class Wake {
       timer = source
       armedAt = at
     #endif
+    let slept = hostNow() - Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000
+    self.host = host
     source.schedule(
-      deadline: DispatchTime(uptimeNanoseconds: clampedUptimeNanoseconds(at)),
+      deadline: DispatchTime(uptimeNanoseconds: clampedUptimeNanoseconds(at - slept)),
       repeating: .never, leeway: .microseconds(clampedLeewayMicroseconds(leeway)))
     source.resume()
   }

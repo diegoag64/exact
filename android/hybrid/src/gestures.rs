@@ -50,6 +50,11 @@ pub struct HybridGestureSession {
     follows: std::collections::BTreeMap<u64, crate::keyframes::Follow>,
 }
 
+#[cfg(any(test, exact_pinch))]
+fn moves_pinch(commit: &GestureCommit) -> bool {
+    matches!(commit.kind, exact_motion::gesture::GestureCommitKind::Pinch(p) if !p.ended)
+}
+
 impl HybridGestureSession {
     /// Creates a new gesture session calibrated to Android's `scaledTouchSlop` in dp.
     pub fn new(scaled_touch_slop_dp: f64) -> Self {
@@ -733,6 +738,12 @@ impl HybridGestureSession {
                                 velocity: None,
                             });
                         }
+                    }
+                    // The fingers of a frame step one by one. The app hears the last scale.
+                    #[cfg(any(test, exact_pinch))]
+                    if moves_pinch(&commit) {
+                        self.pending_commits
+                            .retain(|c| c.node != commit.node || !moves_pinch(c));
                     }
                     self.pending_commits.push(commit);
                 }

@@ -419,3 +419,35 @@ component App
         );
     }
 }
+
+#[test]
+fn a_style_around_a_caption_omits_inherited_forma_dials() {
+    let source = "\
+component App
+  state active = false
+  action go
+    active = !active
+  view
+    column
+      button testId=\"alone\" press=go
+        with style(letter-spacing=\"control.radius\")
+          text \"Start\"
+      button testId=\"beside\" press=go appearance=\"auto\"
+        text \"Start\"
+        with style(letter-spacing=\"control.radius\", color=\"control.accent\")
+          text \"now\"
+      button testId=\"authored\" press=go
+        with style(letter-spacing=1)
+          text \"Start\"
+";
+    let (plan, sites) = lower_with_starter(source, true);
+    let sites = sites.unwrap();
+    for (id, native) in [("alone", true), ("beside", true), ("authored", false)] {
+        let button = sites.nodes[node_by_test_id(&plan, id)].button.as_ref();
+        let button = button.unwrap();
+        assert_eq!((button.native, button.migrate), (native, false), "{id}");
+    }
+    let spacing = exact_kernel_style::StyleId::LetterSpacing;
+    let spaced = (0..plan.nodes.len()).filter(|&node| has_style(&plan, node, spacing));
+    assert_eq!(spaced.count(), 1);
+}

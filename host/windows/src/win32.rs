@@ -958,6 +958,10 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             }
         }
         WM_CAPTURECHANGED | WM_KILLFOCUS | WM_CANCELMODE => {
+            #[cfg(feature = "surfaces")]
+            if message == WM_KILLFOCUS {
+                post(Input::BlurCanvas);
+            }
             post(Input::Cancel);
             return DefWindowProcW(hwnd, message, wparam, lparam);
         }
@@ -1006,7 +1010,18 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             }
             return 1;
         }
+        #[cfg(feature = "surfaces")]
+        WM_KEYUP | WM_SYSKEYUP => {
+            if let Some(code) = crate::surfaces::physical(lparam) {
+                post(Input::Physical(code, false));
+            }
+            return DefWindowProcW(hwnd, message, wparam, lparam);
+        }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            #[cfg(feature = "surfaces")]
+            if let Some(code) = crate::surfaces::physical(lparam) {
+                post(Input::Physical(code, true));
+            }
             let held = modifiers();
             let repeat = lparam & (1 << 30) != 0;
             #[cfg(feature = "full-screen")]

@@ -62,6 +62,8 @@ pub(crate) struct Sources {
     pub(crate) allow_web_options: bool,
     /// Compiled for a session that has neither a host nor a target.
     pub(crate) hostless: bool,
+    /// The target of a session that runs as a platform without its host.
+    pub(crate) tested: Option<String>,
     /// Watch plans share GUI lowering but have their own root and tools.
     pub(crate) watch_entry: bool,
     paths: Vec<PathBuf>,
@@ -392,15 +394,15 @@ impl Loader<'_, '_> {
                 file.library_packages = library.packages;
                 file.design = design;
                 file.package_designs = package_designs;
-                // A test without a target answers `exactPage().platform` as the web.
-                let tested = self.cx.authored_test.then_some("web");
+                // A session without a host or a target answers `exactPage().platform` as the web.
+                let hostless = self.cx.hostless.then_some("web");
                 let manifest = self.sources.manifest.as_ref();
                 let started = manifest.map_or_else(Vec::new, |m| m.started_actions());
                 let mut selected = self
                     .cx
                     .page_target
                     .as_deref()
-                    .or(tested)
+                    .or(hostless)
                     .and_then(|target| {
                         contract_syntax::select_platform(
                             &file,
@@ -418,7 +420,7 @@ impl Loader<'_, '_> {
                 }
                 let manifest = manifest.map(|m| &m.json);
                 let target = self.cx.page_target.as_deref();
-                let provider = !self.cx.authored_test && target == Some("android");
+                let clipboard_target = target.filter(|_| !self.cx.authored_test);
                 let finish =
                     |file: &mut File, normalized: Result<(), contract_syntax::SyntaxError>| {
                         normalized.map_err(|e| vec![e.into()])?;
@@ -429,10 +431,14 @@ impl Loader<'_, '_> {
                         crate::dials::expand(file, &scopes, dial_words)?;
                         crate::share::name_sends(file, |span| self.shown(span.source_id as usize))?;
                         crate::placed::name_kinds(file)?;
-                        crate::modules::desugar(file, &scopes, provider)?;
+                        crate::modules::desugar(file, &scopes, clipboard_target)?;
                         crate::modules::service_types(file, manifest)?;
                         crate::modules::programs(file, manifest, target)
                     };
+                if let Some(host) = target {
+                    crate::modules::passkey_names(selected.as_ref().unwrap_or(&file), host)
+                        .map_err(|errors| resolve(&self.sources, errors))?;
+                }
                 let normalized = contract_syntax::normalize_merged(&mut file);
                 finish(&mut file, normalized).map_err(|all| resolve(&self.sources, all))?;
                 let selected = selected.and_then(|mut file| {
@@ -770,6 +776,7 @@ impl<'a, 'b> Loader<'a, 'b> {
             .as_deref()
             .map_or_else(Default::default, |cache| cache.file_load());
         let hostless = cx.hostless && cx.page_target.is_none();
+        let tested = cx.page_target.clone().filter(|_| cx.authored_test);
         Loader {
             cx,
             file_load,
@@ -779,6 +786,7 @@ impl<'a, 'b> Loader<'a, 'b> {
             sources: Sources {
                 allow_web_options: false,
                 hostless,
+                tested,
                 watch_entry: false,
                 paths: vec![first],
                 origins: vec![Origin::App],

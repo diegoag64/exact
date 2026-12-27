@@ -473,6 +473,9 @@ test "held":
   answer fetch "https://api.example.com/" with 200 {}
   fail fetch "https://api.example.com/news" times 1
   expect fetch "https://api.example.com/news" times == 1
+test "lost":
+  fail fetch "https://api.example.com/news" times 1
+  expect fetch "https://api.example.com/news" times == 1
 test "undeclared":
   expect no requests
   fail call "pay" as unavailable times 1
@@ -481,6 +484,7 @@ test "undeclared":
     let replies: Vec<_> = (ran.replies.iter())
         .map(|r| (&r["ticket"], &r["reply"]))
         .collect();
+    // The case that starts with `before data` has no step that delivers its replies.
     let [(one, meals), (two, news), (three, _), (four, lost)] = &replies[..] else {
         panic!("{replies:?}")
     };
@@ -491,8 +495,8 @@ test "undeclared":
     let failures: Vec<_> = (ran.rows.iter())
         .map(|row| row["failures"].as_array().unwrap().len())
         .collect();
-    assert_eq!(failures, [0, 2, 1, 0, 1], "{:?}", ran.rows);
-    let undeclared = ran.rows[4]["failures"][0].as_str().unwrap();
+    assert_eq!(failures, [0, 2, 1, 0, 0, 1], "{:?}", ran.rows);
+    let undeclared = ran.rows[5]["failures"][0].as_str().unwrap();
     assert!(undeclared.starts_with(r#"fail call names undeclared app source "pay""#));
     let missing = ran.rows[1]["failures"][0].as_str().unwrap();
     assert!(missing.contains("No reply for GET https://api.example.com/news"));

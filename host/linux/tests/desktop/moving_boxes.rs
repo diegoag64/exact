@@ -158,14 +158,42 @@ fn seeded_unplayed_motion_is_refused_by_its_own_name() {
 }
 
 #[test]
-fn seeded_package_with_a_transform_list_in_its_keyframes_is_refused() {
+fn a_transform_list_needs_the_player_and_scales_for_no_state() {
+    let sheared = |attrs: &str| {
+        let button = format!("button \"Hang\" press=toggle appearance=\"none\" {attrs}");
+        format!("component App:\n  state open = false\n  action toggle:\n    open = !open\n  view:\n    {button}\n")
+    };
+    let list = "transform=(open ? \"skewX(3deg)\" : \"none\")";
+    for drawn in [list, "transform=\"skewX(3deg)\" transform-origin=\"50% 0\""] {
+        let source = sheared(drawn);
+        let plan = contract::compile(&source).unwrap();
+        assert_eq!(admit(&source).unwrap().provider(&plan), Provider::Motion);
+    }
     let listed = SOURCE.replacen(
         "from rotate=\"0deg\" ",
         "from transform=\"skewX(3deg)\" ",
         1,
     );
-    let why = admit(&listed).unwrap_err();
-    assert!(why.contains("keyframes of transform"), "{why}");
+    assert!(admit(&listed).is_ok());
+    let shape = "component App:\n  view:\n    svg width=9 height=9 viewBox=\"0 0 9 9\":\n      rect width=9 height=9 transform=\"skewX(5)\"\n";
+    let plan = contract::compile(shape).unwrap();
+    assert_ne!(admit(shape).unwrap().provider(&plan), Provider::Motion);
+    // The style sheet would scale the box inside its shear, about its center.
+    let sway = "keyframes sway:\n  to transform=\"skewX(3deg)\"\n\n";
+    for (own, name) in [
+        (list, "transform"),
+        ("transform-origin=\"50% 0\"", "transform-origin"),
+        ("animation=\"sway 1s\"", "transform"),
+        ("-exact-exit-animation=\"sway 1s\"", "transform"),
+    ] {
+        for state in ["hover", "active", "focus-visible"] {
+            let source = sheared(&format!("{own}:\n      :{state}:\n        scale=0.9"));
+            let why = admit(&format!("{sway}{source}")).expect_err(state);
+            assert!(why.contains(&format!("that has a {name}.")), "{why}");
+        }
+    }
+    let source = sheared("animation=\"sway 1s\"");
+    assert!(admit(&format!("{sway}{source}")).is_ok());
 }
 
 #[test]
@@ -186,7 +214,7 @@ fn seeded_last_matching_entry_decides_whether_a_property_is_refused() {
         (border, "border-color 1s, border-color 0s", None),
         ("", "filter 1s", Some("filter")),
         ("", "filter 1s, all 0s", None),
-        ("", "transform 1s", Some("transform")),
+        ("", "transform 1s", None),
         ("", "-exact-tint-color 1s", Some("-exact-tint-color")),
     ] {
         let source = SOURCE
@@ -199,4 +227,69 @@ fn seeded_last_matching_entry_decides_whether_a_property_is_refused() {
             (answer, _) => panic!("{style} {transition}: {:?}", answer.err()),
         }
     }
+}
+
+#[test]
+fn seeded_a_dialog_only_fades() {
+    let source = r##"keyframes arrive:
+  from opacity=0
+keyframes rise:
+  from translate="0 9px"
+keyframes sway:
+  from transform="skewX(9deg)"
+component App:
+  state open = true
+  action close:
+    open = false
+  view:
+    dialog id="card" width=200 opacity=(open ? 1 : 0) transition="opacity 1s" animation="arrive 1s":
+      button "Close" press=close
+"##;
+    let plan = contract::compile(source).unwrap();
+    assert_eq!(admit(source).unwrap().provider(&plan), Provider::Motion);
+    let fill = r##"background-color=(open ? "#ff0000" : "#00ff00")"##;
+    for (from, to, why) in [
+        ("arrive 1s", "rise 1s", "keyframes of translate on a dialog"),
+        (
+            "opacity 1s",
+            "translate 1s",
+            "transition of translate on a dialog",
+        ),
+        (
+            "transition=\"opacity 1s\"",
+            &format!("{fill} transition=\"all 1s\""),
+            "background-color on a dialog",
+        ),
+        ("arrive 1s", "sway 1s", "keyframes of transform on a dialog"),
+        (
+            "opacity 1s",
+            "transform 1s",
+            "transition of transform on a dialog",
+        ),
+        ("animation=", "scale=2 animation=", "A dialog only fades"),
+        (
+            "animation=",
+            "transform=\"skewX(9deg)\" animation=",
+            "A dialog only fades",
+        ),
+        (
+            "animation=",
+            "transform-origin=\"0 0\" animation=",
+            "A dialog only fades",
+        ),
+        (
+            "animation=",
+            "-exact-exit-animation=",
+            "A dialog only fades",
+        ),
+    ] {
+        let source = source.replace(from, to);
+        let said = admit(&source).unwrap_err();
+        assert!(said.contains(why), "{to}: {said}");
+    }
+    let still = source.replace(
+        "transition=\"opacity 1s\"",
+        &format!("{fill} transition=\"all 1s, background-color 0s\""),
+    );
+    admit(&still).unwrap();
 }

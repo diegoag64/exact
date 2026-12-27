@@ -26,6 +26,8 @@ private final class Scanner: ExactBarcodeScanner_BarcodeScanner {
   private var running: FacingMode?
   /// The camera that was started for it. Reports of any other camera are late.
   private var current: String?
+  private var coordinator: NSObject?
+  private var mirrored: Bool?
   private var failed = false
   /// Tells the answer of this start from the answer of an earlier one.
   private var start = 0
@@ -60,6 +62,8 @@ private final class Scanner: ExactBarcodeScanner_BarcodeScanner {
       if current != nil { camera.set(formats: sightings.formats, torch: torch) }
       return
     }
+    coordinator = nil
+    mirrored = nil
     running = wanted
     current = nil
     failed = false
@@ -71,21 +75,46 @@ private final class Scanner: ExactBarcodeScanner_BarcodeScanner {
       guard allowed else {
         return refuse(.denied, "Allow the camera for this app in Settings to scan a code.")
       }
+      coordinator = camera.observeDirections(in: picture) { [weak self] backward, forward in
+        guard let self, start == self.start else { return }
+        let preferred = wanted == .environment ? backward : forward
+        let available = preferred.isEmpty ? backward + forward : preferred
+        guard let id = available.first else {
+          return refuse(.missing, "This device has no camera.")
+        }
+        if let current, available.contains(current) {
+          let mirror = forward.contains(current)
+          if mirror != mirrored {
+            mirrored = mirror
+            camera.mirror(mirror)
+          }
+          return
+        }
+        mirrored = forward.contains(id)
+        select(id)
+      }
+      guard coordinator == nil else { return }
       // A device that lacks this camera uses the other one.
       let cameras = ([wanted] + FacingMode.allCases).lazy.compactMap(ScannerCamera.id)
       guard let id = cameras.first else {
         return refuse(.missing, "This device has no camera.")
       }
-      current = id
-      sightings.forget()
-      camera.start(id, formats: sightings.formats, torch: torch)
+      select(id)
     }
+  }
+
+  private func select(_ id: String) {
+    current = id
+    sightings.forget()
+    camera.start(id, formats: sightings.formats, torch: torch)
   }
 
   private func receive(_ event: CameraEvent, from id: String) {
     guard id == current else { return }
     switch event {
-    case .started: camera.follow(id)
+    case .started:
+      if let mirrored { camera.mirror(mirrored) }
+      camera.follow(id)
     case .found(let codes): found(codes)
     case .failed(let message):
       failed = true

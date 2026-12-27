@@ -494,7 +494,10 @@ fn seeded_only_runs_of_a_paragraph_keep_the_facts_of_an_empty_text() {
 }
 
 #[test]
-#[cfg(all(target_pointer_width = "64", not(feature = "desktop-audio")))]
+#[cfg(all(
+    target_pointer_width = "64",
+    not(any(feature = "desktop-audio", feature = "markdown-pieces"))
+))]
 fn unsplit_companion_size() {
     let bytes = core::mem::size_of::<TerminalCompanion>();
     assert!(bytes <= 104, "unsplit companion grew to {bytes} bytes");

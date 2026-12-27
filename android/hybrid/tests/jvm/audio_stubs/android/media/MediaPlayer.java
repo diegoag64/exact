@@ -22,6 +22,7 @@ public class MediaPlayer {
     private boolean preparing;
     private OnPreparedListener prepared;
     private OnCompletionListener completed;
+    private OnSeekCompleteListener seek;
     private OnErrorListener failed;
 
     public MediaPlayer() { made.add(this); }
@@ -42,7 +43,8 @@ public class MediaPlayer {
     public void setOnMediaTimeDiscontinuityListener(OnMediaTimeDiscontinuityListener l) { clock = l; }
     /** The playhead starts to run, or stops with a rate of 0. */
     public void runs(float rate) { clock.onMediaTimeDiscontinuity(this, new MediaTimestamp(rate)); }
-    public void setOnSeekCompleteListener(OnSeekCompleteListener value) {}
+    public void setOnSeekCompleteListener(OnSeekCompleteListener value) { seek = value; }
+    public void finishSeek() { seek.onSeekComplete(this); }
     public void setAudioAttributes(AudioAttributes value) {}
     public void setDataSource(FileDescriptor file) { call("file"); }
     public void setDataSource(FileDescriptor file, long start, long length) { call("asset"); }

@@ -375,6 +375,60 @@ fn aspect_ratio_takes_the_css_grammar() {
         .contains("auto 4 / 3"));
 }
 
+#[test]
+fn an_intrinsic_flex_basis_is_refused_in_any_case() {
+    for word in ["max-content", "Max-Content", "FIT-CONTENT", "Content"] {
+        for attrs in [
+            format!("flex-basis=\"{word}\""),
+            format!("flex=\"1 1 {word}\""),
+        ] {
+            let e = refused(&attrs);
+            assert_eq!(e.id, "lower-flex-basis", "{attrs}: {e}");
+        }
+    }
+}
+
+/// An atom's lengths and line keywords have the case rules of a box's `border` and `outline`.
+#[test]
+fn an_atoms_borders_and_lengths_read_any_case() {
+    use exact_kernel_style::PropId;
+    let source = |rows: &str| {
+        format!("atom mention prefix=\"@\"\n  {rows}\ncomponent App\n  view\n    text \"@a\" testId=\"a\" markup=\"markdown\" atoms=\"mention\"\n")
+    };
+    let tables = |rows: &str| {
+        let r = boot(&source(rows));
+        let k = r.kernel();
+        let node = k.node_by_key(k.find_by_test_id("a")[0]).unwrap();
+        [PropId::Atoms, PropId::AtomStyles].map(|id| format!("{:?}", node.props.get(id)))
+    };
+    for (upper, lower) in [
+        ("border=\"1PX SOLID red\"", "border=\"1px solid red\""),
+        ("border=\"Thin Solid red\"", "border=\"thin solid red\""),
+        ("border=\"NONE\"", "border=\"none\""),
+        ("outline=\"2PX Solid red\"", "outline=\"2px solid red\""),
+        ("outline=\"None\"", "outline=\"none\""),
+        (
+            "padding-inline=\"0.5EM\" border-radius=\"4Px\"",
+            "padding-inline=\"0.5em\" border-radius=\"4px\"",
+        ),
+    ] {
+        assert_eq!(tables(upper), tables(lower), "{upper}");
+    }
+    assert_ne!(
+        tables("border=\"1px solid red\""),
+        tables("border=\"none\"")
+    );
+    for rows in [
+        "border=\"1QX SOLID red\"",
+        "outline=\"1qx solid red\"",
+        "border=\"-2PX SOLID red\"",
+        "border=\"-2px solid red\"",
+    ] {
+        let e = contract::compile(&source(rows)).unwrap_err();
+        assert_eq!(e.id, "lower-atom-style", "{rows}: {e}");
+    }
+}
+
 /// LLP 1053 G3: `flex-grow` is the longhand (`flex-basis` stays `auto`);
 /// the later of `flex` and `flex-grow` sets the grow factor, as the later
 /// CSS declaration wins; a negative factor is refused.

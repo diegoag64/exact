@@ -7,6 +7,7 @@ open class Context {
     /** Null on a device without the service. */
     var credentials: CredentialManager? = CredentialManager()
 
+    val updates = androidx.credentials.CredentialManager()
     val keyguard = KeyguardManager()
 
     @Suppress("UNCHECKED_CAST")

@@ -400,16 +400,6 @@ impl Loader<'_, '_> {
                 );
             }
         }
-        let surfaces = manifest.json["surfaces"].as_object();
-        if surfaces.is_some_and(|rows| !rows.is_empty())
-            && crate::preflight::selected_targets(&manifest.json, target).contains(&"windows")
-        {
-            issues.add(
-                "contract-module-target-unsupported",
-                "/surfaces",
-                "Windows does not draw app surfaces yet. Build this app for iOS, macOS, Android, Linux or the web, or leave the canvas out.",
-            );
-        }
         if let (Some("ios"), Some(parts)) = (target, manifest.json["launch"].as_array()) {
             for (index, part) in parts.iter().enumerate() {
                 let Some(name) = part.as_str() else { continue };

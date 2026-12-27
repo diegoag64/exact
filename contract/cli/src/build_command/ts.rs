@@ -93,11 +93,12 @@ pub(super) fn build(
 ) -> Result<BuiltTs, CompileError> {
     let driver = crate::ts_driver()
         .map_err(|missing| error(&missing.id, missing.message, module.to_str()))?;
+    let actor = map
+        .admitted_manifest()
+        .is_some_and(|(m, _)| !m.data_actor().is_empty());
     let stateless_native = matches!(options.target, Some("ios" | "android" | "macos"))
         && options.map.is_none()
-        && map
-            .admitted_manifest()
-            .is_none_or(|(m, _)| m.data_actor().is_empty());
+        && !actor;
     // Android links its secret store into the app this build compiles, so the bytecode keeps the
     // `secret.keep` lines that the account door and the request headers leave free.
     let reserved = if stateless_native && options.target == Some("android") {
@@ -113,6 +114,7 @@ pub(super) fn build(
     };
     let request = json!({
         "stateless_native": stateless_native,
+        "actor": actor,
         "app_dir": parent(module),
         "contract_dts": types,
         "settings": map.app_settings().map_err(|message| error("contract-ts-public-env", message, module.to_str()))?,

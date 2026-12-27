@@ -74,6 +74,7 @@ paint_fields! {
     "scale" => Scale(open),
     "rotate" => Rotate(open),
     "transition" | "layout_transition" => Transition(closed),
+    "transform" => TransformList(closed),
     "transform_origin" => TransformOrigin(closed),
     "color_scheme" => ColorScheme(closed),
     "accent_color" => AccentColor(open),

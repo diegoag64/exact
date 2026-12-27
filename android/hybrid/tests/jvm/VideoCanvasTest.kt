@@ -381,7 +381,7 @@ object VideoCanvasTest {
     // Scroll-out retirement saves playback position and restores playing/paused state;
     // changing src, generation, or unmounting discards saved position.
     private fun testScrollOutPlaybackPositionRetention() {
-        val store = ExactVideoHost.VideoPositionStore()
+        val store = VideoPositionStore()
         val nodeId = 42
         val gen = 3
         val srcA = "assets/videos/demo-a.mp4"
@@ -511,7 +511,7 @@ object VideoCanvasTest {
     // scrolled-out live videos, while decode-failure hard resets MUST clear them.
     private fun testWholeDeltaPreservesSavedPositionsAndHardResetClears() {
         val scene = SceneState()
-        val store = ExactVideoHost.VideoPositionStore()
+        val store = VideoPositionStore()
         var clearCalls = 0
         var resetCalls = 0
         scene.videoClearHook = { hardReset ->

@@ -74,7 +74,7 @@ reason = "A comparison (min, max, clamp) evaluates each term in single precision
 "invalid" = "call 1, field 1"
 "is_header" = "comparison 1, call 1, constant 1, field 2"
 "resolve_comparison" = "named 2, call 2, constant 1"
-"scalar" = "named 4, local 2, arithmetic 4, call 4, constant 1"
+"scalar" = "named 4, local 2, arithmetic 4, call 5, constant 2"
 "upper_bound" = "named 12, local 9, arithmetic 4, comparison 2, call 17, constant 8, field 5"
 "walk" = "cast 1, field 1"
 
@@ -106,8 +106,9 @@ reason = "Computed style holds authored pixels, binary fractions, flex factors, 
 
 ["layout/api/src/style/resolve.rs"]
 class = "style"
-reason = "Length resolution turns authored pixels, binary percentages, and calc results into layout units once, toward zero (LLP 1186 §1.1)."
+reason = "Length resolution turns authored pixels, binary percentages, and calc results into layout units once, toward zero (LLP 1186 §1.1). `is_wrapper` copies the flex factors, which a wrapper may have, and computes nothing with them."
 "SIGNED" = "named 3"
+"is_wrapper" = "constant 1, field 2"
 "resolve_edge" = "local 1, call 1"
 "resolve_edge_px" = "local 1, call 2"
 "resolve_edges" = "local 4, call 6"
@@ -378,17 +379,20 @@ reason = "Inline flex support stores item flex factors from computed style, test
 "SimpleLine" = "stored 1"
 "child_is_simple" = "comparison 5, constant 5, field 5"
 "default" = "call 1"
-"grows" = "comparison 1, constant 1, field 1"
 "leaf_layout_space" = "comparison 1, constant 1, field 1"
 "nested_child_unsolvable" = "comparison 1, constant 1, field 1"
 "resolve_line_flex" = "named 5, local 7, arithmetic 5, comparison 3, cast 2, call 7, constant 5, field 9"
 "reveal_held_bases" = "comparison 4, constant 4, field 4"
 "validate_flex_children" = "comparison 2, constant 2, field 2"
 
+["layout/flex/src/simple_inline/height_readers.rs"]
+class = "distribution"
+reason = "An item's grow factor is tested against zero."
+"grows" = "comparison 1, constant 1, field 1"
+
 ["layout/flex/src/simple_inline/grower.rs"]
 class = "distribution"
 reason = "The flex factors are tested against zero and one to find the one growing item of a column; no share is computed from a float."
-"adds_up" = "comparison 1, constant 1, field 1"
 "content_height" = "comparison 2, constant 2, field 2"
 "lays_out_once" = "comparison 1, constant 1, field 1"
 

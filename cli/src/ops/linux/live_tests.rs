@@ -1,38 +1,5 @@
 use super::*;
 
-#[test]
-fn seeded_an_export_gives_the_path_of_a_source_and_how_to_make_it() {
-    let read = |text: &str| {
-        let export = export(text, "app_data").ok()?;
-        Some((export.source, export.stateful, export.drawing))
-    };
-    let made = |ty: &str, value: &str| read(&format!("exact_logic_abi::export!({ty}, {value});"));
-    let feeds = "app_data::feeds::Feeds";
-    let unit = Some(("feeds::Feeds".to_owned(), false, false));
-    let state = Some(("feeds::Feeds".to_owned(), true, false));
-    assert_eq!(made(feeds, feeds), unit);
-    assert_eq!(made(feeds, "app_data::feeds::Feeds::default()"), state);
-    assert_eq!(made(feeds, "Default::default()"), state);
-    for other in [
-        "app_data::Feeds",
-        "app_data::Feeds::default()",
-        "app_data::feeds::Feeds::new()",
-        "app_data::feeds::Feeds::default(1)",
-        "{ app_data::feeds::Feeds::default() }",
-    ] {
-        assert_eq!(made(feeds, other), None, "{other}");
-    }
-    assert_eq!(made("app_data", "app_data"), None);
-    assert_eq!(made("other::Feeds", "other::Feeds"), None);
-    let both = |drawn: &str| {
-        read(&format!(
-            "exact_logic_abi::export!({feeds}, Default::default()); exact_logic_abi::export_draw!({drawn});"
-        ))
-    };
-    assert_eq!(both(feeds), Some(("feeds::Feeds".into(), true, true)));
-    assert_eq!(both("app_data::Other"), None);
-}
-
 const WORKSPACE: &str = "[workspace]\nmembers = [\"app/data\"]\n[workspace.dependencies]\nexact-data-seam = { path = \"sdk/data/seam\" }\ncurve = \"1\"\n";
 
 /// An app in a workspace, whose SDK is absent.

@@ -37,6 +37,8 @@ component App:
     send available = isSupported()
   action add:
     send made = create(options=fresh.options)
+  action nearby:
+    send signed = get(options=known.options, preferImmediatelyAvailableCredentials=true)
   action enter:
     send signed = get(options=known.options)
   action sendMade:
@@ -54,9 +56,11 @@ component App:
       button "Can this device?" press=look testId="look"
       text (match available { case some(a) => a ? "yes" : "no", case none => "" }) testId="available"
       button "Create a passkey" press=add disabled=(fresh.options == "") testId="create"
+      button "Use a passkey on this device" press=nearby disabled=(known.options == "") testId="immediate"
       button "Sign in" press=enter disabled=(known.options == "") testId="get"
       text (match made { case some(m) => m.status, case none => "" }) testId="made"
       text (match signed { case some(s) => s.status, case none => "" }) testId="signed"
+      text (match signed { case some(s) => match s.failure { case some(f) => f.code, case none => "" }, case none => "" }) testId="code"
       if match secrets { case some(p) => p.enabled, case none => false }:
         text "This passkey can unlock your vault." testId="derives"
       if failed(made) || failed(signed) || failed(session):

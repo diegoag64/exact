@@ -19,6 +19,7 @@ import { routeSlides } from './routes/slide.mjs';
 import { registerSiblingPaths } from './support/sibling-paths.mjs';
 import { unmatchedLinks } from './support/unmatched-links.mjs';
 import { registerReveals } from './support/reveals.mjs';
+import { registerTruncation } from './support/truncation.mjs';
 import { registerTileReorder } from './support/tile-reorder.mjs';
 import { appShortcuts, shortcutLabels, platformShortcuts, padShortcuts, explicitLink, computedKeys, invalidCommandKey, embeddedKeys } from './support/app-shortcuts.mjs';
 import { registerPressRoles } from './support/press-roles.mjs';
@@ -728,6 +729,7 @@ test('element geometry tracks border boxes, transformed frames and natural heigh
 });
 
 registerReveals(publish, visit, settled);
+registerTruncation(publish, visit, settled, build);
 
 test('a context menu can run an action without taking the browser menu', async () => {
   const html = publish('context-menu', `component App:

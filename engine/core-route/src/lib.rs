@@ -141,6 +141,18 @@ fn typed_params<'a>(
     })
 }
 
+/// Whether the type of this capture of a route, such as `:id`, admits `value`.
+pub fn capture_admits(plan: &Plan, route: &str, capture: &str, value: &str) -> bool {
+    let enums = enum_lists(plan);
+    let mut params = typed_params(plan, &enums);
+    let param = params.find(|p| {
+        let owner = plan.routes.get(p.route_index);
+        capture.strip_prefix(':') == Some(p.name)
+            && owner.is_some_and(|r| plan.str(r.name) == route)
+    });
+    param.is_none_or(|p| p.kind.admits(value))
+}
+
 /// Validate the open route patterns in a plan whose enumerated pages have already
 /// been checked against their concrete output paths (LLP 1235 D1). Returns whether any two
 /// share a URL.

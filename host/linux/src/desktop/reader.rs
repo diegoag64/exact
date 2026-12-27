@@ -1,8 +1,8 @@
 //! The pages of each `iframe`, in web views of WebKitGTK (LLP 1231.000 D20).
 use super::{api, backend::Surface, entry, Action};
-use crate::host::asks::Ask;
+use crate::host::asks::{Ask, Told};
 use exact_core_engine::CoreEngine;
-use exact_core_plan::{node_bindings, vocab::PropId, BindingKey};
+use exact_core_plan::{handles, node_bindings, vocab::PropId, BindingKey, FRAME_EVENTS};
 use exact_plan::NodesId;
 use futures_channel::oneshot;
 use gtk4::{glib, prelude::*, Label, Overlay, Widget};
@@ -14,20 +14,22 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::Sender,
-        Arc,
+        Arc, Mutex,
     },
 };
 use webkit::WebKit;
 #[cfg(feature = "guest-trial")]
 mod bundle;
+mod moves;
 mod webkit;
 
 #[derive(Clone)]
 enum Page {
     /// HTML of the app. Its scripts run with `allow-scripts`.
     Document { html: Arc<str>, scripts: bool },
-    /// An address on the web with its `sandbox`. It keeps cookies with `allow-same-origin`.
-    Web(Arc<str>),
+    /// An address on the web with its `sandbox`. It keeps cookies with `allow-same-origin`. The
+    /// app can listen to where the page goes.
+    Web { sandbox: Arc<str>, listens: bool },
     #[cfg(feature = "guest-trial")]
     Bundle(Arc<bundle::Bundle>),
 }
@@ -75,14 +77,16 @@ impl Documents {
             let sandbox = sandbox(plan, resource);
             let site = plan.node(NodesId(resource - 1));
             if exact_core_link::reader::web_page(plan, &site) {
-                return Some(Page::Web(sandbox.into()));
+                let listens = FRAME_EVENTS[1..].iter().any(|&e| handles(plan, &site, e));
+                let sandbox = sandbox.into();
+                return Some(Page::Web { sandbox, listens });
             }
             let (html, scripts) = (inline(&source)?.into(), scripts(sandbox));
             Some(Page::Document { html, scripts })
         });
         let page = page.filter(|page| match page {
             Page::Document { html, .. } => !html.contains('\0'),
-            Page::Web(_) => true,
+            Page::Web { .. } => true,
             #[cfg(feature = "guest-trial")]
             Page::Bundle(bundle) => bundle.0.entry == *source,
         });
@@ -219,11 +223,18 @@ impl Measurement {
     }
 }
 
-/// A text of a document for the app, or none once the document has ended its messages.
+/// What a page has for the app.
+enum Said {
+    /// A text of a document, or none once the document has ended its messages.
+    Text(Option<String>),
+    /// What a page of the web did. A later report can take the place of one that waits.
+    Moved(Arc<Mutex<Option<Told>>>),
+}
+
 pub(super) struct Message {
     grant: Grant,
     active: std::sync::Weak<AtomicBool>,
-    text: Option<String>,
+    said: Said,
     _slot: Arc<()>,
 }
 
@@ -238,9 +249,15 @@ impl Message {
         };
         let g = self.grant;
         let (session, target, resource, source) = (g.session, g.target, g.resource, &*g.source);
-        match self.text {
-            Some(text) => engine.webview_message(session, target, resource, source, &text),
-            None => engine.webview_closed(session, target, resource, source),
+        match self.said {
+            Said::Text(Some(text)) => {
+                engine.webview_message(session, target, resource, source, &text)
+            }
+            Said::Text(None) => engine.webview_closed(session, target, resource, source),
+            Said::Moved(told) => match told.lock().unwrap().take() {
+                Some(told) => told.report(engine, (session, target, resource, source)),
+                None => Ok(()),
+            },
         }
     }
 }
@@ -491,6 +508,23 @@ impl Mount {
     }
 
     fn open(&mut self, grant: Grant, page: Option<Page>, size: Size) {
+        let address = grant.source.to_string();
+        self.open_at(grant, page, size, address);
+    }
+
+    /// Open the page again, at an address that the app asked for since it named the source.
+    fn again(&mut self, load: &Load, address: String) {
+        self.load = None;
+        clear(&self.root);
+        self.open_at(
+            load.grant.clone(),
+            load.page.clone(),
+            load.size.get(),
+            address,
+        );
+    }
+
+    fn open_at(&mut self, grant: Grant, page: Option<Page>, size: Size, address: String) {
         // A read-only document is one tab stop until `stops` finds a link in it. The view of any
         // other page takes the focus itself.
         self.root
@@ -504,8 +538,9 @@ impl Mount {
             size: Cell::new(size),
             serial: Cell::new(0),
             ready: Cell::new(false),
-            home: OnceCell::new(),
-            steps: RefCell::new(Some(Vec::new())),
+            site: moves::Site::new(address),
+            moves: moves::Moves::default(),
+            content: OnceCell::new(),
             delivered: RefCell::default(),
             failed: Cell::new(false),
             closed: Cell::new(false),
@@ -533,19 +568,15 @@ impl Mount {
         };
         match (ask, &load.page) {
             (Ask::Post(text), Some(Page::Document { scripts: true, .. })) => load.post(text),
-            (Ask::Reload { whole }, Some(Page::Web(_))) if !load.failed.get() => {
-                let view = self.root.last_child().filter(|_| load.ready.get());
-                if let (Some(view), Ok(webkit)) = (view, self.app.webkit()) {
+            (Ask::Reload { whole }, Some(Page::Web { .. })) if !load.failed.get() => {
+                if let (Some(view), Ok(webkit)) = (load.view(), self.app.webkit()) {
+                    load.restore(&webkit);
                     webkit.reload(&view, whole);
                 }
             }
             // A document has no cache. To load it again is to open another one.
-            (Ask::Reload { .. }, page) => {
-                let page = page.clone();
-                self.load = None;
-                clear(&self.root);
-                self.open(load.grant.clone(), page, load.size.get());
-            }
+            (Ask::Reload { .. }, _) => self.again(&load, load.site.asked()),
+            (ask, Some(Page::Web { .. })) => self.travel(&load, ask),
             _ => {}
         }
     }
@@ -568,11 +599,10 @@ struct Load {
     size: Cell<Size>,
     serial: Cell<u64>,
     ready: Cell<bool>,
-    /// The site of a web page once its first page is there. The view cannot tell it later: while
-    /// a step waits, the view gives the address of that step.
-    home: OnceCell<Option<String>>,
-    /// The steps that wait for the rule that keeps the page on its site, until it is there.
-    steps: RefCell<Option<Vec<glib::Object>>>,
+    site: moves::Site,
+    moves: moves::Moves,
+    /// What the view of a web page may load.
+    content: OnceCell<glib::Object>,
     // Only the mount owns this receipt. A queued report cannot outlive the
     // document, even if its replacement has the same source and generation.
     delivered: RefCell<Arc<AtomicBool>>,
@@ -584,7 +614,7 @@ struct Load {
 }
 impl Load {
     fn web(&self) -> bool {
-        matches!(self.page, Some(Page::Web(_)))
+        matches!(self.page, Some(Page::Web { .. }))
     }
 
     fn resize(self: &Rc<Self>, size: Size) {
@@ -617,11 +647,11 @@ impl Load {
         self.answer(&mut posts);
     }
 
-    fn tell(&self, text: Option<String>, slot: Arc<()>) {
+    fn tell(&self, said: Said, slot: Arc<()>) {
         let _ = self.tx.send(Action::Message(Box::new(Message {
             grant: self.grant.clone(),
             active: Arc::downgrade(&self.delivered.borrow()),
-            text,
+            said,
             _slot: slot,
         })));
     }
@@ -631,7 +661,7 @@ impl Load {
         let scripts = matches!(self.page, Some(Page::Document { scripts: true, .. }));
         if scripts && !self.closed.replace(true) {
             self.posts.take();
-            self.tell(None, Arc::default());
+            self.tell(Said::Text(None), Arc::default());
         }
     }
 
@@ -680,36 +710,6 @@ fn refuse(owner: &Weak<Load>) {
 const RULE: &[u8] = br#"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}},{"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}}]"#;
 const POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'; script-src";
 
-/// Keep a web page on its site. WebKit does not tell whether the page or a frame in it takes a
-/// step, so a rule for the top frame alone stops the page before its request.
-async fn stay(webkit: Rc<WebKit>, owner: Weak<Load>, content: glib::Object, site: Option<String>) {
-    let rule = async {
-        let mut own = String::new();
-        for c in site?.chars() {
-            if !c.is_ascii_alphanumeric() && !"-_:/".contains(c) {
-                own.push_str(r"\\");
-            }
-            own.push(c);
-        }
-        let top = r#""resource-type":["document"],"load-context":["top-frame"]"#;
-        let rules = format!(
-            r#"[{{"trigger":{{"url-filter":".*",{top}}},"action":{{"type":"block"}}}},{{"trigger":{{"url-filter":"^{own}/",{top}}},"action":{{"type":"ignore-previous-rules"}}}}]"#
-        );
-        let rules = glib::Bytes::from_owned(rules.into_bytes());
-        webkit.restrict(&content, rules).await
-    };
-    let kept = rule.await.is_some();
-    let Some(load) = owner.upgrade() else {
-        return;
-    };
-    for step in load.steps.take().unwrap_or_default() {
-        webkit.decide(&step, kept);
-    }
-    if !kept {
-        refuse(&owner);
-    }
-}
-
 async fn start(webkit: Rc<WebKit>, owner: &Weak<Load>, page: Page) -> Option<()> {
     let app = owner.upgrade()?.app.clone();
     match page {
@@ -740,7 +740,7 @@ async fn start(webkit: Rc<WebKit>, owner: &Weak<Load>, page: Page) -> Option<()>
                 ),
             );
         }
-        Page::Web(sandbox) => {
+        Page::Web { sandbox, .. } => {
             let network = app.network(&webkit, has(&sandbox, "allow-same-origin"))?;
             let content = webkit.content();
             // The page gets the flags that the attribute gives a frame.
@@ -751,9 +751,10 @@ async fn start(webkit: Rc<WebKit>, owner: &Weak<Load>, page: Page) -> Option<()>
                 ..Guest::new(network, &content, &policy)
             };
             let view = prepare(&webkit, owner, guest)?;
-            let source = owner.upgrade()?.grant.source.clone();
+            let load = owner.upgrade()?;
+            load.watch(&webkit, &view, content);
             navigation(&webkit, &view, owner, String::new());
-            webkit.load(&view, &source);
+            webkit.load(&view, &load.site.asked());
         }
         #[cfg(feature = "guest-trial")]
         Page::Bundle(bundle) => bundle.open(webkit, owner).await?,
@@ -860,7 +861,10 @@ fn prepare(webkit: &Rc<WebKit>, owner: &Weak<Load>, guest: Guest<'_>) -> Option<
     view.connect_local("web-process-terminated", false, move |_| {
         refuse(&process);
         // The refusal has cancelled every report before this one.
-        process.upgrade().inspect(|load| load.close());
+        process.upgrade().inspect(|load| {
+            load.close();
+            load.crashes();
+        });
         None
     });
     let done = owner.clone();
@@ -868,32 +872,20 @@ fn prepare(webkit: &Rc<WebKit>, owner: &Weak<Load>, guest: Guest<'_>) -> Option<
         done.upgrade().inspect(|load| load.close());
         None
     });
-    let failed = owner.clone();
-    view.connect_local("load-failed", false, move |_| {
-        // A page of the web stays when a link of it fails.
-        if failed
-            .upgrade()
-            .is_some_and(|load| !load.web() || !load.ready.get())
-        {
-            refuse(&failed);
+    let (failed, lost) = (owner.clone(), webkit.clone());
+    view.connect_local("load-failed", false, move |values| {
+        match failed.upgrade().filter(|load| load.web()) {
+            Some(load) => load.breaks(&lost, &values[3].get::<glib::Error>().unwrap()),
+            None => refuse(&failed),
         }
         Some(true.to_value())
     });
-    let (ready, committed, content) = (owner.clone(), webkit.clone(), guest.content.clone());
+    let (ready, committed) = (owner.clone(), webkit.clone());
     view.connect_local("load-changed", false, move |values| {
         let load = ready.upgrade().filter(|load| !load.failed.get())?;
         let event = webkit::number(&values[1]);
         if load.web() {
-            if event == webkit::COMMITTED && !load.ready.replace(true) {
-                let view = values[0].get::<Widget>().unwrap();
-                let site = committed.address(&view).as_deref().and_then(origin);
-                let _ = load.home.set(site.clone());
-                let (webkit, owner) = (committed.clone(), ready.clone());
-                glib::spawn_future_local(stay(webkit, owner, content.clone(), site));
-            }
-            if event == webkit::FINISHED {
-                load.report(None);
-            }
+            load.passes(&committed, &values[0].get::<Widget>().unwrap(), event);
         } else if event == webkit::FINISHED && !load.ready.replace(true) {
             let view = values[0].get::<Widget>().unwrap();
             measure(&view, &load);
@@ -964,14 +956,13 @@ fn navigation(webkit: &Rc<WebKit>, view: &Widget, owner: &Weak<Load>, expected: 
         let Some(load) = owner.upgrade().filter(|load| !load.failed.get()) else {
             return allow(false);
         };
-        // Until its first page is there, a server can send the frame on to another secure address.
-        let home = |address: &str| match load.home.get() {
-            Some(home) => origin(address) == *home,
-            None => secure(address) || !secure(&load.grant.source),
-        };
+        let home = |address: &str| load.site.admits(address);
         if kind == webkit::RESPONSE {
             let response = webkit.response(&decision);
             let address = response.address.unwrap_or_default();
+            if response.main {
+                load.moves.status.set(response.status);
+            }
             return allow(match load.web() {
                 true => !response.main || (response.supported && home(&address)),
                 false => response.main && response.supported && address == expected,
@@ -1010,11 +1001,16 @@ fn navigation(webkit: &Rc<WebKit>, view: &Widget, owner: &Weak<Load>, expected: 
         if !(load.web() && kind == webkit::NAVIGATION && inside) {
             return allow(false);
         }
-        if load.home.get().is_none() {
-            return allow(home(&step.address));
+        // The page can go back to a site where the app has taken it before.
+        if step.history && !home(&step.address) && load.recalls(&webkit, &step.address) {
+            load.leaves(&webkit, &step.address, true);
         }
-        if let Some(steps) = load.steps.borrow_mut().as_mut() {
-            steps.push(decision.clone());
+        if load.site.opens() {
+            return allow(load.site.asks_for(&step) && home(&step.address));
+        }
+        let link = (step.gesture && step.link).then_some(step.address);
+        load.moves.link.replace(link);
+        if load.site.waits(&decision) {
             return Some(true.to_value());
         }
         allow(true)
@@ -1024,7 +1020,8 @@ fn navigation(webkit: &Rc<WebKit>, view: &Widget, owner: &Weak<Load>, expected: 
 /// Show the new window of a page with `allow-popups` in the browser of the person, once they have
 /// pressed something. A form that posts what they wrote opens nothing, since an address leaves it out.
 fn open(load: &Load, step: &webkit::Step) {
-    let allowed = matches!(&load.page, Some(Page::Web(sandbox)) if has(sandbox, "allow-popups"));
+    let allowed =
+        matches!(&load.page, Some(Page::Web { sandbox, .. }) if has(sandbox, "allow-popups"));
     if allowed && step.gesture && step.get && origin(&step.address).is_some() {
         (load.app.browse)(&step.address);
     }
@@ -1079,7 +1076,7 @@ fn listen(
             return;
         }
         if let Ok(text) = std::str::from_utf8(&bytes) {
-            load.tell(Some(text.into()), slots.clone());
+            load.tell(Said::Text(Some(text.into())), slots.clone());
         }
     })?;
     if !secure {

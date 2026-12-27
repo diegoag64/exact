@@ -110,7 +110,7 @@ export const sections: NavSection[] = [
           'port-a-label-scanner': 'Read the text in a label photo on an iPhone, iPad or Mac with the scanner module, and tune recognition for serial numbers or prose.',
           'keep-files-between-launches': "Write durable and cached files from app.ts, separate each account's files on iOS and import the files an Exact 2 app left behind.",
           'edit-documents-in-place-on-android': 'Let a person pick files or a folder on Android, save changes where the files are and list the kept documents at the next launch.',
-          'send-a-batch-to-supabase-on-android': 'Keep a guest login, notes and photos in Supabase without passing either token to TypeScript.',
+          'send-a-batch-to-supabase': 'Keep a guest login, notes and photos in Supabase without passing either token to TypeScript.',
           'tell-a-refresh-from-a-relaunch': 'Compare a process identifier with a saved marker, so a reload of the app runtime does not look like a crash.',
           'choose-the-public-interface': 'Declare operations, records, events and views in module.contract, share a type between packages and carry 64-bit IDs as strings.',
           'read-a-page-from-a-local-module': 'Call a local module from a Contract resource, page through search results and refresh the current query.',
@@ -309,7 +309,7 @@ export const sections: NavSection[] = [
         route: 'interactions',
         path: '/docs/learn/interactions',
         source: 'site/pages/interactions.md',
-        description: 'Handle forms, focus, keys, dialogs, menus, scrolling, lists, drags and gestures on each host. Keep rows and the scroll indicator above a bottom bar on iOS.',
+        description: 'Handle forms, focus, keys, dialogs, menus, lists, drags and gestures. Center short answers in a scroll view. Keep rows and the scroll indicator above a bottom bar on iOS.',
       },
       {
         route: 'webInteractions',

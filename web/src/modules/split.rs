@@ -2,8 +2,11 @@
 //! integrity of each file before it runs, also of the files that another one imports.
 use super::*;
 use crate::chunk_api::inline_digest;
-use oxc_ast::ast::{Expression, Statement};
-use oxc_span::Span;
+use oxc_ast::{
+    ast::{Expression, Statement},
+    AstKind,
+};
+use oxc_span::{GetSpan, Span};
 
 /// The file of the bundler's output that holds the provider's exports.
 pub(super) const ENTRY: &str = "index.mjs";
@@ -34,6 +37,77 @@ impl Links {
     pub fn any(&self) -> bool {
         !self.fixed.is_empty() || !self.lazy.is_empty()
     }
+}
+
+/// Gives a file that imports itself lazily an import of its own output. The bundler writes
+/// `Promise.resolve().then(() => require_name())` there and never defines `require_name`.
+pub(super) fn own_imports(
+    graph: &Value,
+    files: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    let inputs = graph["inputs"]
+        .as_object()
+        .ok_or("missing provider inputs")?;
+    let itself = |path: &str| {
+        let imports = inputs[path]["imports"].as_array().into_iter().flatten();
+        imports
+            .clone()
+            .any(|i| i["path"] == path && i["kind"] == "dynamic-import")
+    };
+    if !inputs.keys().any(|path| itself(path)) {
+        return Ok(());
+    }
+    // Such a file is an entry of the bundle, so one output holds its exports.
+    let outputs = graph["outputs"]
+        .as_object()
+        .ok_or("missing provider output")?;
+    let output = |source: &str| {
+        let mut outputs = outputs.iter();
+        let (path, _) = outputs.find(|(_, out)| out["entryPoint"] == source)?;
+        path.rsplit('/').next()
+    };
+    for text in files.values_mut() {
+        let alloc = oxc_allocator::Allocator::default();
+        let program = oxc_parser::Parser::new(&alloc, text, oxc_span::SourceType::mjs())
+            .parse()
+            .program;
+        let comments: Vec<_> = program.comments.iter().map(|c| c.span).collect();
+        let semantic = oxc_semantic::SemanticBuilder::new()
+            .with_build_nodes(true)
+            .build(&program)
+            .semantic;
+        let scoping = semantic.scoping();
+        let mut edits = Vec::new();
+        for (name, references) in scoping.root_unresolved_references() {
+            if !name.starts_with("require_") {
+                continue;
+            }
+            let written = format!("Promise.resolve().then(() => {name}())");
+            for &id in references {
+                let nodes = semantic.nodes();
+                let mut calls = nodes
+                    .ancestor_kinds(scoping.get_reference(id).node_id())
+                    .filter(|kind| matches!(kind, AstKind::CallExpression(_)));
+                let Some(span) = calls.nth(1).map(|call| call.span()) else {
+                    continue;
+                };
+                if span.source_text(text) != written {
+                    continue;
+                }
+                let source = source(graph, text, &comments, span.start);
+                if let Some(output) = source.filter(|s| itself(s)).and_then(output) {
+                    edits.push((span, format!("import(\"./{output}\")")));
+                }
+            }
+        }
+        edits.sort_by_key(|(span, _)| std::cmp::Reverse(span.start));
+        let mut edited = text.clone();
+        for (span, with) in edits {
+            edited.replace_range(span.start as usize..span.end as usize, &with);
+        }
+        *text = edited;
+    }
+    Ok(())
 }
 
 /// Reads the files that the entry reaches. The bundler also writes files for lazy imports in code that

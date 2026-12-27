@@ -334,7 +334,7 @@ fn android_open_url_and_share_need_the_command_drain() {
 }
 
 #[test]
-fn only_apple_hosts_scroll_a_box_and_read_scrollers_and_ranges() {
+fn hosts_that_scroll_a_box_and_read_scrollers_and_ranges() {
     let missing = |host, line: &str| {
         let plan = contract::compile(&format!(
             "component App:\n  state read = false\n  action go:\n    {line}\n  view:\n    scroll id=\"feed\" height=200:\n      button \"Go\" press=go\n"
@@ -360,7 +360,8 @@ fn only_apple_hosts_scroll_a_box_and_read_scrollers_and_ranges() {
             ("stdlib.rangeFrame", "let r = rangeFrame(\"feed\", 0, 1)"),
         ] {
             let missing = missing(host, call);
-            assert_eq!(missing.contains_key(key), !apple, "{missing:?}");
+            let reads = apple || host == AdmissionHost::Gtk && key == "stdlib.rangeFrame";
+            assert_eq!(missing.contains_key(key), !reads, "{missing:?}");
         }
     }
 }
@@ -670,7 +671,7 @@ component App
 
 #[cfg(exact_native)]
 #[test]
-fn only_appkit_takes_file_filters_on_native_drop_targets() {
+fn apple_hosts_take_file_filters_on_native_drop_targets() {
     for (accepted, gap) in [
         ("x-exact/card", None),
         ("x-exact/card, x-exact/note", Some(&1)),
@@ -705,7 +706,7 @@ fn only_appkit_takes_file_filters_on_native_drop_targets() {
                 accepted,
                 "files" | "text/csv" | "text/csv,.csv" | "image/*, .csv"
             );
-            let expected = if host == AdmissionHost::AppKit && filter {
+            let expected = if host != AdmissionHost::AndroidCanvas && filter {
                 None
             } else {
                 gap

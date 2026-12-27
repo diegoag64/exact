@@ -13,6 +13,30 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 #[test]
+fn a_mac_build_removes_the_host_that_it_replaces_and_nothing_else() {
+    let cache = tempfile::tempdir().unwrap();
+    let place = |name: &str, plan: &str| {
+        let bundle = cache.path().join(name);
+        fs::create_dir_all(bundle.join("Contents/Resources")).unwrap();
+        fs::write(bundle.join("Contents/Resources").join(plan), "").unwrap();
+        bundle
+    };
+    let built = place("Notes.app", "plan.bin");
+    let kept = [
+        built.clone(),
+        place("Other.app", "main.nib"),
+        place("ExactDevHost.app.gen-3", "plan.bin"),
+    ];
+    let replaced = [
+        place("ExactDevHost.app", "plan.bin"),
+        place("Earlier.app", "origin.plan"),
+    ];
+    remove_older_hosts(cache.path(), &built);
+    assert!(kept.iter().all(|bundle| bundle.is_dir()));
+    assert!(replaced.iter().all(|bundle| !bundle.exists()));
+}
+
+#[test]
 fn dev_products_stay_out_of_gate_inputs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let runner = MacosRunner::new(root.join("apps/hello"));

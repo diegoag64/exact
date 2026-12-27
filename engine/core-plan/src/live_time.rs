@@ -384,6 +384,9 @@ impl LiveTimes {
         now_ms: f64,
         context: &TimeContext,
     ) -> Result<(Self, bool), CoreFault> {
+        if !cfg!(exact_live_time) {
+            return Err(CoreFault::InvalidPlan);
+        }
         let mut next = self.clone();
         let replace_context = *self.context != *context;
         let reset = self.context_changed || replace_context;

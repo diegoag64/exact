@@ -11,6 +11,9 @@ pub(super) fn inspect<const SELECT: u32>(
         record("fetches.unlinked", 1);
     }
     for fetch in &p.fetches {
+        if !exact_core_data::REQUEST_BODIES && !p.str(fetch.body).is_empty() {
+            record("fetches.body-unlinked", 1);
+        }
         let source = p.sources.get(fetch.source.0 as usize);
         if source.map(|s| s.params.len) != Some(fetch.params.len) {
             record("fetches.signature", 1);

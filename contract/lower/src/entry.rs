@@ -504,16 +504,18 @@ fn lower_expanded<'a>(
             )?;
         }
     }
-    // The full check can expose a literal guard even when the initial
-    // expansion kept its component shared. Collection origins keep both arms.
+    // Collection origins keep both arms.
     let ordinary = origin.is_none();
-    let excluded = full_ex.folded_arms || full_ex.decided_arms && full_ex.unexpanded.is_empty();
+    let excluded = full_ex.folded_arms || full_ex.decided_arms;
     let retry = (ordinary && excluded).then(|| options.clone());
     let undecided =
         |c: &contract_syntax::Component| crate::buttons::undecided(&c.view).next().is_some();
     let refers = crate::labelled_by::has_reference(&full_ex.root.view, describes);
     let again = (selective.as_ref())
-        .filter(|p| refers || p.called.iter().skip(1).any(undecided))
+        .filter(|p| {
+            let bodies = p.called.iter().skip(1);
+            refers || bodies.chain([&p.expanded.root]).any(undecided)
+        })
         .map(|_| options.clone());
     let mut cx = LowerCx::from_options(options);
     if let Some(entries) = manifest.and_then(|m| m["live_activities"].as_array()) {
@@ -565,9 +567,9 @@ fn lower_expanded<'a>(
         #[cfg(test)]
         None,
     );
-    let expand = |o: &LowerOptions| !cx.apart.is_empty() || cx.in_canvas.len() > o.in_canvas.len();
+    let expand = |o: &LowerOptions| !cx.apart.is_empty() || cx.in_box.len() > o.in_box.len();
     if let Some(mut options) = again.filter(expand) {
-        options.in_canvas.append(&mut cx.in_canvas);
+        options.in_box.append(&mut cx.in_box);
         cx.apart.extend(apart.iter().cloned());
         let args = (capture, profile, tier);
         let assets = (asset_root, manifest);

@@ -469,7 +469,8 @@ component App:
         source += "component Badge:\n  props:\n    id: string\n  view:\n    text id testId=id\n";
         std::fs::write(&entry, source).unwrap();
         let start = Instant::now();
-        let (_, expanded) = crate::verification_program(&dir.0).unwrap();
+        let (_, expanded) =
+            crate::verification_program(&mut contract::CompileSession::new(), &dir.0).unwrap();
         let (_, development) = contract::load_program(&entry).unwrap();
         assert_eq!(expanded.instances.len(), count + 1);
         assert_eq!(expanded.root, development.root);

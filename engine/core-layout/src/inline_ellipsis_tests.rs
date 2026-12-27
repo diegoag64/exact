@@ -26,6 +26,8 @@ fn tier2_ellipsis_fits_the_resolved_content_box() {
             .map(|g| char::from_u32(g.gid.into()).unwrap())
             .collect();
         assert_eq!(shown, expected, "{extra:?}");
+        let cut = session.layout_driver().unwrap().cuts_text(slot);
+        assert_eq!(cut, expected.contains('…'), "{text} {extra:?}");
         assert_eq!(line.origin_x, x);
         assert_eq!(line.used, expected.chars().count() as f32 * 16.);
         for (i, (g, c)) in glyphs.zip(expected.chars()).enumerate() {

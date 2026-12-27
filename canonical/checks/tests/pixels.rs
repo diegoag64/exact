@@ -449,6 +449,7 @@ fn every_device_covers_the_same_part_of_each_pixel() {
                     items,
                     groups,
                     fades,
+                    apart: vec![],
                 },
                 &pictures(),
                 &scrolled,

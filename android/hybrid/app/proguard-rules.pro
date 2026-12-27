@@ -151,6 +151,7 @@
 -keep class dev.exact.shell.ExactAppSurface {
     private static native <methods>;
     private void onNativeMessage();
+    private byte[] onNativeGlyph(java.lang.String, int, boolean, float, java.lang.String);
 }
 -keep class exact.android.SurfaceNative {
     public static native <methods>;

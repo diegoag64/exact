@@ -302,7 +302,8 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
   func ignoresTouch(_ node: ExactSceneNode) -> Bool {
     !(inside && !clipped && hasMenuInteraction(view))
       && node.flags & (SceneFlag.pressable | SceneFlag.editable | SceneFlag.stickyTopHeader) == 0
-      && !hasGestureBridge(view) && !contextBox(view, node, event) && !takesKeyFocus(view)
+      && !hasGestureBridge(view) && !hasPointer(view) && !contextBox(view, node, event)
+      && !takesKeyFocus(view)
   }
   #if HOVER
     if let hover = view.gestureRecognizers?.first(where: { $0 is SceneHover }) as? SceneHover,
@@ -635,7 +636,9 @@ extension SessionView {
     // Last, over all that the box paints.
     defer { scrollGroundHook(self, id) }
     defer { refreshDirectPaint(id) }
-    defer { syncGradient(self, id, snapshot) }
+    #if !CANONICAL
+      defer { syncGradient(self, id, snapshot) }
+    #endif
     defer { boxShadowFaceHook(self, id) }
     let z = applyPaintOrder(id, snapshot)
     if let view = views[id] {
@@ -678,6 +681,12 @@ extension SessionView {
       if views[id] != nil { removePaintLayer(id) }
       return clipPaintCorners(id, nil)
     }
+    #if CANONICAL
+      if !CanonicalPages.isGround(self, id, p) {
+        guard let view = views[id] else { return removePaintLayer(id) }
+        if CanonicalPages.draws(view) { p.removeInk() }
+      }
+    #endif
     adjustInspectorPaint(self, id, &p)
     adjustSidebarPaint(self, id, &p)
     dimAccent(self, id, &p)
@@ -1100,6 +1109,7 @@ private func groupedColours(_: some UIView, _: UInt32, _: ExactScenePaint) -> (U
   width
 }
 @MainActor private func hasMenuInteraction(_: some UIView) -> Bool { false }
+@inline(__always) private func hasPointer(_: some UIView) -> Bool { false }
 @inline(__always) private func contextBox(_: some UIView, _: ExactSceneNode, _: UIEvent?) -> Bool {
   false
 }

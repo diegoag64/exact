@@ -45,6 +45,9 @@ exact-plan = { path = "../../plan" }
 exact-route = { path = "../../route" }
 exact-scene = { path = "../../scene" }
 
+[target.'cfg(target_os = "android")'.dependencies]
+libc = { version = "0.2", default-features = false }
+
 [target.'cfg(not(exact_core_product))'.dependencies]
 exact-core-link = { path = "../../engine/core-link" }
 
@@ -137,6 +140,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_motion_transaction)',
   'cfg(exact_audio_level)',
   'cfg(exact_video_alpha)',
+  'cfg(exact_video_part)',
   'cfg(exact_video_poster)',
   'cfg(exact_dialogs)',
   'cfg(exact_dialog_backdrop)',
@@ -144,6 +148,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_access_actions)',
   'cfg(exact_access_sets)',
   'cfg(exact_access_options)',
+  'cfg(exact_interest)',
   'cfg(exact_advisory)',
   'cfg(exact_popover_anchor)',
   'cfg(exact_context_events)',
@@ -160,6 +165,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(exact_scroll_drags)',
   'cfg(exact_tile_reorder)',
   'cfg(exact_snap_changes)',
+  'cfg(exact_pinch)',
   'cfg(exact_pointer_events)',
   'cfg(exact_pull_refresh)',
   'cfg(exact_scroll_zoom)',

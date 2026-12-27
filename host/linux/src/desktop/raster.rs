@@ -95,7 +95,7 @@ impl From<api::Images> for Opening {
             let mut originals = std::collections::BTreeMap::new();
             for (path, bytes) in &inputs.files {
                 if path.starts_with("symbol:")
-                    || path.ends_with(".svg")
+                    || api::svg(path)
                     || inputs.natural.contains_key(path)
                 {
                     continue;
@@ -169,7 +169,7 @@ impl Opening {
             let (w, h) = (side(StyleId::Width)?, side(StyleId::Height)?);
             let plain = unique && bindings().filter(|b| b.kind == BindingKind::Style).count() == 2;
             if node.arm.is_some() {
-                let baked = !path.ends_with(".svg")
+                let baked = !api::svg(path)
                     && !path.starts_with("symbol:")
                     && !api::heif(inputs.files.get(path)?);
                 let whole = !inputs.natural.contains_key(path);
@@ -220,7 +220,7 @@ type Name<'a> = std::borrow::Cow<'a, str>;
 type Name<'a> = &'a str;
 
 /// No source starts with this.
-const ICON: char = '\0';
+pub(super) const ICON: char = '\0';
 
 // Alias only the stored pixels. Nodes and results keep the source from the plan.
 fn raster_key<'a>(aliases: &'a HashMap<String, String>, source: &'a str) -> &'a str {
@@ -406,6 +406,10 @@ impl Cache {
     }
 
     fn permits(&self, url: &str) -> bool {
+        #[cfg(feature = "providers")]
+        if api::own_file(url) {
+            return self.opening.inputs.folder.is_some();
+        }
         #[cfg(feature = "commands")]
         if url.starts_with("app:/") {
             return self.imports.previews.contains_key(url);
@@ -449,7 +453,7 @@ impl Cache {
             let small = Decoded::conditional(bytes, *fit, scratch);
             self.decoded(small.or_else(|| Decoded::installed(bytes, None)))
         } else if let Some(data) = packaged.filter(|data| !api::heif(data)) {
-            if url.ends_with(".svg") {
+            if api::svg(url) {
                 match api::illustration(data) {
                     Ok((size, record)) => {
                         let graphic = vector::Graphic::illustration(record);
@@ -495,6 +499,18 @@ impl Cache {
                     heif::EDGE,
                     Box::new(move || preview.read().map(Arc::new)) as _,
                 ))
+            });
+            #[cfg(feature = "providers")]
+            let held = held.or_else(|| {
+                let folder = self.opening.inputs.folder.clone()?;
+                let source = api::own_file(url).then(|| url.to_owned())?;
+                let read = move || {
+                    let file = saved(&folder, &source);
+                    file.inspect_err(|e| eprintln!("Linux cannot show {source}: {e}"))
+                        .map(Arc::new)
+                        .ok()
+                };
+                Some((api::PACKAGED_EDGE, Box::new(read) as _))
             });
             let started = match held {
                 Some((edge, read)) => load.spawn(edge, read),
@@ -602,6 +618,19 @@ impl Cache {
         self.displayed = displayed;
         (photos, sizes)
     }
+}
+
+/// Read a picture that a module of the app saved in `folder`.
+#[cfg(feature = "providers")]
+fn saved(folder: &std::path::Path, source: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let file = exact_fs::open_data_file(folder, source).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    // The decoder refuses a file above its limit.
+    file.take(api::STILL_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    Ok(bytes)
 }
 
 /// The pixels of a file that a box of `w` by `h` device pixels can show.

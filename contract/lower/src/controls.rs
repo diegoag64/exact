@@ -8,7 +8,7 @@ pub(crate) mod multiple;
 mod native_rows;
 mod text_axis;
 use face::{badges, sizing_titles_edit};
-pub(crate) use face::{face_counts, is_badge};
+pub(crate) use face::{face_counts, is_badge, shown};
 use multiple::{check_multiple, MULTIPLE_OWNER};
 pub(crate) use native_rows::{always_empty, literals, native_row};
 use native_rows::{button_line_clamp_ok, may_be_empty, native_motion, NATIVE_ROWS};
@@ -1156,7 +1156,7 @@ impl Lowerer<'_> {
             );
         }
         let faces = face_counts(self, children, panel_tab)?;
-        // Before the counts below, which miss the titles in a `match` on patterns.
+        // Before the counts below, whose edits say nothing of the titles.
         if let Some(a) = attrs.iter().find(|a| a.name == "-exact-sizing-titles") {
             if let Some(edit) = sizing_titles_edit(children, &faces) {
                 return err(

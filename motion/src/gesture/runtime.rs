@@ -17,9 +17,11 @@ use crate::gesture::types::{
 use crate::property::{Property, Value};
 use std::collections::BTreeMap;
 
+mod channel;
 mod haptics;
 mod measure;
 
+use channel::{extract_channel_input, patch_bound_scalar, read_bound_scalar};
 use haptics::SchmittTracker;
 
 #[derive(Debug, Clone)]
@@ -435,7 +437,14 @@ impl GestureRuntime {
                 ..
             } => {
                 self.by_gesture.remove(&gesture_id);
+                #[cfg(not(all(feature = "pinch", any(not(exact_core_product), exact_pinch))))]
                 let _ = self.arena.unregister(gesture_id, now_s);
+                #[cfg(all(feature = "pinch", any(not(exact_core_product), exact_pinch)))]
+                for ev in self.arena.unregister(gesture_id, now_s) {
+                    if ev.gesture_id == gesture_id {
+                        super::pinch::report(&ev, out);
+                    }
+                }
                 if let Some(start) = active {
                     let _ = engine.end_hold(start.token, now_s, HoldEnd::Cancel);
                     out.push(cancelled_event(id, node, Property::Translate));
@@ -1453,48 +1462,5 @@ fn emit_companions(
             property: c.property,
             value: val,
         });
-    }
-}
-
-fn extract_channel_input(
-    channel: InputChannel,
-    property: Property,
-    payload: GesturePayload,
-) -> [f64; 2] {
-    match (channel, payload) {
-        (InputChannel::PanX, GesturePayload::Pan { translation, .. }) => [translation[0], 0.0],
-        (InputChannel::PanY, GesturePayload::Pan { translation, .. }) => [translation[1], 0.0],
-        (InputChannel::PanXY, GesturePayload::Pan { translation, .. }) => translation,
-        (InputChannel::PinchScale, GesturePayload::Pinch { scale, .. }) => [scale - 1.0, 0.0],
-        (InputChannel::RotateRadians, GesturePayload::Rotate { rotation_rad, .. }) => {
-            let v = if property == Property::Rotate {
-                rotation_rad * (180.0 / std::f64::consts::PI)
-            } else {
-                rotation_rad
-            };
-            [v, 0.0]
-        }
-        _ => [0.0, 0.0],
-    }
-}
-
-fn read_bound_scalar(property: Property, channel: InputChannel, value: Value) -> f64 {
-    if property == Property::Translate && channel == InputChannel::PanY {
-        value.y
-    } else {
-        value.x
-    }
-}
-
-fn patch_bound_scalar(
-    property: Property,
-    channel: InputChannel,
-    base: Value,
-    scalar: f64,
-) -> Value {
-    match (property, channel) {
-        (Property::Translate, InputChannel::PanY) => Value::four(base.x, scalar, base.z, base.w),
-        (Property::Translate, _) => Value::four(scalar, base.y, base.z, base.w),
-        _ => Value::scalar(scalar),
     }
 }

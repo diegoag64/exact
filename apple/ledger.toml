@@ -286,9 +286,10 @@ bundle_bytes = 5160960
 "system-imports" = 13312
 
 [images]
-# The store recipe (LLP 1047.001.002 D1): 4,705,328 B on 2026-12-25. The default recipe had 6,406,144 here.
-executable_bytes = 4718592
-bundle_bytes = 4714496
+# Store executable 4,624,296 B (LLP 1047.001.002 D1). The plan uses no transitions,
+# live time, table grids or HTTP request bodies (LLP 1190 C4 and C6).
+executable_bytes = 4636672
+bundle_bytes = 4632576
 "build-source-paths" = 1024
 "headers-alignment-and-linkedit" = 159744
 "linker-synthesized" = 61440
@@ -318,12 +319,10 @@ bundle_bytes = 4714496
 "rust:exact_layout" = 442368
 "rust:exact_layout_block" = 131072
 "rust:exact_layout_flex" = 212992
-"rust:exact_layout_grid" = 1024
 "rust:exact_layout_unit" = 1024
 "rust:exact_loader" = 40960
 "rust:exact_location" = 3072
 "rust:exact_model" = 1024
-"rust:exact_motion" = 9216
 "rust:exact_num" = 8192
 "rust:exact_plan" = 131072
 "rust:exact_scene" = 294912
@@ -342,9 +341,10 @@ bundle_bytes = 4714496
 "system-imports" = 15360
 
 [images-control]
-# The store recipe (LLP 1047.001.002 D1): 3,736,832 B on 2026-12-25. The default recipe had 4,096,000 here.
-executable_bytes = 3751936
-bundle_bytes = 3743744
+# Store executable 3,674,000 B (LLP 1047.001.002 D1). The plan uses no transitions,
+# live time, table grids or HTTP request bodies (LLP 1190 C4 and C6).
+executable_bytes = 3686400
+bundle_bytes = 3678208
 "build-source-paths" = 1024
 "headers-alignment-and-linkedit" = 118784
 "linker-synthesized" = 36864
@@ -373,12 +373,10 @@ bundle_bytes = 3743744
 "rust:exact_layout" = 442368
 "rust:exact_layout_block" = 131072
 "rust:exact_layout_flex" = 212992
-"rust:exact_layout_grid" = 1024
 "rust:exact_layout_unit" = 1024
 "rust:exact_loader" = 40960
 "rust:exact_location" = 2048
 "rust:exact_model" = 1024
-"rust:exact_motion" = 9216
 "rust:exact_num" = 8192
 "rust:exact_plan" = 131072
 "rust:exact_scene" = 69632

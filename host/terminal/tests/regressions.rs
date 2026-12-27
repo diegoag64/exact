@@ -1114,3 +1114,33 @@ fn a_dial_recolours_a_terminal_in_the_nearest_colour_it_has() {
         [Some(Rgb(204, 39, 46)), Some(Rgb(255, 0, 0)), None]
     );
 }
+
+/// The words of a Markdown text are read once: what they spell starts no Markdown, and their
+/// looks and addresses reach the cells (LLP 1211 D4).
+#[test]
+fn a_markdown_text_draws_its_styles_and_reads_its_source_once() {
+    let src = r##"component App
+  state plain = false
+  action toggle
+    plain = !plain
+  view
+    column
+      button press=toggle aria-keyshortcuts="t"
+        text "t"
+      text "\\# h &amp;lt;" markup="markdown"
+      text (plain ? "word" : "**word**") markup="markdown"
+      text "Q&amp;A [Go](https://example.org/Ab)" markup="markdown" text-transform="uppercase"
+"##;
+    let mut host = Host::boot(compile_terminal(src), "/", (), (), Mode::Fullscreen, 40, 6).unwrap();
+    let mut vt = Vt::new(&host);
+    let bytes = vt.render(&mut host);
+    let text = vt.text(false);
+    let lines: Vec<_> = text.lines().map(str::trim_end).collect();
+    assert_eq!(lines[1..4], ["# h &lt;", "word", "Q&A GO"]);
+    assert!(bytes.contains("https://example.org/Ab"), "{bytes:?}");
+    let bold = |host: &mut Host, row: usize| host.frame().grid.cell(0, row).style.bold;
+    assert!(!bold(&mut host, 1) && bold(&mut host, 2));
+    // The words stay, so only their looks change.
+    host.handle_key(Key::Char('t')).unwrap();
+    assert!(!bold(&mut host, 2));
+}

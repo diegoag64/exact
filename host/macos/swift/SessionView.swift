@@ -138,7 +138,7 @@ final class SessionView: SessionViewBase {
   init(
     planData: Data, startURL: String, frame: NSRect,
     appHandle: UnsafeMutableRawPointer? = nil, sessionId: UInt64 = 1,
-    isPrimary: Bool = true, rooted: Bool = true
+    isPrimary: Bool = true, rooted: Bool = false
   ) {
     self.planData = planData
     self.startURL = startURL
@@ -988,7 +988,8 @@ final class SessionView: SessionViewBase {
   /// Whether the picture holds the pixels of every Metal world. With `complete`, a visible world
   /// without a frame at its size throws and leaves the file alone.
   func captureSnapshotPNG(to url: URL, complete: Bool = false) throws -> Bool {
-    let content = routeSheets.front?.contentView ?? self
+    let front = macInputWindow(self)
+    let content = front === window ? self : front?.contentView ?? self
     content.layoutSubtreeIfNeeded()
     guard let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else {
       throw CocoaError(.fileWriteUnknown)

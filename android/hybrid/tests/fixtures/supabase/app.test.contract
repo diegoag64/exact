@@ -188,3 +188,30 @@ test "Keep a picked photo until its upload succeeds":
   tap "summarize"
   clock settle
   expect text "status" == "0 notes"
+
+test "Renew while the guest is here and stop after sign-out":
+  answer call "openSession" with "first"
+  answer call "listNotes" with []
+  answer call "listPhotos" with []
+  answer call "signOut" with true
+  clock +1
+  clock settle
+  prefer visibility-state hidden
+  fail call "renewSession" as unavailable times 1
+  clock +60000
+  clock settle
+  prefer visibility-state visible
+  expect tree missing "renewal-failed"
+  clock +1
+  clock settle
+  expect tree has "renewal-failed"
+  answer call "renewSession" with true
+  clock +30000
+  clock settle
+  expect tree missing "renewal-failed"
+  tap "leave"
+  clock settle
+  clock +30000
+  clock settle
+  expect text "status" == "Signed out"
+  expect tree missing "renewal-failed"

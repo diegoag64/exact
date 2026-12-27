@@ -19,9 +19,9 @@ its layers and says when the GPU is `done`. It gives a submitted frame back with
 the next one takes no new memory. `apple/src/layers.rs` is such a host, for Core Animation. A
 window system that takes no textures is given whole frames, from `Renderer`.
 
-`apple/` is the archive that a Mac app with `"renderer": "canonical"` links (D11).
-`include/Canonical.h` is all that the host calls. The host's side is
-`host/macos/swift/Canonical.swift`, and `apple/tool/src/build/canonical.rs` builds the archive.
+`apple/` is the archive that a Mac or iOS app with `"renderer": "canonical"` links (D11, D15).
+`include/Canonical.h` is all that the hosts call. Their side is `host/macos/swift/Canonical.swift`
+and `apple/swift/Canonical.swift`, and `apple/tool/src/build/canonical.rs` builds the archive.
 
 `text/` holds the font (Inter 4.1 with its `ss01` and `ss03` letters, SIL Open Font License), the
 shaper that layout measures with and the rasterizer. The engine publishes glyph lines only when it

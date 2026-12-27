@@ -592,15 +592,11 @@ impl Lowerer<'_> {
         let parts =
             contract_types::routes::expand_absolute_path(args, span, scope, &self.types.shapes)
                 .map_err(lower)?;
-        let reservations = if self.cx.reserve_literals {
-            contract_types::routes::reservations(
-                self.types.shapes.routes.as_ref().unwrap(),
-                args,
-                span,
-            )
-            .map_err(lower)?
-        } else {
-            Vec::new()
+        let reservations = match &self.cx.reserved_routes {
+            Some(table) => {
+                contract_types::routes::reservations(self.file, table, args, span).map_err(lower)?
+            }
+            None => Vec::new(),
         };
         let base = *locals;
         for (i, part) in parts.iter().enumerate() {

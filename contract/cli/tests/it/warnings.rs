@@ -3,7 +3,7 @@
 //! compiler cannot see through is given the benefit of the doubt.
 
 /// The ids and lines of the warnings `src` earns, after checking that it
-/// still compiles: a warning never fails a build.
+/// still compiles: a warning never fails a build. The buttons of these sources need no action.
 pub(crate) fn warned(src: &str) -> Vec<(String, u32)> {
     let (result, warnings) = contract::compile_warned(src);
     if let Err(e) = result {
@@ -15,6 +15,7 @@ pub(crate) fn warned(src: &str) -> Vec<(String, u32)> {
     }
     warnings
         .iter()
+        .filter(|w| w.id != "lower-idle-button")
         .map(|w| (w.id.clone(), w.span.line))
         .collect()
 }

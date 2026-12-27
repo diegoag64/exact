@@ -7,7 +7,11 @@ use exact_session::test_driver::{self, messages, CompileMode, TestApp};
 use std::path::Path;
 use std::time::Instant;
 
-pub fn read(app: &Path, plan: &exact_plan::Plan) -> Result<Vec<TestDecl>, crate::Refusal> {
+pub fn read(
+    app: &Path,
+    platform: Option<&'static str>,
+    plan: &exact_plan::Plan,
+) -> Result<Vec<TestDecl>, crate::Refusal> {
     use crate::Refusal;
     let file = Path::new("app.test.contract");
     let refused = |why: String| Refusal::NoApp(format!("app.test.contract: {why}"));
@@ -23,8 +27,8 @@ pub fn read(app: &Path, plan: &exact_plan::Plan) -> Result<Vec<TestDecl>, crate:
             refused(error.to_string())
         }
     })?;
-    test_driver::check_calls(&tests, app, CompileMode::Verification, Some(plan))
-        .map_err(refused)?;
+    let mode = CompileMode::verification(platform);
+    test_driver::check_calls(&tests, app, mode, Some(plan)).map_err(refused)?;
     Ok(tests)
 }
 

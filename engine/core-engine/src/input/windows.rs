@@ -98,7 +98,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         }
     }
 
-    fn collect_surface_messages(&mut self) {
+    /// Keep two-argument canvas posts before a display drains the commands of a companion action.
+    pub fn collect_surface_messages(&mut self) {
         let Some(session) = self
             .session
             .as_mut()

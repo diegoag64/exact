@@ -61,8 +61,7 @@ pub(super) fn face<const HARDWARE: bool>(
     let border = grid.widths(bounds, [1; 4]);
     let middle = rect.y + (rect.h - font::LINE as i32) / 2;
     let draw_face = |frame: &mut Frame, radii| {
-        frame.fill(rect, radii, clip, ground);
-        frame.border(rect, radii, border, [edge; 4], clip);
+        frame.bordered(rect, radii, ground, border, [edge; 4], clip);
     };
     let title = |text, rect, ink, white_space| Label {
         id,

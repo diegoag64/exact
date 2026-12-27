@@ -125,21 +125,6 @@ pub struct ConstraintSpace {
 }
 
 impl ConstraintSpace {
-    /// A parallel block can carry the root block offer to an orthogonal
-    /// descendant without making intermediate percentage heights definite.
-    pub fn needs_orthogonal_fallback(&self, deps: &SubtreeDeps) -> bool {
-        deps.viewport != 0 || (self.writing.mode.is_vertical() && deps.reads_basis(0, false))
-    }
-
-    /// The height that vertical text takes percentages of where the box around it has none. A
-    /// height that the parent took from the content is not one.
-    pub fn orthogonal_fallback(&self) -> Available {
-        match self.fixed[1] {
-            Some((_, Definite(false))) => Available::MaxContent,
-            _ => self.available[1],
-        }
-    }
-
     pub fn intrinsic_input(&self, epoch: Epoch) -> crate::IntrinsicInput {
         crate::IntrinsicInput {
             writing: self.writing,
@@ -191,6 +176,14 @@ impl ConstraintSpace {
     pub fn block_measurement_target(&self) -> Option<LayoutUnit> {
         match self.available[1] {
             Available::Definite(v) if self.ignore_own_size[1] && self.fixed[1].is_none() => Some(v),
+            _ => None,
+        }
+    }
+
+    /// The height of the page of a root laid out in this space.
+    pub(crate) fn page(&self) -> Option<LayoutUnit> {
+        match self.available[1] {
+            Available::Definite(height) => Some(height),
             _ => None,
         }
     }
@@ -276,11 +269,7 @@ impl ConstraintSpace {
             Available::Definite(_) if hints.node_no_own_block_offer() => {
                 self.block_measurement_target().is_some()
             }
-            _ => {
-                deps.available_block != 0
-                    || self.needs_orthogonal_fallback(deps)
-                    || self.block_measurement_target().is_some()
-            }
+            _ => deps.available_block != 0 || self.block_measurement_target().is_some(),
         }
     }
 

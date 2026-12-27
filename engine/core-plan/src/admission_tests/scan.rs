@@ -443,3 +443,52 @@ fn property_words_are_required_for_each_binding_that_reads_them() {
         );
     }
 }
+
+#[test]
+fn fixed_reader_look_only() {
+    // Contract restricts hover to paint. Swap the wire rows to put the
+    // only transition in a look a resting host ignores.
+    let mut plan = contract::compile(
+        "component App:\n  view:\n    view transition=\"opacity 200ms linear\":\n      :hover:\n        opacity=0.5\n",
+    ).unwrap();
+    let look = plan.looks[0].bindings.iter().next().unwrap();
+    let resting = plan
+        .bindings
+        .iter()
+        .position(|b| b.is_style(StyleId::Transition))
+        .unwrap();
+    plan.bindings.to_mut().swap(resting, look.0 as usize);
+    let admission = DYNAMIC.admit(&plan).unwrap();
+    assert!(!admission.used.contains_key("style.transition"));
+    crate::tests::boot(&plan, 1, Default::default()).unwrap();
+    assert!(admission.missing.is_empty(), "{:?}", admission.missing);
+}
+
+#[cfg(all(not(exact_live_time), not(exact_transitions)))]
+#[test]
+fn fixed_reader_refusals() {
+    for (element, key) in [
+        ("time datetime=0 format=\"relative\"", "live-time.unlinked"),
+        ("progress start=0 end=1000", "live-time.unlinked"),
+        (
+            "view transition=\"opacity 200ms linear\"",
+            "transitions.unlinked",
+        ),
+        (
+            "view -exact-layout-transition=\"250ms ease-in-out\"",
+            "transitions.unlinked",
+        ),
+    ] {
+        let plan = contract::compile(&format!("component App:\n  view:\n    {element}\n")).unwrap();
+        let missing = DYNAMIC.admit(&plan).unwrap().missing;
+        assert!(missing.contains_key(key), "{element}: {missing:?}");
+    }
+    let source = include_str!("../../../core-link/tests/fixtures/products/fetch.contract");
+    let plan =
+        contract::compile(&source.replace("\n\n", "\n  method \"POST\"\n  body json\n\n")).unwrap();
+    assert!(DYNAMIC
+        .admit(&plan)
+        .unwrap()
+        .missing
+        .contains_key("fetches.body-unlinked"));
+}

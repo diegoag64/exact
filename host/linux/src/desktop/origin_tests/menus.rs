@@ -83,12 +83,19 @@ fn seeded_collection_rows_have_context_menus_after_scrolling() {
             let (row, _) = again.iter().find(|(_, name)| *name == title).unwrap();
             assert_ne!(*row, first);
 
-            input.send(Action::Context(first, [9, 9, 0, 0])).unwrap();
+            input
+                .send(Action::Context(first, [9, 9, 0, 0], None))
+                .unwrap();
             frame = after(input, pages, Action::Size(539, 480), |f| f.size.0 == 539);
             assert!(!open(&frame) && target(&frame, "Asked none").is_some());
 
             let asked = format!("Asked {title}");
-            frame = after(input, pages, Action::Context(*row, [9, 200, 0, 0]), open);
+            frame = after(
+                input,
+                pages,
+                Action::Context(*row, [9, 200, 0, 0], None),
+                open,
+            );
             assert!(target(&frame, &asked).is_some());
 
             let item = frame.controls.iter().find(|c| c.name == "Rename").unwrap();
@@ -108,9 +115,12 @@ fn seeded_collection_rows_have_context_menus_after_scrolling() {
             frame = after(input, pages, lock, |f| target(f, "Locked").is_some());
             let (row, title) = rows(&frame)[1].clone();
             let asked = format!("Asked {title}");
-            frame = after(input, pages, Action::Context(row, [9, 200, 0, 0]), |f| {
-                target(f, &asked).is_some()
-            });
+            frame = after(
+                input,
+                pages,
+                Action::Context(row, [9, 200, 0, 0], None),
+                |f| target(f, &asked).is_some(),
+            );
             assert!(!open(&frame), "`preventDefault()` keeps the menu closed");
         },
     );
@@ -132,9 +142,11 @@ fn seeded_a_collection_menu_opens_for_what_its_action_left() {
     shown.press("Options");
     assert!(shown.find("Choices").is_some());
     assert_eq!(menus(&shown), 1);
-    shown.input(Action::Dismiss(0, 0, 0));
+    shown.press("Choices");
+    assert!(shown.find("Options").is_some());
+    assert_eq!(menus(&shown), 0);
 
-    let context = |t| Action::Context(t, [9, 9, 0, 0]);
+    let context = |t| Action::Context(t, [9, 9, 0, 0], None);
     let note = shown.find("Note").unwrap();
     shown.input(context(note));
     assert_eq!(menus(&shown), 1);
@@ -146,4 +158,38 @@ fn seeded_a_collection_menu_opens_for_what_its_action_left() {
     shown.behind([turn, context(note)]);
     assert!(shown.find("Other").is_some());
     assert_eq!(menus(&shown), 0);
+}
+
+#[cfg(feature = "context-menus")]
+#[test]
+fn seeded_text_in_a_collection_window_can_open_its_own_menu() {
+    let root = tempfile::tempdir().unwrap();
+    let (channels, _pages) = channels(
+        LaunchUrl::default(),
+        #[cfg(feature = "commands")]
+        true,
+    );
+    let mut shown = Shown::open(root.path(), &channels);
+    let mut free = |text: &str, said: &str| {
+        let (answer, mut free) = futures_channel::oneshot::channel();
+        let text = shown.find(text).unwrap();
+        shown.input(Action::Context(text, [9, 9, 0, 0], Some(answer)));
+        assert!(shown.find(said).is_some());
+        // A window that drops the question gives the text no menu.
+        free.try_recv().unwrap_or(Some(false))
+    };
+    assert_eq!(free("Free words", "Pressed asked"), Some(true));
+    assert_eq!(free("Kept words", "Pressed refused"), Some(false));
+    assert_eq!(free("Note", "Pressed asked"), Some(false), "it has a menu");
+    assert_eq!(
+        free("Late words", "Pressed asked"),
+        Some(false),
+        "it names a menu"
+    );
+    #[cfg(feature = "commands")]
+    assert_eq!(
+        free("Cover words", "Pressed asked"),
+        Some(false),
+        "a dialog covers it"
+    );
 }

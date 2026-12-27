@@ -557,6 +557,162 @@ test "an offer nobody takes":
     });
 }
 
+#[test]
+#[ignore = "real browser drags"]
+fn seeded_web_drags_are_checked_before_the_pointer_lifts() {
+    let app = r#"type Note = { text: string }
+source save() -> Note:
+  url "https://api.example.com/note"
+  method "POST"
+component App:
+  state at = ""
+  state lifted = false
+  state note = ""
+  state draft = ""
+  state late = false
+  mutation saved as shape Note then finish
+  action down:
+    send saved = save()
+  action finish:
+    note = match saved { case some(saved) => saved.text, case none => "" }
+  action move(e: PointerEvent):
+    at = `${e.offsetX},${e.offsetY}`
+  action up:
+    lifted = true
+  action wait:
+    late = true
+  task waits when note != "" && !lifted:
+    after(500, wait)
+  view:
+    column width=300:
+      text at testId="at" height=20
+      if lifted:
+        text "Lifted" testId="lifted"
+      box testId="pad" width=200 height=100 touch-action="none" pointerdown=down pointermove=move pointerup=up
+      input bind=draft aria-label="Draft" testId="draft" height=30
+      input type="checkbox" aria-label="Agree" testId="agree"
+      box testId="talk" width=200 height=200 touch-action="none" pointermove=move pointerup=up
+      box testId="below" width=200 height=200
+"#;
+    let suite = r#"answer fetch "https://api.example.com/note" with 200 {"text":"Tea"}
+test "each move":
+  tap "pad" drag 40 20 from 10 10 during "expect text \"at\" == \"50,30\"" "expect state note == \"Tea\"" "expect tree missing \"lifted\"" then -20 0
+test "each move of a mouse":
+  tap "pad" drag 40 20 mouse from 10 10 during "expect state at == \"50,30\"" then -20 0 during "expect state at == \"30,30\""
+  expect tree has "lifted"
+test "the clock moves under the finger":
+  tap "pad" drag 40 20 from 10 10 during "expect state late == false" "clock +500" "expect state late == true"
+test "a reply lands before the clock moves":
+  tap "pad" drag 40 20 from 10 10 during "clock +500" "expect state late == true"
+test "a held reply lands before the clock moves":
+  before data
+  tap "pad" drag 40 20 from 10 10 during "clock +500" "expect state late == true"
+test "a wrong place":
+  tap "pad" drag 40 20 from 10 10 during "expect state at == \"30,30\"" then -20 0 // wrong: got "50,30"
+  expect state at == "30,30"
+  expect tree missing "lifted" // wrong
+test "into the keyboard":
+  size 300x420
+  type "draft" "Soup"
+  tap "talk" drag 0 200 over 100 into keyboard during "expect state at == \"100,300\"" "expect state draft == \"Soup\""
+  expect focused "draft"
+  type "draft" " and bread" append
+  expect text "draft" == "Soup and bread"
+test "to a place under the keyboard":
+  size 300x420
+  tap "draft"
+  tap "talk" drag to "below" into keyboard during "expect state at == \"100,300\""
+  expect tree has "lifted"
+test "to a place below the page":
+  size 300x420
+  tap "draft"
+  tap "talk" drag to "below" // wrong: outside the viewport
+test "no keyboard":
+  tap "talk" drag 0 200 into keyboard // wrong: needs the focus in a text field
+test "a checkbox opens no keyboard":
+  tap "agree"
+  tap "talk" drag 0 200 into keyboard // wrong: needs the focus in a text field
+"#;
+    check(
+        &[
+            ("app.json", super::MANIFEST.as_bytes()),
+            ("app.contract", app.as_bytes()),
+        ],
+        suite,
+    );
+}
+
+#[test]
+#[ignore = "real browser pinches"]
+fn seeded_web_pinches_use_two_fingers() {
+    let app = r#"component App:
+  mutation asked as shape string then show
+  state fingers = ""
+  state scale = 0
+  action ask:
+    send asked = touched()
+  action show:
+    fingers = match asked { case some(seen) => seen, case none => "" }
+  action scaled(x: number, y: number, s: number, vx: number, vy: number, vs: number):
+    scale = round(s * 100)
+  view:
+    column width=300:
+      box testId="pad" width=200 height=100 touch-action="none"
+      box testId="photo" width=200 height=100 gesture="photo-transform(min-scale=0.25, max-scale=8); pinch(min-delta=0); simultaneous(0, 1)" transformrelease=scaled
+      scroll testId="port" width=300 height=100 -exact-max-zoom=4:
+        box testId="sheet" width=300 height=100
+      button "Ask" press=ask testId="ask"
+      box testId="dot" width=3 height=3
+      box testId="tall" width=3 height=80 gesture="photo-transform(min-scale=0.25, max-scale=8); pinch(min-delta=0); simultaneous(0, 1)" transformrelease=scaled
+      column width=200 height=40 position="relative":
+        box testId="under" width=200 height=40
+        box testId="cover" position="absolute" left=130 top=0 width=70 height=40
+      button "Off" testId="off" disabled=true width=100 height=40
+"#;
+    let module = r#"let seen: number[] = [];
+for (const type of ["touchstart", "touchend"])
+  document.addEventListener(type, event => { seen.push((event as TouchEvent).touches.length); }, true);
+export const touched = (): string => seen.join(" ");
+"#;
+    let suite = r#"test "two fingers":
+  tap "ask"
+  tap "pad" pinch 2
+  tap "ask"
+  expect state fingers == "1 2 1 0"
+test "spread":
+  tap "photo" pinch 2
+  expect state scale == 200
+test "together":
+  tap "photo" pinch 0.5 at 60 50
+  expect state scale == 50
+test "the content of a scroll grows":
+  tap "port" pinch 2
+  expect layout "sheet" width >= 590
+  expect layout "sheet" width <= 610
+test "a wrong scale":
+  tap "photo" pinch 3
+  expect state scale == 200 // wrong: 300
+test "one above the other":
+  tap "tall" pinch 2
+  expect state scale == 200
+test "a covered finger":
+  tap "under" pinch 2 // wrong: another element takes one of the two fingers
+test "no room":
+  tap "dot" pinch 2 // wrong: no room
+test "disabled":
+  tap "off" pinch 2 expect refusal
+  tap "off" pinch 2 // wrong: disabled
+"#;
+    check(
+        &[
+            ("app.json", SOURCES.as_bytes()),
+            ("app.contract", app.as_bytes()),
+            ("app.ts", module.as_bytes()),
+        ],
+        suite,
+    );
+}
+
 /// Both runs read the rows that a virtualized list builds as they come into view, and choose the
 /// same option of a `select`.
 #[test]

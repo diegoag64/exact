@@ -1,4 +1,4 @@
-//! The library that a Linux window loads for an app's surfaces (LLP 1231.000 D11). Its crate
+//! The library that a Linux or Windows window loads for an app's surfaces (LLP 1231.000 D11). Its crate
 //! links the same rows as the world table of an Apple app.
 use super::super::world::{linked, Linked};
 use super::*;
@@ -87,8 +87,9 @@ pub fn library(
         .output()
         .map_err(|e| format!("cannot run cargo to build the app's surfaces: {e}"))?;
     reject_if!(!output.status.success() =>
-        "The app's surfaces did not build for Linux. Cargo's output is above.");
-    let library = built(&output.stdout, PACKAGE, ".so")
+        "The app's surfaces did not build for this computer. Cargo's output is above.");
+    let extension = if cfg!(windows) { ".dll" } else { ".so" };
+    let library = built(&output.stdout, PACKAGE, extension)
         .ok_or_else(|| Failure::Internal("Cargo reported no library of the surfaces".into()))?;
     let inputs = fs::read_to_string(library.with_extension("d"))?;
     let inputs = sources(&inputs).filter(|file| !file.starts_with(out));

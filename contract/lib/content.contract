@@ -334,7 +334,7 @@ component Badge:
 // narrow the title is cut and the number keeps every digit. The link's name is
 // the title and the number. An `aria-label` on the link replaces both. Write it
 // directly in the `link`, after the title. For a label that shows a zero, or a
-// pill of your own colour, use `Badge`. Web and Android.
+// pill in another colour, use `Badge`. Web, Android, iOS and macOS.
 // Call: Count(value=3)
 component Count:
   props:

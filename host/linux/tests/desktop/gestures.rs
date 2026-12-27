@@ -1,5 +1,6 @@
-//! A real pointer on a gesture and a button, one inside the other.
+//! A real pointer on a gesture and a button, one inside the other, and what a photo reports.
 use super::*;
+use exact_motion::gesture::GestureCommitKind::{self, PanRelease, TransformRelease};
 
 const SOURCE: &str = r#"component App
   state n = 0
@@ -32,13 +33,17 @@ const SOURCE: &str = r#"component App
           text "Around"
       column width=240 height=60 gesture="swipe(both, knee=40, commit=110, cancel-press=knee)" swipeleft=act swiperight=act
         button "x" press=act appearance="none" padding=0 margin-left=85 width=30 height=60
+      column width=240 height=60 gesture="pan(x, slop=12, cross-slop=30); pan(y, slop=30, cross-slop=12)" panrelease=pan
+        text "Two pans"
+      column width=240 height=60 gesture="pan(x, slop=12, cross-slop=30, pointers=1..2); pan(y, slop=30, cross-slop=12, pointers=1..2); photo-transform(min-scale=1, max-scale=4); pinch(min-delta=0); simultaneous(0, 2); simultaneous(1, 2); simultaneous(2, 3); exclusive(3, 0); exclusive(3, 1)" panrelease=pan transformrelease=place
+        text "Two pans and a photo"
 "#;
 
 #[gtk4::test]
 #[ignore = "requires an isolated X11 display with xdotool"]
 fn seeded_a_gesture_inside_a_button_takes_its_press() {
     let host: Host =
-        Host::boot(contract::compile(SOURCE).unwrap(), "/", (), (), (240, 480)).unwrap();
+        Host::boot(contract::compile(SOURCE).unwrap(), "/", (), (), (240, 600)).unwrap();
     let mut frames = replies_with::<true>(host, [Action::End], Options::default());
     let frame = frames.swap_remove(0);
     let receipt = Rc::new(Cell::new(frame.receipt));
@@ -73,13 +78,13 @@ fn seeded_a_gesture_inside_a_button_takes_its_press() {
     let (dx, dy) = window.surface_transform();
     let origin = (dx as i32 + bounds.x() as i32, dy as i32 + bounds.y() as i32);
     let held = Cell::new(false);
-    // Each step moves the pointer along the row and then waits.
-    let act = |row: i32, steps: &[(i32, &str)]| {
+    // Each step moves the pointer from where it went down and then waits.
+    let drag_to = |row: i32, steps: &[(i32, i32, &str)]| {
         let mut run = std::process::Command::new("xdotool");
         run.args(["search", "--onlyvisible", "--name", &title]);
-        let y = (origin.1 + row * 60 + 40).to_string();
-        for (i, (x, wait)) in steps.iter().enumerate() {
+        for (i, (x, y, wait)) in steps.iter().enumerate() {
             let x = (origin.0 + 100 + x).to_string();
+            let y = (origin.1 + row * 60 + 40 + y).to_string();
             run.args(["mousemove", "--window", "%1", &x, &y]);
             if i == 0 {
                 run.args(["mousedown", "1"]);
@@ -103,6 +108,7 @@ fn seeded_a_gesture_inside_a_button_takes_its_press() {
         rx.try_iter()
             .map(|action| match action {
                 Action::Press(_) | Action::Click(..) => "press".into(),
+                Action::Gesture(_, _, PanRelease { clause, .. }) => format!("pan {clause}"),
                 Action::Gesture(_, _, kind) => {
                     let kind = format!("{kind:?}");
                     kind.split(' ').next().unwrap().to_owned()
@@ -110,6 +116,10 @@ fn seeded_a_gesture_inside_a_button_takes_its_press() {
                 _ => "other".into(),
             })
             .collect::<Vec<_>>()
+    };
+    let act = |row: i32, steps: &[(i32, &str)]| {
+        let steps: Vec<_> = steps.iter().map(|&(x, wait)| (x, 0, wait)).collect();
+        drag_to(row, &steps)
     };
     let tap = [(0, "0.05")];
     let drag = [(0, "0.05"), (12, "0.05"), (30, "0.05"), (70, "0.05")];
@@ -165,6 +175,23 @@ fn seeded_a_gesture_inside_a_button_takes_its_press() {
             ["press"]
         );
     }
+    // The first direction keeps the drag, whatever direction the pointer takes next.
+    let rest = [(40, -120, "0.05"), (40, -190, "0.05")];
+    for (row, transform) in [(8, None), (9, Some("TransformRelease"))] {
+        for (turn, pan) in [((44, -10), "pan 0"), ((0, -44), "pan 1")] {
+            let mut steps = vec![(0, 0, "0.05"), (0, -10, "0.05"), (turn.0, turn.1, "0.05")];
+            steps.extend(rest);
+            let expected: Vec<_> = Some(pan).into_iter().chain(transform).collect();
+            assert_eq!(drag_to(row, &steps), expected, "row {row}: {turn:?}");
+            // The photo stays where the drag left it until a frame places it.
+            let mut gestures = frame.controls.iter().filter(|c| c.meta.has_gesture);
+            let c = gestures.nth(row as usize).unwrap();
+            let widget = &mounted[&c.target].widget;
+            let parent = widget.parent().and_downcast::<Fixed>().unwrap();
+            parent.move_(widget, c.rect.x.into(), c.rect.y.into());
+            composition::wait_for_editor_frame(&window);
+        }
+    }
     // Place the scaled photo’s top edge at the pointer. In local coordinates
     // GTK can round the starting point just above the photo.
     let photo = frame
@@ -206,4 +233,144 @@ fn seeded_a_gesture_inside_a_button_takes_its_press() {
         );
     }
     window.close();
+}
+
+const VIEWER: &str = r#"component Viewer:
+  state said = ""
+  state page = 1
+  action turn(vx: number, vy: number, e: PanEvent):
+    said = `${said}pan ${e.clause}, `
+    page = 2
+  action place(x: number, y: number, s: number, vx: number, vy: number, vs: number):
+    said = `${said}photo ${x}, `
+  action loaded:
+    said = `${said}loaded ${page}, `
+  view:
+    column testId="photo" panrelease=turn transformrelease=place:
+      gesture="pan(x, pointers=1..2); pan(y, pointers=1..2); photo-transform; pinch(min-delta=0); simultaneous(0, 2); simultaneous(1, 2); simultaneous(2, 3); exclusive(3, 0); exclusive(3, 1)"
+      text said
+      IMAGE
+"#;
+
+const PAN: GestureCommitKind = PanRelease {
+    vx: 0.,
+    vy: 0.,
+    dx: 40.,
+    dy: 0.,
+    clause: 0,
+};
+
+fn transform(x: f64) -> GestureCommitKind {
+    TransformRelease {
+        x,
+        y: 0.,
+        scale: 1.,
+        vx: 0.,
+        vy: 0.,
+        vscale: 0.,
+    }
+}
+
+#[test]
+fn seeded_a_photo_hears_its_transform_after_the_frame_of_its_pan() {
+    // The next page has text alone, a picture to measure, or one that also reports its load.
+    // The first page settles in one frame more for each.
+    for (shown, picture) in [
+        (1, ""),
+        (2, "image `assets/${page}.png`"),
+        (3, "image `assets/${page}.png` load=loaded"),
+    ] {
+        let picture = picture.replace(
+            "`assets/${page}.png`",
+            r#"(page == 1 ? "assets/1.png" : "assets/2.png")"#,
+        );
+        let plan = contract::compile(&VIEWER.replace("IMAGE", &picture)).unwrap();
+        let host: Host = Host::boot(plan, "/", (), (), (320, 96)).unwrap();
+        let photo = target(&host, "photo");
+        let mut images = api::Images::default();
+        if !picture.is_empty() {
+            for side in [1, 2] {
+                let mut bytes = Vec::new();
+                let encoder = png::Encoder::new(&mut bytes, side, side);
+                let mut writer = encoder.write_header().unwrap();
+                writer
+                    .write_image_data(&vec![0; (side * side) as usize])
+                    .unwrap();
+                writer.finish().unwrap();
+                images.files.insert(format!("assets/{side}.png"), bytes);
+            }
+        }
+        let mut actions = Vec::from_iter((1..=shown).map(Action::Presented));
+        actions.extend([
+            Action::Gesture(photo, shown, PAN),
+            Action::Gesture(photo, shown, transform(40.)),
+            // Another picture is ready before the frame of the pan is on the display.
+            Action::Image("other".into(), 0, raster::Loaded::Small((1, 1))),
+        ]);
+        actions.extend((shown + 1..shown + 4).map(Action::Presented));
+        // Without its pan, a transform of an earlier frame is stale.
+        actions.push(Action::Gesture(photo, shown, transform(80.)));
+        actions.extend([Action::Presented(shown + 4), Action::End]);
+        let frames = replies_showing::<true>(host, actions, Options::default(), images);
+        let last = frames.last().unwrap();
+        let said = Vec::from_iter(last.controls.iter().map(|c| &c.title));
+        let has = |text| said.iter().any(|title| title.contains(text));
+        assert!(has("pan 0") && has("photo 40,"), "{picture}: {said:?}");
+        assert!(!has("80"), "{picture}: {said:?}");
+        assert_eq!(has("loaded 2"), picture.contains("load="), "{said:?}");
+    }
+}
+
+/// The answer to a call can change the page while the frame of the pan waits for the display.
+#[test]
+fn seeded_a_reply_before_the_frame_of_the_pan_ends_the_photos_contact() {
+    for replies in [false, true] {
+        let plan = contract::compile(&VIEWER.replace("IMAGE", "")).unwrap();
+        let host: Host = Host::boot(plan, "/", (), (), (320, 96)).unwrap();
+        let photo = target(&host, "photo");
+        let mailbox = host.mailbox.clone();
+        let actions = [Action::Presented(1), Action::Gesture(photo, 1, PAN)];
+        let (frames, mut shown) = unbounded::<Result<Frame, String>>();
+        let last = std::thread::scope(|scope| {
+            let mut display = None;
+            worker_frames(Options::default(), actions, |mut channels| {
+                channels.frames = frames;
+                let input = channels.input.clone();
+                display = Some(scope.spawn(move || {
+                    let mut next = || {
+                        let frame = shown.next();
+                        glib::MainContext::new().block_on(frame).unwrap().unwrap()
+                    };
+                    assert_eq!([next().receipt.id, next().receipt.id], [1, 2]);
+                    if replies {
+                        crate::answer::Answer::to(0, mailbox).give(Err("late".into()));
+                        input.send(Action::Wake).unwrap();
+                    }
+                    input
+                        .send(Action::Gesture(photo, 1, transform(40.)))
+                        .unwrap();
+                    input.send(Action::Presented(2)).unwrap();
+                    let last = next();
+                    input.send(Action::End).unwrap();
+                    Vec::from_iter(last.controls.into_iter().map(|c| c.title))
+                }));
+                drive::<true, _>(
+                    host,
+                    Interactions::default(),
+                    HashMap::new(),
+                    api::Images::default(),
+                    16.,
+                    Instant::now(),
+                    channels,
+                    #[cfg(feature = "signed-live")]
+                    None,
+                )
+            })
+            .unwrap();
+            display.unwrap().join().unwrap()
+        });
+        let has = |text| last.iter().any(|title| title.contains(text));
+        assert!(has("pan 0"), "{last:?}");
+        assert_eq!(has("photo 40,"), !replies, "{last:?}");
+    }
 }

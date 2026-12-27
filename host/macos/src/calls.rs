@@ -2,7 +2,10 @@
 use crate::links::{bindings, hooks};
 use crate::select::SelectedPlan;
 use crate::{MacosAdmissionRefusal, MacosAppConfig};
-use exact_apple_tool::{build::mac_store::Package, reject_if, swift_sources};
+use exact_apple_tool::{
+    build::{mac_store::Package, queries},
+    reject_if, swift_sources,
+};
 use exact_diag::Range;
 use exact_js_ts_build::calls;
 pub use exact_js_ts_build::calls::watch_inputs;
@@ -31,7 +34,9 @@ pub fn compile(
     origin: bool,
     release: bool,
 ) -> Result<Option<Vec<u8>>, String> {
-    compile_mapped(plan, dir, None, config, origin, release).map_err(|refusal| refusal.message)
+    compile_mapped(plan, dir, None, config, origin, release)
+        .map(|provider| provider.ibc)
+        .map_err(|refusal| refusal.message)
 }
 
 fn app_refusal(dir: &Path, error: exact_js_ts_build::BuildError) -> MacosAdmissionRefusal {
@@ -57,6 +62,19 @@ fn app_refusal(dir: &Path, error: exact_js_ts_build::BuildError) -> MacosAdmissi
     }
 }
 
+pub(crate) fn live_queries(plan: &Plan, dir: &Path, config: &MacosAppConfig) -> bool {
+    config.rust_package.is_some()
+        && !config.store
+        && exact_core_plan::has_app_sources(plan)
+        && queries::unanswered(dir)
+}
+
+#[derive(Default)]
+pub(crate) struct Provider {
+    pub ibc: Option<Vec<u8>>,
+    pub queries: Option<Box<queries::Selection>>,
+}
+
 pub(crate) fn compile_mapped(
     plan: &Plan,
     dir: &Path,
@@ -64,7 +82,7 @@ pub(crate) fn compile_mapped(
     config: &MacosAppConfig,
     origin: bool,
     release: bool,
-) -> Result<Option<Vec<u8>>, MacosAdmissionRefusal> {
+) -> Result<Provider, MacosAdmissionRefusal> {
     use exact_apple_tool::build::native_views::local;
     let has_ts = dir.join("app.ts").is_file();
     reject_if!(origin && local::has_browser(plan) =>
@@ -80,16 +98,29 @@ pub(crate) fn compile_mapped(
         if config.store_sources.is_empty() {
             reject_if!(has_ts =>
                 "List the calls handled by store.rs in host.macos.storeSources when app.ts is present.");
-            return Ok(None);
+            return Ok(Provider::default());
         }
         sources = calls::partition(sources, &config.store_sources)
             .map_err(|e| format!("host.macos.storeSources {e}"))?;
     }
     if !has_ts {
         if sources.is_empty() {
-            return Ok(None);
+            return Ok(Provider::default());
         }
         if let Some(package) = &config.rust_package {
+            if live_queries(plan, dir, config) {
+                let has_actor = match map.and_then(|m| m.admitted_manifest()) {
+                    Some((manifest, _)) => !manifest.data_actor().is_empty(),
+                    None => !contract::Manifest::read(dir)?.data_actor().is_empty(),
+                };
+                reject_if!(has_actor =>
+                    "Remove dataActor for rust.module.package queries, or implement the actor in app.ts.");
+                let selected = queries::select(dir, package, plan, origin)?;
+                return Ok(Provider {
+                    queries: Some(Box::new(selected)),
+                    ..Default::default()
+                });
+            }
             return Err(format!("Use host.macos.store with store.rs to call {package} on the Mac, or supply app.ts.").into());
         }
         return Err(format!(
@@ -123,13 +154,16 @@ pub(crate) fn compile_mapped(
             .map_err(|error| app_refusal(dir, error))?;
     exact_apple_tool::build::admit_kept("macOS", &bytes, &reserved, &actor)
         .map_err(|why| format!("app.ts: {why}"))?;
-    Ok((!sources.is_empty()).then_some(bytes))
+    Ok(Provider {
+        ibc: (!sources.is_empty()).then_some(bytes),
+        ..Default::default()
+    })
 }
 
 pub(crate) fn emit(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
     let archive = &selected.archive_plan;
     let store = archive.mac_store.is_some();
-    let calls = archive.ibex_carrier || store;
+    let calls = archive.ibex_carrier || store || archive.queries.is_some();
     let presses = selected.worker_engine && selected.test_identifiers;
     writeln!(swift, "let macOpensStore = {store}").unwrap();
     swift_sources! { header;

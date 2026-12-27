@@ -146,6 +146,17 @@ fn seeded_call_delivers_the_qualified_export_and_its_sorted_record() {
 }
 
 #[test]
+fn seeded_a_whole_number_reaches_a_package_as_an_integer() {
+    let sent = |n| argument(&Value::Number(n)).unwrap();
+    for n in [0, -3, 1_798_329_600_000, (1i64 << 53) - 1] {
+        assert_eq!(sent(n as f64), Json::from(n));
+    }
+    for n in [2.5, 1e300] {
+        assert_eq!(sent(n), Json::from(n));
+    }
+}
+
+#[test]
 fn seeded_record_reply_uses_field_name_order_and_refuses_wrong_fields() {
     let types = "type Place = { name: string, height: number? }\n\
         type Reading = { value: string, places: Place[], active: bool }\n";

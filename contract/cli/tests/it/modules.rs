@@ -1034,3 +1034,195 @@ fn an_operation_that_no_use_names_is_reported_with_the_line_to_change() {
         assert!(none.message.contains(part), "missing {part:?}: {none}");
     }
 }
+
+const DOOR: &str = r#"enum Mode = "read-only" | "write"
+type Opened = { mode: Mode, name: string }
+module:
+  async open(mode: Mode) -> Opened
+  read current(name: string) -> Mode
+  stream modes: Mode latest-value
+"#;
+
+const DOOR_APP: &str = r#"use open, current, modes, Opened, Mode from "local/door"
+component App:
+  state wanted: Mode = "write"
+  mutation opened as shape Opened
+  resource mode = current(name="notes") as shape Mode
+  resource live = modes() as shape Mode
+  action start:
+    send opened = open(mode=wanted)
+  action look:
+    send opened = open(mode="read-only")
+  view:
+    column:
+      match mode:
+        case Ok(v):
+          text (match v { case "read-only" => "Reading", case "write" => "Writing" })
+        case _:
+          text "Wait"
+      match live:
+        case Ok(v):
+          text (match v { case "read-only" => "Reading", case "write" => "Writing" })
+        case _:
+          text "Wait"
+      match opened:
+        case Ok(v):
+          text (match v.mode { case "read-only" => "Read", case "write" => "Write" })
+        case _:
+          text "Closed"
+      button "Open" press=start
+      button "Look" press=look
+"#;
+
+#[test]
+fn a_module_call_takes_and_answers_named_choices() {
+    let app = crate::diagnostics::App::new("module-enum");
+    app.write(
+        "app.json",
+        r#"{"app":{"id":"sample.door","name":"Door"},"packages":["local/door"]}"#,
+    );
+    app.write("modules/door/module.contract", DOOR);
+    let compile = |source: &str| contract::compile_path(&app.write("app.contract", source));
+    let plan = compile(DOOR_APP).unwrap();
+    assert_eq!(plan.modules.len(), 3);
+    for (from, to, line) in [
+        (r#"open(mode="read-only")"#, r#"open(mode="append")"#, 10),
+        (
+            r#"match v { case "read-only" => "Reading", case "write" => "Writing" })
+        case _:
+          text "Wait"
+      match live"#,
+            r#"match v { case "append" => "Reading", case "write" => "Writing" })
+        case _:
+          text "Wait"
+      match live"#,
+            15,
+        ),
+        (
+            r#"match v.mode { case "read-only""#,
+            r#"match v.mode { case "append""#,
+            25,
+        ),
+    ] {
+        assert_eq!(DOOR_APP.matches(from).count(), 1, "{from}");
+        let error = compile(&DOOR_APP.replace(from, to)).unwrap_err();
+        assert!(error.message.contains("append"), "{to}: {error:?}");
+        assert_eq!(error.span.line, line, "{to}: {error:?}");
+    }
+}
+
+#[test]
+fn a_view_and_an_importing_module_keep_the_choices_they_name() {
+    let app = crate::diagnostics::App::new("module-enum-view");
+    app.write(
+        "app.json",
+        r#"{"app":{"id":"sample.door","name":"Door"},"packages":["local/door","local/gate"]}"#,
+    );
+    app.write(
+        "modules/door/module.contract",
+        r#"enum Mode = "read-only" | "write"
+module:
+  view door-view:
+    prop mode: Mode = "write"
+    prop modes: Mode[]
+    event changed(mode: Mode)
+    command select(mode: Mode) -> Mode once
+"#,
+    );
+    app.write(
+        "modules/gate/module.contract",
+        r#"use Mode from "local/door"
+module:
+  view gate-view:
+    prop mode: Mode = "write"
+    event changed(mode: Mode)
+"#,
+    );
+    // The app's own `Mode` is another type than the one the view names.
+    for head in [
+        "use door-view from \"local/door\"\nuse gate-view from \"local/gate\"\nenum Mode = \"a\" | \"b\"",
+        "use door-view from \"local/door\"\nuse gate-view from \"local/gate\"\ntype Mode = { a: string }",
+        "use door-view, Mode from \"local/door\"\nuse gate-view, Mode from \"local/gate\"",
+    ] {
+        let source = format!(
+            r#"{head}
+component App:
+  state mode: enum<"read-only", "write"> = "write"
+  mutation selected as shape enum<"read-only", "write">
+  action set(m: enum<"read-only", "write">):
+    mode = m
+  action select:
+    send selected = door-view.select(target="door", mode="write")
+  view:
+    column:
+      door-view id="door" mode=mode modes=[mode] changed=set
+      button "Select" press=select
+      match selected:
+        case Ok(v):
+          text (match v {{ case "read-only" => "Reading", case "write" => "Writing" }})
+        case _:
+          text "Wait"
+      gate-view mode="read-only" changed=set
+"#
+        );
+        let compile = |source: &str| contract::compile_path(&app.write("app.contract", source));
+        compile(&source).unwrap_or_else(|error| panic!("{head}: {error:?}"));
+        for (from, to, reason) in [
+            (
+                r#"mode="read-only""#,
+                r#"mode="append""#,
+                "enum<read-only|write>",
+            ),
+            (
+                r#"mode="write")"#,
+                r#"mode="append")"#,
+                "one of `read-only`, `write`",
+            ),
+            (r#"case "read-only""#, r#"case "append""#, "not a member"),
+        ] {
+            assert_eq!(source.matches(from).count(), 1, "{from}");
+            let error = compile(&source.replace(from, to)).unwrap_err();
+            assert!(error.message.contains(reason), "{head}: {to}: {error:?}");
+        }
+    }
+}
+
+#[test]
+fn only_a_call_that_app_ts_can_make_is_sent_there_for_its_bytes() {
+    let app = crate::diagnostics::App::new("module-bytes");
+    app.write(
+        "app.json",
+        r#"{"app":{"id":"sample.lens","name":"Lens"},"packages":["local/lens"]}"#,
+    );
+    app.write("modules/lens/rust/lib.rs", "");
+    app.write(
+        "modules/lens/module.contract",
+        "type Frame = { pixels: bytes, width: number }
+module:
+  async shrink(photo: bytes) -> string
+  read photo(id: string) -> Frame
+  stream frames: Frame latest-value
+  value last: Frame
+",
+    );
+    for (name, uses) in [
+        ("shrink", None),
+        ("last", Some("cannot read it")),
+        ("photo", Some("cannot read it")),
+        ("frames", Some("cannot subscribe to a stream")),
+    ] {
+        let source =
+            format!("use {name} from \"local/lens\"\ncomponent App:\n  view:\n    text \"Lens\"\n");
+        let error = contract::compile_path(&app.write("app.contract", &source)).unwrap_err();
+        assert_eq!(error.id, "contract-module-bytes", "{error:?}");
+        let named = format!("`{name}` of `local/lens` carries bytes");
+        assert!(error.message.contains(&named), "{error}");
+        let calls = error.message.contains("call it in `app.ts`");
+        assert_eq!(calls, uses.is_none(), "{error}");
+        if let Some(uses) = uses {
+            for part in [uses, "the path of a file"] {
+                assert!(error.message.contains(part), "{error}");
+            }
+        }
+    }
+}

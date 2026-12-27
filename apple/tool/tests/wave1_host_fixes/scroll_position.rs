@@ -64,3 +64,18 @@ fn plain_scroll_interrupts_end_reveals_without_listeners() {
     );
     check_simulator_probe(probe, "plain end passed");
 }
+
+#[test]
+fn a_cancelled_scroll_drag_releases_once_without_momentum() {
+    check_simulator_sources(
+        &[
+            "import UIKit\ntypealias DragScrollBase = UIScrollView\ntypealias ReportingScrollBase = DragScroll",
+            include_str!("../../../scroll/DragStart.swift"),
+            include_str!("../../../scroll/DragScroll.swift"),
+            include_str!("../../../swift/Reports.swift"),
+            include_str!("RevealScene.swift"),
+            include_str!("DragRelease.swift"),
+        ],
+        "drag releases passed",
+    );
+}

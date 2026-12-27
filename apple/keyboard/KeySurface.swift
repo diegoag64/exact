@@ -89,7 +89,7 @@ final class SurfaceKeys: NSObject, UIGestureRecognizerDelegate {
       let scene = session.snapshot, let id = UInt32(exactly: view.tag), session.views[id] === view,
       session.heldKeys[key.keyCode]?.node == id
     else { return release() }
-    session.receiveKey(key, id, scene, composing: false)
+    session.receiveKey(key, id, scene, focus: id, composing: false)
   }
 }
 

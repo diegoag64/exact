@@ -340,6 +340,8 @@ pub(super) fn style_entries<const EMIT: bool>(
                 Declaration::Palette(p) => format!("Palette(vec!{p:?}.into())"),
                 #[cfg(any(not(exact_core_product), exact_vectors))]
                 Declaration::Dashes(d) => format!("Dashes({d:?}.into())"),
+                #[cfg(not(exact_core_product))]
+                Declaration::TransformList(_) => unreachable!("no product draws a list"),
                 Declaration::Transition(list) => format!(
                     "{{ use exact_core_plan::presentation::{{CssList, TransitionTiming}}; Transition(CssList(std::borrow::Cow::Borrowed(&{:?}))) }}", list.0
                 ),

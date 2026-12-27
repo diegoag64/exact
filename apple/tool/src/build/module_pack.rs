@@ -272,8 +272,8 @@ fn link_app(input: LinkInput<'_>, reuse: Option<&SimulatorLink>) -> Result<()> {
         let record = local::inspect(app, plan, Target::Ios)?;
         packages.receipt = Some(serde_json::to_vec_pretty(&record)?);
     }
-    let (triple, minimum) = swift_link::deployment_target(simulator, Some(manifest))?;
-    plist.minimum_os = minimum;
+    // The stamp holds the app to the oldest iOS that the code in the host pack runs on.
+    let triple = swift_link::triple(simulator, &plist.minimum_os);
     packages.apply_plist(plist);
     let work = bundle
         .parent()

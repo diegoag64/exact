@@ -2,7 +2,7 @@
 //! (`LLP 1191` S4a, `LLP 1243.002` D4).
 
 use crate::components::{
-    component_inputs, component_reads, declares, reads_outer, reads_own_name, ContextKey,
+    component_inputs, component_reads, reads_outer, reads_own_resource, router_read, ContextKey,
     SiteContexts,
 };
 use crate::components_frames::{Signatures, SVG_INNER_TAGS};
@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 /// Keep uses inline when lowering depends on an ancestor or a label needs the title text.
 /// Note: `button` and `list` are checked per-element below (bare `button` with
 /// `appearance="none"` and non-cell `list` with `listStyle="none"` do not taint
-/// pure-display bodies; `LLP 1243.002` D4). A `canvas` changes only the look of a button
-/// ([`Lowerer::drawn_apart`](crate::Lowerer::drawn_apart)).
+/// pure-display bodies; `LLP 1243.002` D4). A `canvas` or a bare `button` changes only the
+/// look of a button ([`Lowerer::drawn_apart`](crate::Lowerer::drawn_apart)).
 const BAD_TAGS: &[&str] = &[
     "dialog", "dl", "g", "label", "ol", "option", "p", "select", "svg", "table", "text", "time",
     "tr", "ul",
@@ -32,8 +32,8 @@ const BODY_TAGS: &[&str] = &[
 /// A use can share a body under these parents. Section containers lower to
 /// a `view` whose semantic tag leaves child lowering unchanged.
 const PLAIN: &[&str] = &[
-    "view", "column", "row", "button", "main", "header", "section", "nav", "article", "aside",
-    "footer", "fieldset", "legend",
+    "view", "column", "row", "button", "link", "main", "header", "section", "nav", "article",
+    "aside", "footer", "fieldset", "legend",
 ];
 /// What a body's root may be: its own lowering then reads `parent_tag` only to ask
 /// whether it is a paragraph, which no use under a [`PLAIN`] container is in.
@@ -231,12 +231,12 @@ fn use_contexts<'a>(
                 })
         })
     };
-    // (node, nearest element plain, nearest element popover, under a11y-merge, bad ancestor, styled virtual cell, in a canvas)
+    // (node, nearest element plain, nearest element popover, under a11y-merge, bad ancestor, styled virtual cell, where a button is a box)
     let mut stack: Vec<_> = (caller.view.iter().rev())
         .map(|n| (n, false, false, false, false, false, false))
         .collect();
-    while let Some((n, plain, pop, merged, bad, cell, canvas)) = stack.pop() {
-        let (plain, pop, merged, bad, cell, canvas) = match n {
+    while let Some((n, plain, pop, merged, bad, cell, inside)) = stack.pop() {
+        let (plain, pop, merged, bad, cell, inside) = match n {
             Node::Use {
                 name,
                 args,
@@ -253,13 +253,14 @@ fn use_contexts<'a>(
                     (None, Some("page_scroll"))
                 } else if plain
                     && !bad
-                    && !(canvas && boxed(name))
+                    && !(inside && boxed(name))
                     && (!cell || task_frames.contains_key(name))
                 {
                     (
                         Some(ContextKey {
                             popover_child: pop,
                             a11y_merged: merged,
+                            style: 0,
                         }),
                         None,
                     )
@@ -275,12 +276,12 @@ fn use_contexts<'a>(
                         children
                             .iter()
                             .rev()
-                            .map(|c| (c, plain, pop, merged, bad, cell, canvas)),
+                            .map(|c| (c, plain, pop, merged, bad, cell, inside)),
                     );
                 }
                 continue;
             }
-            Node::WithStyle { .. } => (plain, pop, merged, bad || strict, cell, canvas),
+            Node::WithStyle { .. } => (plain, pop, merged, bad || strict, cell, inside),
             Node::Element { tag, attrs, .. } => {
                 let bad_button =
                     tag == "button" && !attr_is_literal(attrs, styles, "appearance", "none");
@@ -303,16 +304,16 @@ fn use_contexts<'a>(
                         || bad_a11y_merge
                         || attrs.iter().any(|a| a.name == "role" && scoped(&a.value)),
                     cell || virtual_cell,
-                    canvas || tag == "canvas",
+                    inside || crate::buttons::boxes_buttons(n),
                 )
             }
-            _ => (plain, pop, merged, bad, cell, canvas),
+            _ => (plain, pop, merged, bad, cell, inside),
         };
         for kids in n.child_lists().into_iter().rev() {
             stack.extend(
                 kids.iter()
                     .rev()
-                    .map(|c| (c, plain, pop, merged, bad, cell, canvas)),
+                    .map(|c| (c, plain, pop, merged, bad, cell, inside)),
             );
         }
     }
@@ -688,11 +689,8 @@ pub(crate) fn prepare_with_expanded_tier(
     // A shared body can hold a copy of a child that is not shared. The copy lowers without
     // the caller's values, so its inputs pass the same check.
     let mut copied = BTreeSet::new();
-    let router_of = |c: &Component| {
-        let routed = types.shapes.reads_router(&c.name);
-        types.shapes.route_slot.as_deref().filter(|_| routed)
-    };
-    let reads_router = |c: &Component| router_of(c).is_some_and(|name| reads_outer(c, name));
+    let reads_router =
+        |c: &Component| router_read(types, c).is_some_and(|name| reads_outer(c, name));
     if allow_frames && strict {
         let kept = file.components.iter().filter(|c| keep.contains(&c.name));
         let held: BTreeSet<&str> = kept
@@ -751,31 +749,9 @@ pub(crate) fn prepare_with_expanded_tier(
     }
     // A child copied into a shared wrapper also loses the caller's ancestors.
     copied.retain(|name| !placed_vars.contains(name) && !expands(name));
-    // A copy reads the router by name, so a body that gives the name to another value cannot
-    // hold one. A router that the body declares under the name serves the copy.
-    let bodies = || file.components.iter().zip(&types.components);
-    let readers: BTreeSet<&str> = bodies()
-        .filter(|(c, _)| copied.contains(c.name.as_str()) && reads_router(c))
-        .map(|(c, _)| c.name.as_str())
-        .collect();
-    let router = (types.shapes.route_slot.as_deref()).filter(|_| !readers.is_empty());
-    let hides = |c: &Component, ct: &contract_types::ComponentTypes, name: &str| {
-        declares(c, name)
-            && !matches!(
-                types.component_scope(c, ct).lookup(name),
-                Some((_, contract_types::Ty::Record(record))) if record == "Router"
-            )
-    };
-    let hiders: BTreeSet<&str> = bodies()
-        .filter(|(c, ct)| router.is_some_and(|name| hides(c, ct, name)))
-        .map(|(c, _)| c.name.as_str())
-        .collect();
-    let may_copy = |holder: &str, child: &str| {
-        copied.contains(child) && !(readers.contains(child) && hiders.contains(holder))
-    };
     if allow_frames {
         let before = census.is_some().then(|| keep.clone());
-        crate::components_frames::prune_nested_dag(file, &mut keep, &may_copy);
+        crate::components_frames::prune_nested_dag(file, &mut keep, &copied);
         if let Some(before) = before {
             crate::components_census::record_pruned(
                 census.as_deref_mut(),
@@ -799,10 +775,9 @@ pub(crate) fn prepare_with_expanded_tier(
         if !keep.contains(&c.name) || no_label_template.contains(c.name.as_str()) {
             continue;
         }
-        if let Ok(tmpl) = crate::a11y_merge::component_template(file, c) {
-            // The caller that builds the merged label cannot see these names of a child.
-            let router = router_of(c).filter(|name| !declares(c, name));
-            if !tmpl.as_ref().is_some_and(|e| reads_own_name(c, router, e)) {
+        if let Ok(tmpl) = crate::a11y_merge::component_template(file, c, router_read(types, c)) {
+            // The caller that builds the merged label cannot see a resource of a child.
+            if !tmpl.as_ref().is_some_and(|e| reads_own_resource(c, e)) {
                 a11y_templates.insert(c.name.clone(), tmpl);
             }
         }
@@ -814,8 +789,7 @@ pub(crate) fn prepare_with_expanded_tier(
         .filter(|c| keep.contains(&c.name))
         .filter_map(|c| Some((c.name.as_str(), crate::components_drawings::drawings(c)?)))
         .collect();
-    // The look of a button that stays in a call cannot be compared.
-    let boxed = |name: &str| options.in_canvas.contains(name) || !expanded.unexpanded.is_empty();
+    let boxed = |name: &str| options.in_box.contains(name);
     let mut allowed_sites: Option<SiteContexts> = None;
     loop {
         if keep.is_empty() {
@@ -971,7 +945,7 @@ pub(crate) fn prepare_with_expanded_tier(
         }
         if allow_frames {
             let before = census.is_some().then(|| next_keep.clone());
-            crate::components_frames::prune_nested_dag(file, &mut next_keep, &may_copy);
+            crate::components_frames::prune_nested_dag(file, &mut next_keep, &copied);
             if let Some(before) = before {
                 crate::components_census::record_pruned(
                     census.as_deref_mut(),
@@ -1000,7 +974,7 @@ pub(crate) fn prepare_with_expanded_tier(
             SiteStep::Inline { names, nested } => {
                 next_keep.retain(|name| !names.contains(name.as_str()));
                 if allow_frames {
-                    crate::components_frames::prune_nested_dag(file, &mut next_keep, &may_copy);
+                    crate::components_frames::prune_nested_dag(file, &mut next_keep, &copied);
                 }
                 let dropped = keep.difference(&next_keep);
                 if keep.len() == next_keep.len()

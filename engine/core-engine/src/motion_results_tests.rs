@@ -214,3 +214,36 @@ fn a_refused_revision_takes_its_tickets_with_it() {
     assert!(screen.engine.window.motions.is_empty());
     assert!(screen.show(&[]).is_empty());
 }
+
+#[test]
+fn refusing_a_revision_that_is_on_the_screen_keeps_its_ticket() {
+    let mut screen = Screen::open();
+    screen.press("grade");
+    let h = screen.engine.take_revision().unwrap().unwrap().header;
+    let shown = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(screen.engine.acknowledge(shown), Verdict::Accepted);
+    assert_eq!(screen.engine.refuse(shown), Verdict::OutOfOrder);
+    screen.revision = h.revision;
+    let [HostCommand::AwaitMotion(ticket, _)] =
+        screen.engine.take_acknowledged_host_commands(shown)[..]
+    else {
+        panic!("one ticket")
+    };
+    assert_eq!(screen.answer(ticket, "finished"), Verdict::Accepted);
+    assert_eq!(screen.answer(ticket, "finished"), Verdict::Dropped);
+    assert_eq!(screen.log(), "1, ");
+}
+
+#[test]
+fn a_motion_refuses_the_outcome_of_a_reveal_and_waits_for_its_own() {
+    let mut screen = Screen::open();
+    screen.press("grade");
+    let ticket = screen.show(&["opacity"])[0].0;
+    for outcome in ["arrived", "removed", "selected 1 2"] {
+        assert_eq!(screen.answer(ticket, outcome), Verdict::AppRefused);
+        assert_eq!(screen.log(), "");
+    }
+    assert_eq!(screen.end(ticket, "opacity"), Some(Verdict::Accepted));
+    assert_eq!(screen.log(), "1, ");
+    assert!(screen.engine.window.motions.is_empty());
+}

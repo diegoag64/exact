@@ -550,7 +550,7 @@ fn a_field_of_an_event_requires_a_host_that_sends_it() {
         r#"e.getModifierState("CapsLock")"#,
         r#"e.getModifierState("NumLock")"#,
     ];
-    let sent = ["web", "android", "linux"];
+    let sent = ["web", "macos", "android", "linux", "ios"];
     for (record, node, reads, hosts) in [
         (
             "KeyboardEvent",
@@ -574,7 +574,7 @@ fn a_field_of_an_event_requires_a_host_that_sends_it() {
                 "e.movementX",
                 "e.movementY",
             ],
-            &sent[..1],
+            &sent[..2],
         ),
     ] {
         for read in reads.iter().chain(&locks) {
@@ -609,9 +609,11 @@ fn a_field_of_an_event_requires_a_host_that_sends_it() {
       button "Ask" commandfor="prompt" command="show-modal"
       text seen
 "#;
-    let out = check_focus("android", alert);
-    let error = finding(&out, "[event-field-target]").unwrap();
-    assert!(error.message.contains("native"), "{}", error.message);
+    for host in ["ios", "android"] {
+        let out = check_focus(host, alert);
+        let error = finding(&out, "[event-field-target]").unwrap();
+        assert!(error.message.contains("native"), "{}", error.message);
+    }
 }
 
 #[test]

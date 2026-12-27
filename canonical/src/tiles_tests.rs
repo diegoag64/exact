@@ -47,7 +47,7 @@ impl Window {
         let (mut made, mut sides) = (vec![], vec![]);
         let plan = self
             .tiles
-            .plan(Size { width, height }, [255; 3], by, |size| {
+            .plan(Size { width, height }, Some([255; 3]), by, |size| {
                 self.next += 1;
                 let handle = Handle::new(self.next, 1);
                 let desc = TextureDesc {
@@ -343,6 +343,33 @@ fn a_tile_is_opaque_over_one_colour_and_not_over_what_may_move() {
     assert!(!is_opaque(&under(90., None), &list));
     let two = [clipper(6, (0., 0., 256., 640.), 900.), list[0].clone()];
     assert!(!is_opaque(&under(256., Some(6)), &two));
+}
+
+#[test]
+fn what_is_after_a_view_is_in_a_layer_over_it_that_lets_it_through() {
+    let view = Drawing {
+        unread: Some(exact_painted::APART),
+        ..boxed(filled())
+    };
+    let page = |own: &[Drawing]| {
+        let under = opaque((0., 0., 256., 640.), None);
+        let over = Drawing {
+            rectangle: (0., 0., 100., 50.),
+            ..boxed(filled())
+        };
+        let drawings = [&[under], own, &[over]].concat();
+        let (pictures, vectors) = (Pictures::default(), Vectors::default());
+        lower(&drawings, &[], &pictures, &vectors, Scheme::Light, 1.).unwrap()
+    };
+    let layers = |own: &[Drawing]| {
+        let mut window = Window::new(&page(own));
+        window.rest(0);
+        let each = |layer: &Layer| (layer.over, layer.tiles[0].opaque);
+        window.layers.iter().map(each).collect::<Vec<_>>()
+    };
+    assert_eq!(layers(&[]), [(0, true)]);
+    assert_eq!(layers(std::slice::from_ref(&view)), [(0, true), (1, false)]);
+    assert_eq!(layers(&[view.clone(), view]), [(0, true), (2, false)]);
 }
 
 #[test]

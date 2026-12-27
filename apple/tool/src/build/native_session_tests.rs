@@ -434,6 +434,29 @@ fn seeded_button_hosts_link_only_titles_that_can_shrink() {
 }
 
 #[test]
+fn a_button_with_press_facts_needs_the_touch_sample_and_native_input() {
+    let plan = contract::compile(
+        r#"component App:
+  state source = ""
+  action save(e: MouseEvent):
+    source = e.getModifierState("CapsLock") ? e.target : e.pointerType
+  view:
+    button "Save" press=save
+"#,
+    )
+    .unwrap();
+    let host = || Host::default().button().heading();
+    let bindings = host().native_hints().emit(&plan).unwrap();
+    assert!(bindings.swift.contains("let sendsPressPointer = true"));
+    assert!(bindings.swift.contains("let sendsPressCaps = true"));
+    assert!(bindings.swift.contains("touch.location(in: control)"));
+    assert!(bindings
+        .required_sources
+        .contains(&crate::root().join("apple/swift/NativeInput.swift")));
+    assert_eq!(refusals(host(), &plan)[0].0, "native_hints");
+}
+
+#[test]
 fn seeded_button_hosts_link_the_ink_of_prominent_glass_only_for_that_style() {
     let ink = crate::root().join("apple/glass/ButtonInk.swift");
     for (style, linked) in [("glass", false), ("prominent-glass", true)] {
@@ -832,6 +855,20 @@ fn a_field_that_can_cut_or_refuse_an_edit_inserts_its_own_paste() {
             "{attributes}"
         );
     }
+}
+
+#[test]
+fn embedded_hosts_refuse_scroll_drag_release() {
+    let plan = plan("scroll height=80 scrolldragend=go:\n      text \"A\"");
+    let error = host_without("")
+        .emit(&plan)
+        .err()
+        .expect("the embedded host cannot deliver drag release")
+        .to_string();
+    assert!(
+        error.contains("scrolldragend") && error.contains("scrollend"),
+        "{error}"
+    );
 }
 
 #[test]

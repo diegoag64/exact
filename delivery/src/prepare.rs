@@ -35,8 +35,8 @@ pub trait PlanCheck {
     fn verify(&self, bootstrap_sha256: &str, plan: &[u8]) -> std::result::Result<(), String>;
 }
 
-/// Checks that an iOS manifest brings and lists what its plan needs, given the recovery plan
-/// and its own. An installed app cannot tell that a publisher left either out.
+/// Checks that an iOS manifest brings and lists what its plan needs, given the plan files of the
+/// recovery release and its own. An installed app cannot tell that a publisher left either out.
 pub type PlanNeeds = fn(&BundleManifest, &[u8], &[u8]) -> std::result::Result<(), String>;
 
 fn check_plan_needs(
@@ -48,11 +48,11 @@ fn check_plan_needs(
     if app.target != "ios-arm64" {
         return Ok(());
     }
-    // A release that launches from an origin's envelope has no such plan.
+    // An app with an origin collection launches from the envelope around its plan.
     let plan = |(dir, manifest): (&Directory, &BundleManifest)| {
-        let name = "hello.plan";
-        let held = manifest.assets.contains_key(name);
-        held.then(|| asset(dir, manifest, name)).transpose()
+        let mut names = ["hello.plan", "origin.plan"].into_iter();
+        let name = names.find(|name| manifest.assets.contains_key(*name));
+        name.map(|name| asset(dir, manifest, name)).transpose()
     };
     let (prior, plan) = (plan(prior)?, plan(next)?);
     let Some(plan) = plan else { return Ok(()) };

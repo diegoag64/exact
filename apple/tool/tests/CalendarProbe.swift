@@ -72,7 +72,8 @@ final class Snapshot {
       && flags & SceneFlag.disabled == 0
   }
 }
-enum SceneNativeEvent { case controlinput, controlchange, filecancel }
+enum SceneNativeEvent { case controlinput, controlchange, filecancel, fileerror }
+func linksFileError() -> Bool { true }
 func linksFileCancel() -> Bool { true }
 func registerPickedFiles(_ host: SessionView, _ directory: URL, _ paths: [(String, String)]) {}
 final class SessionView {
@@ -83,6 +84,11 @@ final class SessionView {
   weak var timeAuthority: NSObject?
   weak var fileAuthority: NSObject?
   var fileRevisions = [UInt64]()
+  var announcements = [String]()
+  func post(notification: UIAccessibility.Notification, argument: Any?) {
+    precondition(notification == .announcement)
+    announcements.append(argument as! String)
+  }
   var acceptedEvents = 2
   func postNativeInput(_ target: NativeTarget, _ kind: SceneNativeEvent, value: String) -> Bool {
     precondition(target.target.generation == snapshot?.generation)
@@ -102,7 +108,8 @@ final class SessionView {
   }
   func runPosted(shown: Bool, activation: Bool) {
     turns += 1
-    precondition(shown && (events == ["filecancel"] || events.count == 2))
+    precondition(
+      shown && (events == ["filecancel"] || events == ["fileerror"] || events.count == 2))
     precondition(activation == (events.count == 2))
   }
 }
@@ -475,7 +482,8 @@ final class RecordingSelection: UICalendarSelectionSingleDate {
     try bytes.write(to: source)
     let directory = root.appendingPathComponent("picked")
     enum Outcome: CaseIterable {
-      case delivered, replaced, disabled, inert, refused, inputOnly, failed, removedDuringFailure
+      case delivered, replaced, disabled, inert, refused, inputOnly
+      case failed, retry, unhandled, removedDuringFailure, replacedDuringFailure
     }
     for outcome in Outcome.allCases {
       let turns = host.turns
@@ -486,6 +494,10 @@ final class RecordingSelection: UICalendarSelectionSingleDate {
       case .inputOnly: host.acceptedEvents = 1
       default: host.acceptedEvents = 2
       }
+      let fails = [.failed, .unhandled, .removedDuringFailure, .replacedDuringFailure].contains(
+        outcome)
+      scene.limits = .init(flags: outcome == .unhandled ? 32 : 32 | 64 | 256, min: 0, max: 0)
+      host.announcements.removeAll()
       let active = await openFile(from: sheet)
       if outcome == .delivered {
         file.removeFromSuperview()
@@ -495,16 +507,17 @@ final class RecordingSelection: UICalendarSelectionSingleDate {
       file.documentPickerWasCancelled(removed)
       precondition(sheet.presentedViewController === active && host.events.isEmpty)
       let title = file.currentTitle
-      let fails = outcome == .failed || outcome == .removedDuringFailure
-      let url = fails ? root.appendingPathComponent("missing.txt") : source
-      file.documentPicker(active, didPickDocumentsAt: [url])
+      let second = root.appendingPathComponent("private.txt")
+      if outcome == .retry { try bytes.write(to: second) }
+      let urls = fails || outcome == .retry ? [source, second] : [source]
+      file.documentPicker(active, didPickDocumentsAt: urls)
       active.dismiss(animated: false)
       file.documentPicker(active, didPickDocumentsAt: [source])
       file.documentPickerWasCancelled(active)
       // Advance the scene before the copy can return to the main actor.
       scene.header.revision += 3
       scene.authority = NSObject()
-      if outcome == .replaced { scene.generation += 1 }
+      if outcome == .replaced || outcome == .replacedDuringFailure { scene.generation += 1 }
       if outcome == .removedDuringFailure { reuseBeforeApply() }
       scene.blocked = outcome == .inert
       scene.flags = outcome == .disabled ? SceneFlag.disabled : 0
@@ -512,8 +525,16 @@ final class RecordingSelection: UICalendarSelectionSingleDate {
       precondition(host.fileAuthority != nil)
       await wait { self.host.fileAuthority == nil }
       if fails {
-        precondition(host.events.isEmpty && host.turns == turns)
-        precondition((file.currentTitle != title) == (outcome == .failed))
+        if file.currentTitle != title || file.accessibilityLabel != title {
+          report("Failed copy changed the label")
+        }
+        let expected = outcome == .failed ? ["fileerror"] : []
+        if host.events != expected || host.turns != turns + expected.count {
+          report("Wrong file error delivery")
+        }
+        precondition(host.fileRevisions == (expected.isEmpty ? [] : [scene.header.revision]))
+        let message = CocoaError(.fileReadUnknown).localizedDescription
+        precondition(host.announcements == (outcome == .unhandled ? [message] : []))
       } else if outcome == .replaced || outcome == .disabled || outcome == .inert {
         precondition(host.events.isEmpty && host.turns == turns)
         scene.blocked = false
@@ -525,15 +546,22 @@ final class RecordingSelection: UICalendarSelectionSingleDate {
         let revision = scene.header.revision
         if host.fileRevisions != [revision, revision] { report("Stale import revision") }
         let parts = payload.components(separatedBy: "\0")
-        precondition(parts.count == 4 && parts[0].hasPrefix("app:/tmp/picked/"))
+        precondition(parts.count == 4 * urls.count && parts[0].hasPrefix("app:/tmp/picked/"))
         precondition(parts[1] == source.lastPathComponent && parts[3] == String(bytes.count))
         if host.acceptedEvents > 0 {
           let copy = root.appendingPathComponent(String(parts[0].dropFirst("app:/tmp/".count)))
           let saved = try Data(contentsOf: copy)
           precondition(saved == bytes)
+          if outcome == .retry {
+            precondition(parts[5] == second.lastPathComponent)
+            let retried = try Data(
+              contentsOf: copy.deletingLastPathComponent().appendingPathComponent("1"))
+            precondition(retried == bytes)
+          }
           try manager.removeItem(at: copy.deletingLastPathComponent())
         }
       }
+      if outcome == .retry { try manager.removeItem(at: second) }
       await wait { (try? manager.contentsOfDirectory(atPath: directory.path)) == [] }
     }
 

@@ -35,6 +35,7 @@ impl Held {
         let platform = self.host.about().platform.clone();
         let target = crate::edit::StyleTarget {
             platform: platform.as_deref(),
+            entry_only: platform.is_none(),
             ..crate::edit::StyleTarget::new(test_id, selected.as_ref(), expect)
         };
         let edit = if in_place {

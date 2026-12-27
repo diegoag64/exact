@@ -1,4 +1,4 @@
 import ExactAppModules
 
-/// Answers the calls that read. The host writes through `ExactClipboard.swift`.
+/// Answers the calls that a plan links. The host writes plain text through `ExactClipboard.swift`.
 final class ExactClipboardModule: ExactModule {}

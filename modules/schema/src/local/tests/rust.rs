@@ -428,12 +428,14 @@ fn a_rust_provider_answers_calls_and_streams() {
             "-> Result<Option<Vec<Vec<u8>>>, String>",
         ),
     ] {
-        for target in [Target::Ios, Target::Macos, Target::Linux, Target::Windows] {
+        for target in [Target::Linux, Target::Windows] {
             let error = generate(declaration, target).unwrap_err();
             assert!(error.contains(expected), "{error}");
         }
-        let api = generate(declaration, Target::Android).unwrap();
-        assert!(api.contains(field), "{api}");
+        for target in [Target::Ios, Target::Macos, Target::Android] {
+            let api = generate(declaration, target).unwrap();
+            assert!(api.contains(field), "{api}");
+        }
     }
     let error = generate("  async decode(at: Line) -> string\n", Target::Android);
     let expected = "argument decode.at. Use bool, number, string, bytes or Id<T>";
@@ -623,11 +625,13 @@ pub struct Provider;
 impl Operations for Provider {
     fn r#move(&mut self, _: &Context, args: MoveArgs) -> Result<Moved, String> {
         let rest = vec![args.card.clone(), ExactId_Card(args.card.0.clone() + "0")];
-        Ok(moved(args.card, args.destination, rest))
+        let mut moved = moved(args.card, args.destination, rest);
+        moved.side = match args.side { Side::FaceUp => Side::Down, Side::Down => Side::FaceUp };
+        Ok(moved)
     }
 }
 fn moved(card: ExactId_Card, deck: ExactId_Deck, rest: Vec<ExactId_Card>) -> Moved {
-    Moved { card, deck, last: None, rest }
+    Moved { card, deck, last: None, rest, side: Side::Down }
 }
 "#;
 
@@ -663,14 +667,18 @@ fn main() {
     let text = |text: &str| Json::String(text.into());
     let stop = Default::default();
     let context = Context::new("data".as_ref(), &stop);
-    let fields = Fields::from([("card".into(), text("01")), ("destination".into(), text("d1"))]);
+    let fields = Fields::from([("card".into(), text("01")), ("destination".into(), text("d1")), ("side".into(), text("face-up"))]);
     let moved = implementation::Provider.invoke(&context, "move", &fields).unwrap();
     assert_eq!(moved, Json::Object(Fields::from([
         ("card".into(), text("01")),
         ("deck".into(), text("d1")),
         ("last".into(), Json::Option(None)),
         ("rest".into(), Json::List(vec![text("01"), text("010")])),
+        ("side".into(), text("down")),
     ])));
+    let mut unknown = fields.clone();
+    unknown.insert("side".into(), text("up"));
+    assert_eq!(implementation::Provider.invoke(&context, "move", &unknown), Err("invalid module field".into()));
     SHOW
 }
 "#;
@@ -682,19 +690,19 @@ const SHOW: &str = r#"
     assert_eq!(selected, Ok(Json::Null));
     let mut undo = |strokes| view.dispatch("undo", &Fields::from([("strokes".into(), Json::Number(strokes))]));
     let Ok(Json::Object(undone)) = undo(1.0) else { panic!("undo answers with a record") };
-    assert_eq!((undone.len(), &undone["deck"]), (4, &text("d1")));
+    assert_eq!((undone.len(), &undone["deck"]), (5, &text("d1")));
     assert_eq!(undo(2.0), Err("one stroke".into()));
     assert_eq!(view.dispatch("top", &Fields::new()), Ok(Json::Option(None)));
 "#;
 
 #[test]
-fn rust_refuses_swapped_ids_and_carries_each_as_its_string() {
+fn rust_refuses_swapped_ids_and_carries_ids_and_choices_as_strings() {
     use std::process::Command;
 
-    let source =
-        "type Moved = { card: Id<Card>, deck: Id<Deck>, last: Id<Card>?, rest: Id<Card>[] }
+    let source = "enum Side = \"face-up\" | \"down\"
+type Moved = { card: Id<Card>, deck: Id<Deck>, last: Id<Card>?, rest: Id<Card>[], side: Side }
 module:
-  async move(card: Id<Card>, destination: Id<Deck>) -> Moved
+  async move(card: Id<Card>, destination: Id<Deck>, side: Side) -> Moved
 ";
     let panel = "  view card-panel:
     prop card: Id<Card>
@@ -745,4 +753,44 @@ module:
             });
         }
     });
+}
+
+#[test]
+fn choices_with_names_of_the_rust_prelude_compile() {
+    let source = "enum Option = \"some\" | \"none\"
+enum From = \"here\" | \"there\"
+type Chosen = { choice: Option, from: From }
+module:
+  async choose(choice: Option, from: From) -> Option
+  async describe(choice: Option) -> Chosen
+";
+    let app = App::new();
+    let api =
+        crate::codegen::generate_rust_provider(&meter_schema(source), Target::Android).unwrap();
+    app.file("api.rs", &api);
+    app.file(
+        "implementation.rs",
+        "use super::api::*;
+pub struct Provider;
+impl Operations for Provider {
+    fn choose(&mut self, _: &Context, args: ChooseArgs) -> Result<Option, String> { Ok(args.choice) }
+    fn describe(&mut self, _: &Context, args: DescribeArgs) -> Result<Chosen, String> {
+        Ok(Chosen { choice: args.choice, from: From::Here })
+    }
+}
+",
+    );
+    let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rust-runtime/module.rs");
+    app.file(
+        "main.rs",
+        &format!("#![allow(dead_code)]\nmod api;\nmod implementation;\n#[path = {runtime:?}]\nmod module;\n"),
+    );
+    let output = std::process::Command::new("rustc")
+        .current_dir(&app.0)
+        .args(["--edition", "2021", "--crate-type", "lib"])
+        .args(["--emit", "metadata", "main.rs"])
+        .output()
+        .unwrap();
+    let reason = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{reason}");
 }

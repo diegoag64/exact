@@ -771,9 +771,9 @@ fn transform_list_error(target: &str, function: Option<&str>, span: Span) -> Opt
         Some(name) => format!("`{name}()` in `transform`"),
         None => "this `transform` list".into(),
     };
-    (target != "web").then(|| contract_lower::LowerError {
+    (!matches!(target, "web" | "linux")).then(|| contract_lower::LowerError {
         id: "lower-attr-tag",
-        message: format!("{drawn} is drawn on the web only. For `{target}`, use the `translate`, `rotate` and `scale` properties, which `transition` and `keyframes` take by name, or target web."),
+        message: format!("{drawn} is not drawn on `{target}`, only on the web and Linux. For `{target}`, use the `translate`, `rotate` and `scale` properties, which `transition` and `keyframes` take by name."),
         span,
     }.into())
 }
@@ -883,11 +883,6 @@ impl SourceMap {
         let mut errors = image_refusals(full, target, Some(map));
         errors.extend(crate::dials::refusals(full, target, Some(map)));
         errors.extend(crate::module_targets::reminder_refusal(full, target));
-        errors.extend(crate::module_targets::map_user_refusal(
-            full,
-            target,
-            Some(&map.sources),
-        ));
         check_layout_and_press(full, target, Some(map), &mut errors);
         errors.extend(route_result_refusal(full, target, Some(sites)));
         errors.extend(middle_ellipsis_refusals(full, target, Some(map)));
@@ -1037,16 +1032,14 @@ impl SourceMap {
                 format!("`{target}` cannot draw Markdown block handles. Remove `-exact-block-handles` or target web, iOS or macOS."),
             ));
         }
-        if let Some(span) = sites.pan_start {
-            let instead = if matches!(target, "ios" | "macos" | "android") {
-                " and put `pan` on a narrow box along that side"
-            } else {
-                ""
-            };
+        if let Some(span) = sites
+            .pan_start
+            .filter(|_| !matches!(target, "ios" | "macos" | "android"))
+        {
             errors.push(refusal(
                 "lower-attr-tag",
                 span,
-                format!("`{target}` cannot limit where a `pan` starts. Remove `-exact-pan-start`{instead}, or target web."),
+                format!("`{target}` cannot limit where a `pan` starts. Remove `-exact-pan-start`, or target web, iOS, macOS or Android."),
             ));
         }
         if let Some(span) = sites.pan_switch.filter(|_| target == "android") {
@@ -1226,7 +1219,7 @@ impl SourceMap {
         }
         if let Some(span) = sites
             .interest
-            .filter(|_| !matches!(target, "macos" | "linux" | "windows"))
+            .filter(|_| !matches!(target, "macos" | "linux" | "windows" | "android"))
         {
             errors.push(refusal(
                 "lower-attr-tag", span,

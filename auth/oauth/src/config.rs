@@ -1,5 +1,6 @@
 use crate::AuthError;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use ureq::http::{HeaderName, HeaderValue};
 use url::Url;
 
 const ACCESS_NAME_HELP: &str =
@@ -23,6 +24,91 @@ impl Grant {
     }
 }
 
+/// How a token request's body is written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BodyFormat {
+    /// `application/x-www-form-urlencoded` (RFC 6749 §4.3.2).
+    #[default]
+    Form,
+    /// A JSON object of strings. The address carries `grant_type` too, because some of these
+    /// services read it only there.
+    Json,
+}
+
+/// How a service that signs in with a password differs from RFC 6749: `auth.tokenRequest` in
+/// app.json. It covers the sign-in and every refresh.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct TokenRequest {
+    pub format: BodyFormat,
+    /// Public values: they ship with the app.
+    pub headers: BTreeMap<String, String>,
+    /// The body's name for the user name, in place of `username`.
+    pub username_field: Option<String>,
+    /// The path to the account's identifier in the answer, such as `user.id`. The answer may
+    /// then leave out the issuer.
+    pub subject_field: Option<String>,
+}
+
+impl TokenRequest {
+    fn validate(&self) -> Result<(), AuthError> {
+        let mut names = BTreeSet::new();
+        let headers = self.headers.iter().all(|(name, value)| {
+            HeaderName::from_bytes(name.as_bytes())
+                .is_ok_and(|name| !reserved_header(name.as_str()) && names.insert(name.to_string()))
+                && !value.is_empty()
+                && value.trim() == value
+                && HeaderValue::from_str(value).is_ok()
+        });
+        ensure(
+            headers,
+            "Give auth.tokenRequest.headers distinct HTTP names and nonempty values, without a header that the host or the connection sets.",
+        )?;
+        let plain = |name: &str| {
+            !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || c.is_control())
+        };
+        ensure(
+            self.username_field.as_deref().is_none_or(|name| {
+                let taken = [
+                    "grant_type",
+                    "client_id",
+                    "password",
+                    "scope",
+                    "refresh_token",
+                ];
+                plain(name) && !taken.contains(&name)
+            }),
+            "Set auth.tokenRequest.usernameField to a name that the token request does not use.",
+        )?;
+        ensure(
+            self.subject_field
+                .as_deref()
+                .is_none_or(|path| path.split('.').all(plain)),
+            "Set auth.tokenRequest.subjectField to names joined by dots, such as `user.id`.",
+        )
+    }
+}
+
+fn reserved_header(name: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "accept",
+        "authorization",
+        "connection",
+        "content-length",
+        "content-type",
+        "cookie",
+        "expect",
+        "host",
+        "keep-alive",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ];
+    name.starts_with("proxy-") || RESERVED.contains(&name)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuthConfig {
@@ -36,6 +122,9 @@ pub struct AuthConfig {
     pub scopes: Vec<String>,
     pub callback_uri: String,
     pub access_secret: String,
+    /// Only for a password. [`crate::ServiceTransport`] applies it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_request: Option<Box<TokenRequest>>,
 }
 
 pub(crate) struct Endpoints {
@@ -93,6 +182,13 @@ impl AuthConfig {
                 None
             }
         };
+        if let Some(request) = &self.token_request {
+            ensure(
+                self.grant == Grant::Password,
+                "Set auth.tokenRequest only for a password sign-in.",
+            )?;
+            request.validate()?;
+        }
         let token = checked_url(
             parse_endpoint(&self.token_endpoint),
             "Use a valid token URL and omit OAuth parameters from its query.",

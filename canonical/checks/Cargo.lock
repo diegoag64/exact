@@ -216,6 +216,7 @@ dependencies = [
  "exact-layout-flex",
  "exact-layout-grid",
  "exact-module-schema",
+ "exact-motion",
  "exact-num",
  "exact-plan",
  "exact-plan-analysis",

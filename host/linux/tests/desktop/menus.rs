@@ -515,3 +515,44 @@ fn seeded_only_an_app_with_a_status_item_can_hide_its_window() {
     assert_eq!(app.provider(&plan).runner(), "exact-linux-commands");
     decode(&encode(&app, &plan).unwrap()).unwrap();
 }
+
+#[test]
+fn seeded_a_press_that_renames_its_button_still_opens_and_closes_its_menu() {
+    let source = r#"component App:
+  state name = "Options"
+  state first = true
+  state saved = "nothing"
+  action rename:
+    name = name == "Options" ? "Choices" : "Options"
+  action swap:
+    first = false
+  action save:
+    saved = name
+  view:
+    column:
+      button name press=rename popovertarget="tools" testId="open"
+      if first:
+        button "Swap" press=swap popovertarget="tools" testId="swap"
+      else:
+        button "Swapped" popovertarget="tools"
+      text saved testId="saved"
+      column id="tools" popover="auto" role="menu" position="absolute":
+        button "Save" role="menuitem" press=save popovertarget="tools" popovertargetaction="hide" testId="save"
+"#;
+    let mut host = menu_host(source, (360, 280));
+    let save = host.find("save").unwrap();
+    let mut press = |id: &str| {
+        host.press(host.find(id).unwrap()).unwrap();
+        let stage = host.stage();
+        let shown = stage.controls.iter().any(|c| c.node == save);
+        host.present(stage).unwrap();
+        (shown, host.text("saved").unwrap())
+    };
+    let nothing = |shown| (shown, "nothing".to_owned());
+    assert_eq!(press("open"), nothing(true));
+    assert_eq!(press("open"), nothing(false), "the same button closes it");
+    assert_eq!(press("open"), nothing(true));
+    assert_eq!(press("save"), (false, "Choices".to_owned()));
+    // The action replaces the button, so nothing opens for the new one.
+    assert!(!press("swap").0);
+}

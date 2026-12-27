@@ -1993,6 +1993,7 @@ dependencies = [
  "exact-gpu-vulkan",
  "meter-view",
  "pangocairo",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

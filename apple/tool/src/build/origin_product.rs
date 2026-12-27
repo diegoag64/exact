@@ -72,20 +72,15 @@ pub(super) fn target_flags(plan: &CoreArchivePlan) -> Vec<&'static str> {
     flags
 }
 
-/// Build the `exact-apple-origin` staticlib archive for a specific target triple (`aarch64-apple-darwin`
-/// on macOS) with the plan's selected scene catalogue (`vectors`, `images`, `native_hints`,
-/// `typography`, `scene_admission`) and return its path (`LLP 1252` Slice 2).
-pub fn build_target_origin_archive_with_options(
+pub(super) fn target_directory(
     out: &Path,
-    envelope: &[u8],
+    collection: OriginCollection,
     timer: bool,
     plan: &CoreArchivePlan,
-) -> Result<(PathBuf, String, String)> {
-    let selected = OriginArchive::for_envelope(envelope)?;
-    let mut flags = target_flags(plan);
+    flags: &[&str],
+) -> PathBuf {
     let private = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET").map(PathBuf::from);
-    let mut directory =
-        archive_directory(out, private.as_deref(), false, (selected.collection, timer));
+    let mut directory = archive_directory(out, private.as_deref(), false, (collection, timer));
     if !flags.is_empty() || plan.debug_info {
         // Each set of choices has a folder of its own, so a change of plan rebuilds nothing else.
         let choices = [
@@ -100,6 +95,24 @@ pub fn build_target_origin_archive_with_options(
             .as_mut_os_string()
             .push(format!("-{}-{}", plan.catalogue, &set[..12]));
     }
+    directory
+        .as_mut_os_string()
+        .push(super::streams::archive_suffix(&plan.event_streams));
+    directory
+}
+
+/// Build the `exact-apple-origin` staticlib archive for a specific target triple (`aarch64-apple-darwin`
+/// on macOS) with the plan's selected scene catalogue (`vectors`, `images`, `native_hints`,
+/// `typography`, `scene_admission`) and return its path (`LLP 1252` Slice 2).
+pub fn build_target_origin_archive_with_options(
+    out: &Path,
+    envelope: &[u8],
+    timer: bool,
+    plan: &CoreArchivePlan,
+) -> Result<(PathBuf, String, String)> {
+    let selected = OriginArchive::for_envelope(envelope)?;
+    let mut flags = target_flags(plan);
+    let directory = target_directory(out, selected.collection, timer, plan, &flags);
     let dir_str = directory
         .to_str()
         .ok_or("the origin output path is not UTF-8")?;
@@ -122,6 +135,7 @@ pub fn build_target_origin_archive_with_options(
             ]));
         }
     }
+    super::streams::archive(&plan.event_streams, &mut args, &mut flags);
     if plan.account_windows {
         args.extend(strings(&["--features", "windows"]));
     }
@@ -193,6 +207,7 @@ pub(super) fn account_archive<'a>(
         access_options: hooks.access_options,
         access_focus: hooks.access_focus,
         press_detail: hooks.press_detail,
+        pointer_events: hooks.pointer_events,
         context_events: hooks.context_events,
         apple_backdrop: hooks.apple_backdrop,
         popover_side: hooks.popover_side,
@@ -228,7 +243,11 @@ pub(super) fn command(
         || hooks.apple_backdrop
     {
         flags.contains(&"exact_native")
-    } else if hooks.press_detail || hooks.context_events || hooks.access_focus {
+    } else if hooks.press_detail
+        || hooks.context_events
+        || hooks.pointer_events
+        || hooks.access_focus
+    {
         catalogue == "rust-native"
     } else if selected.system_spacing || selected.text_language {
         // A system gap counts on the line height of a text style, which only typography measures.
@@ -261,6 +280,9 @@ pub(super) fn command(
     if hooks.background_layers {
         directory.as_mut_os_string().push("-background-layers");
     }
+    if hooks.pointer_events {
+        directory.as_mut_os_string().push("-pointer");
+    }
     if hooks.context_events {
         directory.as_mut_os_string().push("-context");
     }
@@ -284,7 +306,7 @@ pub(super) fn command(
     if selected.localized {
         directory.as_mut_os_string().push("-localized");
     }
-    if selected.conditional_pan {
+    if selected.conditional_pan || development {
         directory.as_mut_os_string().push("-conditional-pan");
     }
     if selected.slider_limits {
@@ -319,13 +341,14 @@ pub(super) fn command(
         (hooks.popover_side, "exact_popover_side"),
         (hooks.popover_anchor, "exact_popover_anchor"),
         (hooks.background_layers, "exact_background_layers"),
+        (hooks.pointer_events, "exact_pointer_events"),
         (hooks.context_events, "exact_context_events"),
         (hooks.button_hints, "exact_advisory"),
         (hooks.access_options, "exact_access_options"),
         (hooks.access_focus, "exact_access_focus"),
         (selected.localized, "exact_localized"),
         (selected.text_language, "exact_text_language"),
-        (selected.conditional_pan, "exact_layout_pan"),
+        (selected.conditional_pan || development, "exact_layout_pan"),
         (selected.slider_limits, "exact_slider_limits"),
         (selected.suggestions, "exact_suggestions"),
         (selected.bundle_version, "exact_bundle_version"),

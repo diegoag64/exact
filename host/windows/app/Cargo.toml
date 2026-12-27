@@ -9,7 +9,6 @@ publish = false
 autobins = false
 
 [lib]
-test = false
 bench = false
 
 # Build each program alone. Cargo joins the features of targets it builds together.
@@ -55,6 +54,7 @@ bench = false
 test = false
 
 [features]
+surfaces = ["modules", "exact-windows/surfaces", "exact-windows-api/surfaces"]
 # Link an app's native modules into a program of its own (LLP 1271.008).
 modules = ["standard", "exact-windows/modules", "exact-windows/own-pictures", "exact-windows-api/modules", "dep:windows-sys"]
 script = ["standard", "exact-windows/script-http"]

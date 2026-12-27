@@ -21,6 +21,7 @@ pub(super) struct SessionArchive {
     pub send_keys: bool,
     pub file_drops: bool,
     pub gestures: bool,
+    pub layout_pan: bool,
     pub ibex_carrier: bool,
     pub app_http: bool,
     pub app_upload: bool,
@@ -32,6 +33,7 @@ pub(super) struct SessionArchive {
     pub switch_control: bool,
     pub grouped_rows: bool,
     pub key_routes: bool,
+    pub pointer_events: bool,
     pub context_events: bool,
     pub shortcuts: bool,
     pub button_hints: bool,
@@ -80,6 +82,8 @@ impl SessionArchive {
                         && plan.field_index(row.ty, PRODUCTION).is_some()
                 }) || app.join("delivery.json").is_file()
             }),
+            layout_pan: development_app.is_some()
+                || exact_core_plan::presentation::conditional_pan(plan),
             field_defaults: !plan.declared_defaults().is_empty(),
             functions: !plan.functions.is_empty(),
             live_reads: plan.has_live_sources(),
@@ -104,6 +108,7 @@ impl SessionArchive {
             switch_control: crate::selection::switch_control(plan, false, false),
             grouped_rows: exact_core_plan::presentation::has_grouped_rows(plan),
             key_routes: crate::selection::window_keys(plan),
+            pointer_events: exact_core_plan::pointer_events(plan),
             context_events: crate::selection::context_events(plan),
             shortcuts: crate::selection::shortcuts(plan),
             button_hints: crate::selection::control_hints(plan),
@@ -205,6 +210,11 @@ impl SessionArchive {
         let shortcuts = self.shortcuts && !flags.contains(&"exact_native");
         for (needed, suffix, flag) in [
             (self.file_drops, "-file-drops", "exact_mac_file_drops"),
+            (
+                self.layout_pan || self.development,
+                "-layout-pan",
+                "exact_layout_pan",
+            ),
             (shortcuts, "-shortcuts", "exact_shortcuts"),
             (self.button_hints, "-advisory", "exact_advisory"),
             (self.access_options, "-access", "exact_access_options"),
@@ -235,6 +245,7 @@ impl SessionArchive {
             (self.markdown_runs, "-markdown", "exact_apple_markdown"),
             (self.development, "-development", super::IOS_DEVELOPMENT),
             (self.key_routes, "-keys", "exact_key_routes"),
+            (self.pointer_events, "-pointer", "exact_pointer_events"),
             (self.context_events, "-context", "exact_context_events"),
             (self.select_control, "-select", "exact_select_control"),
             (self.live_options, "-live-options", "exact_live_options"),

@@ -451,7 +451,12 @@ fn build_wrap_payload(
         match (boot.reads_address, boot.pattern) {
             (true, true) => "if(!aw)wake();".to_owned(),
             (true, false) => format!("if(!aw&&(location.search||location.hash||({known})))wake();"),
-            (false, _) => format!("if(!aw&&({known}))wake();"),
+            // The router arrives with the first link, unless a reserved name in the address is to be
+            // checked.
+            (false, _) => {
+                let checks = pick(boot.nav.is_some(), "location.search||");
+                format!("if(!aw&&({checks}({known})))wake();")
+            }
         }
     });
     // The first gesture can reach the recorder before the wake listeners exist.

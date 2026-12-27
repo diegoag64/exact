@@ -756,12 +756,14 @@ fn kotlin_header(schema: &ModuleSchema, label: &str) -> String {
     out
 }
 
+/// An optional field defaults to null, so adding one keeps the callers of the class compiling.
 fn emit_kotlin_fields(out: &mut String, fields: &[FieldDecl]) {
     for (i, f) in fields.iter().enumerate() {
+        let default = if f.optional { " = null" } else { "" };
         let comma = if i + 1 == fields.len() { "" } else { "," };
         writeln!(
             out,
-            "    val {}: {}{comma}",
+            "    val {}: {}{default}{comma}",
             kotlin(&f.name),
             KotlinType(&f.ty, f.optional)
         )
@@ -946,6 +948,9 @@ pub struct {}(pub String);\n",
             writeln!(out, "    {},", rust_case(m)).unwrap();
         }
         writeln!(out, "}}\n").unwrap();
+        if linux {
+            service::choices(&mut out, e);
+        }
     }
 
     for s in &types.shapes {
@@ -1070,7 +1075,7 @@ pub fn generate_windows(schema: &ModuleSchema) -> Result<String, String> {
     );
     out.push_str("use exact_windows_app::modules::{Fields, Json, Service};\n");
     service::results(HOST, schema, &mut out)?;
-    service::operations(HOST, &operations, streams, &mut out)?;
+    service::operations(HOST, &schema.enums, &operations, streams, &mut out)?;
     Ok(out)
 }
 
@@ -1111,7 +1116,7 @@ pub fn generate_rust_provider(schema: &ModuleSchema, target: Target) -> Result<S
     }
     let host = service::Host {
         name: "Rust",
-        bytes: target == Target::Android,
+        bytes: matches!(target, Target::Ios | Target::Macos | Target::Android),
         nested: matches!(target, Target::Linux | Target::Windows),
     };
     let operations = worker_operations(host, schema)?;
@@ -1131,7 +1136,7 @@ pub fn generate_rust_provider(schema: &ModuleSchema, target: Target) -> Result<S
     if !streams.is_empty() {
         out.push_str("pub use super::stream::Sender;\n");
     }
-    service::operations(host, &operations, streams, &mut out)?;
+    service::operations(host, &schema.enums, &operations, streams, &mut out)?;
     // The encoding of the plan has the values of a record in the order of their names.
     out.push_str("pub(super) fn arguments(operation: &str) -> &'static [&'static str] {\nmatch operation {\n");
     for op in operations {

@@ -41,6 +41,12 @@ fn seeded_finite_keys_keep_locale_requirements() {
         ("const k = 'toLocaleString'; (n[k]<string>)()", "toLocaleString"),
         ("const k = 'toLocaleString'; (n?.[k]!)()", "toLocaleString"),
         (r#"const m = "toLoc\u0061leString"; d[m]()"#, "toLocaleString"),
+        ("n.toLocaleString.call(n)", "toLocaleString"),
+        ("n.toLocaleString['apply'](n)", "toLocaleString"),
+        ("n.toLocaleString[c ? 'apply' : 'call'](n)", "toLocaleString"),
+        ("n.toLocaleString[c ? 'bind' : 'call'](n)", "toLocaleString"),
+        ("n.toLocaleString[c ? 'call' : 'localeCompare'](n)", "toLocaleString"),
+        ("const k = c ? 'apply' : 'call'; n?.toLocaleTimeString[k](n)", "toLocaleTimeString"),
         ("function f(m) { return d[m]() } f('other'); f('toLocaleString')", "toLocaleString"),
         ("function f() { let m = 'other'; function set() { m = 'toLocaleTimeString' } return d[m]() }", "toLocaleTimeString"),
     ] {
@@ -60,6 +66,8 @@ fn seeded_finite_keys_keep_locale_requirements() {
         ("const m = 'toLocaleString'; d[m]", true),
         ("const m = 'toLocaleString'; use(d[m]!)", true),
         ("const m = 'toLocaleString'; d[m]!.other()", true),
+        ("n.toLocaleString[c ? 'bind' : 'toString'](n)", true),
+        ("n.toString[c ? 'apply' : 'call'](n)", false),
         ("const m = 'toLocaleString'; d[left ? 'a' : 'b']()", false),
     ] {
         assert_eq!(Bundle::new(src).intl(), (used, None), "{src}");

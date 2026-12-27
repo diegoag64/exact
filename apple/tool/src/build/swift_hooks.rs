@@ -369,6 +369,10 @@ pub(super) struct SwiftHooks {
     pub undo_button: bool,
     pub pad_buttons: bool,
     pub press_detail: bool,
+    pub key_target: bool,
+    pub press_pointer: bool,
+    pub key_caps: bool,
+    pub press_caps: bool,
     pub apple_backdrop: bool,
     pub popover_side: bool,
     pub popover_anchor: bool,
@@ -423,6 +427,7 @@ pub(super) struct SwiftHooks {
     /// An element flies between a page and the page beneath it.
     pub shared_elements: bool,
     pub drag_links: bool,
+    pub drag_files: bool,
     pub local_drops: bool,
     pub file_drops: bool,
     pub images: bool,
@@ -461,6 +466,7 @@ pub(super) struct SwiftHooks {
     pub file_picker: bool,
     pub picked_files: bool,
     pub file_cancel: bool,
+    pub file_error: bool,
     pub date_picker: selection::DatePickers,
     pub material: bool,
     pub progressive_blur: bool,
@@ -473,6 +479,7 @@ pub(super) struct SwiftHooks {
     pub refresh: bool,
     pub motion: bool,
     pub scroll_timelines: bool,
+    pub view_timelines: bool,
     pub drag_timelines: bool,
     pub native_tab_bar: bool,
     pub remote_tab_icons: bool,
@@ -484,6 +491,7 @@ pub(super) struct SwiftHooks {
     pub app_accent: Option<[u32; 2]>,
     pub window_tint: bool,
     pub hover: bool,
+    pub pointer_events: bool,
     pub context_events: bool,
     pub visual_effects: bool,
     pub snap: bool,
@@ -505,6 +513,7 @@ pub(super) struct SwiftHooks {
     pub scroll_touch: bool,
     pub pinned_headers: bool,
     pub grouped_rows: bool,
+    pub sidebar_counts: bool,
     pub delete_rows: bool,
     pub swipe_actions: bool,
     pub chrome_badges: bool,
@@ -554,6 +563,7 @@ pub(super) struct SwiftHooks {
     pub nav_pop_acceptance: bool,
     pub native_callback_acceptance: bool,
     pub ibex_carrier: bool,
+    pub rust_queries: bool,
     pub app_http: bool,
     pub app_upload: bool,
     pub app_download: bool,
@@ -588,6 +598,8 @@ pub(super) struct SwiftHooks {
     pub window_split_acceptance: bool,
     pub tier2_text: bool,
     pub tier2_stress_lab: bool,
+    /// Whether the canonical renderer draws the pages (LLP 1172.023.007).
+    pub canonical: bool,
 }
 
 // A resident session keeps its turn records inside the constructor.
@@ -764,6 +776,11 @@ impl SwiftHooks {
                 *out += "extension SessionView: UIScrollViewDelegate {}\n";
             }
         }
+        if self.owner.scroll_drag_end {
+            let _ = writeln!(out, "typealias DragScrollBase = {scroll}");
+            out.push_str(include_str!("../../../scroll/DragScroll.swift"));
+            scroll = "DragScroll";
+        }
         let _ = writeln!(out, "typealias ReportingScrollBase = {scroll}");
         if self.row_recycle && (self.owner.scroll_completion || universal) {
             scroll = "CompletionScroll";
@@ -810,6 +827,7 @@ struct HistoryPop {
             self.sdui => ["typealias ExactSduiHostRef = ExactSduiSessionBridge\n"]
                 else "typealias ExactSduiHostRef = Void\n";
         }
+        out.when(!self.pointer_events, "@inline(__always) func applyPointer(_: SessionView, _: Snapshot, _: UIView, _: UInt32, _: Bool) {}\n");
         out.push_str("extension SessionView {\n");
         let field = [
             (self.field, "fieldFace(id);"),
@@ -843,6 +861,7 @@ struct HistoryPop {
 "#;
         }
         methods! { out;
+            self.pointer_events, "pointerGates(_ revision: SceneRevision, _ snapshot: Snapshot, _ gates: inout Set<UInt32>)";
             self.appearance, "style(_ id: UInt32)";
             self.appearance, "mountOrder(_ roots: [UInt32]) -> [UInt32]", "snapshot?.subtree(roots) ?? []";
         }
@@ -852,6 +871,10 @@ struct HistoryPop {
         if self.tier2_text {
             out.push_str("  func tier2TextViewType(_ id: UInt32) -> UIView.Type? { (snapshot?.row(id, .glyphlines) as ExactSceneGlyphLines?) != nil ? GlyphTextView.self : nil }\n");
             out.push_str("  func isNonInteractiveTextView(_ view: UIView) -> Bool {\n");
+            out.when(
+                self.pointer_events,
+                "    if hasPointer(view) { return false }\n",
+            );
             out.when(controls, "    if view is InlineLabel { return false }\n");
             let interactive = swift(menu_interactions, "!hasMenuInteraction(view)", "true");
             writeln!(out, "    if view is UILabel {{ return {interactive} }}").unwrap();
@@ -869,8 +892,9 @@ struct HistoryPop {
             let attribute = swift(controls, "", "@inline(__always) ");
             let inline = swift(controls, " && !(view is InlineLabel)", "");
             let menu = swift(menu_interactions, " && !hasMenuInteraction(view)", "");
+            let pointer = swift(self.pointer_events, " && !hasPointer(view)", "");
             let selection = swift(self.selected_labels, " && !showsSelection(view)", "");
-            writeln!(out, "  {attribute}func isNonInteractiveTextView(_ view: UIView) -> Bool {{ view is UILabel{inline}{menu}{selection} }}").unwrap();
+            writeln!(out, "  {attribute}func isNonInteractiveTextView(_ view: UIView) -> Bool {{ view is UILabel{inline}{menu}{selection}{pointer} }}").unwrap();
         }
         let bench = self.tier2_text && self.tier2_stress_lab;
         methods! { out;

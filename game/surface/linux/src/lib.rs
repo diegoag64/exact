@@ -1,10 +1,15 @@
-//! Draws an app's own `Surface` into pixels, for a library that a Linux window loads
+//! Draws an app's own `Surface` into pixels, for a library that a Linux or Windows window loads
 //! (LLP 1009, LLP 1231.000 D11).
 #![deny(unsafe_code)]
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 
 #[allow(unsafe_code)]
 pub mod ffi;
+#[cfg(target_os = "linux")]
+mod text;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+#[path = "windows.rs"]
 mod text;
 
 use exact_game_host::{

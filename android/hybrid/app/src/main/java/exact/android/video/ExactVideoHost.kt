@@ -59,71 +59,12 @@ internal class ExactVideoHost(
         val stacked: Boolean get() = VIDEO_ALPHA && (flags and (1 shl 9)) != 0
     }
 
-    private class VideoBinding(
-        val nodeId: Int,
-        val view: TextureView,
-        var generation: Int,
-    ) {
-        var player: MediaPlayer? = null
-        var surface: Surface? = null
-        var controls: ExactVideoControls? = null
-        var userPausedOverride: Boolean? = null
-        var userMutedOverride: Boolean? = null
-        var prepared: Boolean = false
-        var completed: Boolean = false
-        var videoWidth: Int = 0
-        var videoHeight: Int = 0
-        /** The `object-fit` of a stacked video, which the canvas applies to each half. */
-        var fitX: Float = 1f
-        var fitY: Float = 1f
-        var spec: VideoSpec = VideoSpec(1, 0, "")
-        var appliedLoop: Boolean = false
-        var appliedMuted: Boolean = false
-        var appliedRate: Float = 1f
-        /** The host asked for playback. On a stream `isPlaying` can lag behind a pause. */
-        var started: Boolean = false
-        /** Playback finished. A seek can move the playhead, but the video still waits for Play. */
-        var ended: Boolean = false
-        var appliedPaused: Boolean = true
-        var appliedLifecyclePaused: Boolean = false
-        var hasAppliedPlayback: Boolean = false
-        var place: MediaPlace? = null
-        val widthPx get() = place?.width ?: -1
-        val heightPx get() = place?.height ?: -1
-        val clipRect get() = place?.clip
-        var radiusPx: Float = -1f
-        var alpha: Float = 1f
-        /** A stretched list draws the video, so its view behind the canvas stays out of sight. */
-        var recorded = false
-        var inRow = false
-            set(value) {
-                if (field == value) return
-                field = value
-                applyAlpha()
-                // The bar has the opacity of the view.
-                if (EXACT_VIDEO_CONTROLS_ENABLED) controls?.syncGeometry(view, clipRect)
-            }
-        var scale: Float = 1f
-        var scaleY: Float = 1f
-        var rotation: Float = 0f
-        var surfaceReady: Boolean = false
-        /** Its small window was closed, so it has no player until the person comes back. */
-        var closed: Boolean = false
-        /** The player has drawn a frame. */
-        var framed: Boolean = false
-        /** The video has played or was moved, which ends HTML's poster. */
-        var begun: Boolean = false
-
-        fun applyAlpha() {
-            view.alpha = if (inRow) 0f else alpha
-        }
-    }
-
     private val specs = HashMap<Int, VideoSpec>(4)
     private val bindings = HashMap<Int, VideoBinding>(4)
     private val savedPositions = VideoPositionStore()
     /** Where `fastSeek` moves videos of this scene. They go there after a bound `currentTime`. */
     private val seeks = if (MEDIA_SEEK) HashMap<Int, Int>(2) else null
+    private val parts = if (VIDEO_PART) HashMap<Int, VideoPart>(2) else null
     private val ancestors = HashSet<Int>(16)
     private var visibleAncestors: HashSet<Int>? = null
     private val paintOrder = ArrayList<Int>(4)
@@ -175,6 +116,10 @@ internal class ExactVideoHost(
     /** Full reset used on decode failure before requesting a fresh snapshot. */
     fun resetAll() {
         if (BACKGROUND_PLAYBACK) bindings.values.filter { owns(it.player) }.forEach { releasePlayer(it) }
+        if (VIDEO_PART) parts?.let {
+            for (id in it.keys) bindings.remove(id)?.let { binding -> retireBinding(binding, savePosition = false) }
+            it.clear()
+        }
         clear()
         savedPositions.clear()
         if (MEDIA_SEEK) seeks?.clear()
@@ -261,7 +206,8 @@ internal class ExactVideoHost(
             check(slen >= 0 && slen <= buf.remaining()) { "invalid EXVD src length $slen" }
             val raw = ByteArray(slen)
             buf.get(raw)
-            val src = String(raw, StandardCharsets.UTF_8)
+            val payload = String(raw, StandardCharsets.UTF_8)
+            val src = cutPart(nodeId, flags, payload)
             val nextSpec = VideoSpec(flags, fit, src, volume, rate, position)
             val prevSpec = specs.put(nodeId, nextSpec)
             if (prevSpec == null) membershipChanged = true
@@ -275,6 +221,24 @@ internal class ExactVideoHost(
         }
         rebuildAncestors()
     }
+
+    private fun cutPart(id: Int, flags: Int, payload: String): String {
+        if (!VIDEO_PART) return payload
+        if (flags and FLAG_PART != 0) {
+            return parts!!.getOrPut(id) { videoPart { bindings[id]?.let(::watchEnd) } }.take(payload)
+        }
+        parts!![id]?.take(null)
+        return payload
+    }
+
+    private fun partOf(binding: VideoBinding): VideoPart? =
+        if (VIDEO_PART) parts!![binding.nodeId]?.takeUnless { it.whole } else null
+
+    private fun fileOf(binding: VideoBinding) = Triple(binding.generation, binding.spec.src, binding.spec.bundled)
+
+    /** Where playback stops: at the end of the part or of the file. */
+    private fun endOf(binding: VideoBinding, length: Int): Int =
+        if (VIDEO_PART) partOf(binding)?.end(length) ?: length else length
 
     private fun VideoBinding.shows(next: VideoSpec) = spec.src == next.src && spec.bundled == next.bundled
 
@@ -322,11 +286,110 @@ internal class ExactVideoHost(
         }
     }
 
-    private fun seek(binding: VideoBinding, mp: MediaPlayer, ms: Int) {
-        binding.completed = !binding.started && atEnd(ms, mp.duration)
-        if (PLAYER_REPORTS) reports?.moves(binding.nodeId, ms)
-        mp.seekTo(ms.toLong(), MediaPlayer.SEEK_CLOSEST)
+    private fun seek(binding: VideoBinding, mp: MediaPlayer, ms: Int, mode: Int = MediaPlayer.SEEK_CLOSEST) {
+        val part = partOf(binding)
+        val to = if (VIDEO_PART && part != null) part.within(ms, mp.duration) else ms
+        if (VIDEO_PART && part?.whole == true) mp.isLooping = binding.spec.loop
+        binding.completed = !binding.started && atEnd(ms, endOf(binding, mp.duration))
+        go(binding, mp, to, mode)
         leavePoster(binding)
+    }
+
+    /** `back` is a way to the time that the app knows already. */
+    private fun go(
+        binding: VideoBinding, mp: MediaPlayer, ms: Int, mode: Int = MediaPlayer.SEEK_CLOSEST,
+        back: Boolean = false, wait: Boolean = false,
+    ) {
+        val moves = binding.moves ?: PlayerMoves().also {
+            binding.moves = it
+            mp.setOnSeekCompleteListener { player ->
+                if (BACKGROUND_PLAYBACK && owns(player)) syncStory(binding, player)
+                withPreparedPlayer(binding, Unit) { if (it === player) arrive(binding, it) }
+            }
+        }
+        val length = mp.duration
+        moves.go(if (length > 0) minOf(ms, length) else ms)
+        if (wait) moves.waitToStart = true
+        if (PLAYER_REPORTS) reports?.moves(binding.nodeId, ms, back)
+        mp.seekTo(ms.toLong(), mode)
+    }
+
+    /** Play at the end starts the video over. A player that starts before it has left the end stops there again. */
+    private fun rewind(binding: VideoBinding, mp: MediaPlayer) {
+        if (binding.completed) begin(binding, mp)
+    }
+
+    private fun begin(binding: VideoBinding, mp: MediaPlayer) {
+        binding.completed = false
+        val start = if (VIDEO_PART) partOf(binding)?.start ?: 0 else 0
+        go(binding, mp, start, if (start == 0) MediaPlayer.SEEK_PREVIOUS_SYNC else MediaPlayer.SEEK_CLOSEST, wait = true)
+    }
+
+    /** The app set another part. */
+    private fun changePart(binding: VideoBinding, mp: MediaPlayer, part: VideoPart, explicitResume: Boolean) {
+        if (!VIDEO_PART || !part.changed) return
+        part.validate(mp.duration)
+        part.joins(fileOf(binding))
+        if (!part.changed) return
+        val plays = binding.started || held(binding) && !binding.ended && !explicitResume
+        val now = part.turns(plays && !effectivePaused(binding))
+        mp.isLooping = part.whole && binding.spec.loop
+        if (now) {
+            // Playback does not touch a player that goes back, so this one stops before that.
+            if (binding.started) pause(binding)
+            binding.ended = false
+            begin(binding, mp)
+            leavePoster(binding)
+            applyPlayState(binding, explicitResume = false)
+        }
+        watchEnd(binding)
+    }
+
+    /** Ends the part in time, or looks again when that can be near. */
+    private fun watchEnd(binding: VideoBinding) {
+        if (!VIDEO_PART) return
+        val part = partOf(binding) ?: return
+        part.rest()
+        val mp = binding.player ?: return
+        if (!binding.started || binding.moves?.underWay == true) return
+        val left = part.left(mp.currentPosition, mp.duration, binding.spec.rate) ?: return
+        if (left > 0) part.lookIn(left) else endPart(binding, mp, part)
+    }
+
+    private fun endPart(binding: VideoBinding, mp: MediaPlayer, part: VideoPart, stopped: Boolean = false) {
+        if (!VIDEO_PART) return
+        val end = part.end(mp.duration)
+        val joined = part.advance()
+        if (part.whole) mp.isLooping = binding.spec.loop
+        if (joined != null && PLAYER_REPORTS) reports?.ends(binding.nodeId, end, goesOn = true)
+        if (joined == true && !stopped) return watchEnd(binding)
+        if (!stopped) mp.pause()
+        if (joined != null || binding.spec.loop) begin(binding, mp) else finish(binding, mp, end)
+    }
+
+    private fun finish(binding: VideoBinding, mp: MediaPlayer, end: Int) {
+        if (BACKGROUND_PLAYBACK) releaseStory(mp)
+        binding.completed = true
+        binding.ended = true
+        binding.started = false
+        binding.userPausedOverride = null
+        if (PLAYER_REPORTS) reports?.ends(binding.nodeId, end)
+        binding.controls?.onPlaybackCompleted()
+    }
+
+    private fun arrive(binding: VideoBinding, mp: MediaPlayer) {
+        val moves = binding.moves ?: return
+        moves.arrive()
+        if (PLAYER_REPORTS) reports?.arrives(binding.nodeId)
+        if (moves.underWay) return
+        if (binding.rewinds) {
+            moves.waitToStart = false
+            if (binding.started) {
+                mp.start()
+                applyRate(binding, mp)
+            }
+        }
+        watchEnd(binding)
     }
 
     private fun rebuildAncestors() {
@@ -398,7 +461,7 @@ internal class ExactVideoHost(
             mp.setSurface(surface)
             // A paused player draws nothing on a new surface until it moves.
             if (VIDEO_PICTURE && binding === floating && surface != null && binding.prepared && !binding.started) {
-                mp.seekTo(mp.currentPosition.toLong(), MediaPlayer.SEEK_CLOSEST)
+                go(binding, mp, mp.currentPosition, back = true)
             }
         } catch (_: IllegalStateException) {
         }
@@ -498,6 +561,7 @@ internal class ExactVideoHost(
                 it.remove()
             }
         }
+        parts?.keys?.retainAll(specs.keys)
         savedPositions.retainWhere { nodeId, saved ->
             val liveSpec = specs[nodeId]
             val liveNode = scene.nodes[nodeId]
@@ -611,6 +675,7 @@ internal class ExactVideoHost(
             retireBinding(b, savePosition = false)
         }
         bindings.clear()
+        parts?.clear()
         specs.clear()
         ancestors.clear()
         if (EXACT_NATIVE_VIEWS_ENABLED) {
@@ -808,11 +873,7 @@ internal class ExactVideoHost(
             } else {
                 binding.userPausedOverride = false
                 binding.ended = false
-                if (binding.completed) {
-                    binding.completed = false
-                    if (PLAYER_REPORTS) reports?.moves(binding.nodeId, 0)
-                    mp.seekTo(0)
-                }
+                rewind(binding, mp)
                 if (!held(binding)) start(binding, mp)
             }
         } catch (_: Throwable) {
@@ -824,10 +885,9 @@ internal class ExactVideoHost(
         withPreparedPlayer(binding, Unit) { mp ->
             val dur = mp.duration
             val clamped = if (dur > 0) targetMs.coerceIn(0, dur) else targetMs.coerceAtLeast(0)
-            binding.completed = binding.ended && atEnd(clamped, dur)
-            if (PLAYER_REPORTS) reports?.moves(binding.nodeId, clamped)
-            mp.seekTo(clamped)
-            leavePoster(binding)
+            // The frame before that place from which a player can start may lie before the part.
+            val exact = VIDEO_PART && partOf(binding) != null
+            seek(binding, mp, clamped, if (exact) MediaPlayer.SEEK_CLOSEST else MediaPlayer.SEEK_PREVIOUS_SYNC)
         }
     }
 
@@ -849,9 +909,10 @@ internal class ExactVideoHost(
     /** MediaPlayer starts a stopped video when it gets a speed, so such a video waits for [start]. */
     private fun applyRate(binding: VideoBinding, mp: MediaPlayer) {
         val rate = binding.spec.rate
-        if (!binding.started || binding.appliedRate == rate) return
+        if (!binding.started || binding.rewinds || binding.appliedRate == rate) return
         mp.playbackParams = mp.playbackParams.setSpeed(rate)
         binding.appliedRate = rate
+        watchEnd(binding)
     }
 
     private fun syncStory(b: VideoBinding, mp: MediaPlayer) {
@@ -890,19 +951,20 @@ internal class ExactVideoHost(
             if (PLAYER_REPORTS) reports?.refuses(binding.nodeId)
             return
         }
-        mp.start()
+        if (!binding.rewinds) mp.start()
         binding.started = true
         binding.ended = false
         leavePoster(binding)
         if (PLAYER_REPORTS) reportState(binding.nodeId)
         applyRate(binding, mp)
+        watchEnd(binding)
         if (BACKGROUND_PLAYBACK) syncStory(binding, mp)
     }
 
     private fun pause(binding: VideoBinding) {
         binding.started = false
         val player = binding.player ?: return
-        player.pause()
+        if (!binding.rewinds) player.pause()
         if (PLAYER_REPORTS) reportState(binding.nodeId)
         if (BACKGROUND_PLAYBACK && owns(player)) syncStory(binding, player)
     }
@@ -918,7 +980,12 @@ internal class ExactVideoHost(
 
     private fun playhead(id: Int): Int? {
         val binding = bindings[id] ?: return savedPositions.at(id)?.positionMs
-        return binding.player?.takeIf { binding.prepared }?.currentPosition
+        val mp = binding.player?.takeIf { binding.prepared } ?: return null
+        if (!VIDEO_PART) return mp.currentPosition
+        val part = partOf(binding) ?: return mp.currentPosition
+        val end = part.end(mp.duration)
+        // The clock can run past the end before the host hears of it.
+        return maxOf(part.start, if (end > 0) minOf(mp.currentPosition, end) else mp.currentPosition)
     }
 
     private fun syncControlsAttachment(binding: VideoBinding, spec: VideoSpec) {
@@ -988,6 +1055,11 @@ internal class ExactVideoHost(
             return
         }
         val mp = binding.player ?: return
+        if (VIDEO_PART) try {
+            parts!![binding.nodeId]?.let { changePart(binding, mp, it, explicitResume) }
+        } catch (_: IllegalStateException) {
+        }
+        val part = partOf(binding)
         val loopChanged = !binding.hasAppliedPlayback || binding.appliedLoop != spec.loop
         val volumeChanged = !binding.hasAppliedPlayback || binding.appliedMuted != spec.muted ||
             prev.volume != spec.volume
@@ -999,10 +1071,11 @@ internal class ExactVideoHost(
 
         try {
             if (loopChanged) {
-                mp.isLooping = spec.loop
+                mp.isLooping = spec.loop && part == null
                 binding.appliedLoop = spec.loop
                 if (spec.loop) {
-                    binding.completed = false
+                    // The end of a part is no end to the player, which would go on from there.
+                    if (part == null) binding.completed = false else if (!effectivePaused(binding)) rewind(binding, mp)
                     binding.ended = false
                 }
             }
@@ -1031,11 +1104,7 @@ internal class ExactVideoHost(
             // A Play that arrives in the background counts when the app returns.
             if (explicitResume) {
                 binding.ended = false
-                if (binding.completed) {
-                    binding.completed = false
-                    if (PLAYER_REPORTS) reports?.moves(binding.nodeId, 0)
-                    mp.seekTo(0)
-                }
+                rewind(binding, mp)
             }
             if (held(binding) || effectivePaused(binding)) {
                 if (binding.started) pause(binding)
@@ -1056,7 +1125,7 @@ internal class ExactVideoHost(
         val durationMs: Int
         if (mp != null && binding.prepared) {
             posMs = try {
-                durationMs = mp.duration
+                durationMs = endOf(binding, mp.duration)
                 if (binding.completed && durationMs > 0) durationMs else mp.currentPosition
             } catch (_: Throwable) {
                 return
@@ -1120,25 +1189,17 @@ internal class ExactVideoHost(
                 binding.videoHeight = h
                 updateTransform(binding)
             }
-            if (BACKGROUND_PLAYBACK || PLAYER_REPORTS) {
-                mp.setOnSeekCompleteListener { player ->
-                    if (owns(player)) syncStory(binding, player)
-                    if (PLAYER_REPORTS && binding.player === player) reports?.arrives(binding.nodeId)
-                }
-            }
             if (PLAYER_REPORTS) mp.setOnMediaTimeDiscontinuityListener { player, at ->
                 if (binding.player === player && at.mediaClockRate > 0f) reports?.starts(binding.nodeId)
             }
             mp.setOnCompletionListener { player ->
-                if (binding.player !== player || destroyed) return@setOnCompletionListener
-                if (!binding.spec.loop) {
-                    if (BACKGROUND_PLAYBACK) releaseStory(player)
-                    binding.completed = true
-                    binding.ended = true
-                    binding.started = false
-                    binding.userPausedOverride = null
-                    if (PLAYER_REPORTS) reports?.ends(binding.nodeId)
-                    binding.controls?.onPlaybackCompleted()
+                // The word of an end can come after the video has left it.
+                if (binding.player !== player || destroyed || binding.rewinds) return@setOnCompletionListener
+                val part = partOf(binding)
+                if (VIDEO_PART && part != null) {
+                    if (binding.started) endPart(binding, player, part, stopped = true)
+                } else if (!binding.spec.loop) {
+                    finish(binding, player, player.duration)
                 }
             }
             mp.setOnPreparedListener { player ->
@@ -1157,14 +1218,25 @@ internal class ExactVideoHost(
                         -1
                     }
                     if (PLAYER_REPORTS) reports?.loads(binding.nodeId, durationMs)
+                    var turned = false
+                    if (VIDEO_PART) parts!![binding.nodeId]?.let { part ->
+                        part.validate(durationMs)
+                        // Only a video that had a player knows the duration.
+                        if (saved != null && saved.durationMs > 0) part.joins(fileOf(binding))
+                        part.enter(fileOf(binding))
+                        // The app can set another part while the video is off screen.
+                        turned = part.changed && part.turns(plays = saved?.ended == false && !effectivePaused(binding))
+                    }
+                    val part = partOf(binding)
+                    val from = saved?.positionMs?.takeIf { !turned }
                     val plan = planPreparedPlayback(
                         paused = held(binding) || effectivePaused(binding),
                         loop = cur.loop,
-                        savedPositionMs = saved?.positionMs,
-                        savedCompleted = saved?.ended ?: false,
+                        savedPositionMs = if (!VIDEO_PART || part == null) from else from?.let { part.within(it, durationMs) } ?: part.start,
+                        savedCompleted = saved?.ended == true && !turned,
                         durationMs = durationMs,
                     )
-                    player.isLooping = cur.loop
+                    player.isLooping = cur.loop && partOf(binding) == null
                     applyVolume(binding, player)
                     binding.appliedLoop = cur.loop
                     binding.appliedMuted = cur.muted
@@ -1173,10 +1245,10 @@ internal class ExactVideoHost(
                     binding.hasAppliedPlayback = true
                     binding.ended = plan.completed
                     binding.completed = !plan.shouldStart &&
-                        (saved?.completed == true || atEnd(plan.seekToMs ?: 0, durationMs))
+                        (saved?.completed == true && !turned || atEnd(from ?: 0, endOf(binding, durationMs)))
                     if (plan.seekToMs != null) {
-                        if (PLAYER_REPORTS) reports?.moves(binding.nodeId, plan.seekToMs, back = true)
-                        player.seekTo(plan.seekToMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+                        // Frames from before the part must not show.
+                        go(binding, player, plan.seekToMs, back = !turned, wait = VIDEO_PART && part != null)
                         if (plan.seekToMs > 0) leavePoster(binding)
                     }
                     if (plan.shouldStart) {
@@ -1236,6 +1308,8 @@ internal class ExactVideoHost(
         binding.hasAppliedPlayback = false
         binding.appliedRate = 1f
         binding.started = false
+        binding.moves = null
+        if (VIDEO_PART) partOf(binding)?.rest()
         if (VIDEO_POSTER) {
             binding.framed = false
             binding.begun = false
@@ -1282,132 +1356,11 @@ internal class ExactVideoHost(
         val completed: Boolean,
     )
 
-    internal class SavedPlaybackPosition(
-        val generation: Int,
-        val src: String,
-        val bundled: Boolean,
-        var positionMs: Int,
-        var completed: Boolean,
-        var ended: Boolean,
-        val durationMs: Int,
-        var userPausedOverride: Boolean? = null,
-        var userMutedOverride: Boolean? = null,
-        var authoredPaused: Boolean = true,
-        var authoredMuted: Boolean = false,
-        var authoredPosition: Float = -1f,
-    ) {
-        /** The app moved the video while it had no player. The next one makes the move. */
-        var moved = false
-
-        fun move(ms: Int) {
-            moved = true
-            positionMs = ms
-            completed = atEnd(ms, durationMs)
-        }
-    }
-
-    internal class VideoPositionStore {
-        private val positions = HashMap<Int, SavedPlaybackPosition>(4)
-
-        fun save(
-            nodeId: Int,
-            generation: Int,
-            src: String,
-            bundled: Boolean,
-            positionMs: Int,
-            completed: Boolean,
-            ended: Boolean = completed,
-            durationMs: Int = 0,
-            controls: Boolean = false,
-            userPausedOverride: Boolean? = null,
-            userMutedOverride: Boolean? = null,
-            authoredPaused: Boolean = true,
-            authoredMuted: Boolean = false,
-            authoredPosition: Float = -1f,
-            current: VideoSpec? = null,
-        ) {
-            if (src.isEmpty()) return
-            positions[nodeId] = SavedPlaybackPosition(
-                generation = generation,
-                src = src,
-                bundled = bundled,
-                positionMs = positionMs.coerceAtLeast(0),
-                completed = completed,
-                ended = ended,
-                durationMs = durationMs,
-                userPausedOverride = if (controls) userPausedOverride else null,
-                userMutedOverride = if (controls) userMutedOverride else null,
-                authoredPaused = authoredPaused,
-                authoredMuted = authoredMuted,
-                authoredPosition = authoredPosition,
-            )
-            // The same delta can change playback and take the view off screen.
-            // In that case the binding still has the previous authored values.
-            current?.let { reconcileSpec(nodeId, it) }
-        }
-
-        fun peek(nodeId: Int, generation: Int, src: String, bundled: Boolean): SavedPlaybackPosition? {
-            val saved = positions[nodeId] ?: return null
-            if (saved.generation != generation || saved.src != src || saved.bundled != bundled) {
-                positions.remove(nodeId)
-                return null
-            }
-            return saved
-        }
-
-        /** Applies what the app changed since this playhead was saved. */
-        fun reconcileSpec(nodeId: Int, spec: VideoSpec) {
-            val saved = positions[nodeId] ?: return
-            if (saved.src != spec.src || saved.bundled != spec.bundled) {
-                positions.remove(nodeId)
-                return
-            }
-            if ((!spec.background && !spec.controls) || saved.authoredPaused != spec.paused) saved.userPausedOverride = null
-            if (!spec.controls || saved.authoredMuted != spec.muted) saved.userMutedOverride = null
-            if (saved.authoredPosition != spec.position) spec.positionMs?.let(saved::move)
-            // Play starts over only if the seek left the playhead at the end.
-            if (saved.authoredPaused && !spec.paused) {
-                if (saved.completed) saved.positionMs = 0
-                saved.completed = false
-                saved.ended = false
-            }
-            saved.authoredPaused = spec.paused
-            saved.authoredMuted = spec.muted
-            saved.authoredPosition = spec.position
-        }
-
-        fun consume(nodeId: Int, generation: Int, src: String, bundled: Boolean): SavedPlaybackPosition? {
-            val saved = peek(nodeId, generation, src, bundled) ?: return null
-            positions.remove(nodeId)
-            return saved
-        }
-
-        fun retainWhere(predicate: (Int, SavedPlaybackPosition) -> Boolean) {
-            val it = positions.entries.iterator()
-            while (it.hasNext()) {
-                val e = it.next()
-                if (!predicate(e.key, e.value)) it.remove()
-            }
-        }
-
-        fun at(nodeId: Int) = positions[nodeId]
-
-        fun remove(nodeId: Int) {
-            positions.remove(nodeId)
-        }
-
-        fun clear() {
-            positions.clear()
-        }
-
-        fun size(): Int = positions.size
-    }
-
     internal companion object {
-        private fun atEnd(positionMs: Int, durationMs: Int) = durationMs > 0 && positionMs >= durationMs
-
         const val VIDEO_TAIL_MAGIC: Int = 0x45585644
         const val FLAG_CONTROLS: Int = 1 shl 5
+        /** The payload ends with the times of a part. */
+        private const val FLAG_PART: Int = 1 shl 10
 
         fun isControlsInteractive(node: SceneNode): Boolean =
             !node.inert && !node.isDisabled && !node.isPointerNone

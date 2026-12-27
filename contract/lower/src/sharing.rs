@@ -634,8 +634,12 @@ fn same_reads<'a>(
             Ref::Local(_) => None,
             r => Some(r),
         };
-        return reader.lookup(name).and_then(|(r, _)| rebase(r))
-            == owner.lookup(name).map(|(r, _)| r);
+        let owned = owner.lookup(name).map(|(r, _)| r);
+        // A name that only the reader binds, such as a view's `let`, is not the owner's to read.
+        return match reader.lookup(name) {
+            Some((r, _)) => rebase(r).is_some_and(|r| owned == Some(r)),
+            None => owned.is_none(),
+        };
     }
     match e {
         Expr::Let {

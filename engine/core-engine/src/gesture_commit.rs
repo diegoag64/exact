@@ -94,7 +94,17 @@ pub(super) fn parse_core_gesture_commit(
     kind: exact_scene::NativeEvent,
     value: &str,
     edge: [f64; 2],
+    names: [bool; 2],
+) -> Option<Vec<Value>> {
+    parse_commit(kind, value, edge, names, |_, _, _, _| Vec::new())
+}
+
+fn parse_commit(
+    kind: NativeEvent,
+    value: &str,
+    edge: [f64; 2],
     [names_primary, names_character]: [bool; 2],
+    _extra: impl FnOnce([f64; 2], Option<u32>, [f64; 2], u8) -> Vec<Value>,
 ) -> Option<Vec<Value>> {
     use exact_scene::NativeEvent::*;
     let pixel = |v: f64| (v as f32).is_finite();
@@ -108,10 +118,38 @@ pub(super) fn parse_core_gesture_commit(
         }
         #[cfg(any(exact_host_appkit, exact_context_events, exact_pointer_events))]
         PointerDown | PointerMove | PointerUp | PointerCancel | Contextmenu => {
+            let mut moved = [0.; 2];
+            let mut holder = None;
+            let mut value = value;
+            if cfg!(exact_host_appkit) && exact_core_plan::EVENT_FACTS {
+                if value.len() > 256 {
+                    return None;
+                }
+                if let Some((sample, node)) = value.split_once('!') {
+                    if !matches!(kind, PointerMove | PointerUp | PointerCancel) {
+                        return None;
+                    }
+                    holder = Some(node.parse().ok()?);
+                    value = sample;
+                }
+                if let Some((sample, delta)) = value.split_once(';') {
+                    if kind == Contextmenu {
+                        return None;
+                    }
+                    moved = parse_n(delta, 2)?.try_into().ok()?;
+                    if !moved.into_iter().all(pixel) || kind == PointerDown && moved != [0.; 2] {
+                        return None;
+                    }
+                    value = sample;
+                }
+            }
             // A host that measures text ends the value with the character's offsets, or -1 twice.
             // The development host always does, also for a plan whose record has no such field.
-            let (nums, character) = match parse_n(value, 7) {
-                Some(nums) => (nums, None),
+            let contact = cfg!(exact_pointer_events)
+                && kind != Contextmenu
+                && value.matches(',').count() == 7;
+            let (nums, character) = match parse_n(value, if contact { 8 } else { 7 }) {
+                Some(nums) => (nums, (contact && names_character).then_some(Value::NONE)),
                 None if !cfg!(any(test, exact_mac_characters, exact_context_events)) => {
                     return None
                 }
@@ -127,22 +165,38 @@ pub(super) fn parse_core_gesture_commit(
                     (nums, names_character.then_some(character))
                 }
             };
+            let id = if contact {
+                let id = nums[7];
+                if !(1.0..=u32::MAX as f64).contains(&id) || id.fract() != 0. {
+                    return None;
+                }
+                id
+            } else {
+                1.
+            };
             let [x, y, client_x, client_y, pressure, buttons, flags] = nums[..7] else {
                 return None;
             };
             if !nums[..4].iter().copied().all(pixel)
                 || !(0.0..=1.0).contains(&pressure)
-                || !(0.0..=47.0).contains(&flags)
+                || !(0.0..=255.0).contains(&flags)
                 || flags.fract() != 0.0
             {
                 return None;
             }
             // The modifiers take four bits, and the next two name a finger or a pen.
             let flags = flags as u8;
-            let pointer = ["mouse", "touch", "pen"][usize::from(flags >> 4)];
+            if !cfg!(exact_host_appkit) && flags > 47 {
+                return None;
+            }
+            let device = (flags >> 4) & 3;
+            let pointer = *["mouse", "touch", "pen"].get(usize::from(device))?;
             let button = match (kind, buttons) {
-                (Contextmenu, 0.0) if flags > 15 => -1.0,
-                _ if flags > 15 && (kind == Contextmenu || !cfg!(exact_pointer_events)) => {
+                (Contextmenu, 0.0) if device != 0 => -1.0,
+                _ if device != 0
+                    && !(cfg!(exact_host_appkit) && device == 2)
+                    && (kind == Contextmenu || !cfg!(exact_pointer_events)) =>
+                {
                     return None
                 }
                 (PointerDown | Contextmenu, 1.0) | (PointerUp | PointerCancel, 0.0) => 0.0,
@@ -152,9 +206,13 @@ pub(super) fn parse_core_gesture_commit(
             };
             // As in a browser, only a pointer's own events have a primary pointer.
             let primary = names_primary.then_some(Value::Bool(kind != Contextmenu));
-            let optional = primary.into_iter().chain(character);
+            let optional =
+                primary
+                    .into_iter()
+                    .chain(character)
+                    .chain(_extra([x, y], holder, moved, flags));
             vec![super::pointer_record(
-                pointer,
+                (pointer, id),
                 [x, y],
                 [client_x, client_y],
                 button,
@@ -169,6 +227,8 @@ pub(super) fn parse_core_gesture_commit(
                 // A gesture program adds the pan's travel and clause to a layout pan's velocity.
                 PanRelease if value.matches(',').count() == 4 => 5,
                 DoubleTap | Pan | PanRelease | DetentRelease | HeightRelease => 2,
+                #[cfg(any(not(exact_core_product), exact_pinch))]
+                Pinch | PinchRelease => 3,
                 TransformGeometry => 4,
                 TransformRelease => 6,
                 _ => return None,
@@ -182,6 +242,8 @@ pub(super) fn parse_core_gesture_commit(
                 PanRelease => nums
                     .get(4)
                     .is_none_or(|&n| n >= 0.0 && n == n as u32 as f64),
+                #[cfg(any(not(exact_core_product), exact_pinch))]
+                Pinch | PinchRelease => nums.iter().copied().all(pixel) && nums[0] as f32 > 0.0,
                 TransformRelease => nums[..3].iter().copied().all(pixel) && nums[2] as f32 > 0.0,
                 _ => true,
             };
@@ -253,7 +315,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// Ends the press that this element's `pointerdown` began, even when the page has since covered
     /// or disabled the element. Such a press ends as a cancelled one does: with `pointercancel`, or
     /// with `pointerup` where nothing hears that.
-    #[cfg(all(exact_native, exact_pointer_events))]
+    #[cfg(all(exact_native, any(exact_host_appkit, exact_pointer_events)))]
     pub(super) fn dispatch_press_end(
         &mut self,
         target: Target,
@@ -261,8 +323,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         value: &str,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        let Some(args) = parse_core_gesture_commit(kind, value, [0.; 2], self.pointer_names())
-        else {
+        let Some(args) = self.gesture_args(target, kind, value, [0.; 2]) else {
             return Verdict::AppRefused;
         };
         let Some(id) = self.navigable(target, kind) else {
@@ -383,6 +444,33 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         [sends, measures && self.plan.names_character()]
     }
 
+    pub(super) fn gesture_args(
+        &self,
+        target: Target,
+        kind: NativeEvent,
+        value: &str,
+        edge: [f64; 2],
+    ) -> Option<Vec<Value>> {
+        let names = self.pointer_names();
+        #[cfg(all(exact_host_appkit, not(exact_core_no_std)))]
+        if exact_core_plan::EVENT_FACTS {
+            let session = self.session.as_ref()?;
+            return parse_commit(kind, value, edge, names, |point, holder, moved, flags| {
+                // A drag targets the element that holds the pointer, even over another one.
+                let point = holder.is_none().then_some(point);
+                let node = holder.unwrap_or(target.node);
+                let inner = || Self::event_target(&self.view, session, node, point);
+                self.plan
+                    .optional_fields("PointerEvent")
+                    .filter(|name| !matches!(*name, "isPrimary" | "characterRange"))
+                    .map(|name| session.pointer_field(name, inner, moved, flags))
+                    .collect()
+            });
+        }
+        let _ = target;
+        parse_core_gesture_commit(kind, value, edge, names)
+    }
+
     pub(super) fn dispatch_gesture(
         &mut self,
         target: Target,
@@ -397,10 +485,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         } else {
             [0.; 2]
         };
-        let Some(args) = parse_core_gesture_commit(kind, value, edge, self.pointer_names()) else {
+        let Some(args) = self.gesture_args(target, kind, value, edge) else {
             return Verdict::AppRefused;
         };
-        let slot = self.live_native_slot(target, true);
+        let ends_pinch =
+            cfg!(any(not(exact_core_product), exact_pinch)) && kind == NativeEvent::PinchRelease;
+        let slot = if ends_pinch {
+            self.navigable(target, kind)
+        } else {
+            self.live_native_slot(target, true)
+        };
         #[cfg(exact_canvas_pans)]
         let slot = slot.filter(|&id| {
             use exact_scene::NativeEvent::{Pan, PanCancel, PanRelease};

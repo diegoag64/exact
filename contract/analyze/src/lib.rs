@@ -638,6 +638,8 @@ fn check_handler(
             attr,
             "pan"
                 | "panrelease"
+                | "pinch"
+                | "pinchrelease"
                 | "detentrelease"
                 | "heightrelease"
                 | "transformgeometry"

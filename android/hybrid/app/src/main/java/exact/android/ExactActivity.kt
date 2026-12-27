@@ -147,7 +147,7 @@ open class ExactActivity : CaptureActivity() {
         if (EXACT_WALL_CLOCK) wallClock?.register()
         if (ORIENTATION_LOCK) bindOrientation { owner.scheduleDrain { drainOwner() } }
         if (EXACT_REDUCED_MOTION) bindMotion(owner, { sessionHandle }, ::nowMs) { drainOwner() }
-        bootStartMs = SystemClock.uptimeMillis()
+        bootStartMs = SystemClock.elapsedRealtime()
 
         // Only a UI launch can start these workers. Neither needs window geometry.
         httpTransport = if (appHost != null) {
@@ -1367,7 +1367,7 @@ open class ExactActivity : CaptureActivity() {
         }
     }
 
-    internal fun nowMs(): Long = (SystemClock.uptimeMillis() - bootStartMs).coerceAtLeast(0L)
+    internal fun nowMs(): Long = (SystemClock.elapsedRealtime() - bootStartMs).coerceAtLeast(0L)
 
     override fun onDestroy() {
         splashExit.finish()

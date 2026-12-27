@@ -232,7 +232,13 @@ impl List {
                 if let Some(space) = self.section_space.filter(|space| space.places(i)) {
                     let section = r.nodes.first_mut().ok_or(Trap::Malformed { pc: 0 })?;
                     let ends = (i == 0, i + 1 == self.len());
-                    space.place(p, section.declaration, ends, section.fields.iter_mut());
+                    space.place(
+                        p,
+                        section.declaration,
+                        ends,
+                        section.fields.iter_mut(),
+                        &mut section.children,
+                    );
                 }
                 #[cfg(exact_list_selection)]
                 self.project_selection(p, scope, i, initial, &mut r.nodes, &mut r.reads)?;

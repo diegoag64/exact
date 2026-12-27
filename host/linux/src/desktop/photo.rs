@@ -1,7 +1,10 @@
 //! A photo keeps the runtime between taps. Each touch sequence has its own contact.
 use super::*;
 use exact_motion::{
-    gesture::{GestureProgramEvent as Event, GestureRuntime, PointerPhase as Phase, PointerSample},
+    gesture::{
+        GestureCommitKind::PanRelease, GestureProgramEvent as Event, GestureRuntime,
+        PointerPhase as Phase, PointerSample,
+    },
     Change, Engine, Property as Slot, Value,
 };
 use glib::Propagation::{self, Proceed, Stop};
@@ -177,7 +180,8 @@ impl Photo {
                     ..
                 } => self.cancel_click(),
                 Event::Commit(c) => {
-                    self.committed = true;
+                    // A pan alone leaves the element where the app puts it.
+                    self.committed |= !matches!(c.kind, PanRelease { .. });
                     let _ = tx.send(Action::Gesture(target, self.frame, c.kind));
                 }
                 _ => {}

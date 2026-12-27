@@ -11,6 +11,7 @@ import java.util.List;
 
 /** Records the calls that change playback. A test decides what {@link #isPlaying} answers. */
 public class MediaPlayer {
+    public static final int SEEK_PREVIOUS_SYNC = 0;
     public static final int SEEK_CLOSEST = 3;
 
     public interface OnPreparedListener { void onPrepared(MediaPlayer mp); }
@@ -90,13 +91,9 @@ public class MediaPlayer {
     public boolean isLooping() { return looping; }
     public void setLooping(boolean value) { looping = value; }
     public void setVolume(float left, float right) { calls.add("volume " + left + "," + right); }
-    public void seekTo(int ms) {
-        position = ms;
-        calls.add("seek " + ms);
-    }
     public void seekTo(long ms, int mode) {
         position = (int) ms;
-        calls.add("seek " + ms + (mode == SEEK_CLOSEST ? " closest" : " mode " + mode));
+        calls.add("seek " + ms + (mode == SEEK_CLOSEST ? " closest" : ""));
     }
     public void start() { calls.add("start"); }
     public void pause() { calls.add("pause"); }

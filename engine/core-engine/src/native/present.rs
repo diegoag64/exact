@@ -188,12 +188,25 @@ pub(in super::super) fn present<const SELECT: u32>(
         || presentation.depth != 0
         || !sides.gestures.contains_key(&u64::from(node))
     {
-        #[cfg_attr(not(exact_layout_pan), allow(unused_mut))]
+        #[cfg_attr(not(any(exact_layout_pan, exact_canvas_pans)), allow(unused_mut))]
         if let Some(mut tr) = crate::carried::transform_row(node, paint, presentation) {
             // Keep the row that raises a bare pan to a view, even while it is off.
             #[cfg(exact_layout_pan)]
             if tr.touch_action & 4 != 0 && crate::input::pan_off(&row.properties) {
                 tr.touch_action &= !4;
+            }
+            #[cfg(any(exact_layout_pan, exact_canvas_pans))]
+            if tr.touch_action & 4 != 0 {
+                if let Some(data) = row.properties.carried() {
+                    if let Some(data) = crate::carried::column_text(data.as_ref(), PropId::Dataset)
+                    {
+                        let rtl = row
+                            .layout
+                            .is_some_and(|l| l.direction() == exact_core_plan::Direction::Rtl);
+                        tr.touch_action |=
+                            data.with_str(|s| exact_core_plan::presentation::pan_start(s, rtl));
+                    }
+                }
             }
             side(sides, tr);
         }

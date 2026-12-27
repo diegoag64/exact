@@ -2,6 +2,15 @@ import ExactNotifications
 import UIKit
 import UserNotifications
 
+// PushPresentation.swift supplies the concrete overload.
+private func pushTapPath(_: some NSObject) -> String? { nil }
+
+@MainActor func notificationScene() -> UIWindowScene? {
+  let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+  return windows.first { $0.activationState == .foregroundActive && $0.keyWindow != nil }
+    ?? windows.first { $0.keyWindow != nil } ?? windows.first
+}
+
 /// A scene connection and a delegate callback can describe the same delivery.
 /// A repeating request keeps its identifier but has a new delivery date.
 final class ReminderTap: Sendable {
@@ -9,7 +18,9 @@ final class ReminderTap: Sendable {
   private let delivery: String
 
   init?(_ response: UNNotificationResponse?) {
-    guard let response, let path = response.exactReminderPath else { return nil }
+    guard let response,
+      let path = response.exactReminderPath ?? pushTapPath(response)
+    else { return nil }
     let notification = response.notification
     self.path = path
     delivery =
@@ -61,9 +72,8 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
     Task { @MainActor in
       defer { completion() }
       guard let tap else { return }
-      let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
       guard
-        let scene = target ?? windows.first(where: { $0.keyWindow != nil }) ?? windows.first,
+        let scene = target ?? notificationScene(),
         let delegate = scene.delegate as? SceneDelegate,
         let screen = delegate.window?.rootViewController as? ScreenController
       else {

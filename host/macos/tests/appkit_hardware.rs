@@ -680,7 +680,7 @@ private let macSendSplitWidth = ";
         "Activation" => Some("-lLocalAsker"),
         "Streams" => Some("-lLocalDeck"),
         "Definitions" => Some("-lExactDictionary"),
-        "Pasteboard" | "Article" => Some("-lExactClipboard"),
+        "Pasteboard" | "Article" | "Copied" => Some("-lExactClipboard"),
         _ => None,
     } {
         compile
@@ -709,6 +709,10 @@ private let macSendSplitWidth = ";
     }
     if selected.archive_plan.clipboard_writer {
         mail::clipboard::link_named_board(&mut compile, &ws, &work, &root);
+    } else if selected.archive_plan.clipboard_html {
+        compile
+            .arg("-I")
+            .arg(ws.join("modules/packages/clipboard/swift/include"));
     }
     if selected.webview {
         compile.arg(ws.join("modules/packages/webview/swift/ExactWebView.swift"));

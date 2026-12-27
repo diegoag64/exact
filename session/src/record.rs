@@ -24,6 +24,7 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
             next_turn: self.engine.next_turn_index(),
             now_ms: self.engine.read_engine().now_ms(),
             position,
+            platform: self.mode.platform().map(str::to_owned),
         }
     }
 

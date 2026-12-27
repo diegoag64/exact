@@ -5,7 +5,7 @@ use exact_scene::{
     TextStyle,
 };
 #[cfg(exact_native)]
-use exact_scene::{ButtonFace, Effect, FieldHints, Gesture, ScrollPosition, SnapArea, SnapPort};
+use exact_scene::{ButtonFace, Effect, Gesture, ScrollPosition, SnapArea, SnapPort};
 #[cfg(exact_canvas_images)]
 use exact_scene::{ImageSource, ImageStyle};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -29,23 +29,6 @@ use whole::update_inert;
 pub use wire::*;
 
 impl Session {
-    #[cfg(exact_native)]
-    fn placeholder(&self, id: u32) -> &str {
-        // A button uses the field's slot. Keep the delimiter to distinguish its value
-        // from a date picker's placeholder without copying the text.
-        #[cfg(exact_access_options)]
-        if let Some((_, row)) = self.snapshot.row::<exact_scene::AdvisoryTitle>(id) {
-            if let Some((at, _)) = row.match_indices('\u{1}').nth(2) {
-                if at + 1 < row.len() {
-                    return &row[at..];
-                }
-            }
-        }
-        self.snapshot
-            .row::<FieldHints>(id)
-            .map_or("", |(_, hint)| hint)
-    }
-
     fn scroll_feedback(&self, id: u32) -> (f32, f32, bool) {
         let across = self.engine().reports_scroll_x(id);
         let (lo, hi) = (self.quiet_interval(id)).unwrap_or((f32::INFINITY, f32::NEG_INFINITY));
@@ -479,6 +462,8 @@ impl Session {
             mark_rows!(access_actions, MASK_META_STR);
             #[cfg(exact_access_sets)]
             mark_rows!(access_sets, MASK_META_STR);
+            #[cfg(exact_interest)]
+            mark_rows!(invocations, MASK_META_STR);
             #[cfg(any(exact_access_options, exact_advisory))]
             mark_rows!(advisory_titles, MASK_META_STR);
             #[cfg(all(exact_native, any(exact_android_shortcuts, not(target_os = "android"))))]
@@ -566,6 +551,8 @@ impl Session {
                     Some(Table::AccessActions) => MASK_META_STR,
                     #[cfg(exact_access_sets)]
                     Some(Table::AccessSet) => MASK_META_STR,
+                    #[cfg(exact_interest)]
+                    Some(Table::Invocation) => MASK_META_STR,
                     #[cfg(any(exact_access_options, exact_advisory))]
                     Some(Table::AdvisoryTitle) => MASK_META_STR,
                     #[cfg(all(
@@ -1238,6 +1225,13 @@ impl Session {
                         push_u32(&mut buf, value);
                     }
                     push_str(&mut buf, role);
+                }
+                #[cfg(exact_interest)]
+                if let Some((inv, _)) = self.snapshot.row::<exact_scene::Invocation>(id) {
+                    if inv.interest != 0 {
+                        buf.push(0x2d);
+                        push_u32(&mut buf, inv.interest);
+                    }
                 }
                 #[cfg(exact_advisory)]
                 if let Some((_, row)) = self.snapshot.row::<exact_scene::AdvisoryTitle>(id) {

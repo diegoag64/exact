@@ -18,6 +18,8 @@ struct State {
     keys: bool,
     /// Focus, not the pointer, asked for the current hint.
     by_focus: bool,
+    /// GTK put the pointer over a button, but it has not moved there yet.
+    rests: bool,
     timer: Option<glib::SourceId>,
     asked: Option<Target>,
     scrolls: Vec<(gtk4::Adjustment, glib::SignalHandlerId)>,
@@ -98,7 +100,10 @@ impl Hints {
         let weak = Rc::downgrade(self);
         press.connect_pressed(move |_, _, _, _| {
             if let Some(hints) = weak.upgrade() {
-                hints.state.borrow_mut().keys = false;
+                let mut state = hints.state.borrow_mut();
+                state.keys = false;
+                state.rests = false;
+                drop(state);
                 hints.dismiss();
             }
         });
@@ -108,6 +113,7 @@ impl Hints {
         let weak = Rc::downgrade(self);
         wheel.connect_scroll(move |_, _, _| {
             if let Some(hints) = weak.upgrade() {
+                hints.state.borrow_mut().rests = false;
                 hints.dismiss();
             }
             glib::Propagation::Proceed
@@ -132,6 +138,24 @@ impl Hints {
                 .current_event_device()
                 .is_some_and(|d| d.source() == gdk::InputSource::Touchscreen);
             if let Some(hints) = weak.upgrade().filter(|_| !touch) {
+                let mut state = hints.state.borrow_mut();
+                let hint = state.timer.is_some() || state.asked.is_some();
+                // GTK can first tell of a pointer that rested here before the window opened after
+                // the first key. The hint of the focus stays until the pointer moves.
+                if state.by_focus && hint {
+                    state.pointer = Some(target);
+                    state.rests = true;
+                    return;
+                }
+                drop(state);
+                hints.enter(motion.widget(), target, false);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        motion.connect_motion(move |motion, _, _| {
+            // A motion that GTK makes up after a layout has no time.
+            let moved = motion.current_event_time() != 0;
+            if let Some(hints) = weak.upgrade().filter(|h| moved && h.state.borrow().rests) {
                 hints.enter(motion.widget(), target, false);
             }
         });
@@ -191,6 +215,7 @@ impl Hints {
         let mut state = self.state.borrow_mut();
         state.timer = Some(timer);
         state.by_focus = by_focus;
+        state.rests &= by_focus;
         let source = if by_focus {
             &mut state.focus
         } else {
@@ -218,6 +243,7 @@ impl Hints {
 
     fn leave(&self, target: Target, by_focus: bool) {
         let mut state = self.state.borrow_mut();
+        state.rests &= by_focus;
         let source = if by_focus {
             &mut state.focus
         } else {

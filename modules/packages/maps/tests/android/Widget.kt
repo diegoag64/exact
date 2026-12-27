@@ -6,6 +6,9 @@ import android.view.ViewGroup
 
 open class FrameLayout(context: Context) : ViewGroup(context) {
     class LayoutParams(width: Int, height: Int, val gravity: Int = -1) : ViewGroup.LayoutParams(width, height) {
+        /** Where a frame of [room] pixels puts the left edge. Without a gravity this follows the layout direction. */
+        fun left(room: Int, rightToLeft: Boolean) = if (gravity == -1 && rightToLeft) room - width else 0
+
         companion object {
             const val MATCH_PARENT = -1
             const val WRAP_CONTENT = -2

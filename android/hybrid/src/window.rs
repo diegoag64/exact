@@ -199,27 +199,24 @@ impl Session {
         if viewport.width <= 0. || viewport.height <= 0. {
             return None;
         }
-        if policy.is_none() {
-            self.resize(viewport, edges, now_ms);
+        let mut sample = self.engine().viewport_sample();
+        sample.width = viewport.width;
+        sample.height = viewport.height;
+        sample.font = viewport.font;
+        sample.safe_area = edges;
+        sample.keyboard_height = keyboard;
+        // Without a policy, the page or its bottom safe area already ends at the keyboard.
+        let gap = if safe || policy.is_none() {
+            bottom
         } else {
-            let mut sample = self.engine().viewport_sample();
-            sample.width = viewport.width;
-            sample.height = viewport.height;
-            sample.font = viewport.font;
-            sample.safe_area = edges;
-            sample.keyboard_height = keyboard;
-            let gap = if safe {
-                bottom
-            } else {
-                window.height - viewport.height
-            };
-            let verdict = self.engine_mut().resize_placed(sample, gap);
-            let refused = crate::resize_error(&self.engine, "resize", verdict);
-            self.pump_loader(now_ms);
-            if let Some(error) = refused {
-                self.record_resize_error(error);
-                return None;
-            }
+            window.height - viewport.height
+        };
+        let verdict = self.engine_mut().resize_placed(sample, gap);
+        let refused = crate::resize_error(&self.engine, "resize", verdict);
+        self.pump_loader(now_ms);
+        if let Some(error) = refused {
+            self.record_resize_error(error);
+            return None;
         }
         Some(bottom)
     }
@@ -293,7 +290,9 @@ impl Session {
         Self::open_window(engine, viewport, insets, inputs, url, saved_nav)
     }
 
-    /// Drain the owner for changed subscriptions and report any refusal.
+    /// Run the tasks that the change makes due, drain the owner for changed subscriptions and
+    /// report any refusal. The host's timer stops before the page is hidden and starts after it
+    /// is shown, so a task left to that timer would miss a change or see two as none.
     #[cfg(any(exact_page, not(exact_core_product)))]
     pub fn set_window_visibility(
         &mut self,
@@ -302,7 +301,11 @@ impl Session {
         loader_now_ms: u64,
     ) -> bool {
         match self.engine.set_window_visibility(focused, hidden) {
-            Ok(true) => self.pump_loader(loader_now_ms),
+            Ok(true) => {
+                self.pump_loader(loader_now_ms);
+                #[cfg(any(exact_clock, not(exact_core_product)))]
+                self.run_due(loader_now_ms);
+            }
             Ok(false) => return false,
             Err(error) => self.error = format!("window visibility refused: {error:?}"),
         }

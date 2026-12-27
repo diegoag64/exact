@@ -111,8 +111,14 @@ pub fn conflict(file: &File, table: &exact_route::Table, later: &str) -> Option<
     use contract_syntax::RouteParamKindAst;
     use exact_route::loc::{check_path_patterns, PathPattern};
     let ordered = |pair: &[PathPattern<'_>]| check_path_patterns(pair).is_ok();
-    let typed = |r: &RouteDecl| (r.path_params.iter()).any(|p| p.kind != RouteParamKindAst::Text);
-    let typed = file.routes.as_ref()?.rows.iter().any(typed);
+    let typed = |r: &RouteDecl| {
+        let mut params = r.path_params.iter();
+        let param = params.find(|p| p.kind != RouteParamKindAst::Text)?;
+        Some(format!(
+            "{} takes :{} as {}",
+            r.name, param.name, param.kind
+        ))
+    };
     let rows = &file.routes.as_ref()?.rows;
     let nonplain = rows
         .iter()
@@ -130,8 +136,27 @@ pub fn conflict(file: &File, table: &exact_route::Table, later: &str) -> Option<
         for (j, first) in rows[..i].iter().enumerate().filter(|(_, r)| !r.notfound) {
             let a = Pattern::route(first, pages(j));
             let b = Pattern::route(row, pages(i));
+            let origin = |r: &RouteDecl| {
+                r.mount.map_or_else(
+                    || r.name.clone(),
+                    |at| format!("{} (declared at {} and mounted at {at})", r.name, r.span),
+                )
+            };
+            let open = pages(i).is_none() && pages(j).is_none();
             let Some(url) = a.shared_url(&b, file) else {
-                continue;
+                let taken = |by: &Pattern<'_>, from: &Pattern<'_>| {
+                    Pattern { types: &[], ..*by }.shared_url(from, file)
+                };
+                let Some(url) = open.then(|| taken(&a, &b)).flatten() else {
+                    continue;
+                };
+                let fix = if taken(&b, &a).is_none() {
+                    format!("Declare {} first.", row.name)
+                } else {
+                    "Choose disjoint patterns.".into()
+                };
+                let (first, row) = (origin(first), origin(row));
+                return Some(format!("{url} is an address of {row}, but {first} comes first and has the same shape. A route is chosen before its parameter types are read. {fix}"));
             };
             let pair = [first, row].map(|r| PathPattern {
                 name: &r.name,
@@ -140,25 +165,20 @@ pub fn conflict(file: &File, table: &exact_route::Table, later: &str) -> Option<
             });
             let captures = first.pattern.contains("/:") && row.pattern.contains("/:");
             let needs_plain = nonplain.filter(|_| captures);
-            let typed = captures && typed;
-            let open = pages(i).is_none() && pages(j).is_none();
-            if open && needs_plain.is_none() && !typed && ordered(&pair) {
+            let typed = (captures && open)
+                .then(|| typed(first).or_else(|| typed(row)))
+                .flatten();
+            if open && needs_plain.is_none() && typed.is_none() && ordered(&pair) {
                 continue;
             }
             let fix = if let Some(offender) = needs_plain {
                 format!("Overlapping capture routes need plain literal segments throughout the table. Use only ASCII letters, digits, -, ., _ or ~ in {} or choose disjoint patterns.", offender.name)
-            } else if open && typed && ordered(&pair) {
-                "Two routes with parameters can share a URL only in a table without typed path parameters. Choose disjoint patterns.".into()
+            } else if let Some(typed) = typed {
+                format!("Two routes with parameters can share a URL only if all of these parameters are text, and {typed}. Choose disjoint patterns.")
             } else if open && ordered(&[pair[1], pair[0]]) {
                 format!("Declare {} first. Of two routes that match one URL, the first in the table opens it.", row.name)
             } else {
                 "Choose disjoint patterns.".into()
-            };
-            let origin = |r: &RouteDecl| {
-                r.mount.map_or_else(
-                    || r.name.clone(),
-                    |at| format!("{} (declared at {} and mounted at {at})", r.name, r.span),
-                )
             };
             return Some(format!(
                 "{} and {} both match {url}. {fix}",
@@ -219,8 +239,10 @@ fn constant(value: &Expr) -> Option<Constant> {
     }
 }
 
-/// Earlier rows that could own this path given the arguments known at build time.
+/// Earlier rows that could own this path given the arguments known at build time. A row with a
+/// list of pages owns only those.
 pub fn reservations(
+    file: &File,
     table: &exact_route::Table,
     args: &[Expr],
     span: Span,
@@ -239,43 +261,106 @@ pub fn reservations(
         if earlier.notfound || parts(&earlier.pattern).count() != parts(pattern).count() {
             continue;
         }
-        let mut tests = Vec::new();
-        let mut path = String::new();
+        let pages = earlier.allowed_values.as_deref();
+        // Every way in which this row can take the path: the tests, and an example.
+        let mut ways = vec![(Reservation::new(), String::new())];
         let mut input = values.iter().enumerate();
         for (part, other) in parts(pattern).zip(parts(&earlier.pattern)) {
-            path.push('/');
             let capture = other.starts_with(':');
-            if part.starts_with(':') {
-                let Some((i, value)) = input.next() else {
-                    continue 'row;
-                };
-                if let Some(value) = constant(value).map(Constant::text) {
-                    if !capture && literal(other) != value {
-                        continue 'row;
-                    }
-                    path.push_str(&exact_route::encode_uri_component(&value));
-                } else if capture {
-                    path.push('x');
-                } else {
-                    path.push_str(other);
-                    tests.push((i, literal(other)));
+            let admits = |value: &str| match pages.filter(|_| capture) {
+                Some(pages) => pages.iter().any(|page| page == value),
+                None => capture || literal(other) == value,
+            };
+            let mut known = |text: &str| {
+                for (_, path) in &mut ways {
+                    path.push('/');
+                    path.push_str(text);
                 }
-            } else if capture || literal(part) == literal(other) {
-                path.push_str(part);
-            } else {
+            };
+            if !part.starts_with(':') {
+                if !admits(&literal(part)) {
+                    continue 'row;
+                }
+                known(part);
+                continue;
+            }
+            let Some((i, value)) = input.next() else {
                 continue 'row;
+            };
+            if let Some(value) = constant(value).map(Constant::text) {
+                if !admits(&value) {
+                    continue 'row;
+                }
+                known(&exact_route::encode_uri_component(&value));
+            } else if capture && pages.is_none() {
+                known("x");
+            } else {
+                let one = [literal(other)];
+                let mut owned = pages.filter(|_| capture).unwrap_or(&one).to_vec();
+                owned.retain(|value| capture_admits(file, name, part, value));
+                ways = (ways.iter())
+                    .flat_map(|(tests, path)| {
+                        owned.iter().map(move |value| {
+                            let mut tests = tests.clone();
+                            tests.push((i, value.clone()));
+                            let text = exact_route::encode_uri_component(value);
+                            (tests, format!("{path}/{text}"))
+                        })
+                    })
+                    .collect();
             }
         }
-        if tests.is_empty() {
+        if let Some((_, path)) = ways.iter().find(|(tests, _)| tests.is_empty()) {
             return err(
                 "route-unknown",
                 format!("path(\"{name}\", ...) opens another destination. {path} is reserved for {}. Choose a different path value.", earlier.name),
                 span,
             );
         }
-        result.push(tests);
+        result.extend(ways.into_iter().map(|(tests, _)| tests));
     }
     Ok(result)
+}
+
+/// Whether the type of this capture of a route, such as `:id`, admits `value`.
+pub fn capture_admits(file: &File, route: &str, capture: &str, value: &str) -> bool {
+    let mut rows = file.routes.iter().flat_map(|routes| &routes.rows);
+    rows.find(|r| r.name == route)
+        .is_none_or(|r| Pattern::route(r, None).admits(capture, value, file))
+}
+
+/// Whether a listed page has an address that an open route also takes. `admits` reads the type
+/// that a route gives to a capture: `(route, capture, value)`.
+pub fn shares_pages(table: &exact_route::Table, admits: impl Fn(&str, &str, &str) -> bool) -> bool {
+    let literal = |part| exact_route::loc::decode_url(part, false);
+    let rows = || table.routes.iter().filter(|r| !r.notfound);
+    rows().any(|listed| {
+        let Some(pages) = listed.allowed_values.as_deref().filter(|p| !p.is_empty()) else {
+            return false;
+        };
+        rows().filter(|r| r.allowed_values.is_none()).any(|open| {
+            let (a, b) = (&listed.pattern, &open.pattern);
+            let takes = |part, value: &str| admits(&open.name, part, value);
+            parts(a).count() == parts(b).count()
+                && parts(a).zip(parts(b)).all(|(a, b)| {
+                    match (a.starts_with(':'), b.starts_with(':')) {
+                        (true, true) => pages.iter().any(|page| takes(b, page)),
+                        (false, true) => takes(b, &literal(a)),
+                        (true, false) => pages.contains(&literal(b)),
+                        (false, false) => literal(a) == literal(b),
+                    }
+                })
+        })
+    })
+}
+
+/// The routes with the pages that each lists, once those have been evaluated.
+pub fn listed_table(file: &File) -> Option<exact_route::Table> {
+    let mut table = table(file.routes.as_ref()?);
+    for route in &mut table.routes {
+        route.allowed_values = file.route_static_pages(&route.name).map(<[_]>::to_vec);
+    }
+    Some(table)
 }
 
 /// The first two open rows that match one URL, with that URL and where the later one is.
@@ -310,14 +395,17 @@ pub fn shared_urls(file: &File, captures: bool) -> Option<(Span, String)> {
 
 /// A named path becomes a string during lowering. Reject a call that could
 /// produce a different destination before that name is lost.
-pub fn check_reserved_paths(file: &File, root: &Component) -> Result<(), TypeError> {
+pub fn check_reserved_paths(
+    file: &File,
+    table: &exact_route::Table,
+    root: &Component,
+) -> Result<(), TypeError> {
     let Some(routes) = &file.routes else {
         return Ok(());
     };
     if file.fns.iter().any(|f| f.name == "path") {
         return Ok(());
     }
-    let table = table(routes);
     // Only the expanded outlet knows each relative call's name and captures.
     let bound = (!routes.fragments.is_empty())
         .then(|| component_expressions(std::iter::once(root)))
@@ -326,7 +414,7 @@ pub fn check_reserved_paths(file: &File, root: &Component) -> Result<(), TypeErr
         .filter(|e| matches!(e, Expr::Call(name, _, _) if name == "path"));
     for call in calls(file, "path").into_iter().chain(bound) {
         if let Expr::Call(_, args, span) = call {
-            reservations(&table, args, *span)?;
+            reservations(file, table, args, *span)?;
         }
     }
     Ok(())

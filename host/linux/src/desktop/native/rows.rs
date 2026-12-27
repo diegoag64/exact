@@ -27,8 +27,12 @@ pub(in crate::desktop) fn plain(c: &Control) -> bool {
 }
 
 impl Mounts {
-    pub(super) fn button(&self) -> Button {
-        let button: Button = glib::Object::new::<Pressable>().upcast();
+    pub(super) fn button(&self, row: bool) -> Button {
+        let button: Button = if row {
+            glib::Object::new::<lined::Press>().upcast()
+        } else {
+            glib::Object::new::<Pressable>().upcast()
+        };
         button.set_has_frame(false);
         let style = self.focus.get_or_init(|| {
             let style = gtk4::CssProvider::new();
@@ -54,7 +58,7 @@ impl Mounts {
         let row: Fixed = glib::Object::new::<Group>().upcast();
         row.set_accessible_role(Ar::ListItem);
         row.set_size_request(width, height);
-        let button = self.button();
+        let button = self.button(false);
         button.update_property(&[Property::Label(title)]);
         button.set_size_request(width, height);
         button.set_parent(&row);
@@ -64,12 +68,14 @@ impl Mounts {
     pub(super) fn group(&self, c: &Control) -> Widget {
         if plain(c) {
             let mut rows = self.rows.borrow_mut();
-            if let Some(i) = rows
-                .iter()
-                .rposition(|(list, row)| Some(*list) == c.parent && row.ref_count() == 1)
-            {
+            if let Some(i) = rows.iter().rposition(|(list, row)| {
+                Some(*list) == c.parent && row.ref_count() == 1 && lined::fits(row, c.row.is_some())
+            }) {
                 return rows.swap_remove(i).1;
             }
+        }
+        if c.row.is_some() {
+            return lined::row(c.fades);
         }
         if c.fades {
             return glib::Object::new::<fading::Fading>().upcast();

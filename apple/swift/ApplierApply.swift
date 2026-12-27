@@ -17,11 +17,16 @@ extension SessionView {
       worked("gates", id)
       let available = n.flags & SceneFlag.disabled == 0
       let enabled = available && !inputInert(id)
+      applyPointer(self, snapshot, view, id, enabled)
       #if FIELD_CHANGE && (CAPTURED_SHOWN || CANVAS_FIELD_EVENTS)
         if !enabled { cancelFieldChange(id) }
       #endif
       #if HOVER
         let interactive = enabled && acceptsPointerInput(view, n)
+      #elseif FIELD
+        let editable = n.flags & SceneFlag.editable != 0
+        let interactive =
+          enabled && (view is UITextField ? editable : !isNonInteractiveTextView(view))
       #else
         let interactive = enabled && !isNonInteractiveTextView(view)
       #endif
@@ -32,12 +37,6 @@ extension SessionView {
         let showEnabled = n.kind == SceneKind.field.rawValue ? enabled : available
         if control.isEnabled != showEnabled { control.isEnabled = showEnabled }
       }
-      #if FIELD && !HOVER
-        if view is UITextField {
-          let fieldOn = enabled && n.flags & SceneFlag.editable != 0
-          if view.isUserInteractionEnabled != fieldOn { view.isUserInteractionEnabled = fieldOn }
-        }
-      #endif
       applyTextAreaGate(self, view, enabled: enabled, node: n)
       applyTextSelection(self, id, view, enabled)
       applyKeySurface(self, view, n, enabled: enabled)
@@ -368,6 +367,11 @@ extension SessionView {
       }
     #else
       try snapshot.apply(revision)
+    #endif
+    pointerGates(revision, snapshot, &gates)
+    #if CANONICAL
+      CanonicalPages.of(self)?.apply(revision, snapshot)
+      defer { CanonicalPages.of(self)?.show() }
     #endif
     snapshot.updateGrid(revision, traitCollection.displayScale, &geometry)
     syncSharedElements(self, applying: true)

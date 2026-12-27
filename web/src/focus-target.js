@@ -103,7 +103,7 @@ function commandTargets({nodes,rows},key){
   if(nodes.size!==1){/*control.focus-ambiguous*/}
   const node=nodes.values().next().value;
   for(let parent=node;;parent=parent.parentElement){
-    if(parent.hasAttribute('inert')){/*control.focus-inert*/}
+    if(/*control.check-inert*/parent.hasAttribute('inert')){/*control.focus-inert*/}
     if(/*control.check-aria*/parent.getAttribute('aria-hidden')==='true'){/*control.focus-hidden*/}
     if(parent===r)break;
   }

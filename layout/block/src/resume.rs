@@ -61,7 +61,6 @@ pub(crate) fn scroll_container(
             [Some((_, Definite(true))), Some((_, Definite(true)))]
         )
         && tree.children(node).len() <= CHUNK_SIZE * 64
-        && tree.deps(node).viewport == 0
         // The parent has fixed the port's height. Check descendants at each row.
         && (!tree.deps(node).reads_basis(1, false)
             || s.only_height_reads_block_basis(tree.calc_table()))
@@ -508,15 +507,8 @@ impl Resuming for Resume {
         }
 
         let avail_w = (inner_w - m.left - m.right).max(Z);
-        let block = if cs.display == Display::Block
-            && space.needs_orthogonal_fallback(ctx.tree.deps(key))
-        {
-            space.orthogonal_fallback()
-        } else {
-            Available::MaxContent
-        };
         let child_space = ConstraintSpace {
-            available: [Available::Definite(avail_w), block],
+            available: [Available::Definite(avail_w), Available::MaxContent],
             percent_basis: [Some(inner_w), None],
             new_formatting_context: bfc,
             margin_strut: if bfc { MarginStrut::default() } else { strut },

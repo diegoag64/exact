@@ -1016,6 +1016,14 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
                 assert_eq!(app.provider(&plan).runner(), runner);
             }
             open(&app, &plan, &worker).unwrap_or_else(|e| panic!("{runner}, {extra}: {e}"));
+            let parts = super::parts(&app, &plan);
+            let named = parts.contains(&(api::CONTEXT, api::CONTEXT_REPAIR));
+            let optional = matches!(runner, "exact-linux-queries" | "exact-linux-timed-queries");
+            assert_eq!(
+                named,
+                optional && extra == "context menu",
+                "{runner}, {extra}"
+            );
             opened
                 .lock()
                 .unwrap()
@@ -1046,6 +1054,7 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
         ("exact-linux-origin-script-http", "text command"),
         ("exact-linux-provider", "translation"),
         ("exact-linux-local", "translation"),
+        ("exact-linux-queries", "context menu"),
         ("exact-linux-reads", "translation"),
         ("exact-linux-reads-transfer", "drag"),
         ("exact-linux-script", "context menu"),
@@ -1055,6 +1064,7 @@ fn seeded_every_presenter_opens_what_the_packager_accepts() {
         ("exact-linux-script-http", "text command"),
         ("exact-linux-script-http-transfer", "drag"),
         ("exact-linux-script-motion", "swipe and a text command"),
+        ("exact-linux-timed-queries", "context menu"),
         ("exact-linux-updates", "translation"),
     ] {
         assert!(opened.contains(&wanted) || !runs(wanted.0), "{wanted:?}");

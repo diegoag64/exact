@@ -957,6 +957,51 @@ fn a_lazy_import_stays_in_a_file_of_its_own() {
     assert_ne!(directory, build("second").0);
 }
 
+// The bundler calls a wrapper that it never writes for a file that imports itself.
+#[test]
+fn a_file_that_imports_itself_lazily_loads_its_own_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let own = r#"export const own = () => import("./index.mjs");
+export const later = () => Promise.resolve().then(() => getSelection());
+export const roster = {"viewer-view": {view: class {}}};
+"#;
+    let late = [(
+        "modules/viewer/web/late.mjs",
+        "export const again = () => import(\"./late.mjs\");\n",
+    )];
+    let lazy = format!("export const late = () => import(\"./late.mjs\");\n{own}");
+    for (name, source, files) in [("alone", own, &[][..]), ("late", &lazy, &late)] {
+        let app = viewer(&tmp.path().join(name), source, files);
+        for development in [false, true] {
+            let out = tmp.path().join(format!("{name}-{development}"));
+            let options = crate::Build {
+                development,
+                ..crate::tests::options(&app, &out)
+            };
+            let result = crate::build(&options);
+            assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+            let entry = crate::tests::addressed(&out, "exact-pkg/local/viewer/*/index.mjs");
+            let entry = entry.unwrap();
+            let texts: Vec<_> = fs::read_dir(entry.parent().unwrap())
+                .unwrap()
+                .map(|file| fs::read_to_string(file.unwrap().path()).unwrap())
+                .collect();
+            assert!(texts.iter().all(|text| !text.contains("require_")));
+            assert!(
+                texts.iter().any(|text| text.contains("getSelection()")),
+                "{texts:?}"
+            );
+            let loads = |file: &str| {
+                let call = format!("(\"{file}\")");
+                texts.iter().filter(|text| text.contains(&call)).count()
+            };
+            assert_eq!(loads("index.mjs"), 1, "{texts:?}");
+            // The entry and the file itself load the other file.
+            assert_eq!(loads("chunk-1.mjs"), 2 * files.len(), "{texts:?}");
+        }
+    }
+}
+
 #[test]
 fn a_release_minifies_each_file_of_a_provider() {
     let tmp = tempfile::tempdir().unwrap();

@@ -728,6 +728,10 @@
   {
    "property": "selectWheel",
    "reason": "Remove `appearance=\"-exact-wheel\"` to show the menu."
+  },
+  {
+   "property": "deferredGestureEdges",
+   "reason": "Remove `-exact-defer-system-gestures` outside iOS."
   }
  ],
  "View": {

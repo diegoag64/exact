@@ -22,7 +22,7 @@ extension SessionView {
           for held in keys {
             host.releaseKey(
               held.node, held.generation,
-              keyboardPayload(held.key, repeated: false, composing: false, held: []))
+              held.prefix + keyboardPayload(held.key, repeated: false, composing: false, held: []))
           }
         }
       }

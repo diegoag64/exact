@@ -92,6 +92,8 @@ impl Resident {
         map: &contract::SourceMap,
     ) -> Result<InteractiveHost> {
         check_manifest(manifest)?;
+        reject_if!(exact_core_plan::has_app_sources(plan) && queries::package(app, manifest).is_some() =>
+            Failure::check("Live queries from rust.module.package need the app’s Rust crate. Run from an Exact checkout on a Mac."));
         let host = match check_swift(app, manifest, plan, map) {
             Ok(()) => {
                 let (draws, admission) = Self::admission(app, manifest, plan, map, true)?;

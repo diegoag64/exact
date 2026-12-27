@@ -2,6 +2,8 @@ type Note = { id: string, body: string }
 
 module:
   async openSession(createAfterSignOut: boolean) -> string
+  async renewSession(login: string) -> boolean
+  async linkApple(login: string, idToken: string, nonce: string) -> boolean
   async signOut(login: string) -> boolean
   read listNotes(login: string) -> Note[]
   async pushNotes(login: string, bodies: string[]) -> boolean

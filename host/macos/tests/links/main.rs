@@ -106,3 +106,36 @@ fn an_app_links_the_text_menu_and_the_character_test_only_when_it_uses_them() {
         );
     }
 }
+
+#[test]
+fn pointer_samples_only_grow_for_an_action_that_reads_movement() {
+    use exact_macos::build::{emit_links, preview_recipe_args};
+    let config = exact_macos::MacosAppConfig::defaults_for("Pad");
+    for (read, facts, moves) in [
+        ("e.clientX", false, false),
+        ("e.width", true, false),
+        ("e.movementY", true, true),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state x = 0
+  action move(e: PointerEvent):
+    x = {read}
+  view:
+    view width=100 height=100 pointermove=move
+"#
+        ))
+        .unwrap();
+        let (selected, args) = preview_recipe_args(&plan, &config, true).unwrap();
+        assert_eq!(args.iter().any(|a| a.contains("exact_event_facts")), facts);
+        let (_, swift) = emit_links(&selected);
+        assert!(swift.contains(&format!("let macPointerMovement: Bool = {moves}")));
+        assert_eq!(
+            swift.contains("struct MacMovement { var previous: NSPoint? }"),
+            moves
+        );
+        assert!(swift.contains("let macPointerTarget: Bool = false"));
+        assert!(swift.contains("let macKeyTarget: Bool = false"));
+        assert!(swift.contains("let macPointerCaps: Bool = false"));
+    }
+}

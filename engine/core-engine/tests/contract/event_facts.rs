@@ -54,3 +54,41 @@ fn a_press_names_the_nearest_id_from_the_innermost_element_out_and_its_pointer()
     };
     assert!(!unknown.valid());
 }
+
+#[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+#[test]
+fn a_page_key_names_the_focus_even_when_only_the_page_listens() {
+    use exact_scene::{NativeEvent, Target};
+
+    let plan = contract::compile(
+        r#"component App:
+  state log = ""
+  action hear(key: string, e: KeyboardEvent):
+    log = `${key}[${e.target}]`
+  view:
+    column id="page" testId="page" keydown=hear:
+      button "Pick" id="pick" testId="button"
+      text log testId="log"
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.install_key_receiver();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    present(&mut engine, &mut scene);
+    let [page, button, log] = ["page", "button", "log"].map(|id| find(&mut engine, id).unwrap());
+    for (focus, expected) in [(button.to_string(), "a[pick]"), (String::new(), "a[]")] {
+        let generation = scene.item(page).unwrap().node.generation;
+        let event = Event::Native {
+            target: Target::new(scene.header.revision, page, generation),
+            kind: NativeEvent::Key,
+            request: 0,
+            value: format!("\n@{focus}\na\nKeyA\nfalse\nfalse"),
+        };
+        assert_eq!(engine.post(event), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        present(&mut engine, &mut scene);
+        assert_eq!(scene.row::<Text>(log).unwrap().1, expected);
+    }
+}

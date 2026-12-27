@@ -274,6 +274,8 @@ pub(crate) fn helper(plan: &Plan, census: &Census) -> String {
         "split-top",
         crate::routes::split::selected(plan),
     );
+    let template =
+        crate::routes::select_template(&template, "leaving", plan.facts.leaving.get().any);
     // document.title collapses whitespace. Compare the title element's raw text.
     let template = crate::routes::select_template(&template, "head-tags", extended)
         .replace("/*head.default*/", &crate::resource::quote(&census.title));

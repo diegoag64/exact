@@ -148,11 +148,6 @@ impl<const SELECT: u32> Sites<SELECT> {
             #[cfg(exact_native)]
             snap,
             #[cfg(exact_native)]
-            snap_spacing: snap
-                && _uses.keys().any(|k| {
-                    k.starts_with("style.scroll_margin_") || k.starts_with("style.scroll_padding_")
-                }),
-            #[cfg(exact_native)]
             reorder,
             #[cfg(exact_native)]
             refresh: has("handlers.event.refresh") || has("prop.refreshing"),

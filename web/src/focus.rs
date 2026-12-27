@@ -1,6 +1,6 @@
 //! Focus uses the same site and row identities as the DOM projection.
 use crate::control::Inert;
-use crate::control_emission::choose;
+use crate::control_emission::{choose, optional};
 use crate::events::Template;
 use crate::{expr, plan::Plan, projection::props};
 use exact_kernel_style::PropId;
@@ -220,8 +220,18 @@ pub(crate) fn runtime(
         "return warnFocus(id,nodes.size?'ambiguous':'inert');",
         "return warnFocus(id,'ambiguous');",
     );
+    // An inert scroller in view can still move, and then its events report where it is.
+    let check_inert = optional(metrics, || match &pages {
+        Some(pages) => format!("(!includeInert||parent.matches('{}'))&&", pages.covered),
+        None => "!includeInert&&".into(),
+    });
     let (args, check_aria, action) =
         match (geometry || metrics, select_text || reveal || target_action) {
+            (true, _) if metrics => (
+                ",apply,includeAriaHidden,includeInert",
+                "!includeAriaHidden&&",
+                APPLY,
+            ),
             (true, _) => (",apply,includeAriaHidden", "!includeAriaHidden&&", APPLY),
             (_, true) => (",apply", "", APPLY),
             _ => ("", "", ""),
@@ -249,6 +259,7 @@ pub(crate) fn runtime(
             ("targets", targets),
             ("target-arg", args),
             ("check-aria", check_aria),
+            ("check-inert", &check_inert),
             ("target-action", action),
             ("focus-missing", refusal(missing)),
             ("focus-ambiguous", refusal(ambiguous)),

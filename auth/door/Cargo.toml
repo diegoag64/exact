@@ -13,6 +13,9 @@ doctest = false
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_no_system_spacing)', 'cfg(exact_wall_clock)', 'cfg(exact_page)', 'cfg(exact_bundle_version)', 'cfg(exact_root_settings)'] }
 
+[features]
+stream-retirement = ["exact-engine-origin/event-streams"]
+
 [dependencies]
 exact-auth-oauth = { path = "../oauth" }
 exact-collection-door = { path = "../../engine/api/collections" }

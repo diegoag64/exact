@@ -14,7 +14,7 @@ pub const PART: &str = "+surface";
 pub const REPAIR: &str =
     "This presenter was built without app surfaces. Install it again with the `surfaces` Cargo feature.";
 
-const REFUSAL: &str = "This Linux window has no app surface. An app has none with a collection, an account, live activities, build facts, signed updates, server regions or a game. Leave the canvas out of the Linux entry.";
+const REFUSAL: &str = "This Linux window has no app surface. An app has none with an account, live activities, build facts, signed updates, server regions or a game. Leave the canvas out of the Linux entry.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,7 +59,24 @@ impl Surfaces {
 }
 
 pub(super) fn admit(app: &App, p: &Plan) -> Result<(), String> {
+    // A session without collections checks its sources itself.
+    let collection = match &app.payload {
+        Some(super::Payload::Device(_)) => true,
+        #[cfg(feature = "script")]
+        Some(super::Payload::DeviceScript(..)) => true,
+        #[cfg(feature = "providers")]
+        Some(super::Payload::Providers(linked)) => linked.collection.is_some(),
+        _ => false,
+    };
     let Some(surfaces) = &app.surfaces else {
+        if collection && p.sources.iter().any(|s| p.str(s.name) == "exactSurface") {
+            return Err(if p.surfaces.is_empty() {
+                "exactSurface() reads what a canvas of the app publishes, and the Linux entry has no canvas. Add the canvas, or leave exactSurface() out."
+            } else {
+                "exactSurface() reads what a canvas of the app publishes. Name the canvas's Rust type under \"surfaces\" in app.json."
+            }
+            .into());
+        }
         // The canvas of a game or a drawer cannot fail alone.
         let mut fails = exact_core_plan::native_tables::listeners(p, EventKind::Error);
         let name = fails.find_map(|(id, _)| Some(p.str(p.surface(p.node(id).surface?).name)));
@@ -76,8 +93,8 @@ pub(super) fn admit(app: &App, p: &Plan) -> Result<(), String> {
         #[cfg(feature = "queries")]
         Some(super::Payload::Queries(_)) => true,
         #[cfg(feature = "providers")]
-        Some(super::Payload::Providers(ref linked)) => linked.collection.is_none(),
-        Some(_) => false,
+        Some(super::Payload::Providers(_)) => true,
+        Some(_) => collection,
     };
     if !window || app.world.is_some() || app.regions.is_some() {
         return Err(REFUSAL.into());

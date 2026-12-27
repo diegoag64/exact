@@ -2,7 +2,7 @@
 fn only_a_page_with_state_in_an_element_that_leaves_holds_it() {
     let holds = |source: &str| {
         let html = crate::expr_tests::build(source).unwrap();
-        html.contains("let gone=new Map()")
+        html.contains("let gone;")
     };
     let build = |inside: &str, after: &str| {
         let source = format!(
@@ -22,16 +22,27 @@ fn only_a_page_with_state_in_an_element_that_leaves_holds_it() {
         "column popover=\"manual\":\n          text \"Tip\"",
         ""
     ));
-    // These rows never change, and a windowed list drops its own at once.
+    assert!(build(
+        "select value=draft change=edit aria-label=\"Draft\":\n          option \"One\" value=\"one\"",
+        ""
+    ));
+    // These rows never change.
     let fixed = format!("      for name in [\"a\", \"b\"] key=name:\n        {field}\n");
     assert!(!build("text \"Open\"", &fixed));
-    let window = |after: &str| {
-        holds(&format!(
-            "component App:\n  state size = 90\n  state draft = \"\"\n  action edit(v: string):\n    draft = v\n  action close:\n    size = 2\n  view:\n    column:\n      button \"Close\" press=close\n      list virtualized=true estimated-item-height=40 display=\"block\" height=120 overflow-y=\"auto\":\n        for i in range(size) key=i:\n          column height=40:\n            {field}\n{after}"
+    let window = |row: &str, after: &str| {
+        let html = crate::expr_tests::build(&format!(
+            "component App:\n  state size = 90\n  state draft = \"\"\n  action edit(v: string):\n    draft = v\n  action close:\n    size = 2\n  view:\n    column:\n      button \"Close\" press=close\n      list virtualized=true estimated-item-height=40 display=\"block\" height=120 overflow-y=\"auto\":\n        for i in range(size) key=i:\n          column height=40:\n            {row}\n{after}"
         ))
+        .unwrap();
+        (
+            html.contains("let gone;"),
+            html.contains("function patchSlots("),
+        )
     };
-    assert!(!window(""));
-    assert!(window(&format!("      if size > 2:\n        {field}\n")));
+    let after = format!("      if size > 2:\n        {field}\n");
+    assert_eq!(window("text \"Row\"", ""), (false, false));
+    assert_eq!(window("text \"Row\"", &after), (true, false));
+    assert_eq!(window(field, ""), (true, true));
 }
 
 #[test]

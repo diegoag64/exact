@@ -8,50 +8,6 @@ private func finderFile(_ link: NSURL) -> URL? {
   return link as URL
 }
 
-private struct FinderFilter {
-  let types: [String]
-
-  init?(_ row: ExactSceneDropTarget, in scene: Snapshot) {
-    var count = 0
-    let end = Int(row.type_end)
-    guard end > 0,
-      let start = exact_snapshot_side_text(
-        scene.raw, SceneTable.droptarget.rawValue, UInt64(row.node), &count), end <= count
-    else { return nil }
-    let policy = String(decoding: UnsafeBufferPointer(start: start, count: end), as: UTF8.self)
-    types = policy.lowercased().split(separator: ",").map {
-      $0.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-    guard !types.contains(where: { $0.hasPrefix("x-exact/") && $0 != "x-exact/file" })
-    else { return nil }
-  }
-
-  /// On release, a file that is gone passes unless its name shows a wrong type. Its copy then fails.
-  func accepts(_ url: URL, hovering: Bool) -> Bool {
-    guard url.isFileURL else { return true }
-    let name = url.lastPathComponent.lowercased()
-    var needsType = false
-    for token in types {
-      if token == "files" || token == "*/*" || token == "x-exact/file" { return true }
-      if token.hasPrefix(".") {
-        if name.hasSuffix(token) { return true }
-      } else {
-        needsType = true
-      }
-    }
-    guard needsType else { return false }
-    var type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
-    if type == nil && !hovering {
-      guard let values = try? url.resourceValues(forKeys: [.contentTypeKey]) else { return true }
-      type = values.contentType?.preferredMIMEType
-    }
-    guard let mime = type?.lowercased() else { return hovering }
-    return types.contains { token in
-      token.hasSuffix("/*") ? mime.hasPrefix(token.dropLast()) : token == mime
-    }
-  }
-}
-
 @MainActor
 final class MacFileDrops {
   private var sequence: Int?
@@ -85,7 +41,7 @@ final class MacFileDrops {
   }
 
   // Bound disk reads during hover. Moving to a different target only changes the filter.
-  private func offersFiles(_ sender: NSDraggingInfo, _ filter: FinderFilter) -> Bool {
+  private func offersFiles(_ sender: NSDraggingInfo, _ filter: FileDropFilter) -> Bool {
     let number = sender.draggingSequenceNumber
     if offer?.number != number {
       let board = sender.draggingPasteboard
@@ -117,7 +73,7 @@ final class MacFileDrops {
       exit(nil)
       begin()
     }
-    guard sender.draggingSource == nil, sender.draggingSourceOperationMask.contains(.copy)
+    guard sender.draggingSourceOperationMask.contains(.copy)
     else {
       exit(sender)
       return nil
@@ -130,7 +86,7 @@ final class MacFileDrops {
       host.session != nil, let scene = host.snapshot, !item.ended,
       let path = host.dropPath(point, view, scene, item, commit: commit),
       let receiver = path.receiver,
-      let filter = FinderFilter(receiver.row, in: scene), offersFiles(sender, filter)
+      let filter = FileDropFilter(receiver.row, in: scene), offersFiles(sender, filter)
     else {
       exit(sender)
       return nil
@@ -165,7 +121,7 @@ final class MacFileDrops {
         live.include(id, scene, item, client: receiver.client) { receiver.offset }
       }
       guard let visit = live.receiver, visit.matches(receiver),
-        FinderFilter(visit.row, in: scene)?.types == filter.types
+        FileDropFilter(visit.row, in: scene)?.types == filter.types
       else { return nil }
       return (host, scene, live)
     }

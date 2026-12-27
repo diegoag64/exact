@@ -250,6 +250,11 @@ fn builds_the_search_for_nearby_services_for_both_apple_hosts() {
 #[cfg(target_os = "macos")]
 fn compile_example(app: &str) {
     let app = root().join("modules/packages").join(app);
+    compile_app(&app);
+}
+
+#[cfg(target_os = "macos")]
+fn compile_app(app: &std::path::Path) {
     for (host, resolve) in [("ios", ios as fn(&_, &_) -> _), ("macos", macos)] {
         let entry = app.join("app.contract");
         let contract::PortCompiled::Ordinary(plan, _) =
@@ -257,7 +262,7 @@ fn compile_example(app: &str) {
         else {
             panic!()
         };
-        compile(host, &resolve(&plan, &app).unwrap());
+        compile(host, &resolve(&plan, app).unwrap());
     }
 }
 
@@ -839,4 +844,50 @@ fn live_video_plays_generated_frames() {
         .unwrap()
         .success());
     assert!(Command::new(program).status().unwrap().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires both Apple SDKs"]
+fn fit_caption_keeps_whole_lines() {
+    let app = root().join("contract/reference/docs/patterns/dashboard/chart");
+    compile_app(&app);
+    let provider = app.join("modules/fit-caption");
+    let source = fs::read_to_string(provider.join("apple/Caption.swift")).unwrap();
+    let (_, fit) = source.split_once("extension CaptionLabel").unwrap();
+    run_provider(
+        r#"
+extension CaptionLabel {
+  var shown: [String] { lines }
+}
+
+@main struct Test {
+  @MainActor static func main() {
+    let label = CaptionLabel()
+    label.choices = [["24", "Week"], ["24"]]
+    var reports: [CGSize] = []
+    label.report = { reports.append($0) }
+    let wide = ("Week" as NSString).size(withAttributes: [.font: label.bodyFont]).width
+    for width in [wide, wide - 1, 8] {
+      label.setFrameSize(CGSize(width: width, height: 60))
+      label.fit()
+      precondition(label.shown == label.choices[width == wide ? 0 : 1])
+      precondition(reports.last == CGSize(width: width, height: 2 * label.lineHeight))
+    }
+    label.reported = .zero
+    NSWorkspace.shared.notificationCenter.post(
+      name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+    precondition(reports.count == 4)
+    label.report = nil
+    label.setFrameSize(CGSize(width: 80, height: 60))
+    label.fit()
+    precondition(reports.count == 4)
+  }
+}
+"#,
+        &format!(
+            "{}\nextension CaptionLabel{fit}",
+            fs::read_to_string(provider.join("macos/FitCaption.swift")).unwrap()
+        ),
+    );
 }

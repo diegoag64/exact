@@ -569,19 +569,25 @@ impl MeasuredBlockFrame {
             basis[1] = self.metrics.cell_height(parent, calc);
         }
         if orthogonal {
-            // CSS Writing Modes 4 §7.3.1. A definite height is the room for the lines, else a
-            // maximum. It holds also while the block is measured without its bounds. Browsers
-            // take no percentage as a bound here.
-            let mut bound = None;
+            // CSS Writing Modes 4 §7.3.1. A definite height is the room for the lines, else the
+            // smaller of a maximum and the page's height. A maximum holds also while the block is
+            // measured without its bounds. Browsers take no percentage as a bound here.
             if basis[1].is_none() {
                 let mut space = self.space;
                 space.percent_basis = [None; 2];
                 let edges = self.metrics.edges[1];
+                let mut room = (writing.mode.is_vertical())
+                    .then(|| ctx.tree.page_height(ctx.node))
+                    .flatten();
                 if let Ok([min, max]) = space.border_limits(parent, 1, edges, calc) {
-                    bound = (max != U::MAX).then(|| (max.max(min) - edges).max(Z));
+                    if max != U::MAX {
+                        let limit = (max.max(min) - edges).max(Z);
+                        room = Some(room.map_or(limit, |room| room.min(limit)));
+                    }
                 }
-                if let Some(bound) = bound {
-                    available[1] = Available::Definite(bound);
+                if let Some(room) = room {
+                    available[1] = Available::Definite(room);
+                    basis[1] = Some(room);
                 }
             }
             if let (Available::Definite(room), Ok(m)) =
@@ -590,21 +596,8 @@ impl MeasuredBlockFrame {
                 let m = logical::LogicalMargins::from_physical(parent.writing, m);
                 available[1] = Available::Definite((room - m.block_start - m.block_end).max(Z));
             }
-            // Only calculations needing a definite inline basis use the root's offer.
-            // Auto sizing still fits content.
-            let offer = match self.space.orthogonal_fallback() {
-                Available::Definite(limit) => Some(limit.min(bound.unwrap_or(limit))),
-                _ => bound,
-            };
-            basis[1] = basis[1].or(offer);
             basis.swap(0, 1);
             available.swap(0, 1);
-        } else if solver(child) == Solver::Block
-            && self.space.needs_orthogonal_fallback(ctx.tree.deps(n))
-        {
-            // Parallel blocks pass the root offer through independently of
-            // the local percentage basis, even through fixed-height ancestors.
-            available[1] = self.space.orthogonal_fallback();
         }
         let mut space = ConstraintSpace {
             available,

@@ -379,10 +379,11 @@ const checks = {
     for (const [name, status] of [["NotAllowedError", "cancelled"], ["InvalidStateError", "exists"], ["NotSupportedError", "unsupported"], ["ConstraintError", "unsupported"], ["SecurityError", "refused"]]) {
       reply = (_, reject) => reject(new DOMException("The browser's words", name));
       const ended = await account.create({ options: options() });
-      check(pkg, `${name} answers ${status}`, ended.status === status && ended.credential === null && ended.message === (status === "refused" ? "The browser's words" : null), JSON.stringify(ended));
+      check(pkg, `${name} answers ${status}`, ended.status === status && ended.credential === null && ended.message === null && ended.failure?.code === name, JSON.stringify(ended));
     }
     reply = (_, reject) => reject(new DOMException("", "UnknownError"));
-    check(pkg, "an error the package does not know fails the call", (await codeOf(() => account.get({ options: options() }))) !== "resolved");
+    const unknown = await account.get({ options: options() });
+    check(pkg, "UnknownError keeps its name", unknown.status === "unknown" && unknown.failure?.code === "UnknownError");
 
     // Some password managers answer with an object of their own.
     answers({ getClientExtensionResults: () => ({}) });
@@ -407,6 +408,23 @@ const checks = {
     const last = messageOf(() => account.create({ options: options() }));
     account.destroy();
     check(pkg, "destroy ends a waiting request", await Promise.race([last, sleep(1_000)]) === "Cancelled");
+
+    let ready;
+    const client = {
+      parseCreationOptionsFromJSON: () => ({}), parseRequestOptionsFromJSON: () => ({}),
+      getClientCapabilities: () => new Promise((resolve) => { ready = resolve; }),
+    };
+    const nearby = api({ ...view, PublicKeyCredential: client });
+    const now = { options: "{}", preferImmediatelyAvailableCredentials: true };
+    asked = null;
+    const early = await Promise.race([nearby.get(now), sleep(1_000)]);
+    check(pkg, "a press before the browser reports immediateGet does not wait", early?.status === "unsupported" && asked === null, JSON.stringify(early));
+    ready({ immediateGet: true });
+    await sleep(0);
+    answers(made());
+    const same = nearby.get(now);
+    check(pkg, "an immediate request leaves in the task of the press", asked?.uiMode === "immediate");
+    await same;
 
     const bare = api({ navigator: view.navigator });
     check(pkg, "isSupported follows the browser", (await account.isSupported()) === true && (await bare.isSupported()) === false);

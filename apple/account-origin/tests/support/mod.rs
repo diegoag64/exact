@@ -182,6 +182,7 @@ impl World {
             scopes: vec!["openid".into(), "profile".into()],
             callback_uri: "com.exact.notebookauth:/oauth".into(),
             access_secret: SECRET.into(),
+            token_request: None,
         }
     }
 

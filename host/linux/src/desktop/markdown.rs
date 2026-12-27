@@ -77,6 +77,11 @@ impl Editor {
         }
     }
 
+    /// Whether the view has the text without its marks.
+    pub fn previews(&self) -> bool {
+        self.preview.is_some()
+    }
+
     pub fn show(&mut self, view: &TextView, markup: bool, source: &str) {
         let buffer = view.buffer();
         let enabled = markup && view.is_editable();

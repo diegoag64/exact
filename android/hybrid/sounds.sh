@@ -4,10 +4,6 @@
 
 has_sounds=0
 if [ "$sound_session" != 0 ]; then
-    if [ "$installed" = 1 ]; then
-        echo "This toolchain has no sound library. Build an app with sounds from a source checkout." >&2
-        exit 1
-    fi
     has_sounds=1
     [ "$has_background_playback" = 1 ] && background_audio=true || background_audio=false
     printf 'package exact.android\n\ninternal const val SOUND_SESSION = "%s"\ninternal const val BACKGROUND_AUDIO = %s\n' \
@@ -16,6 +12,11 @@ fi
 
 sound_library() {
     [ "$has_sounds" = 1 ] || return 0
+    # An installed toolchain has the library beside that of the host, which `build.sh` has selected.
+    if [ "$installed" = 1 ]; then
+        strip_library sound
+        return
+    fi
     echo "[2e/6] Building libexact_sound.so..." >&3
     host_library sound SoundOutput
 }

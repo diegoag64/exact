@@ -28,7 +28,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         };
         let kind = *kinds.iter().find(|k| session.handler(id, **k).is_some())?;
         let record = pointer_record(
-            ["mouse", "touch", "pen"][contact.pointer as usize],
+            (["mouse", "touch", "pen"][contact.pointer as usize], 1.),
             Self::release_offset(&self.view, session, node, contact.at),
             contact.at.client.map(f64::from),
             0.,

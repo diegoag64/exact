@@ -740,6 +740,56 @@ extension ExactMacAppDelegate {
       10, 20, 30, 40, 48, 54, 59, 63, 66, 68, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82,
       83,
     ]
+    // Replay samples at fixed times so a busy run loop cannot hide a reversal.
+    let days = host.views[find("days")!] as! SceneScrollView
+    let deckClip = days.contentView
+    func settle(
+      _ from: CGFloat, _ path: [CGFloat], rest: Double = 0, event: NSEvent.EventType = .scrollWheel
+    ) -> CGFloat {
+      deckClip.scrollToPosition(CGPoint(x: from, y: 0))
+      precondition(deckClip.scrollPosition.x == from)
+      var time = 1.0
+      var swipe = MacSnapSwipe(days, event: event, at: time)
+      for x in path {
+        time += 0.04
+        deckClip.scrollToPosition(CGPoint(x: x, y: 0))
+        swipe.move(to: deckClip.boundedScrollPosition, at: time)
+      }
+      let snapshot = host.snapshot!
+      let port = snapshotSnapPortRow(snapshot, days.nodeId)!
+      let release = swipe.release(port, at: time + rest)
+      return snapshot.snapAreas.target(
+        days.nodeId, port, deckClip.scrollPosition,
+        range: CGRect(origin: .zero, size: deckClip.scrollRange.size), visible: days.bounds,
+        dragOrigin: release.origin, flick: release.side
+      ).x
+    }
+    precondition(settle(0, [350, 320, 316, 312, 308, 304]) == 152)
+    precondition(settle(304, [-46, -16, -12, -8, -4, 0]) == 152)
+    precondition(settle(-10, [304]) == 152)
+    precondition(settle(314, [0]) == 152)
+    precondition(settle(0, [304]) == 152)
+    precondition(settle(0, [280, 286, 292, 298, 302, 304], rest: 0.21) == 152)
+    for event in [NSEvent.EventType.leftMouseDown, .leftMouseDragged] {
+      precondition(settle(0, [304], event: event) == 304)
+    }
+    deckClip.scrollToPosition(CGPoint(x: 340, y: 0))
+    let glide = MacLineWheel(days)
+    days.lineWheel = glide
+    precondition(glide.aim(at: CGPoint(x: 304, y: 0), now: 1) == 0)
+    _ = glide.aim(at: CGPoint(x: 152, y: 0), now: 1)
+    glide.advance(to: 1 + 1.0 / 60)
+    precondition((296..<304).contains(deckClip.scrollPosition.x))
+    glide.advance(to: .infinity)
+    precondition(deckClip.scrollPosition.x == 152)
+    deckClip.scrollToPosition(.zero)
+    // Momentum reaches the far edge. Each swipe must settle on the next card.
+    let across = quick.map { $0 * 4 }
+    for (direction, stop) in [(1, 152), (1, 304), (-1, 152), (-1, 0)] {
+      _ = swipe("days", across.map { $0 * CGFloat(direction) })
+      waitForOffset("days", Double(stop))
+    }
+    snap("days", 304, 304)
     let paged = host.views[find("pages")!] as! SceneScrollView
     let glides =
       window.occlusionState.contains(.visible)

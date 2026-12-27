@@ -365,7 +365,7 @@ for (const mode of MODES) {
   test(`${mode} Chromium refuses five composition faults with their own diagnostics`, async () => {
     const check = (seed, edits, expected) => refuse(editor[mode], runImeJourney, mode, seed, edits, expected);
     const overwrite = await check('chrome-ime-composition', [
-      ['if(n.composing||n._hold){', 'if(false){'],
+      ['if(n.composing||n._hold)return;', ''],
     ], `marked text overwritten during active IME composition (${mode}): draft-input.value="server-reset" expected="かん"`);
     const doubled = await check('chrome-ime-double-commit', [
       ['if(n._heard===p.value)return;', ''],

@@ -6,6 +6,7 @@
 //!
 //! `lower-command-id`: a command such as `scrollIntoView` or `focus` whose literal id no
 //! element has. It does nothing; the Linux and Windows hosts look for a `testId` as well.
+//! With `then=` its action still runs, with the outcome of a missing element.
 //!
 //! A miswiring the compiler can see is a warning (@ref LLP 1116.010 D5), and
 //! only what is certain is named: the reads and commands are the expanded root's actions,
@@ -43,7 +44,10 @@ pub(super) fn unnamed(checked: &Checked<'_>, out: &mut Vec<LowerError>) {
     let uses = RefCell::new(Vec::new());
     let note = |name: &str, args: &[Expr]| {
         if let Some(Expr::Str(id, at)) = args.first() {
-            uses.borrow_mut().push((name.to_owned(), id.clone(), *at));
+            let then = |a: &Expr| matches!(a, Expr::NamedArg(name, ..) if name == "then");
+            let answered = args.iter().any(then);
+            uses.borrow_mut()
+                .push((name.to_owned(), id.clone(), *at, answered));
         }
         false
     };
@@ -65,7 +69,7 @@ pub(super) fn unnamed(checked: &Checked<'_>, out: &mut Vec<LowerError>) {
     }
     let view = Ids::of(&root.view);
     let mut seen = BTreeSet::new();
-    for (name, id, at) in uses {
+    for (name, id, at, answered) in uses {
         // A child used twice is inlined twice: one warning for its source.
         let source = (at.source_id, at.line, at.col, id.clone());
         if view.has(&id) || own(&name) || !seen.insert(source) {
@@ -78,6 +82,16 @@ pub(super) fn unnamed(checked: &Checked<'_>, out: &mut Vec<LowerError>) {
             )
         } else if READS.contains(&name.as_str()) {
             ("lower-geometry-id", "the read answers `unavailable` on every host (`none` from `scrollMetrics`), as it does before the first layout")
+        } else if answered && name == "setSelectionRange" {
+            (
+                "lower-command-id",
+                "nothing is selected and `then=` runs its action with `\"unavailable\"`",
+            )
+        } else if answered && name == "scrollIntoView" {
+            (
+                "lower-command-id",
+                "nothing scrolls and `then=` runs its action with `\"removed\"`",
+            )
         } else {
             (
                 "lower-command-id",

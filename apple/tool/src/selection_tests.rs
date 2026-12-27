@@ -812,5 +812,6 @@ fn status_bar_declarations_select_native_rows_without_a_router() {
         "status-bar-style=(night ? \"light-content\" : \"dark-content\")"
     ));
     assert!(selects("system-bars-hidden=false"));
+    assert!(selects(r#"-exact-defer-system-gestures="bottom""#));
     assert!(selects("system-bars-hidden=night"));
 }

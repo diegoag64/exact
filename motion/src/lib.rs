@@ -62,11 +62,13 @@ pub use animation::{
     MAX_KEYFRAMES, MAX_VALUES,
 };
 pub use easing::{Easing, EasingError, LinearStop, StepPosition};
+// The lists that keyframes and a `TransformTrack` hold.
 pub use engine::{
     AnimationPlay, Change, Engine, EngineError, EngineLinks, HoldEnd, HoldStart, HoldToken,
     LayoutCause, NamedTimeline, PlayedCurve, PlayedTransition, Presentation, SpringDescriptor,
     SpringFrames, TransformHold, TransitionEnds,
 };
+pub use exact_svg_parse::transform;
 pub use native::NativeTiming;
 pub use parse::ParseError;
 pub use path::{PathCommand, PathValue};

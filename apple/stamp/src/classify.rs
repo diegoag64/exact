@@ -445,6 +445,9 @@ pub(crate) fn classify_and_compile(
         if manifest.runs_at_launch() {
             standalone("app_launch_unsupported", "app.launch support");
         }
+        if local::subscribes_to_push(&plan) {
+            standalone("push_unsupported", "support for `subscribePush`");
+        }
         if local::routed_reminders(&plan) {
             standalone(
                 "reminder_path_unsupported",
@@ -742,6 +745,7 @@ fn classify_native_key(
 ) {
     let list = value.as_array();
     let (kind, detail) = match key {
+        "quiet_push_when_shown" if value == false => return,
         "frame_health" if !manifest.frame_health_core() => return,
         "rust" if manifest.rust_mode("ios", true).ok() == Some("off") => return,
         "color_scheme_dark" if value.get("icons").is_none() => return,

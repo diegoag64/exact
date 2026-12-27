@@ -169,6 +169,7 @@ fn spring_link_destination_and_source_are_independently_opt_in() {
         ("".to_string(), false, false),
         ("springload=true".to_string(), true, false),
         (drag.to_string(), false, true),
+        (r#"draggable=true dataTransfer=DataTransfer(files=["app:/tmp/a.pdf"], names=["A.pdf"])"#.to_string(), false, true),
         (format!("springload=true {drag}"), true, true),
     ] {
         let plan = contract::compile(&format!(
@@ -181,6 +182,8 @@ fn spring_link_destination_and_source_are_independently_opt_in() {
         assert!(!links.contains("class MacLinkControl:"));
         assert_eq!(links.contains("NSDraggingSource"), lift);
         assert_eq!(links.contains("struct LinkOffer"), lift);
+        assert_eq!(links.contains("fclonefileat"), attr.contains("files="));
+        assert_eq!(links.contains("NSFilePromiseProvider"), attr.contains("files="));
         assert!(!links.contains("as? LinkSource"));
     }
 }

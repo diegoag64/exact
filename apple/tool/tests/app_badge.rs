@@ -76,3 +76,51 @@ fn reminder_opens_the_import() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "sends pushes to an owned iOS simulator"]
+fn foreground_push_and_cold_tap() -> Result<()> {
+    let app = root().join("modules/packages/notifications/tests/push-route/app.contract");
+    let product = build::build_simulator_app("push-route", &app)?;
+    let out = build::product_directory("ui-tests").join("push-route");
+    let pin = pin();
+    let phone = Phone(simctl(&[
+        "create",
+        "d2b-push-front",
+        pin.device_type,
+        pin.runtime,
+    ])?);
+    simctl(&["bootstatus", &phone.0, "-b"])?;
+    observer::install(&phone.0, &product.bundle)?;
+    let signal = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let source = include_str!("app_badge/Home.swift")
+        .replace("BUNDLE_ID", &product.identifier)
+        .replace("SIGNALS", signal.path().to_str().unwrap())
+        .replace("func pushRoute", "func test_pushRoute");
+    std::thread::scope(|scope| -> Result<()> {
+        let ui = scope.spawn(|| observer::observe(&phone.0, &out, &source, "Test Case"));
+        for (title, path) in [("Here", "/"), ("Elsewhere", "/imports/42")] {
+            let ready = signal.path().join(title);
+            while !ready.exists() && !ui.is_finished() {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            if ui.is_finished() {
+                break;
+            }
+            let file = ready.with_extension("apns");
+            let payload = serde_json::json!({"aps":{"alert":title},"navigate":path});
+            std::fs::write(&file, payload.to_string()).map_err(|e| e.to_string())?;
+            simctl(&[
+                "push",
+                &phone.0,
+                &product.identifier,
+                file.to_str().unwrap(),
+            ])?;
+        }
+        let log = ui.join().unwrap()?;
+        assert!(log
+            .lines()
+            .any(|l| l.contains("pushRoute") && l.contains("passed")));
+        Ok(())
+    })
+}

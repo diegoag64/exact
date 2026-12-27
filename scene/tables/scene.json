@@ -1926,14 +1926,15 @@
         ["content_x", "f32"],
         ["content_y", "f32"],
         ["content_width", "f32"],
-        ["content_height", "f32"]
+        ["content_height", "f32"],
+        ["truncation", "u32", [0, 2]]
       ],
       "native_fields": [
         [
           "grouped_edges",
           "u32",
           [0, 4294967295],
-          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author. Bit 3 requests the native list size on an image. On a row it selects the readable margin for the separator end and inside a swipe it marks the cell that supplies the start. Bit 4 marks a generated swipe to delete. Bits 5 and 6 select the UIKit grouped ground and card fill. Bit 7 selects the system separator at the card edges. Bit 8 selects authored swipe groups. Bits 9 and 10 permit a full swipe on the leading and trailing edges. Bits 11 through 28 count the leading buttons. Bit 31 marks the title that the separator of its row starts at."
+          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author. Bit 3 requests the native list size on an image. On a row it selects the readable margin for the separator end and inside a swipe it marks the cell that supplies the start. Bit 4 marks a generated swipe to delete. Bits 5 and 6 select the UIKit grouped ground and card fill. Bit 7 selects the system separator at the card edges. Bit 8 selects authored swipe groups. Bits 9 and 10 permit a full swipe on the leading and trailing edges. On a swipe, bits 11 through 28 count the leading buttons. On a text, bit 11 alone marks the navigation count. Bit 31 marks the title that the separator of its row starts at."
         ]
       ],
       "key": [
@@ -4718,6 +4719,14 @@
             0,
             1
           ]
+        ],
+        [
+          "deferred_edges",
+          "u32",
+          [
+            0,
+            16
+          ]
         ]
       ],
       "raises": {
@@ -4727,7 +4736,8 @@
       },
       "rules": {
         "style": "0 absent, 1 auto, 2 light content, 3 dark content (LLP 1105).",
-        "visibility": "0 absent, 1 visible, 2 hidden. Resolve independently of style."
+        "visibility": "0 absent, 1 visible, 2 hidden. Resolve independently of style.",
+        "deferred_edges": "0 absent, otherwise one plus the UIRectEdge mask. 1 explicitly leaves every edge to the system."
       }
     },
     {
@@ -6188,8 +6198,8 @@
   "field_decorations_version_bit": 2097152,
   "access_sets_version_bit": 4194304,
   "markdown_labels_version_bit": 1048576,
-  "native_version": 346,
-  "admission_version": 347,
+  "native_version": 350,
+  "admission_version": 351,
   "field_traits": {
     "content": [
       [
@@ -6787,11 +6797,20 @@
     [
       "seeked",
       75
+    ],
+    [
+      "pinch",
+      77
+    ],
+    [
+      "pinch-release",
+      78
     ]
   ],
   "geometry_events": [
     ["resize", 42],
-    ["intersect", 43]
+    ["intersect", 43],
+    ["truncation", 76]
   ],
   "native_field_events": [],
   "native_commands": {
@@ -6981,8 +7000,8 @@
   },
   "vector_version": 338,
   "typography_vector_version": 339,
-  "native_vector_version": 348,
-  "admission_vector_version": 349,
+  "native_vector_version": 352,
+  "admission_vector_version": 353,
   "vector_kinds": [
     {
       "name": "Svg",

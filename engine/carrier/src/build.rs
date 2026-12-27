@@ -199,6 +199,9 @@ fn named_tree(data: &Path, tree: &Path) -> Result<PathBuf, String> {
 
 const SEAM: &str = "data/seam";
 
+/// Cargo splits these flags at the unit separator, and those of the other variables at spaces.
+const ENCODED_RUSTFLAGS: &str = "CARGO_ENCODED_RUSTFLAGS";
+
 /// Run Cargo or the compiler for what it prints, or for the end of its complaint.
 fn run(command: &mut Command) -> Result<String, String> {
     let output = command
@@ -476,8 +479,27 @@ impl Inputs {
         options
     }
 
-    /// Whether Cargo's configuration has flags for the compiler.
+    /// The variables of the shell with flags that Cargo takes instead of `build.rustflags`.
+    /// `CARGO_ENCODED_RUSTFLAGS`, or else `RUSTFLAGS`, also replaces the flags of every target.
+    fn shell_rustflags(&self) -> Vec<(&str, &str)> {
+        let set = |name| Some((name, self.env.get(OsStr::new(name))?.to_str()?));
+        if let Some(all) = set(ENCODED_RUSTFLAGS).or_else(|| set("RUSTFLAGS")) {
+            return vec![all];
+        }
+        let vars = self.env.iter();
+        vars.filter_map(|(name, flags)| Some((name.to_str()?, flags.to_str()?)))
+            .filter(|(name, _)| name.starts_with("CARGO_TARGET_") && name.ends_with("_RUSTFLAGS"))
+            // Cargo passes over an empty list for a target, but not over an empty `RUSTFLAGS`.
+            .filter(|(_, flags)| !flags.trim().is_empty())
+            .collect()
+    }
+
+    /// Whether the shell or Cargo's configuration has flags that `--config build.rustflags` can
+    /// lose or not join.
     pub fn sets_rustflags(&self) -> Result<bool, String> {
+        if !self.shell_rustflags().is_empty() {
+            return Ok(true);
+        }
         for file in &self.files {
             let settings = read(file)?.parse::<toml::Table>().unwrap_or_default();
             let targets = settings.get("target").and_then(|t| t.as_table());
@@ -492,7 +514,8 @@ impl Inputs {
         Ok(false)
     }
 
-    /// Compile every crate with `cfgs` and with the flags of the app's Cargo configuration.
+    /// Compile every crate with `cfgs` and with the flags of the shell and the app's Cargo
+    /// configuration.
     pub fn configure(&self, cargo: &mut Command, cfgs: &[&str]) -> Result<(), String> {
         let ours: Vec<&str> = cfgs.iter().flat_map(|cfg| ["--cfg", cfg]).collect();
         let options = self.rustflags(cargo, &ours)?;
@@ -501,8 +524,8 @@ impl Inputs {
     }
 
     /// The options that compile every crate with the flags `ours`, none with a space, and with
-    /// those of the app's Cargo configuration. They belong after Cargo's subcommand: a `--config`
-    /// there replaces each one before it.
+    /// those of the shell and the app's Cargo configuration. They belong after Cargo's subcommand:
+    /// a `--config` there replaces each one before it.
     pub fn rustflags(&self, cargo: &mut Command, ours: &[&str]) -> Result<Vec<String>, String> {
         let name = "CARGO_BUILD_RUSTFLAGS";
         let text = ours.join(" ");
@@ -510,6 +533,16 @@ impl Inputs {
         all.push(" ");
         all.push(&text);
         cargo.env(name, all);
+        for (name, theirs) in self.shell_rustflags() {
+            let separator = if name == ENCODED_RUSTFLAGS {
+                "\u{1f}"
+            } else {
+                " "
+            };
+            let theirs = Some(theirs).filter(|flags| !flags.is_empty());
+            let all: Vec<&str> = theirs.into_iter().chain(ours.iter().copied()).collect();
+            cargo.env(name, all.join(separator));
+        }
         let (mut options, mut seen) = (Vec::new(), BTreeSet::new());
         // Cargo leaves out `build.rustflags` where a table for the target has flags.
         for file in &self.settings {

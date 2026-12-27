@@ -23,6 +23,7 @@ pub fn font_size(kind: LayoutKind, style: &ComputedStyle) -> FontSize {
         point_bits: points.to_bits(),
         direction: style.direction,
         alignment: style.text.alignment,
+        transform: 0,
         flags: u8::from(field)
             | (ws << 1)
             | (to << 4)
@@ -123,6 +124,9 @@ pub struct TextRequest<'a> {
     /// A field or text area on AppKit that does not have the system's border.
     pub bare_field: bool,
     pub markdown: bool,
+    /// The `text-transform` that a Markdown reader applies to the words it shows. Every other
+    /// text arrives transformed.
+    pub transform: u8,
     pub white_space: u8,
     pub text_overflow: u8,
     pub face: crate::style_ir::TextFace,
@@ -246,6 +250,7 @@ impl PlatformText {
             single_line_field: size.flags & 32 != 0,
             bare_field: size.is_bare_field(),
             markdown: size.is_markdown(),
+            transform: size.transform,
             white_space: size.white_space(),
             text_overflow: size.text_overflow(),
             leading: size.leading(),

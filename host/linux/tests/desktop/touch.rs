@@ -65,6 +65,34 @@ component App:
 }
 
 #[test]
+fn seeded_two_pans_admit_only_what_the_window_does() {
+    let admitted = |spec: &str| {
+        let data = serde_json::json!({ "exact-gesture": spec }).to_string();
+        exact_linux_api::gesture_spec(&data).is_some()
+    };
+    for beside in ["", "; photo-transform; pinch; tap(taps=2)"] {
+        let with = |pans: &str| admitted(&format!("{pans}{beside}"));
+        assert!(with("pan(x); pan(y, pointers=1..3)"), "{beside}");
+        assert!(with("pan(y, pointers=2); pan(x)"), "{beside}");
+        // A third finger ends the gesture.
+        assert!(!with("pan(x, pointers=3); pan(y)"), "{beside}");
+        assert!(!with("pan(x, scroll=block); pan(y)"), "{beside}");
+        assert!(!with("pan(x); pan(y); pan(x)"), "{beside}");
+        assert!(!with("pan(x); pan(any)"), "{beside}");
+    }
+    for other in [
+        "pinch(scroll=simultaneous)",
+        "tap(taps=2, scroll=simultaneous)",
+        "photo-transform(scroll=yield)",
+        "tap(taps=1)",
+        "pinch; pinch",
+        "swipe(left)",
+    ] {
+        assert!(!admitted(&format!("pan(x); pan(y); {other}")), "{other}");
+    }
+}
+
+#[test]
 fn seeded_sheet_requires_handoff_and_a_mounted_detent_target() {
     let source = include_str!("../../trials/gtk/sheet.contract");
     let plan = contract::compile(source).unwrap();

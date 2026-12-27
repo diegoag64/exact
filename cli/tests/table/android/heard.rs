@@ -2,6 +2,61 @@
 use super::{finding, finding_sites, run, run_app};
 
 #[test]
+fn the_web_and_android_hear_a_pinch_and_the_other_hosts_name_it() {
+    let check = |host: &str, gesture: &str| {
+        let source = format!(
+            r#"component App:
+  state size = 1
+  action zooming(scale: number, x: number, y: number):
+    size = scale
+  action settled(scale: number, x: number, y: number):
+    size = 1
+  view:
+    list height=200 {gesture} pinch=zooming pinchrelease=settled:
+      for name in ["A", "B"] key=name:
+        text `${{name}} ${{size}}`
+"#
+        );
+        run(
+            &format!("exact check {host}"),
+            &[
+                (
+                    "app.json",
+                    br#"{"app":{"id":"example.photos","name":"Photos"}}"#,
+                ),
+                ("app.contract", source.as_bytes()),
+            ],
+        )
+        .0
+    };
+    for host in ["web", "android"] {
+        let out = check(host, r#"gesture="pinch(min-delta=0.05)""#);
+        assert!(out.findings.is_empty(), "{host}: {:?}", out.findings);
+    }
+    for host in ["ios", "macos", "linux"] {
+        let out = check(host, r#"gesture="pinch(min-delta=0.05)""#);
+        for event in ["handlers.event.pinch", "handlers.event.pinchrelease"] {
+            let hint = finding(&out, event)
+                .unwrap_or_else(|| panic!("{host}: {:?}", out.findings))
+                .expected
+                .as_deref()
+                .unwrap();
+            assert!(hint.contains("buttons"), "{hint}");
+        }
+    }
+    for gesture in ["", r#"gesture="tap(taps=2)""#] {
+        let out = check("web", gesture);
+        let named = |f: &&exact_diag::Diagnostic| f.message.contains("[lower-gesture-handler]");
+        assert_eq!(
+            out.findings.iter().filter(named).count(),
+            2,
+            "{:?}",
+            out.findings
+        );
+    }
+}
+
+#[test]
 fn the_web_and_android_hear_a_snap_change_and_the_other_hosts_name_it() {
     let check = |host: &str, container: &str| {
         let source = format!(
@@ -148,7 +203,7 @@ fn only_android_wraps_an_input() {
 }
 
 #[test]
-fn android_hears_a_drag_end_and_the_other_hosts_name_it() {
+fn scroll_drag_listeners_match_each_native_host() {
     let app = |container: &str| {
         format!(
             "component App:\n  state held = false\n  action drag:\n    held = true\n  view:\n    {container} height=300 scrolldragstart=drag scrolldragend=drag:\n      text \"Harbor\"\n"
@@ -168,8 +223,18 @@ fn android_hears_a_drag_end_and_the_other_hosts_name_it() {
         )
         .0
     };
-    let android = check("android", &list);
-    assert!(android.findings.is_empty(), "{:?}", android.findings);
+    for host in ["android", "ios"] {
+        for source in [
+            &list,
+            &app("scroll"),
+            &list.replace(" scrolldragstart=drag", ""),
+        ] {
+            let report = check(host, source);
+            assert!(report.findings.is_empty(), "{host}: {:?}", report.findings);
+        }
+    }
+    let mac = check("macos", &list.replace(" scrolldragend=drag", ""));
+    assert!(mac.findings.is_empty(), "{:?}", mac.findings);
     let column = check("android", &app("column"));
     for event in ["scrolldragstart", "scrolldragend"] {
         assert!(
@@ -182,12 +247,8 @@ fn android_hears_a_drag_end_and_the_other_hosts_name_it() {
         "handlers.event.scrolldragstart",
         "handlers.event.scrolldragend",
     );
-    assert!(finding(&check("ios", &list), start).is_none());
-    for (host, keys) in [
-        ("ios", &[end][..]),
-        ("macos", &[start, end]),
-        ("linux", &[start, end]),
-    ] {
+    assert!(finding(&check("macos", &list), start).is_none());
+    for (host, keys) in [("macos", &[end][..]), ("linux", &[start, end])] {
         let out = check(host, &list);
         for key in keys {
             let hint = finding(&out, key).unwrap().expected.as_deref().unwrap();

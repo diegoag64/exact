@@ -82,12 +82,9 @@ fn native_video_checks_every_unsupported_binding() {
     for host in ["ios", "macos", "android"] {
         let mut options = options.clone();
         options.retain(|option| {
-            let taken = if host == "android" {
-                option.starts_with("poster")
-            } else {
-                option.starts_with("startTime") || option.starts_with("endTime")
-            };
-            !taken && !option.starts_with("disablepicture")
+            let part = option.starts_with("startTime") || option.starts_with("endTime");
+            let poster = host == "android" && option.starts_with("poster");
+            !part && !poster && !option.starts_with("disablepicture")
         });
         refused(host, &options);
         let playback = "muted=true loop=true playsinline=true autoplay=true paused=off volume=0.5 playbackRate=1.25 currentTime=2";
@@ -187,8 +184,8 @@ fn a_host_without_posters_names_what_works_there() {
 }
 
 #[test]
-fn a_video_plays_a_part_of_its_file_on_apple() {
-    for host in ["ios", "macos"] {
+fn a_video_plays_a_part_of_its_file_on_apple_and_android() {
+    for host in ["ios", "macos", "android"] {
         for options in [
             "startTime=1",
             "endTime=2.5",
@@ -336,7 +333,7 @@ fn an_audio_preloads_everywhere_and_android_names_what_it_refuses() {
     let out = check("android", "preload=\"none\" currentTime=3 controls=true");
     assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
     let finding = &out.findings[0];
-    let repair = "Remove `controls`, `currentTime` from the audio.";
+    let repair = "Remove `controls` from the audio.";
     assert!(finding.message.contains(repair), "{}", finding.message);
     assert!(finding.range.is_some());
     let out = check("android", "volumechange=f");

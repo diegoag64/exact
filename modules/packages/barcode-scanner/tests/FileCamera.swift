@@ -1,6 +1,6 @@
 import CoreGraphics
 import CoreImage
-import QuartzCore
+import UIKit
 
 /// Stands in for the camera. A picture is an image, drawn over the view point for pixel.
 @MainActor final class ScannerCamera {
@@ -9,6 +9,9 @@ import QuartzCore
   static var asking = false
   static var cameras = FacingMode.allCases
   static var last: ScannerCamera?
+
+  var directions: (([String], [String]) -> Void)?
+  var tracksDirections = false
 
   var report: ((String, CameraEvent) -> Void)?
   private(set) var running = false
@@ -24,6 +27,16 @@ import QuartzCore
     while asking { try? await Task.sleep(for: .milliseconds(10)) }
     return allows
   }
+
+  @MainActor func observeDirections(
+    in view: UIView, change: @escaping @MainActor ([String], [String]) -> Void
+  ) -> NSObject? {
+    guard tracksDirections else { return nil }
+    directions = change
+    return NSObject()
+  }
+
+  func mirror(_ enabled: Bool) { calls.append("mirror \(enabled)") }
 
   static func id(_ facing: FacingMode) -> String? {
     cameras.contains(facing) ? facing.rawValue : nil

@@ -141,14 +141,14 @@ extension SessionView {
     if vectorCatalogue == nil { try loadVectors() }
   }
   func loadVectors() throws {
-    if let delivered = deliveredVectors(self) {
-      vectorCatalogue = try VectorCatalogue(delivered)
-      return
-    }
+    vectorCatalogue = try VectorCatalogue(vectorData())
+  }
+  func vectorData() throws -> Data {
+    if let delivered = deliveredVectors(self) { return delivered }
     guard let url = Bundle.main.url(forResource: "vectors", withExtension: "bin") else {
       throw NSError(domain: "embed the baked vector catalogue; rebuild the app", code: 1)
     }
-    vectorCatalogue = try VectorCatalogue(Data(contentsOf: url))
+    return try Data(contentsOf: url)
   }
   func vectorRoots(_ ids: [UInt32]) -> Set<UInt32> {
     guard let snapshot = snapshot else { return [] }

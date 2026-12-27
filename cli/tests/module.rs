@@ -1,6 +1,8 @@
 use exact_op::Verdict;
 use std::fs;
 
+#[path = "module/collection.rs"]
+mod collection;
 #[path = "module/compiler.rs"]
 mod compiler;
 
@@ -136,14 +138,14 @@ test "two":
     let said = run();
     for reason in [
         "app.ts:3:1: declare grants",
-        "shareFiles (app.ts:7)",
         "`[<dynamic>]` in app at words.ts:2:",
         "`new Function` in app at app.ts:5:",
-        "`navigator` in app at app.ts:8:",
     ] {
         assert!(said[0].contains(reason), "{reason}: {}", said[0]);
         assert!(!said[1].contains("new Function"), "{}", said[1]);
     }
+    // Only the page calls `shareFiles`.
+    assert!(!said[0].contains("navigator"), "{}", said[0]);
     let last = "The tests of this app need the browser run, `exact test web`";
     assert!(
         said[0].lines().last().unwrap().starts_with(last),

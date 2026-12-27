@@ -479,8 +479,8 @@ fn fills(rows: &[&Attr]) -> bool {
 /// A flex basis that resolves to the item's content in a parent of no
 /// definite height (CSS Flexbox §9.2 3: a percentage there is `content`).
 fn content_basis(basis: &str) -> bool {
-    let basis = basis.trim();
-    matches!(basis, "auto" | "content") || basis.ends_with('%')
+    let basis = basis.trim().to_ascii_lowercase();
+    matches!(basis.as_str(), "auto" | "content") || basis.ends_with('%')
 }
 
 fn no_height(span: Span, seen: &mut BTreeSet<(u32, u32, u32, u32)>, out: &mut Vec<LowerError>) {

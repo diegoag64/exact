@@ -107,7 +107,7 @@ impl Checks {
                         return Err(format!("failure delivery was {verdict:?}"));
                     }
                     self.outcomes += 1;
-                    unobserved(&mut engine, &released, ctx, world, target, seed)
+                    unobserved(&mut engine, &released, make, &seen.path, ctx, world, target, seed)
                 };
                 match ctx.probe(&at, run) {
                     Ok(None) => {}

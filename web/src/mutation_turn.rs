@@ -125,7 +125,7 @@ pub(super) fn wire(
     }
     let after_scroll = delivery
         && platform
-        && kinds.contains(&E::Scroll)
+        && (kinds.contains(&E::Scroll) || kinds.contains(&E::Scrollend))
         && sources::order_scroll(plan, &mut runtime)?;
     if cooperative {
         runtime.after(

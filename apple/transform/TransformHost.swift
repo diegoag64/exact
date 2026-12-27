@@ -228,6 +228,10 @@ extension SessionView {
 // Taps, custom gestures and controls are independent of scroll arbitration.
 @MainActor
 class ScrollPolicyPan: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+  static func interruptsContact(_ old: UInt32, _ next: UInt32) -> Bool {
+    (old ^ next) & 63 != 0
+  }
+
   var policy: UInt32 = 0
 
   func accepts(_ direction: CGPoint) -> Bool {
@@ -311,7 +315,9 @@ private final class PresentationPolicy {
     let target = host.views[next.node]
     let generation = next.touch_action & 4 != 0 ? host.snapshot?.node(next.node)?.generation : nil
     var interrupt: (() -> Void)?
-    if target !== view || row.touch_action != next.touch_action || generation != panGeneration {
+    if target !== view || ScrollPolicyPan.interruptsContact(row.touch_action, next.touch_action)
+      || generation != panGeneration
+    {
       let disabled =
         target === view && next.touch_action & 4 == 0
         && panGeneration == host.snapshot?.node(next.node)?.generation
@@ -330,12 +336,13 @@ private final class PresentationPolicy {
     if let target, row.touch_action & 7 != 0, pan == nil {
       let gate = makePolicyPan(row.touch_action, in: host, node: row.node)
       gate.delegate = gate
-      gate.policy = row.touch_action
       gate.cancelsTouchesInView = row.touch_action & 4 != 0
       target.addGestureRecognizer(gate)
       pan = gate
       panGeneration = generation
     }
+    // A new start band applies to the next contact without retiring this one.
+    pan?.policy = row.touch_action
     // The action can synchronously install another policy.
     interrupt?()
   }
