@@ -22,6 +22,8 @@ fn seeded_window_pattern_closes_only_the_modal_dialog() -> Result<()> {
   action stack:
     showModal("under")
     showModal("ask")
+  action dismiss:
+    close("under")
   action guard:
     if first:
       first = false
@@ -31,11 +33,14 @@ fn seeded_window_pattern_closes_only_the_modal_dialog() -> Result<()> {
       input aria-label="Name"
       button "Ask" command="show-modal" commandfor="ask"
       button "Stack" press=stack
+      column role="dialog" aria-label="Options":
+        button "Open lower" command="show-modal" commandfor="under"
       dialog id="under" aria-label="Under":
         button "Cover" command="show-modal" commandfor="ask"
       dialog id="ask" aria-label="Confirm" cancel=guard:
         text (first ? "Ready" : "Try again")
         button "Done" command="close" commandfor="ask"
+        button "Dismiss lower" press=dismiss
 "#;
     unsafe fn check(desktop: &HSTRING, program: &Path) -> Result<()> {
         let window = Window::open_dev(desktop, program)?;
@@ -56,6 +61,11 @@ fn seeded_window_pattern_closes_only_the_modal_dialog() -> Result<()> {
         }
         let next = || rx.recv_timeout(Duration::from_secs(8)).unwrap();
         let [opened, closed] = events;
+
+        let options = until("Options", || window.find("Options"));
+        assert_eq!(options.CurrentControlType()?, UIA_WindowControlTypeId);
+        assert!(options.GetCurrentPattern(UIA_WindowPatternId).is_err());
+
         window.press("Ask")?;
         let dialog: IUIAutomationWindowPattern = window.pattern("Confirm", UIA_WindowPatternId);
         assert_eq!(next(), opened);
@@ -79,6 +89,7 @@ fn seeded_window_pattern_closes_only_the_modal_dialog() -> Result<()> {
         dialog.Close()?;
         window.shows("Ask");
         assert_eq!(next(), closed);
+
         window.press("Stack")?;
         window.shows("Confirm");
         assert_eq!(next(), opened);
@@ -96,6 +107,18 @@ fn seeded_window_pattern_closes_only_the_modal_dialog() -> Result<()> {
         under.Close()?;
         window.shows("Ask");
         assert_eq!(next(), closed);
+
+        window.press("Open lower")?;
+        assert_eq!(next(), opened);
+        window.press("Cover")?;
+        assert_eq!(next(), opened);
+        let top: IUIAutomationWindowPattern = window.pattern("Confirm", UIA_WindowPatternId);
+        window.press("Dismiss lower")?;
+        assert_eq!(next(), closed);
+        top.Close()?;
+        window.shows("Ask");
+        assert_eq!(next(), closed);
+
         for event in events {
             window
                 .client
