@@ -528,6 +528,9 @@ impl Report<'_> {
 
     /// Why an element would not take the focus that its `tabindex` asks for.
     fn unfocusable(&self, kind: NodeType, node: &NodesRow, tip: bool) -> Option<&'static str> {
+        if literal(self.plan, node, PropId::SemanticTag) == Some("option") {
+            return Some(OPTION_FOCUS);
+        }
         // These take the focus without a `tabindex` too.
         let control = match kind {
             NodeType::Pressable | NodeType::TextInput | NodeType::WebView => true,
@@ -905,6 +908,9 @@ const RUN_FOCUS: &str =
 
 const HINT_FOCUS: &str =
     "Windows shows the hint in a system tooltip that cannot take focus. Put `tabindex` on the element with `interestfor` instead.";
+
+const OPTION_FOCUS: &str =
+    "Windows gives no focus of its own to an `option`. Put `tabindex` on the `select` or the `input` that offers it.";
 
 const INNER_FOCUS: &str =
     "Windows gives no focus of its own to a part of a button, a link or an element with `press`. A screen reader reads those as one. Put `tabindex` on the outer element, or put this element beside it.";

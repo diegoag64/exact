@@ -466,3 +466,24 @@ fn seeded_a_frame_can_come_before_an_earlier_button() {
         assert_eq!(app.host.focus(), app.host.find(next));
     }
 }
+
+#[test]
+fn seeded_a_dialog_opens_at_a_frame_only_when_its_document_has_room() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tab");
+    for (height, first) in [(60, "frame"), (0, "after")] {
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      button "Ask" testId="open" commandfor="ask" command="show-modal"
+      dialog id="ask" aria-label="Ask":
+        iframe src="pages/links.html" sandbox="" tabindex=0 width=300 height={height} border="1px solid black" testId="frame"
+        button "After" testId="after"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let mut app = launch(&root, describe(&root, false).unwrap(), plan, None, || {});
+        click(&mut app, "open");
+        assert_eq!(app.host.focus(), app.host.find(first), "{height}");
+    }
+}

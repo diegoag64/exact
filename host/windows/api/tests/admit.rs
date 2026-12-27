@@ -685,6 +685,14 @@ fn seeded_keydown_needs_the_standard_program() {
             );
         }
     }
+    let choice = |select, option| {
+        on(&format!(
+            "select aria-label=\"Plan\" {select}:\n        option \"Team\" {option}"
+        ))
+    };
+    let message = choice("", "tabindex=0");
+    assert!(message.contains("own to an `option`"), "{message}");
+    assert_eq!(choice("tabindex=0", ""), "");
     let row = "row role=\"option\" press=hear(\"\"):\n        text \"A\"\n        ";
     assert_eq!(on(&format!("{row}button \"B\" tabindex=-1")), "");
     assert_eq!(

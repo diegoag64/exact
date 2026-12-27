@@ -472,7 +472,7 @@ fn build<C: Sources>(
                         | Kind::Slider
                         | Kind::Choice
                 );
-            part = whole && SceneKind::of(item.node.kind) != Some(SceneKind::Text);
+            part |= whole && SceneKind::of(item.node.kind) != Some(SceneKind::Text);
         }
         stack.extend(
             item.children

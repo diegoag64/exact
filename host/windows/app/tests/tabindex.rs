@@ -275,3 +275,27 @@ fn seeded_the_arrows_of_a_list_box_move_its_one_stop() {
     assert_eq!(log(&display), "banana");
     assert_eq!(tabs(&mut display, false, 2), ["next", "banana"]);
 }
+
+#[test]
+fn seeded_a_heading_or_control_role_keeps_the_words_in_its_stops() {
+    let mut display = page(
+        r#"      box role="heading":
+        text "Title"
+        box testId="box" tabindex=0:
+          text "Sub"
+          text "Own" testId="own" tabindex=-1
+      box role="button":
+        text "Options"
+        scroll testId="pane" tabindex=0 height=20:
+          text "Inner"
+"#,
+    );
+    let watch = display.targets().watch();
+    show(&mut display);
+    let tree = watch.tree();
+    let named = |name: &str| tree.items.iter().filter(|e| e.name == name).count();
+    assert_eq!([named("Sub"), named("Inner")], [0, 0], "{:?}", tree.items);
+    let own = tree.items.iter().find(|e| e.name == "Own").unwrap();
+    let around = &tree.items[own.parent.unwrap() as usize];
+    assert_eq!(Some(around.id.node), display.host.find("box"));
+}
