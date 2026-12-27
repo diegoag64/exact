@@ -198,6 +198,11 @@ pub fn check_plan_target(
             return Err(vec![error]);
         }
     }
+    if map.is_none() {
+        if let Some(error) = saved_suggestions_refusal(plan, target) {
+            return Err(vec![error]);
+        }
+    }
     if map.is_none() && exact_core_plan::scroll_clip_margin(plan) {
         if let Some(error) = scroll_clip_margin_refusal(target, Span::default()) {
             return Err(vec![error]);
@@ -265,8 +270,8 @@ fn check_target_with(
             return Err(vec![error]);
         }
     }
-    if target == "web" && picks_map_type(plan) {
-        let message = "`mapType` picks a MapKit look and needs iOS or macOS. On the web, the style file of `styleUrl` sets the look.";
+    if matches!(target, "android" | "web") && picks_map_type(plan) {
+        let message = "`mapType` picks a MapKit look and needs iOS or macOS. On Android and the web, the style file of `styleUrl` sets the look.";
         return Err(vec![name_error(
             "contract-view-prop",
             message.into(),

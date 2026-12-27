@@ -730,6 +730,8 @@ fn lower_body<'a>(
         sites.interest = interest;
         sites.access_actions = references.actions;
         sites.access_details = references.details;
+        sites.slider_marks = references.marks;
+        sites.text_suggestions = references.suggestions;
     }
     l.declare_module_sources(file, root_types, &full_ex.root.view)?;
     // A mutation is a slot of `option<T>`, `none` at boot, plus its row.

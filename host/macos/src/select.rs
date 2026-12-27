@@ -539,6 +539,7 @@ selection_flags! {
                 .any(|(_, node)| node.node_type != NodeType::TextInput as u8)),
         field_keys: true [input] derived(base.key_capture || base.focus_events || handles(plan, &[Key, Keyup, Focus, Blur])),
         key_releases: true from handles(plan, &[Keyup]),
+        modifier_keys: true from handles(plan, &[Key, Keyup, Keycapture]),
         editor_keys: true,
         // A field, Tab or a bound list answers a key after the app, which can prevent it.
         held_keys: true,

@@ -560,6 +560,15 @@ fn add_sources(
                     if slug == "reading-text" && reads && target != Target::Web {
                         reason += ". `exact module install` has one for the web. On this host, show the sentence in a `text` without its readings.";
                     }
+                    let taps = schema.operations.iter().any(|op| op.name == "readMicrophone");
+                    if slug == "microphone" && taps && !matches!(target, Target::Web | Target::Android) {
+                        reason += ". `exact module install` has one for Android and the web. ";
+                        reason += match target {
+                            Target::Ios => "On iOS, `local/midi` hears a keyboard on the clock of the sounds, and `@exact/media` records a finished clip.",
+                            Target::Macos => "On macOS, `@exact/media` records a finished clip.",
+                            _ => "This host has no microphone input.",
+                        };
+                    }
                     reason
                 })
             }),

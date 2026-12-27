@@ -204,6 +204,7 @@ mod style_hosts;
 mod style_snapshot;
 mod styles;
 mod styles_rows;
+mod suggestions;
 mod svg;
 mod svg_use_foreign_object;
 mod symbol_data;

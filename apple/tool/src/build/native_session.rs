@@ -386,8 +386,7 @@ impl Host {
             *swift += selection::separator_base(key_surface);
         }
         let disclosures = selection::disclosures(plan);
-        files.swift(disclosures, "swift/Disclosure");
-        files.swift(disclosures && hooks.field, "swift/HiddenEditor");
+        files.disclosure(disclosures, hooks.field || key_surface);
         let keys = selection::window_keys(plan) || separator;
         let receiver = hooks.gesture_commits || hooks.layout_pan.is_some();
         let receivers = [flags.field_policy, submit, keys, hooks.hover, receiver];

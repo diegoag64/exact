@@ -243,6 +243,10 @@ final class SessionView: SessionViewBase {
       heldKeys.release(event, self)
       return event
     }
+    if event.type == .flagsChanged {
+      hearModifier(event)
+      return event
+    }
     pendingContextMenu = nil
     if event.type == .leftMouseDown { cueMacPress(self, event) }
     if event.window === window { editorIdle.activity() }

@@ -67,6 +67,9 @@ pub fn host_note(name: &str) -> Option<&'static str> {
         "aria-details" => Some(
             "The `id` of a `dl` in the same component, or several, whose terms and descriptions VoiceOver offers on this element under More Content on iOS and macOS. On a box with `role=\"group\" a11y-merge=true` the list can stand inside the box and stays out of its name. In a browser the attribute points at the list. Android, Linux and Windows refuse it.",
         ),
+        "list" => Some(
+            "The id of a `datalist` in the same component, whose `option`s are suggestions for an `input`. On an `input type=\"range\"`, the web and a GTK window on Linux mark each suggestion along the track. A mark changes no value: `min`, `max` and `step` decide what the slider can hold. A suggestion with `disabled`, outside `min` and `max` or between two steps has no mark. GTK shows no marks while they would be closer than 8 px, and the browser decides for itself. On the web, a text field offers the suggestions while a person types, and takes any other text too. The other targets refuse `list`.",
+        ),
         "-exact-neutral-value" => Some(
             "Where the fill of an `input type=\"range\"` starts on iOS and macOS 26, such as 1 for a playback speed from 0.5 to 2. The fill runs from there to the value, and at the neutral value there is none. The value, its bounds, its step and what VoiceOver reads stay the same. Earlier systems fill from `min`.",
         ),
@@ -298,7 +301,8 @@ pub const BUTTON_DEFAULT_NOTE: &str = button_default!();
 pub const TAG_NOTES: &[(&str, &str)] = &[
     ("source", "In a `video` or `audio` without a `src`, one of its files: `source \"assets/clip.webm\" type=\"video/webm; codecs=vp9\"`. The browser plays the first that it can, by `type`, and an app the first that its system plays: iOS and macOS no WebM or Ogg file, Android an MPEG-4 file. `alpha=\"stacked\"` marks a file whose lower half is the mask of its upper half. Android takes that file first, and no other host takes it. Linux and Windows take no `source`."),
     ("optgroup", "In a `select`, options under a heading in the menu: `optgroup label=\"Installed\":` and its `option`s. `label` is required, and `disabled` disables them all. Web, iOS and macOS."),
-    ("option", "One choice of a `select`: `option \"Team\" value=\"team\"`. On the web, iOS and macOS it can hold two `text`s, its title and the line under it in the menu, and then needs a `value`."),
+    ("datalist", "The suggestions of an `input`, which names it: `datalist id=\"goals\":` and its `option`s, then `input type=\"range\" list=\"goals\"`. It shows nothing itself. See `contract vocab list`."),
+    ("option", "One choice of a `select`, or one suggestion of a `datalist`: `option \"Team\" value=\"team\"`. On the web, iOS and macOS it can hold two `text`s, its title and the line under it in the menu, and then needs a `value`."),
     ("text", "A `text` can hold others, each with its own style, `href` or `press`: `contract vocab rich-text`."),
     (
         "iframe",

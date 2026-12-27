@@ -95,6 +95,7 @@ pub(crate) fn disposition(id: PropId) -> Disposition {
         P::Interestfor => Attribute("data-exact-interestfor", Printer::Reference, Target::Any),
         P::Popovertarget => Attribute("popovertarget", Printer::Reference, Target::Button),
         P::Commandfor => Attribute("commandfor", Printer::Reference, Target::Button),
+        P::List => Attribute("list", Printer::Reference, Target::Html(&["input"])),
         P::Popovertargetaction => Attribute("popovertargetaction", Printer::String, Target::Button),
         P::Command => Attribute("command", Printer::String, Target::Button),
         P::Closedby => Attribute("closedby", Printer::String, Target::Dialog),

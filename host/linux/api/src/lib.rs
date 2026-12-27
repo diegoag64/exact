@@ -881,6 +881,13 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
                 .then_some(id.0)
             }));
         }
+        if control == Some("range") {
+            let list = |id: &exact_plan::BindingsId| {
+                let b = p.binding(*id);
+                b.kind == BindingKind::Prop && b.id == PropId::List as u16
+            };
+            checked_bindings.extend(n.bindings.iter().filter(list).map(|id| id.0));
+        }
         let ignored = |id: &exact_plan::BindingsId| surfaces::ignores(app, kind, &p.binding(*id));
         checked_bindings.extend(n.bindings.iter().filter(ignored).map(|id| id.0));
         if kind == NodeType::Control

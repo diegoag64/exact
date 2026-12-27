@@ -686,6 +686,90 @@ fn installed_audio_and_midi_check_on_each_playback_host() {
 }
 
 #[test]
+fn an_installed_microphone_checks_on_android_and_the_web() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let write = |name: &str, text: &str| fs::write(app.join(name), text).unwrap();
+    let run = |arguments: &str| {
+        let arguments: Vec<_> = arguments.split(' ').map(String::from).collect();
+        let out = exact_cli::run(&arguments, app);
+        let said = format!("{:?} {}", out.findings, out.result);
+        (out.verdict == Verdict::Pass, said)
+    };
+    write(
+        "app.json",
+        r#"{"app":{"id":"example.clap","name":"Clap"},"android":{"permissions":["android.permission.RECORD_AUDIO"]}}"#,
+    );
+    write("samples.json", r#"["AAA="]"#);
+    for module in ["audio", "microphone"] {
+        let (passed, said) = run(&format!("module install {module}"));
+        assert!(passed, "{said}");
+    }
+    write(
+        "app.contract",
+        include_str!("../../../modules/schema/src/local/install/microphone/clap-along.contract"),
+    );
+    write(
+        "app.ts",
+        include_str!("../../../modules/schema/src/local/install/microphone/clap-along.ts"),
+    );
+    for host in ["android", "web"] {
+        let (passed, said) = run(&format!("check {host}"));
+        assert!(!passed && said.contains("media.microphone"), "{said}");
+    }
+    let manifest = fs::read_to_string(app.join("app.json")).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    manifest["grants"] = serde_json::json!(["media.microphone"]);
+    write("app.json", &manifest.to_string());
+    for host in ["android", "web"] {
+        let (passed, said) = run(&format!("check {host}"));
+        assert!(passed, "{host}: {said}");
+    }
+    for (host, works) in [
+        ("ios", "On iOS, `local/midi` hears a keyboard"),
+        ("macos", "On macOS, `@exact/media` records a finished clip."),
+        ("windows", "This host has no microphone input."),
+        ("linux", "This host has no microphone input."),
+    ] {
+        let (passed, said) = run(&format!("check {host}"));
+        assert!(
+            !passed && said.contains("Remove `local/microphone`"),
+            "{host}: {said}"
+        );
+        assert!(
+            said.contains("has one for Android and the web"),
+            "{host}: {said}"
+        );
+        assert!(said.contains(works), "{host}: {said}");
+    }
+
+    // At 8000 samples in a second, the only loud one of these three comes 0.125 ms after the first.
+    write(
+        "app.test.contract",
+        r#"test "a clap gets its place in the take":
+  answer call "openMicrophone" with "granted"
+  answer call "scheduleSounds" with 1
+  answer call "transportTime" with {"take": 1, "timeMs": 0, "startClockMs": null}
+  answer call "readMicrophone" with {"samples": "AAAAAM3MTD8AAAAA", "sampleRate": 8000, "clockMs": 9812.25, "repeated": 0, "missed": 0, "state": "listening"}
+  tap "Play"
+  tap "Listen"
+  clock +50
+  expect text "status" == "listening"
+  expect tree missing "clap-0"
+  answer call "transportTime" with {"take": 1, "timeMs": 60, "startClockMs": 9300}
+  answer call "readMicrophone" with {"samples": "", "sampleRate": 8000, "clockMs": null, "repeated": 0, "missed": 5, "state": "paused"}
+  clock +50
+  expect text "clap-0" == "Clap at 512 ms"
+  expect tree missing "clap-1"
+  expect text "status" == "Samples missed: 5"
+  expect no failures
+"#,
+    );
+    let (passed, said) = run("test");
+    assert!(passed, "{said}");
+}
+
+#[test]
 fn installed_documents_edit_a_file_and_a_folder_on_android_alone() {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path();

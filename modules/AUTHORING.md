@@ -158,6 +158,7 @@ key a sentence in `apple.permissions` explaining how the app uses the data.
 | [`documents`](#edit-documents-in-place-on-android) | Android | `storage.documents` | None |
 | [`global-shortcuts`](https://exact.expo.dev/docs/platforms/windows#hear-a-shortcut-in-any-program) | Windows | `device.global-shortcuts` | None |
 | [`maps`](#draw-routes-and-areas-on-the-web) | web | None | None |
+| [`microphone`](#hear-the-microphone) | Android, web | `media.microphone` | None |
 | [`midi`](#read-notes-from-a-midi-keyboard) | Standalone iOS, Android, web | `device.midi` | None |
 | `reminders` | iOS 17+, macOS 14+ | `reminders.write` | `NSRemindersFullAccessUsageDescription` |
 | `scanner` | iOS, macOS | None for image bytes | None |
@@ -288,6 +289,83 @@ returns one release for each key still down, with a velocity of zero.
 The module lists USB keyboards, and Bluetooth keyboards that the system
 is already connected to. It does not pair a Bluetooth keyboard, send MIDI or
 report pedals and other controllers.
+
+### Hear the microphone
+
+Run `exact module install microphone` for Android or web and add
+`media.microphone` to `grants` in `app.json`. For Android, also approve the
+permission there:
+
+```json
+"android": { "permissions": ["android.permission.RECORD_AUDIO"] }
+```
+
+The samples go to a function in `app.ts`, which returns the few values that
+Contract needs. The clap-along example
+([Contract](schema/src/local/install/microphone/clap-along.contract),
+[TypeScript](schema/src/local/install/microphone/clap-along.ts)) plays a take of
+the [audio module](#schedule-short-sounds) and shows how far into it each clap
+was. This function returns the peak of the new samples:
+
+```ts
+import { readMicrophone } from "local/microphone"
+
+export async function peak(): Promise<number> {
+  const { samples } = await readMicrophone({ overlapMs: 0 })
+  const sound = new DataView(samples.buffer, samples.byteOffset, samples.byteLength)
+  let peak = 0
+  for (let at = 0; at < sound.byteLength; at += 4) peak = Math.max(peak, Math.abs(sound.getFloat32(at, true)))
+  return peak
+}
+```
+
+- `openMicrophone(echoCancellation=…)` answers `granted`, `denied` or
+  `unavailable`. On the web it can also answer `paused`: the microphone is
+  open, but the browser holds the sound back, for example because no press
+  started the call. Read as after `granted`, and ask for another press if
+  the state stays `paused`. A call that a later one replaces, or that
+  `closeMicrophone()` ends, fails. Call it from a button press. On the web use
+  HTTPS or localhost. Choose `false` to score a performance. Gain control and noise
+  suppression are then off too, and the microphone also hears what the
+  speaker plays. `true` removes the app's own sound but changes and delays
+  the rest.
+- `readMicrophone({ overlapMs })` returns what was heard since the last read.
+  `samples` holds little-endian 32-bit floats from -1 to 1, in mono. There
+  are `sampleRate` of them in a second. Read the rate each time, since it
+  depends on the device.
+- `closeMicrophone()` lets the microphone go.
+
+`clockMs` is the time of the first sample on the clock of `startClockMs`
+from `transportTime()`. Sample `i` was heard at
+`clockMs + i * 1000 / sampleRate`. Subtract `startClockMs` to place it in the
+take. `clockMs` is `null` when there are no samples.
+
+A function in `app.ts` keeps nothing between calls. To follow a sound from one
+block into the next, ask for up to 1000 ms that you have already read with
+`overlapMs`. The first `repeated` samples of the block are those. Report only
+what begins after them.
+
+Two seconds of samples wait for a read. After that the oldest are left out and
+counted in `missed`. The samples of one block always follow each other without
+a gap, so a read can return fewer than are waiting. Read every 50 ms from a
+task and keep the `pending` test, as in the example.
+
+`state` is one of these:
+
+- `listening`: the microphone runs.
+- `paused`: the app is in the background, a call or another app has the
+  microphone, or its owner has switched it off. Keep reading. Sound comes
+  again when that ends. The next read still returns the samples from before
+  the pause, and no block joins them to later ones. On the web, samples that
+  nobody read before the sound came back are left out and counted in `missed`.
+- `closed`: the app has not opened the microphone, or it is gone. On the web,
+  unplugging it or taking back the permission closes it.
+
+The platform's own estimate of the delay is taken off, but not all of a
+speaker, a Bluetooth headset or a microphone is in it. That leaves a fixed
+offset. To measure it, play a few clicks through the speaker without echo
+cancellation, take the median of `heard - planned`, and subtract it from later
+scores. Measure again when the player changes the headset.
 
 ### Draw routes and areas on the web
 

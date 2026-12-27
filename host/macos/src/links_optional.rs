@@ -156,19 +156,26 @@ typealias ListPlacementRow = (sequence: UInt32, input_epoch: UInt32, kind: UInt3
 "#);
     swift_sources!(swift; selected.key_releases => [
         include_str!("../swift/KeyRelease.swift"),
-        r#"let macInputEvents: NSEvent.EventTypeMask = [.keyDown, .keyUp, .leftMouseDown, .rightMouseDown]
-let macKeyFlags = SceneFlag.fieldKey | SceneFlag.keyCapture
+        r#"let macKeyFlags = SceneFlag.fieldKey | SceneFlag.keyCapture
 func macHearsOnlyRelease(_ flags: UInt32) -> Bool { flags & macKeyFlags == SceneFlag.keyCapture }
 "#
     ] else r#"struct MacHeldKeys {
   @inline(__always) func press(_ event: NSEvent, _ owner: ExactSceneTarget, _ host: SessionView) {}
   @inline(__always) func release(_ event: NSEvent, _ host: SessionView) {}
   @inline(__always) func queueMoved(_ host: SessionView) {}
+  @inline(__always) func releaseModifier(_ event: NSEvent, _ host: SessionView) -> Bool { true }
 }
-let macInputEvents: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown]
 let macKeyFlags = SceneFlag.fieldKey
 @inline(__always) func macHearsOnlyRelease(_ flags: UInt32) -> Bool { false }
 "#);
+    swift_sources!(swift; true => [
+        "let macInputEvents: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown",
+        optional(selected.key_releases, ", .keyUp"),
+        optional(selected.modifier_keys, ", .flagsChanged"),
+        "]\n"
+    ]);
+    swift_sources!(swift; selected.modifier_keys => [include_str!("../swift/ModifierKeys.swift")]
+        else "extension SessionView { @inline(__always) func hearModifier(_ event: NSEvent) {} }\n");
     swift_sources!(swift; selected.field_keys => [r#"typealias MacKeyListeners = MacProjectionIndex<UInt32>
 @MainActor func syncMacKeyListeners(
   _ host: SessionView, _ snapshot: Snapshot, _ revision: Revision,

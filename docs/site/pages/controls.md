@@ -256,6 +256,25 @@ test "an amount is read as one sum or refused":
 - Change the text only when the person leaves the field, if at all. A change while they type moves the caret.
 - For a budget that can be 0, write `n >= 0`. For a currency without cents, such as the yen, do not multiply by 100, and refuse a fraction.
 
+### Offer suggestions under a field
+
+On the web, a text field can offer suggestions while a person types. The field takes any other text too:
+
+```contract
+component App:
+  state fruit = ""
+  view:
+    column gap=12 padding=16:
+      input list="fruits" bind=fruit placeholder="Fruit" aria-label="Fruit" testId="fruit"
+      datalist id="fruits":
+        option "Apple"
+        option "Pear"
+        option "Plum"
+      text `You chose ${fruit}`
+```
+
+The options can come from state or a `resource` through a `for`. Give an `option` a `value` when the field should hold something else than its text. A field with `type="password"` takes no `list`. The other hosts refuse `list` on a text field. Show a `button` for each suggestion below the field there.
+
 ## Edit a record field
 
 Use `bind=draft.front` on an input to edit one field of a record in the current component's state. For a reusable control, declare which prop supplies its value and which action accepts an edit. Both inputs below update the same draft.
@@ -303,7 +322,7 @@ component App:
       text `Plan: ${plan}`
 ```
 
-This app passes `exact check` on the web, iOS, Android, macOS, Linux and Windows. A `select` holds only `option` and `optgroup` elements, and each `option` belongs in one of them (`lower-option-parent`).
+This app passes `exact check` on the web, iOS, Android, macOS, Linux and Windows. A `select` holds only `option` and `optgroup` elements, and each `option` belongs in one of them or in a `datalist` (`lower-option-parent`).
 
 On the web, iOS, macOS and Android, use `for`, `if` or `match` to change the list of options. Give each option a stable value so a choice survives a change in order. On these four hosts, the picker stays blank until an option matches the bound value.
 
@@ -617,6 +636,25 @@ component App:
       input type="range" min=0.5 max=2 step=0.25 bind=speed -exact-neutral-value=1 aria-label="Playback speed" flex-grow=1
       text `${speed}×`
 ```
+
+On the web and in a GTK window on Linux, a slider can mark suggested values along its track. Put them in a `datalist` in the same component and name it with `list`:
+
+```contract
+component App:
+  state goal = 15
+  view:
+    column gap=12 padding=16:
+      input type="range" min=5 max=25 step=5 list="goals" bind=goal height=40 aria-label="Minutes" testId="goal"
+      datalist id="goals":
+        option "5" value="5"
+        option "10" value="10"
+        option "15" value="15"
+        option "20" value="20"
+        option "25" value="25"
+      text `Daily goal: ${goal} min`
+```
+
+A mark changes no value: `min`, `max` and `step` decide what the slider can hold. An `option` that is `disabled`, is outside `min` and `max` or falls between two steps has no mark. Linux shows no marks while two of them would be closer than 8 pixels. A browser decides for itself what to draw, and draws none on a slider with your own track or thumb. iOS, macOS, Android and Windows refuse `list`. The slider moves by `step` there without it.
 
 On the web, on Windows and in a GTK window on Linux, a drag sends `input` for each new value, and `change` once if it ends at another value. To show a preview only while the person holds the slider, use the pointer events of the range. They also run when the drag ends at the value it began from, which sends no `change`:
 

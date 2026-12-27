@@ -1051,7 +1051,7 @@ impl Native {
         #[cfg(feature = "commands")]
         if let Some(form) = c.form.as_deref() {
             self.applying.set(true);
-            forms::apply(w, form, self.kept.as_ref());
+            forms::apply(w, form, c.rect.w, self.kept.as_ref());
             self.applying.set(false);
         }
         if pressable.is_some_and(|button| button.update_caption(c, sources)) {

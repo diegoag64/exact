@@ -123,6 +123,33 @@ mod desktop {
     }
 
     pub use exact_engine_api::FieldChoice as Choice;
+    fn text(scene: &Snapshot, node: u32) -> &str {
+        let row = scene.row::<exact_scene::Text>(node);
+        row.map_or("", |(_, text)| text)
+    }
+
+    /// The options of a `select` or a `datalist`.
+    pub fn options(scene: &Snapshot, node: u32) -> Option<Vec<Choice>> {
+        let options = scene.item(node)?.children.iter().map(|&child| {
+            let item = scene.item(child)?;
+            let title = text(scene, child);
+            let label = scene.row::<exact_scene::Label>(child);
+            let label = label.map_or(title, |(_, label)| label);
+            let value = label.split_once('\0').map_or(label, |(value, _)| value);
+            Some(Choice {
+                node: child,
+                generation: item.node.generation,
+                title: title.to_owned(),
+                value: value.to_owned(),
+                // The host judges the select, so an option answers only for itself.
+                enabled: item.node.flags
+                    & (exact_scene::flag::DISABLED | exact_scene::flag::AUTHOREDINERT)
+                    == 0,
+            })
+        });
+        options.collect()
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Choices {
         pub options: Vec<Choice>,
@@ -134,32 +161,11 @@ mod desktop {
             if Kind::of(control.node.kind) != Some(Kind::Select) {
                 return None;
             }
-            let text = |id| {
-                scene
-                    .row::<exact_scene::Text>(id)
-                    .map_or("", |(_, text)| text)
-            };
-            let mut options = Vec::new();
-            for &child in &control.children {
-                let item = scene.item(child)?;
-                let title = text(child);
-                let label = scene.row::<exact_scene::Label>(child);
-                let label = label.map_or(title, |(_, label)| label);
-                let value = label.split_once('\0').map_or(label, |(value, _)| value);
-                options.push(Choice {
-                    node: child,
-                    generation: item.node.generation,
-                    title: title.to_owned(),
-                    value: value.to_owned(),
-                    // The host judges the select, so an option answers only for itself.
-                    enabled: item.node.flags
-                        & (exact_scene::flag::DISABLED | exact_scene::flag::AUTHOREDINERT)
-                        == 0,
-                });
-            }
+            let options = options(scene, node)?;
+            let value = text(scene, node);
             let selected = options
                 .iter()
-                .position(|c| c.value == text(node))
+                .position(|c| c.value == value)
                 .or_else(|| options.iter().position(|c| c.enabled))
                 .or_else(|| (!options.is_empty()).then_some(0));
             Some(Self { options, selected })
@@ -312,7 +318,7 @@ mod desktop {
 #[cfg(all(feature = "form-controls", exact_dynamic_host, not(exact_native)))]
 pub(crate) use desktop::COPY_FAILED;
 #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
-pub use desktop::{Choice, Choices, FileInput, Picker};
+pub use desktop::{options, Choice, Choices, FileInput, Picker};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FormState {
     Toggle {
@@ -348,14 +354,32 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         ))
     }
 
-    pub fn form_state(&self, node: u32) -> Option<FormState> {
+    fn form_row<R>(
+        &self,
+        node: u32,
+        read: impl FnOnce(Kind, &exact_core::scene_delta::Properties) -> Option<R>,
+    ) -> Option<R> {
         let target = self.form_target(node)?;
         let session = self.session.as_ref()?;
         let slot = session.shown_target(&self.view.numbers, node, target.generation)?;
         let (kind, _) = self.view.sites.site(session.core(), slot)?;
         let reader = session.reader();
-        FormState::read(kind, &reader.get(slot)?.properties)
+        read(kind, &reader.get(slot)?.properties)
     }
+
+    pub fn form_state(&self, node: u32) -> Option<FormState> {
+        self.form_row(node, FormState::read)
+    }
+
+    /// The id of the `datalist` that a control names.
+    pub fn suggestion_list(&self, node: u32) -> Option<String> {
+        self.form_row(node, |_, properties| {
+            let set = properties.carried()?;
+            let id = crate::carried::column_text(set.as_ref(), PropId::List)?;
+            Some(id.with_str(str::to_owned))
+        })
+    }
+
     /// The value of an edit and the events that it sends.
     pub(super) fn control_edit(
         &self,
@@ -397,6 +421,22 @@ impl FormState {
             }
             Self::Toggle { .. } => value,
         }
+    }
+
+    /// The suggestions that a range can hold, in order. Any other one has no place on its track.
+    #[cfg(all(feature = "form-controls", not(exact_core_no_std)))]
+    pub fn marks(&self, suggestions: &[Choice]) -> Vec<f64> {
+        let Self::Range { min, max, .. } = *self else {
+            return Vec::new();
+        };
+        let enabled = suggestions.iter().filter(|c| c.enabled);
+        let numbers = enabled.filter_map(|c| c.value.trim().parse::<f64>().ok());
+        let mut marks: Vec<_> = numbers
+            .filter(|n| (min..=max).contains(n) && (self.stop(*n) - n).abs() < 1e-9)
+            .collect();
+        marks.sort_by(f64::total_cmp);
+        marks.dedup();
+        marks
     }
 
     pub(super) fn read(

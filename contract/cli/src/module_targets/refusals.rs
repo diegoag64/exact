@@ -124,6 +124,35 @@ pub(crate) fn text_language_refusal(target: &str, span: Span) -> Option<CompileE
     }.into())
 }
 
+/// What a target does with the `list` of a range, or of a text field.
+pub(crate) fn suggestions_refusal(target: &str, range: bool, span: Span) -> Option<CompileError> {
+    let (hosts, remedy) = if range {
+        ("The web and Linux mark", "`{target}` draws a slider without marks. Remove `list`: the slider moves by `step` without it")
+    } else {
+        ("The web offers", "`{target}` offers no suggestions for a text field. Remove `list` and show a `button` for each suggestion below the field")
+    };
+    let shown = target == "web" || range && target == "linux";
+    (!shown).then(|| {
+        contract_lower::LowerError {
+            id: "lower-attr-tag",
+            span,
+            message: format!(
+                "{}. {hosts} the `option`s of the `datalist`.",
+                remedy.replace("{target}", target)
+            ),
+        }
+        .into()
+    })
+}
+
+/// The first refused `list` of a saved plan, which has no source.
+pub(crate) fn saved_suggestions_refusal(plan: &Plan, target: &str) -> Option<CompileError> {
+    [true, false]
+        .into_iter()
+        .filter(|&range| exact_core_plan::suggests(plan, range))
+        .find_map(|range| suggestions_refusal(target, range, Span::default()))
+}
+
 pub(crate) fn reminder_refusal(plan: &Plan, target: &str) -> Option<CompileError> {
     let message = if !matches!(target, "android" | "linux") && local::routed_reminders(plan) {
         format!("Remove tapUrl from scheduleLocal on {target}. Only Android and Linux open reminder paths.")

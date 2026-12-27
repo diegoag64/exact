@@ -118,6 +118,31 @@ component Keys:
       text `Last key: ${last}`
 ```
 
+On the web, macOS and iOS, a modifier key calls both actions too. Its name is `Alt` for Option, `Meta` for Command, `Shift` or `Control`. A label can therefore change before the pointer moves. This picker says what a click will do while a person holds Option:
+
+```contract
+component Picker:
+  state copying = false
+  state result = ""
+  action open(e: MouseEvent):
+    copying = e.altKey
+    showModal("picker")
+  action hold(key: string, e: KeyboardEvent):
+    copying = e.altKey
+  action send(e: MouseEvent):
+    result = e.altKey ? "Copied" : "Moved"
+    close("picker")
+  view:
+    column gap=8:
+      button "Send to deck" press=open
+      text result
+      dialog id="picker" aria-label="Choose a deck":
+        column keydown=hold keyup=hold:
+          button (copying ? "Copy to deck" : "Move to deck") press=send
+```
+
+No key event comes for a key that was down before, so take the first value from the press that opens the picker. If the app loses the focus while Option is down, macOS and iOS call `keyup` at once, with no modifier key in the event. The label then says Move when the person returns.
+
 - The web, macOS and iOS send `keydown` and `keyup`.
 - iOS sends hardware keyboard presses to the focused editor, `canvas` or box, or to a page listener. It runs `keycapture` from the outside in, then `keydown` from the target out. UIKit still handles native editing.
 - On iOS and macOS, `keyup` runs at the element that heard the press, then at the elements around it. It comes once for each held key, also when a sheet covers that element, the focus moves or the app leaves the foreground. An action can therefore hide on `keyup` what it showed on `keydown`. If the element is gone by then, no action runs. On the web, `keyup` goes to the element that has the focus when the key comes up, and no `keyup` follows when the window loses the focus.

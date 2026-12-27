@@ -479,7 +479,10 @@ fn selected_release(
 }
 
 fn recorded_providers(plan: &exact_plan::Plan, target: Target) -> impl Iterator<Item = &str> {
-    provider_ids(plan).filter(move |id| target.is_apple() || *id == MAPS_PROVIDER || app_owned(id))
+    // An Android build links the map as it links a provider with a library.
+    let maps = target != Target::Android;
+    provider_ids(plan)
+        .filter(move |id| target.is_apple() || (maps && *id == MAPS_PROVIDER) || app_owned(id))
 }
 
 /// Admission decides which of these elements can play in the background.

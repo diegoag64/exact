@@ -799,7 +799,7 @@ component App:
         [("@exact/maps".into(), "core".into())]
     );
     contract::check_plan_target(&plan, "ios", None, &file).unwrap();
-    for target in ["android", "linux", "windows", "tvos"] {
+    for target in ["linux", "windows", "tvos"] {
         let saved = contract::check_plan_target(&plan, target, None, &file).unwrap_err();
         assert_eq!(saved[0].id, "contract-module-target-unsupported");
         let errors = diagnostics(&build(target), 1);
@@ -821,9 +821,12 @@ component App:
           map-marker id="b" coordinate=MapCenter(latitude=10, longitude=21) label="$250""#,
     );
     app.write("app.contract", &layers);
-    assert!(String::from_utf8_lossy(&build("web").stdout).contains("styleUrl"));
+    for target in ["android", "web"] {
+        let said = String::from_utf8(build(target).stdout).unwrap();
+        assert!(said.contains("styleUrl"), "{target}: {said}");
+    }
     app.write("app.json", r#"{"app":{"id":"example.places","name":"Places"},"packages":["@exact/maps"],"config":{"@exact/maps":{"styleUrl":"/style.json"}}}"#);
-    for target in ["ios", "macos", "web"] {
+    for target in ["ios", "macos", "android", "web"] {
         diagnostics(&build(target), 0);
     }
     let placed = exact_plan::Plan::decode(&fs::read(&file).unwrap()).unwrap();
@@ -915,7 +918,7 @@ component App:
         });
         checked.map_or_else(|errors| errors[0].to_string(), |()| String::new())
     };
-    for target in ["ios", "macos", "web"] {
+    for target in ["ios", "macos", "android", "web"] {
         assert_eq!(refusal(source, target), "", "{target}");
     }
     for (from, to, says) in [
@@ -947,7 +950,9 @@ component App:
     }
     let muted = source.replace("markers=old", "markers=old mapType=\"muted\"");
     assert_eq!(refusal(&muted, "ios"), "");
-    assert!(refusal(&muted, "web").contains("styleUrl"));
+    for target in ["android", "web"] {
+        assert!(refusal(&muted, target).contains("styleUrl"), "{target}");
+    }
 }
 
 fn conditional_markers(name: &str, declarations: &str, members: &str) {

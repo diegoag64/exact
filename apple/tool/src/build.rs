@@ -555,8 +555,10 @@ fn build_at(
         let separator_keys = shared_submit || selection::separator_keys(&plan);
         sources.swift(separator_keys, "accessibility/Separator");
         let disclosures = reloadable || selection::disclosures(&plan);
-        sources.swift(disclosures, "swift/Disclosure");
-        sources.swift(disclosures && hooks.field, "swift/HiddenEditor");
+        let key_canvas = canvas_config.is_some_and(|config| config.key_canvas);
+        // A development host for a canvas links the key route only for an app that hears keys.
+        let key_surface = hooks.field_keys && (key_canvas || enabled(selection::key_box));
+        sources.disclosure(disclosures, hooks.field || key_surface);
         let keys = hooks.field_keys || separator_keys;
         let media = hooks.video || own.config.playback.audio;
         let input_controls = hooks.slider
@@ -1095,9 +1097,6 @@ fn build_at(
             hooks.field_keys && hooks.key_releases,
             "keyboard/KeyRelease",
         );
-        let key_canvas = canvas_config.is_some_and(|config| config.key_canvas);
-        // A development host for a canvas links the key route only for an app that hears keys.
-        let key_surface = hooks.field_keys && (key_canvas || enabled(selection::key_box));
         sources.swift(key_surface, "keyboard/KeySurface");
         if separator_keys {
             registry += selection::separator_base(key_surface);
@@ -1275,7 +1274,7 @@ fn build_at(
                 || media
                 || own.config.sounds
                 || !hooks.app_fonts.is_empty()
-                || manifest.json.get("assets").is_some()
+                || images::declared(&manifest)
                 || selection::drag_assets(&plan)
                 || exact_module_schema::local::maps::has_layers(&plan),
         )?;

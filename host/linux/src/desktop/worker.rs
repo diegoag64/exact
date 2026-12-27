@@ -34,7 +34,7 @@ pub(super) struct Control {
     #[cfg(feature = "commands")]
     pub files: Option<exact_core_engine::forms::FileInput>,
     #[cfg(feature = "commands")]
-    pub form: Option<Box<exact_core_engine::forms::FormState>>,
+    pub form: Option<Box<forms::Form>>,
     #[cfg(feature = "commands")]
     pub choices: Option<std::sync::Arc<exact_core_engine::forms::Choices>>,
     #[cfg(feature = "transfers")]

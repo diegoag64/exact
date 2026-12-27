@@ -1446,6 +1446,38 @@ test ! -e app_assets
     assert!(status.success());
 }
 
+/// The markers of a map take their pictures from the APK, also in an app without an `image`.
+#[cfg(unix)]
+#[test]
+fn a_map_with_markers_packages_the_pictures() {
+    let script = include_str!("../package-apk.sh");
+    let (_, pictures) = script.split_once("has_pictures=$has_images\n").unwrap();
+    let (pictures, _) = pictures
+        .split_once("# The files that `assets` in app.json lists")
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let probe = format!(
+        r#"set -eu
+app_dir=$1/app stage=$1/stage nv_stage=$1/nv
+has_images=0 has_video=0 has_audio=0 has_fonts=0 has_sounds=0 has_background_playback=0 has_media_artwork=0
+mkdir -p "$app_dir/assets" "$nv_stage/src"
+touch "$app_dir/assets/shop.png" "$app_dir/assets/notes.txt"
+has_pictures=$has_images
+{pictures}
+test ! -e "$stage"
+touch "$nv_stage/src/MapLayers.kt"
+{pictures}
+test "$(ls "$stage/assets/app_assets")" = shop.png
+"#
+    );
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", &probe, "sh"])
+        .arg(root.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 #[cfg(unix)]
 #[test]
 fn only_a_development_host_has_features_that_the_plan_does_not_use() {

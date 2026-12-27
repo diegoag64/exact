@@ -71,6 +71,7 @@ paths = [
     "apple/selection/NoParagraphLinks.swift",
     "apple/selection/ParagraphStorage.swift",
     "apple/surface/swift/MouseInput.swift",
+    "apple/surface/swift/SurfaceView.swift",
     "apple/transform/TransitionTiming.swift",
     "apple/motion/KeyframeTracks.swift",
     "apple/motion/AppleReorder.swift",

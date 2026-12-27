@@ -325,3 +325,54 @@ component App:
     assert!(calls.contains("else recorder.invokeExact("), "{calls}");
     assert!(!out.join("RecordingLevel.kt").exists());
 }
+
+#[test]
+fn only_an_app_that_hears_the_microphone_asks_to_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let stage = |name: &str, manifest: &str, body: &str| {
+        let app = dir.path().join(name);
+        let module = app.join("modules/microphone");
+        for (file, text) in exact_module_schema::local::install::files("microphone").unwrap() {
+            let file = module.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let head = r#"{"app":{"id":"dev.exact.hear","name":"Hear"}"#;
+        std::fs::write(app.join("app.json"), format!("{head}{manifest}}}")).unwrap();
+        std::fs::write(app.join("app.contract"), body).unwrap();
+        let out = dir.path().join(format!("{name}-out"));
+        stage_package(&app, &out);
+        out
+    };
+    let hears = stage(
+        "hears",
+        r#","packages":["local/microphone"],"grants":["media.microphone"],"android":{"permissions":["android.permission.RECORD_AUDIO"]}"#,
+        r#"use openMicrophone from "local/microphone"
+component App:
+  mutation access as shape string
+  action listen:
+    send access = openMicrophone(echoCancellation=false)
+  view:
+    button "Listen" press=listen
+"#,
+    );
+    let read = |name: &str| std::fs::read_to_string(hears.join(name)).unwrap();
+    let manifest = read("AndroidManifest.xml");
+    assert!(
+        manifest.contains("android.permission.RECORD_AUDIO"),
+        "{manifest}"
+    );
+    let calls = read("calls.kt");
+    let prompt =
+        r#""local/microphone/openMicrophone" -> setOf<String>("android.permission.RECORD_AUDIO")"#;
+    assert!(calls.contains(prompt), "{calls}");
+
+    let silent = stage("silent", "", "component App:\n  view:\n    text \"Hi\"\n");
+    for entry in std::fs::read_dir(silent).into_iter().flatten() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap_or_default();
+        assert!(
+            !text.contains("RECORD_AUDIO") && !text.contains("microphone"),
+            "{text}"
+        );
+    }
+}

@@ -1419,6 +1419,12 @@ fn midi_notes_keep_their_time_across_split_and_running_messages() {
 }
 
 #[test]
+#[ignore = "compiles the installed microphone provider against a controllable recorder"]
+fn microphone_samples_keep_their_time_across_drops_and_pauses() {
+    provider::run("microphone", "Microphone");
+}
+
+#[test]
 #[ignore = "compiles the sound player against a stand-in library, focus and thread"]
 fn sounds_end_together_and_start_only_with_a_new_hit() {
     let hybrid = repo_root().join("android/hybrid");

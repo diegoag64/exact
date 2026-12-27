@@ -306,3 +306,53 @@ fn a_range_delivers_and_shows_a_maximum_on_a_step() {
         })
     );
 }
+
+#[test]
+fn a_range_marks_only_the_suggestions_that_it_can_hold() {
+    use exact_core_engine::forms::{options, FormState};
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      input type="range" list="stops" aria-label="Level"
+      datalist id="stops" testId="stops":
+        option "Loud" value="0.3"
+        option "0.1"
+        option "0.10"
+        option "0.25"
+        option "Off" value="0" disabled=true
+        option "-0.2"
+        option "1.1"
+        option "inf"
+        option "none"
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    received(&mut engine, &mut scene);
+    let find = |wanted: &dyn Fn(u32) -> bool| {
+        let mut all = scene.all_reading_order().into_iter();
+        all.find(|&id| wanted(id)).unwrap()
+    };
+    let slider = find(&|id| scene.name(id).as_deref() == Some("Level"));
+    assert_eq!(engine.suggestion_list(slider).as_deref(), Some("stops"));
+    let first = find(&|id| scene.name(id).as_deref() == Some("0.10"));
+    let options = options(&scene, scene.parent(first).unwrap()).unwrap();
+    assert_eq!(options.len(), 9);
+    let marks = |min, max, step| {
+        FormState::Range {
+            value: 0.,
+            min,
+            max,
+            step,
+        }
+        .marks(&options)
+    };
+    assert_eq!(marks(0., 1., Some(0.1)), [0.1, 0.3]);
+    assert_eq!(marks(-1., 2., Some(0.05)), [-0.2, 0.1, 0.25, 0.3, 1.1]);
+    assert_eq!(marks(0., 1., None), [0.1, 0.25, 0.3]);
+    // The steps start at `min`.
+    assert_eq!(marks(0.05, 1., Some(0.1)), [0.25]);
+}

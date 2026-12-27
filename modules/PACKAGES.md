@@ -1187,10 +1187,23 @@ from a clone of Exact. The
 [simulator build plan](AUTHORING.md#build-for-a-phone) lists other features
 that prevent linking.
 
-On the web, run `npm install maplibre-gl@5.24.2` in the app and set
-`"config": { "@exact/maps": { "styleUrl": "/style.json" } }` in `app.json`.
-Serve your [style](https://maplibre.org/maplibre-style-spec/) and its tile sources.
-The browser needs WebGL 2 and permission to run blob workers.
+On Android and the web, [MapLibre](https://maplibre.org) draws the map from a
+[style](https://maplibre.org/maplibre-style-spec/) and tile sources that you
+serve. Name the style in `app.json`:
+
+```json
+{ "config": { "@exact/maps": { "styleUrl": "https://example.com/style.json" } } }
+```
+
+On the web, run `npm install maplibre-gl@5.24.2` in the app. The address can
+also start at your site, as `/style.json` does. The browser needs WebGL 2 and
+permission to run blob workers.
+
+On Android, build a standalone app. The build links MapLibre Native with
+Gradle. It adds about 11 MB to the app and asks for no device permission.
+Start the address with `https://`, or write the path of a file such as
+`assets/style.json` and list that file under `assets` in `app.json`.
+
 Other targets refuse the package by name.
 
 ```contract
@@ -1226,7 +1239,8 @@ logo, legal link and bottom controls and centers the camera in the
 remaining area. Use a nonnegative height in CSS pixels. If the bottom
 34 px of the screen are unsafe, a map that reaches the screen edge
 reserves 122 px. A map ending at the safe edge reserves 88 px. Omit the
-prop or set it to zero to keep only MapKit’s safe insets. See the
+prop or set it to zero to keep only the safe insets, which the web map
+does not have. See the
 [places example](packages/maps/tests/places/app.contract).
 
 After a pan, pinch or camera update settles, `onregionchange` receives
@@ -1273,7 +1287,7 @@ map-marker id="flat" coordinate=flat label="$249"
 
 On iOS and macOS, `mapType` sets the look of the map: `"standard"`,
 `"muted"` for a quiet map behind your own markers, `"satellite"` or
-`"hybrid"`. On the web the style file does this.
+`"hybrid"`. On Android and the web the style file does this.
 
 Use two distinct points for a line and three for a polygon. The map closes
 the polygon. Use positive widths in logical pixels and `#rrggbb` or
