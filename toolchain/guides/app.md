@@ -240,7 +240,8 @@ The list can also hold these names, which start with `host.ios.v1.`:
 - `host.ios.v1.widget:<kind>#<sha256>`, for each entry of `widgets`. An
   update cannot bring a widget, so the installed app takes only updates with
   the same widgets, for example not one with
-  `widget card, which only a new binary can change`.
+  `widget card, which only a new binary can change`. A name for each entry of
+  `live_activities` starts with `host.ios.v1.activity:`.
 
 An app refuses an update that lists a name its own `delivery.json` lacks,
 for example with `capability host.ios.v1.vectors`. A binary from a build

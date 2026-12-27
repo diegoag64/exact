@@ -1145,6 +1145,121 @@ fn refusals(library: &std::path::Path, r8: &std::path::Path) -> Vec<String> {
 }
 
 #[test]
+fn seeded_a_library_with_resources_needs_a_package_that_javac_accepts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("lib.aar");
+    for (attribute, found) in [
+        ("", Some("no package")),
+        (r#" package="widgets""#, Some("package 'widgets'")),
+        (r#" package="example.new""#, Some("package 'example.new'")),
+        (r#" package="example.newer""#, None),
+    ] {
+        let manifest = format!("<manifest{attribute}/>");
+        let entries: [(&str, &[u8], u16); 2] = [
+            ("AndroidManifest.xml", manifest.as_bytes(), 0),
+            ("res/values/strings.xml", b"<resources/>", 0),
+        ];
+        let aar = crate::hybrid_fixture::zip(&entries, false, None);
+        std::fs::write(&path, aar).unwrap();
+        let errors = refusals(&path, &tmp.path().join("absent.jar"));
+        let expected = found.map(|found| {
+            format!("lib.aar!/AndroidManifest.xml: expected an Android library package, found {found}. Set a qualified package name without Java keywords.")
+        });
+        assert_eq!(errors, Vec::from_iter(expected), "{attribute}");
+    }
+}
+
+#[test]
+fn seeded_a_text_entry_over_the_limit_is_refused_unread() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("lib.aar");
+    let mut manifest = br#"<manifest package="example.widgets"/>"#.to_vec();
+    manifest.resize(1 << 20, b' ');
+    let mut long = manifest.clone();
+    long.push(b' ');
+    let aidl = "aidl/sdk/Item.aidl";
+    let rules = "META-INF/proguard/lib.pro";
+    let service = "META-INF/services/sdk.Bridge";
+    for name in [
+        "",
+        "AndroidManifest.xml",
+        "proguard.txt",
+        aidl,
+        rules,
+        service,
+    ] {
+        let own = if name == "AndroidManifest.xml" {
+            &long
+        } else {
+            &manifest
+        };
+        let mut entries: Vec<(&str, &[u8], u16)> = vec![("AndroidManifest.xml", own, 0)];
+        if !["", "AndroidManifest.xml"].contains(&name) {
+            entries.push((name, &long, 0));
+        }
+        let aar = crate::hybrid_fixture::zip(&entries, false, None);
+        std::fs::write(&path, aar).unwrap();
+        let errors = refusals(&path, &tmp.path().join("absent.jar"));
+        let expected = (!name.is_empty()).then(|| {
+            format!("lib.aar: {name} is 1048577 bytes, more than the limit of 1 MiB. Supply a valid JAR or AAR.")
+        });
+        assert_eq!(errors, Vec::from_iter(expected), "{name}");
+    }
+}
+
+#[test]
+fn seeded_a_false_entry_size_does_not_raise_the_memory() {
+    // The directory of this archive declares one byte for a manifest of 48 MiB.
+    const ARCHIVE: &str = r#"
+import atexit, struct, sys, tracemalloc, zipfile
+with zipfile.ZipFile(sys.argv[-1], 'w', zipfile.ZIP_DEFLATED) as z:
+    z.writestr('AndroidManifest.xml', bytes(48 << 20))
+with open(sys.argv[-1], 'r+b') as f:
+    f.seek(f.read().index(b'PK\1\2') + 24)
+    f.write(struct.pack('<I', 1))
+tracemalloc.start()
+atexit.register(lambda: print(tracemalloc.get_traced_memory()[1], file=sys.stderr))
+"#;
+    let tmp = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new("python3")
+        .args(["-I", "-c", &[ARCHIVE, super::STAGE].concat()])
+        .args(["", super::KOTLIN, ""])
+        .arg(tmp.path().join("lib.aar"))
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(report.contains("Bad CRC-32"), "{report}{errors}");
+    let peak: usize = errors.trim().parse().unwrap();
+    assert!(peak < 16 << 20, "{peak} bytes");
+}
+
+#[test]
+fn seeded_a_text_entry_that_java_cannot_unpack_is_refused() {
+    const ARCHIVE: &str = r#"
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w') as z:
+    z.writestr('AndroidManifest.xml', '<manifest package="example.widgets"/>', int(sys.argv[2]))
+"#;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("lib.aar");
+    // Stored, deflated, bzip2 and LZMA.
+    for (method, refused) in [("0", false), ("8", false), ("12", true), ("14", true)] {
+        finish(
+            std::process::Command::new("python3")
+                .args(["-I", "-c", ARCHIVE])
+                .arg(&path)
+                .arg(method),
+        );
+        let errors = refusals(&path, &tmp.path().join("absent.jar"));
+        let expected = refused.then(|| {
+            format!("lib.aar: AndroidManifest.xml has the compression method {method}, which Java cannot read. Supply a valid JAR or AAR.")
+        });
+        assert_eq!(errors, Vec::from_iter(expected), "{method}");
+    }
+}
+
+#[test]
 fn seeded_rule_folders_name_a_strict_version_and_need_no_installed_r8() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("lib.jar");

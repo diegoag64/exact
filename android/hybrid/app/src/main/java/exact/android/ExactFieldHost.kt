@@ -394,6 +394,7 @@ internal class ExactFieldHost(
             val hit = canvasView.hitTest(x, y, id)
             if (hit.fieldId != id) return false
             if (TEXT_SELECTION && !scene.leaveSelection(canvasView, x * density, y * density)) return false
+            if (SWIPE_ROWS) canvasView.swipes?.closeRows()
             rootLayout.captureDown(view, scene, canvasView, event, hit)
             return true
         }

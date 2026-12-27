@@ -15,6 +15,8 @@ use std::{cell::RefCell, rc::Rc};
 
 #[path = "reviewed/grid_templates.rs"]
 mod grid_templates;
+#[path = "reviewed/vertical_text.rs"]
+mod vertical_text;
 
 fn site(rules: &[(StylePropId, StyleValue)]) -> StyleSite {
     let rules: Vec<_> = rules

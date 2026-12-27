@@ -1105,10 +1105,7 @@ fn app_surfaces_are_drawn_on_every_host_but_android_and_windows() {
     for host in ["ios", "macos", "linux", "web"] {
         contract::preflight(&app.0, Some(host)).unwrap();
     }
-    for (host, name) in [
-        ("android", "Android"),
-        ("windows", "Windows"),
-    ] {
+    for (host, name) in [("android", "Android"), ("windows", "Windows")] {
         let errors = contract::preflight(&app.0, Some(host)).unwrap_err();
         let expected = format!("{name} does not draw app surfaces yet. Build this app for iOS, macOS, Linux or the web, or leave the canvas out.");
         assert!(

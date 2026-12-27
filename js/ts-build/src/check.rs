@@ -233,6 +233,14 @@ pub(super) fn export_position(source: &str, name: Option<&str>) -> (u32, u32) {
     )
 }
 
+/// Change the UTF-16 column of a source map to bytes, as every other location has it.
+pub(crate) fn column_in_bytes(at: &mut Location) {
+    let text = fs::read_to_string(&at.file).unwrap_or_default();
+    if let Some(row) = text.lines().nth(at.line.saturating_sub(1) as usize) {
+        at.col = byte_column(row, at.col);
+    }
+}
+
 fn byte_column(row: &str, utf16_column: u32) -> u32 {
     let mut units = 1;
     for (offset, ch) in row.char_indices() {

@@ -104,6 +104,7 @@ export const sections: NavSection[] = [
         sectionDescriptions: {
           'use-one-module-in-several-apps': 'Link one module folder from each app of an npm workspace, and reload every app that uses it after a change.',
           'install-a-device-module': 'Add the ready-made camera, contacts, reminders, scanner, speech or storage provider, with the grants and Apple purpose keys each one needs.',
+          'run-a-command-line-tool': 'Start git, a build or another program from a Linux app, show each line as it is written and stop the program with everything it started.',
           'highlight-the-spoken-text': 'Use the UTF-16 range reported by the voice to highlight the text being read aloud and clear the highlight when speech stops.',
           'put-readings-above-a-sentence': 'Show furigana or pinyin over a Japanese or Chinese sentence on the web, reveal the readings word by word and act on a press of one part.',
           'port-a-label-scanner': 'Read the text in a label photo on an iPhone, iPad or Mac with the scanner module, and tune recognition for serial numbers or prose.',
@@ -247,7 +248,7 @@ export const sections: NavSection[] = [
         route: 'styles',
         path: '/docs/learn/styles',
         source: 'site/pages/styles.md',
-        description: 'Reuse styles, style states and parts, bundle fonts, draw symbols and lay out around safe areas and folds.',
+        description: 'Reuse styles, bundle fonts, draw small capitals, tighten text before truncation, choose symbol variants and lay out around safe areas and folds.',
       },
       {
         route: 'motion',
@@ -345,7 +346,7 @@ export const sections: NavSection[] = [
         route: 'accessibility',
         path: '/docs/learn/accessibility',
         source: 'site/pages/accessibility.md',
-        description: 'Name controls, group rows, announce results and adapt to a reader who uses VoiceOver, TalkBack or Orca.',
+        description: 'Name controls, give buttons a separate value, observe VoiceOver focus within a group on iOS and announce results to screen readers.'
       },
       {
         route: 'iosHaptics',
@@ -393,7 +394,7 @@ export const sections: NavSection[] = [
         route: 'platformMacos',
         path: '/docs/platforms/macos',
         source: 'site/pages/platforms/macos.md',
-        description: 'Run a native macOS app while you edit, then build it, sign it and notarize it for sharing.',
+        description: 'Run a native macOS app, add commands to the menu bar, then build, sign and notarize the app for sharing.',
       },
       {
         route: 'platformLinux',
@@ -442,7 +443,7 @@ export const sections: NavSection[] = [
           'saves-checkpoints-and-replays': 'Tell a durable save from a cheap checkpoint, move old saves to a new build and record a replay capsule.',
           'testing-a-game': 'Write a scenario with a start, drives and expectations, then compare native and Wasm runs of the same script.',
           'a-page': "Describe a game's web page in page.mjs, pick its size tier, build it and connect its canvas, sound and refusals.",
-          'a-window': 'Open a game in a native window, repeat a scripted run with no window, and write its hash, screenshot, report or save.',
+          'a-window': 'Run a game in a native window, replay a script without a window, or choose the minimum Android version for an embedded game.',
           'when-it-is-slow-or-large': 'Measure draws, animation slots and visited cells, then fix the usual causes: cell size, rewritten looks and allocation.',
           'paged-state-and-tiles': 'Keep large collections in paged vectors and maps that share memory between checkpoints, and draw and collide with tiles.',
           'when-every-entity-moves': 'Write whole runs of rows with for_each_run when nearly every entity changes on each tick.',
@@ -573,7 +574,7 @@ export const sections: NavSection[] = [
         split: true,
         sectionDescriptions: {
           'identity-and-install': "Set the app's identity, name, icons, launch colors, appearance and store categories in app.json.",
-          'system-integration': 'Declare shortcuts, URL schemes, file types, share targets, widgets, Live Activities and in-app purchases.',
+          'system-integration': 'Declare shortcuts, URL schemes, file types, share targets, Live Activities and in-app purchases. Add Edit Widget menus or embed a SwiftUI WidgetBundle on iOS.',
           'packages-and-modules': 'Name the packages and native modules an app links, their settings, hatch words and data attributes.',
           'module-capabilities': 'Grant a module capability such as the camera, the clipboard or push notifications in app.json.',
           'grant-lines': 'Check which grants work in named TypeScript sources and look up the syntax for data module grants.',

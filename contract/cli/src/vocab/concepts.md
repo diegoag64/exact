@@ -273,10 +273,9 @@ test "a course is picked"
 - In a test or a drive, `type` picks an option by its `value`; a tap does not open the menu.
 - An option whose `value` is `""` stands for none chosen ("None", "Choose…"). Two to five
   short options are a `choice` (a segmented control).
-- On the web, iOS and macOS, `optgroup label="Installed"` around some of the options puts them
-  under a heading in the menu, and its `disabled` disables them all. A second `text` in an
-  option stands under its title in the menu (on the web, beside it), and the option then needs
-  a `value`. The other hosts refuse both.
+- `optgroup label="Installed"` around some of the options puts them under a heading in the
+  menu, and its `disabled` disables them all. A second `text` in an option stands under its
+  title in the menu (on Windows, beside it), and the option then needs a `value`.
 - A `select` is no wider than what holds it (an implied `max-width: 100%`), however long its
   options. Beside a label in a row it keeps its width until the row is full: let the row
   wrap (`flex-wrap="wrap"`), or give the select `min-width=0` to shrink with the row.
@@ -375,9 +374,10 @@ names: not-found, 404, unknown-route, unknown-url, missing-page
 
 A location no route matches (a mistyped link, a stale bookmark) keeps its URL and shows "Page not
 found" with a Go Home link: with no `notfound` line in `routes`, the compiler writes it and that
-screen into your `for e in stack(nav)`. Write `notfound` (last, no path) to draw your own, a
-route like any other. A detail whose id names nothing (`/recipe/999`) matches its route: say "No
-such recipe" there, with a way back (`pattern list-detail`).
+screen into your `for e in stack(nav)`. An `outlet` shows that screen with a `notfound` line (last,
+no path); `notfound MyNotFound` shows your own component. In a `for`, a `notfound` line lets you
+draw your own, a route like any other. A detail whose id names nothing (`/recipe/999`) matches its
+route: say "No such recipe" there, with a way back (`pattern list-detail`).
 
 ```contract
 routes nav
@@ -584,10 +584,11 @@ component App
 ```
 
 - A number, string, bool or record of these, or an option or list of one. Changing a kept
-  record's fields starts the state from its declared value; keep data that must survive in
-  a source (`contract vocab files-and-grants`). Only the root's state
-  persists, keyed by its name. A test's `reload` relaunches on the same store; a drive
-  keeps it across runs with the same `--storage s1` (on the web, with `--keep-storage` too).
+  record's fields starts the state from its declared value. JSON over 256 KiB (64 KiB on the
+  web) is not saved, and only the log says so: bound a list. Keep data that must survive in
+  a source (`contract vocab files-and-grants`). Only the root's state persists. A test's
+  `reload` relaunches on the same store; so does a drive with `--storage s1` (on the web,
+  with `--keep-storage` too).
 
 More: `contract vocab persisted-setting`
 
@@ -1507,7 +1508,7 @@ component App
 More: `contract vocab keyboard-and-focus chat-thread`
 
 ## menubar: adding commands to the Mac and iPad menu bars
-names: -exact-menu, -exact-menu-remove, -exact-menu-keys
+names: -exact-menu, -exact-menu-remove, -exact-menu-keys, Option menu item, alternate menu item, isAlternate, menu command without a button, menu bar language
 
 Use `-exact-menu` on a button to place a command in the menu bar on macOS and
 iPadOS 26 or later. The front window supplies the button and its state.
@@ -1544,6 +1545,28 @@ keyboard without adding menu items. The system keeps its shortcuts.
 When Find Next owns ⌘G, Grade with `aria-keyshortcuts="Meta+G"` has no key
 equivalent. Earlier UIKit, iPhone and web keep the ordinary button and any
 supported shortcut.
+
+On Mac, `alternate` is for a second command that Option reveals in the place of the first.
+Write it directly after the first command, in the same menu, with the same shortcut plus Alt. Write
+`button "Copy Link" -exact-menu="edit" aria-keyshortcuts="Meta+Shift+C" press=copyLink`, then
+`button "Copy Clean Link" -exact-menu="edit alternate" aria-keyshortcuts="Meta+Alt+Shift+C" press=copyClean`.
+Both shortcuts work with the menu closed. Disabling one command leaves the other available.
+If an editor or a standard item takes one shortcut, the menu hides both shortcut labels
+to keep one row. The other shortcut still works. Other menu bars list both commands.
+
+On Mac, `only` gives the button's place to its menu item, as in
+`button "Increase Text Size" -exact-menu="view only" aria-keyshortcuts="Meta+Plus" press=grow disabled=(size == 36)`.
+The window has no button, no gap and no Tab stop for it. The item runs by click and by
+shortcut and follows `disabled`, and a Contract test taps the button by its `testId`. To
+remove the command, put the button inside `if`. A button that `display="none"` hides
+without `only` leaves a disabled item. iOS, Android and the web draw the button
+and ignore the word. Linux and Windows refuse it. For a button on the Mac alone, write it
+inside `if page.platform == "macos":`.
+
+On Mac, an app with several strings tables lists its languages in System Settings.
+At launch the standard menus use the language of the app's text. A later `setLocale`
+changes the menus at the next launch. With one table or none, set `lang` in `app.json`.
+Languages without titles in `host/macos/src/menu_titles.rs` use English menu titles.
 
 The placement also accepts `icon` beside a menu id or alone, for the menu of the app's
 icon (`icon-menu` below). A `status` hint must stand alone (`lower-menu-status`,

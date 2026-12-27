@@ -176,6 +176,36 @@ fn bars_of_the_host_leave_less_room_and_add_no_content() {
 }
 
 #[test]
+fn a_plain_list_reads_the_corrected_offset_after_layout() {
+    let mut host = open(
+        r#"component App:
+  state grown = false
+  state seen = ""
+  action grow:
+    grown = true
+  action look:
+    seen = (match scrollMetrics("s") { case some(m) => `${m.scrollTop}`, case none => "none" })
+  view:
+    column:
+      button "Grow" testId="grow" press=grow
+      button "Read" testId="look" press=look
+      list id="s" testId="s" height=200 virtualized=false listStyle="none":
+        column height=320
+        if grown:
+          column height=20
+        column height=60
+        column height=500
+"#,
+    );
+    scroll_within(&mut host, 310., 680.);
+    assert_eq!(read(&mut host), "310");
+    assert_eq!(host.apply(&Op::Press("grow")), "(Queued, Accepted)");
+    host.apply(&Op::Present);
+    scroll_within(&mut host, 330., 700.);
+    assert_eq!(read(&mut host), "330");
+}
+
+#[test]
 fn a_virtual_list_answers_with_its_whole_height() {
     let list = "      list id=\"s\" testId=\"s\" height=100 virtualized=true estimated-item-height=20:\n        \
                 for n in range(500) key=n:\n          column height=20\n";

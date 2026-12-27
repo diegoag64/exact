@@ -29,9 +29,9 @@ impl Expansion {
     }
 }
 
-/// Whether `cond` always holds or never does. Unlike [`decided_arm`], this sees through a negation
+/// Whether `cond` always holds or never does. Unlike `decided_arm`, this sees through a negation
 /// and through the parameter type that an operand was given.
-pub(super) fn settled(cond: &Expr) -> Option<bool> {
+pub fn settled(cond: &Expr) -> Option<bool> {
     use crate::ast::BinOp::{Eq, Ne};
     match untyped(cond) {
         Expr::Bool(b, _) => Some(*b),

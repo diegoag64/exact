@@ -21,6 +21,10 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
     if crate::plan_uses_background_layers(plan) {
         return Err("Android draws a background-image of one linear gradient. Replace the radial gradient or the extra layers, as in background-image=\"linear-gradient(white, black)\".".into());
     }
+    let looks = || plan.looks.iter().flat_map(|look| look.bindings.iter());
+    if looks().any(|id| plan.binding(id).is_style(BoxShadow)) {
+        return Err("Android draws no box-shadow in a state block such as :hover. Set box-shadow on the view itself.".into());
+    }
     let run_binding = |b: BindingsRow| {
         b.is_prop(PropId::Text)
             || b.is_prop(PropId::FontShorthand)
@@ -69,7 +73,7 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
         {
             return b.direct_text(plan).is_some();
         }
-        if b.is_prop(PropId::TestId) {
+        if b.is_prop(PropId::TestId) || b.is_prop(PropId::StatusBarStyle) {
             return b.direct_text(plan).is_some();
         }
         if b.is_prop(PropId::ImageSource) {
@@ -88,7 +92,7 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
             Some(Display | FlexDirection | AlignItems | JustifyContent) => true,
             Some(RowGap | ColumnGap) => true,
             Some(AccentColor | ColorScheme | BackgroundColor) => true,
-            Some(BackgroundImage) => true,
+            Some(BackgroundImage | BoxShadow) => true,
             Some(
                 LineHeight | LineClamp | WhiteSpace | TextAlign | TextWrapStyle | OverflowWrap,
             ) => !paragraphs,
@@ -96,7 +100,8 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
         };
         style
             && exact_core_plan::literal_value(plan, &b).is_some_and(|value| {
-                !b.is_style(BackgroundImage) || crate::parse_style(plan, &b, &value).is_some()
+                !(b.is_style(BackgroundImage) || b.is_style(BoxShadow))
+                    || crate::parse_style(plan, &b, &value).is_some()
             })
     };
     if !plan.nodes.iter().all(|n| {
@@ -114,11 +119,8 @@ pub fn check_android_source_plan(plan: &Plan) -> Result<(), String> {
                     Some(NodeType::View | NodeType::Text | NodeType::Image)
                 )))
             && exact_core_plan::node_bindings(plan, &n).all(|b| supported(b, button, field))
-    }) || !plan.looks.iter().all(|look| {
-        look.bindings
-            .iter()
-            .all(|id| supported(plan.binding(id), false, false))
-    }) || !interactive::supported(plan)
+    }) || !looks().all(|id| supported(plan.binding(id), false, false))
+        || !interactive::supported(plan)
         || !plan.resources.is_empty()
         || !plan.routes.is_empty()
         || !plan.timers.is_empty()
@@ -181,10 +183,13 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
         HitSlop,
         InitialColour,
         Input(String),
+        DateStep,
         Frame(String),
         FrameCommand(String),
         Decorations(String),
         Seek,
+        Picture,
+        PictureOptions,
     }
 
     let mut gaps = BTreeMap::<Gap, BTreeSet<_>>::new();
@@ -203,11 +208,22 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
     {
         gaps.entry(Gap::Seek).or_default();
     }
+    let commands = |wrong: fn(&str, u64) -> bool| exact_core_plan::any_command(p, wrong);
+    if commands(|name, n| name == "requestPictureInPicture" && n != 1) {
+        gaps.entry(Gap::PictureOptions).or_default();
+    }
+    if !crate::plan_uses_video(p) && commands(|name, _| name.ends_with("PictureInPicture")) {
+        gaps.entry(Gap::Picture).or_default();
+    }
     let mut record = |gap, site| gaps.entry(gap).or_default().insert(site);
     for (i, node) in p.nodes.iter().enumerate() {
         use exact_core_plan::{native_tables::unsupported_field_type, vocab};
         let control = node.node_type == vocab::NodeType::Control as u8;
         let field = node.node_type == vocab::NodeType::TextInput as u8;
+        if let Some(step) = exact_core_plan::unkept_date_step(p, &node) {
+            let site = AdmissionSite::NodeBinding(NodesId(i as u32), step);
+            record(Gap::DateStep, site);
+        }
         for b in exact_core_plan::node_bindings(p, &node) {
             let kind = if field {
                 unsupported_field_type(p, &b)
@@ -247,16 +263,28 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
             }
         }
     }
-    // A gesture's spring owns the translation, scale and opacity of its box, or of the photo it drags.
+    // A gesture's engine times the translation, scale and rotation of its box, and only the
+    // first two of a photo that a handle drags.
     let gestured: BTreeSet<_> = p
         .nodes
         .iter()
         .filter(|node| may_have_gesture(p, node))
-        .chain(
-            (0..p.nodes.len() as u32)
-                .filter_map(|id| drag(p, NodesId(id), true))
-                .map(|(target, _)| p.node(target)),
-        )
+        .flat_map(|node| node.bindings.iter())
+        .collect();
+    let photos: BTreeSet<_> = (0..p.nodes.len() as u32)
+        .filter_map(|id| drag(p, NodesId(id), true))
+        .flat_map(|(target, _)| p.node(target).bindings.iter())
+        .collect();
+    // The handle's engine knows only the pixels of the photo's translation.
+    let percents: BTreeSet<_> = p
+        .nodes
+        .iter()
+        .filter(|node| {
+            node.bindings.iter().any(|id| {
+                photos.contains(&id)
+                    && crate::style::moves_by_percent(p, id.0 as usize, &p.binding(id), false)
+            })
+        })
         .flat_map(|node| node.bindings.iter())
         .collect();
     // The engine reserves translation for the offset from the centre to the scale pivot.
@@ -281,13 +309,20 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
             }
         } else if b.id == StyleId::Transition as u16 {
             // One entry the row cannot carry drops the whole list.
-            let plays = carries(p, &b) && !gestured.contains(&id);
+            let plays = |property| {
+                carries(p, &b)
+                    && match property {
+                        Property::Translate => !pivots.contains(&id) && !percents.contains(&id),
+                        Property::Rotate => !photos.contains(&id),
+                        Property::Scale => true,
+                        _ => !gestured.contains(&id) && !photos.contains(&id),
+                    }
+            };
             let known = binding_closed_values(p, &b, |value| {
                 let rows = Transitions::parse(transition_text(&value)?).ok()?;
-                for property in [Property::Translate, Property::Opacity, Property::Rotate] {
-                    if (!plays || (property == Property::Translate && pivots.contains(&id)))
-                        && rows.matching(property).is_some_and(|row| row.starts())
-                    {
+                use Property::{Opacity, Rotate, Scale, Translate};
+                for property in [Translate, Opacity, Rotate, Scale] {
+                    if !plays(property) && rows.matching(property).is_some_and(|row| row.starts()) {
                         record(Gap::Transition(property), site);
                     }
                 }
@@ -309,7 +344,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
                 (
                     format!("host.android.transition.{name}"),
                     format!("Android cannot animate `{name}` with this `transition`."),
-                    format!("Omit `transition` for an immediate `{name}` change. On a box without a `gesture` or `transform-origin`, Android animates `opacity`, `rotate`, `scale` and `translate` with a keyword, `cubic-bezier()` or `-exact-spring()` easing."),
+                    format!("Remove `{name}` from the `transition`, or give every entry an easing that Android plays: a keyword such as `linear`, `cubic-bezier()` or `-exact-spring()`. One entry with another easing or property stops the whole list. Android animates `opacity`, `rotate`, `scale` and `translate`, except `opacity` on a box with a `gesture`, `opacity` and `rotate` on a photo that `transformDragFor` moves, and `translate` beside `transform-origin`. On such a photo, write the lengths of `translate` in px, not as a percentage."),
                 )
             }
             Gap::OpenAnimation => (
@@ -341,6 +376,11 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
                 }
                 .into(),
             ),
+            Gap::DateStep => (
+                "host.android.date-step".into(),
+                format!("Android {}.", exact_core_plan::DATE_STEP_REASON),
+                exact_core_plan::DATE_STEP_REPAIR.into(),
+            ),
             Gap::FrameCommand(name) => (
                 format!("command.{name}"),
                 format!("`{name}` needs an `iframe`, and this app has none."),
@@ -350,6 +390,16 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = PresenterRef
                 "command.fastSeek".into(),
                 "`fastSeek` needs a `video` or an `audio`, and this app has none.".into(),
                 "Add a player with that `id`, or remove the command.".into(),
+            ),
+            Gap::Picture => (
+                "command.requestPictureInPicture".into(),
+                "Picture in picture needs a `video`, and this app has none.".into(),
+                "Give `requestPictureInPicture` the `id` of a video, or remove the command.".into(),
+            ),
+            Gap::PictureOptions => (
+                "command.requestPictureInPicture".into(),
+                "Android shows only a video in its small window.".into(),
+                "Pass `requestPictureInPicture` the `id` of a video alone. Remove the image window options.".into(),
             ),
             Gap::Frame(message) => (
                 "host.android.iframe".into(),

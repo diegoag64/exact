@@ -353,6 +353,10 @@ impl SwiftHooks {
             };
             let _ = writeln!(faces, "{case} {call}");
         }
+        if self.reader.is_some() {
+            types.push_str("  case SceneKind.webview.rawValue: return ExactWebViewReader.self\n");
+            faces.push_str("  case SceneKind.webview.rawValue: syncReaderFace(view, id)\n");
+        }
         if self.control_label {
             types.push_str("  case SceneKind.box.rawValue: return (view.snapshot?.row(node.node, .formcontrol) as ExactSceneFormControl?) == nil ? nil : SceneControlLabel.self\n");
         }

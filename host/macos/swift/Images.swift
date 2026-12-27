@@ -1009,7 +1009,8 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     let icon = macTemplateIcon(name, drawing.pointSize)
     guard
       let img = icon
-        ?? NSImage(systemSymbolName: symbolName, accessibilityDescription: axLabel)?
+        ?? symbolNamed(
+          symbolName, { NSImage(systemSymbolName: $0, accessibilityDescription: axLabel) })?
         .withSymbolConfiguration(cfg)
     else {
       if currentImage == nil { onNatural?(nil) }

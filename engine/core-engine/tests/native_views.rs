@@ -852,6 +852,7 @@ fn native_view_callbacks_keep_field_submit_and_refused_revisions_separate() {
         for kind in callbacks.into_iter().chain([
             NativeEvent::Activate,
             NativeEvent::Focus,
+            NativeEvent::Blur,
             NativeEvent::ControlChange,
         ]) {
             assert_eq!(

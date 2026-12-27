@@ -22,8 +22,6 @@ extension SceneTextAreaView {
   }
 }
 
-func macMenuOnly(_ snapshot: Snapshot, _ id: UInt32) -> Bool { snapshot.isMenuOnly(id) }
-
 /// The app's actions for the selection that one contextual menu opened on.
 @MainActor private final class MacSelectionOffer: NSObject, NSMenuItemValidation {
   private weak var host: SessionView?

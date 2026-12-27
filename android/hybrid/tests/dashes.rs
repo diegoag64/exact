@@ -87,19 +87,26 @@ fn write(dir: &Path) {
     for (i, tail) in tails(DRAWING, &presses).iter().skip(1).enumerate() {
         save(format!("strokes-tail{i}"), tail);
     }
-    let mut of_pages =
-        |ink: &str, name: &str, source: &str, (prefix, from, to): (&str, &str, &str)| {
-            let states = ink.lines().filter_map(|line| line.strip_prefix(prefix));
-            for (i, state) in states.enumerate() {
-                let source = change(source, from, &format!("{to}{state}"));
-                save(format!("{name}-tail{i}"), &tails(&source, &[])[0]);
-            }
-        };
+    let of_pages = |ink: &str, name: &str, source: &str, (prefix, from, to): (&str, &str, &str)| {
+        let states = ink.lines().filter_map(|line| line.strip_prefix(prefix));
+        for (i, state) in states.enumerate() {
+            let source = change(source, from, &format!("{to}{state}"));
+            save(format!("{name}-tail{i}"), &tails(&source, &[])[0]);
+        }
+    };
     let percent = ("percent ", "state percent = 0", "state percent = ");
     of_pages(ring, "ring", RING, percent);
     let offset = ("offset ", "state offset = 0.5", "state offset = ");
     of_pages(strokes, "large", LARGE_UNITS, offset);
     save("large-0".into(), &bake(LARGE_UNITS));
+    let timing = "stroke-dashoffset 1s cubic-bezier(0.333333, 1, 0.666667, 0.444444) 200ms";
+    let moving = format!("transition=\"{timing}\" stroke-dashoffset=(");
+    let moving = change(DRAWING, "stroke-dashoffset=(", &moving);
+    // A transition of the colour around them leaves nothing in the catalogue.
+    let color =
+        "stroke=(radius > 99 ? \"red\" : \"black\") transition=\"stroke 1s\" stroke-width=10";
+    let moving = change(&moving, "stroke=\"#000000\" stroke-width=10", color);
+    save("moving-0".into(), &bake(&moving));
 }
 
 fn run(command: &mut Command) -> String {
@@ -138,7 +145,9 @@ fn android_draws_dashes_that_follow_state_as_the_browser_does() {
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let vectors = root.join("app/src/main/java/exact/android/vectors");
-    let dashes = fs::read_to_string(vectors.join("BoundDashes.kt")).unwrap();
+    let sources = ["BoundDashes.kt", "ExactVectorRenderer.kt"]
+        .map(|file| (file, fs::read_to_string(vectors.join(file)).unwrap()))
+        .map(|(file, code)| (file, code.replace("SystemClock.uptimeMillis()", "clock")));
     // The host's own code first, then a seeded fault each.
     let faults = [
         ("", ""),
@@ -147,21 +156,48 @@ fn android_draws_dashes_that_follow_state_as_the_browser_does() {
         ("now?.lengths ?: NONE", "NONE"),
         ("now?.offset ?: 0f", "0f"),
         ("offset % period", "0f"),
+        ("timing.curve?.getInterpolation(part) ?: part", "part"),
+        ("running.to, running.back()", "running.to, 1f"),
+        (
+            "if (running != null) glides[dashes] = running",
+            "if (running != null) return false",
+        ),
+        (
+            "if (still) glides.values.removeAll { it.fresh }",
+            "if (still) return",
+        ),
+        ("if (shown == next) continue", ""),
+        ("?.takeIf { it.runs(time) }", ""),
+        ("scene.landed = {", "run {"),
+        ("scene.markEnclosingRowDirty(id)", ""),
+        ("replaced = HashMap(nodeStates)", "replaced = null"),
+        (
+            "?: return false\n        ensureCatalogue()",
+            "?: return false",
+        ),
+        (" && it.mount == next.mount", ""),
+        ("if (BOUND_DASHES) moving.remove(nodeId)", ""),
+        ("if (BOUND_DASHES) moving.clear()", ""),
     ];
     let builds: Vec<_> = (0..faults.len())
         .map(|i| {
             let (from, to) = faults[i];
-            assert!(dashes.contains(from), "{from}");
-            let source = dir.join(format!("fault{i}/BoundDashes.kt"));
-            fs::create_dir(source.parent().unwrap()).unwrap();
-            fs::write(&source, dashes.replacen(from, to, 1)).unwrap();
+            assert!(
+                sources.iter().any(|(_, code)| code.contains(from)),
+                "{from}"
+            );
+            let folder = dir.join(format!("fault{i}"));
+            fs::create_dir(&folder).unwrap();
+            for (file, code) in &sources {
+                fs::write(folder.join(file), code.replacen(from, to, 1)).unwrap();
+            }
             let mut compile = kotlinc();
             compile
                 .args(["-jvm-target", "17", "-no-stdlib", "-no-reflect", "-nowarn"])
                 .arg("-cp")
                 .arg(std::env::join_paths([&android_jar, &stdlib]).unwrap())
-                .args(["ExactVectorRenderer.kt", "BoundShapes.kt"].map(|file| vectors.join(file)))
-                .arg(source)
+                .arg(vectors.join("BoundShapes.kt"))
+                .args(sources.each_ref().map(|(file, _)| folder.join(file)))
                 .arg(root.join("../../vector/tests/dashes/Dashes.kt"))
                 .arg("-d")
                 .arg(dir.join(format!("fault{i}.jar")));
@@ -193,6 +229,7 @@ fn android_draws_dashes_that_follow_state_as_the_browser_does() {
         let shown = run(Command::new("adb").args(["shell", &start]));
         println!("{fault:?}\n{shown}");
         assert_eq!(shown.contains("every drawing matches"), i == 0, "{shown}");
-        assert!(i == 0 || shown.contains(" for "), "a fault must change ink");
+        let seen = shown.contains(" for ") || shown.contains(" is not ");
+        assert!(i == 0 || seen, "a fault must change a picture: {shown}");
     }
 }

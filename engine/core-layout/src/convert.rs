@@ -88,7 +88,7 @@ impl CoreLayoutDriver {
         }
         let old = meta.style.insets;
         for (from, to) in old.into_iter().zip(style.insets) {
-            if from != to && !matches!((from, to), (StyleValue::Length(_), StyleValue::Length(_))) {
+            if from != to && !(from.is_pixels() && to.is_pixels()) {
                 return Ok(None);
             }
         }
@@ -115,6 +115,13 @@ impl CoreLayoutDriver {
         let (fallback, inset) = match value {
             StyleValue::ControllerMargin(x) => (x, 0),
             StyleValue::ControllerPadding(x, y) => (x, y),
+            StyleValue::ReadableInset(least) => {
+                let (slot, _) = self.math_slot.ok_or(CoreFault::MalformedStyle)?;
+                self.observe_query(slot);
+                let [left, right] = self.observations.as_ref().unwrap().queries[&slot].readable;
+                let units = least.max(mounted([left, right, 0]));
+                return Ok(LengthValue::Px(units as f32 / 64.));
+            }
             _ => return self.box_length(value, true, LengthValue::Px(0.)),
         };
         let (slot, _) = self.math_slot.ok_or(CoreFault::MalformedStyle)?;
@@ -141,7 +148,10 @@ impl CoreLayoutDriver {
             if let Some(input) = value.math_input() {
                 (padding[edge], limits[edge]) =
                     self.resolve_before_extension(input, false, initial, Some(edge), [0; 4])?;
-            } else if matches!(value, StyleValue::ControllerPadding(..)) {
+            } else if matches!(
+                value,
+                StyleValue::ControllerPadding(..) | StyleValue::ReadableInset(_)
+            ) {
                 padding[edge] = self.grouped_length(value, |m| m[usize::from(edge == 1)])?;
             } else {
                 padding[edge] = self.box_length(value, false, initial)?;

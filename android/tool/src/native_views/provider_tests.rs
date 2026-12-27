@@ -200,7 +200,7 @@ component App:
 }
 
 #[test]
-fn only_an_app_that_reads_the_clipboard_links_its_reader() {
+fn an_app_links_only_the_clipboard_calls_that_it_makes() {
     let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../modules/packages/clipboard/tests/paste");
     let dir = tempfile::tempdir().unwrap();
@@ -212,25 +212,46 @@ fn only_an_app_that_reads_the_clipboard_links_its_reader() {
     let press = r#""local/@exact/clipboard/readText" -> setOf<String>()"#;
     assert!(read("calls.kt").contains(press));
     assert!(!read("calls.kt").contains("writeText"));
+    for writes in [
+        "Write.kt",
+        "WriteOptions.kt",
+        "WriteClip.kt",
+        "WriteHtml.kt",
+        "Sanitizer.kt",
+    ] {
+        assert!(!out.join(writes).exists(), "{writes}");
+    }
 
     let writer = dir.path().join("writer");
     std::fs::create_dir(&writer).unwrap();
     std::fs::copy(app.join("app.json"), writer.join("app.json")).unwrap();
-    std::fs::write(
-        writer.join("app.contract"),
-        r#"use writeText from "@exact/clipboard"
+    let entry = |options: &str| {
+        let text = format!(
+            r#"use writeText from "@exact/clipboard"
 component App:
   action copy:
-    writeText(text="one")
+    writeText(text="one"{options})
   view:
     button "Copy" press=copy
-"#,
-    )
-    .unwrap();
-    let plan = android_plan(&writer);
+"#
+        );
+        std::fs::write(writer.join("app.contract"), text).unwrap();
+        android_plan(&writer)
+    };
+    let plan = entry("");
     assert!(exact_module_schema::local::provider_ids(&plan)
         .next()
         .is_none());
+
+    entry(", sensitive=true");
+    let out = dir.path().join("sensitive");
+    stage_package(&writer, &out);
+    assert!(out.join("Write.kt").exists() && out.join("WriteClip.kt").exists());
+    for unused in ["ReadText.kt", "WriteHtml.kt", "Sanitizer.kt"] {
+        assert!(!out.join(unused).exists(), "{unused}");
+    }
+    let calls = std::fs::read_to_string(out.join("bindings_0.kt")).unwrap();
+    assert!(calls.contains("`writeText`(") && !calls.contains("`writeHtml`("));
 }
 
 #[test]
@@ -313,7 +334,7 @@ component App:
     stage_package(&voice, &out);
     let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
     // Both files are in one package, which the recorder's file gives its types.
-    assert!(read("MediaSlice.kt").contains("class RecordingOutput("));
+    assert!(read("ExactMedia_types.kt").contains("class RecordingOutput("));
     assert!(!read("PlaybackBindings.kt").contains("class "));
     let calls = read("calls.kt");
     assert!(

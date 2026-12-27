@@ -414,6 +414,16 @@ fn summary(lines: &[(PathBuf, Option<Count>)], all: &Count) -> String {
     text
 }
 
+/// The inputs in order. A `clock` step can fire one timer thousands of times in a row.
+fn trace(inputs: &[String]) -> String {
+    let runs = inputs.chunk_by(|a, b| a == b);
+    let said = runs.map(|run| match run.len() {
+        1 => run[0].clone(),
+        times => format!("{} ({times} times)", run[0]),
+    });
+    said.collect::<Vec<_>>().join("; ")
+}
+
 fn report(
     file: &TestFile,
     platform: Option<&'static str>,
@@ -483,7 +493,7 @@ fn report(
         }
         // A launch preference can fail at the initial checkpoint, before any input.
         let end = result.checkpoint.as_deref().filter(|_| !inputs.is_empty());
-        let trace = |checkpoint| format!("{} -> checkpoint {checkpoint}", inputs.join("; "));
+        let trace = |checkpoint| format!("{} -> checkpoint {checkpoint}", trace(&inputs));
         for (index, (span, why)) in result.failures.iter().enumerate() {
             let mut finding = explain(ids::VERIFY_FALSE, repeated.as_ref().unwrap_or(why));
             finding.range = range(*span);

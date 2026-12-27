@@ -476,6 +476,39 @@ fn another_images_memory_error_keeps_the_previous_fence() {
 }
 
 #[test]
+fn android_replaces_a_chain_while_the_window_still_reports_its_buffers() {
+    let id = SurfaceId(0);
+    let mut d = VulkanDevice::new();
+    d.attach_headless_surface(id, SIZE, Format::Bgra8Unorm)
+        .unwrap();
+    d.show(0).unwrap();
+    let window = d.surfaces[&0].native.clone();
+    window.extent.set(Some(SIZE));
+    let before = d.serial;
+    d.resize_window(id, RESIZED).unwrap();
+    d.show(0).unwrap();
+    assert_eq!(d.serial, before, "desktop must wait for its window");
+
+    d.cx.platform.set(SurfacePlatform::Android);
+    assert!(d.resize_surface(id, RESIZED).is_err());
+    window.extent.set(Some(Size {
+        width: 5,
+        height: 7,
+    }));
+    d.resize_window(id, RESIZED).unwrap();
+    d.show(0).unwrap();
+    assert_eq!(d.serial, before, "unrelated extent must wait");
+    window.rotation.set(ffi::PresentRotation::Deg90);
+    for (old, new) in [(SIZE, RESIZED), (RESIZED, SIZE)] {
+        window.extent.set(Some(old));
+        d.resize_window(id, new).unwrap();
+        let before = d.serial;
+        d.show(0).unwrap();
+        assert_eq!(d.serial, before + 1, "no frame after resizing to {new:?}");
+    }
+}
+
+#[test]
 fn a_window_resized_before_loss_can_be_repaired_after_recovery() {
     let mut d = VulkanDevice::new();
     for id in [0, 1] {

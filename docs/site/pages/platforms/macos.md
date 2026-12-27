@@ -108,6 +108,35 @@ final class DeskModule: ExactModule {
 
 `NSApplication.willTerminateNotification` arrives between the two steps, too late for `destroy()` but before each window's `NSWindow.willCloseNotification`. Closing the last window also quits the app, and `quitDelay()` runs after that window has closed.
 
+## Add commands to the menu bar
+
+Put `-exact-menu` on a button to list it in the menu bar.
+
+```contract
+component App:
+  state size = 17
+  state copied = ""
+  action larger:
+    size = size + 1
+  action copy(what: string):
+    copied = what
+  view:
+    column gap=8:
+      text "An article" font-size=size
+      button "Larger Text" -exact-menu="view only" aria-keyshortcuts="Mod+Plus" disabled=(size == 24) press=larger
+      button "Copy Link" -exact-menu="edit" aria-keyshortcuts="Mod+Shift+C" press=copy("link")
+      button "Copy Clean Link" -exact-menu="edit alternate" aria-keyshortcuts="Mod+Alt+Shift+C" press=copy("clean link")
+      text `Copied: ${copied}`
+```
+
+The menu item shows the button's label and shortcut and follows its `disabled` and `aria-checked`. It acts on the window in front. The values are `app`, `about`, `file`, `edit`, `view`, `go`, `window`, `help` and `menu(Title)` for a menu of your own. `separator` draws a line above the item.
+
+With `only`, the item takes the button's place. The window has no button, no gap for it and no Tab stop. To dim the item, set `disabled`. To remove it, put the button inside `if`. iOS, Android and the web draw the button, and Linux and Windows refuse the word. To write the button for the Mac alone, put it inside `if page.platform == "macos":`, with `page` from `exactPage()`.
+
+With `alternate`, Option reveals the item in the place of the one above it. Write it directly after that button, in the same menu, with the same shortcut plus Alt. Both shortcuts work with the menu closed. When an editor or a standard command takes one shortcut, the menu hides both shortcut labels to keep the pair on one row. The other shortcut still works.
+
+The standard menus are in the language of your app's [translated text](../contract.md#translated-text). With `strings/en.json` and `strings/ja.json`, the Edit menu reads 編集 for a person whose Mac is in Japanese, and System Settings lists both languages for your app. A choice with `setLocale` changes the menus at the next launch. Without strings tables, set `"lang": "ja"` in `app.json` for Japanese menus. Languages without a table in `host/macos/src/menu_titles.rs` use English menu titles.
+
 ## Lay out a window with panes and a table
 
 Set `host.macos.workspace` in `app.json` for a window that shows a list beside an editor. AppKit then draws the dividers between the panes and saves their widths. The app also gets the menu commands below. Each value is the `testId` of an element in the view:
@@ -172,6 +201,8 @@ exact build macos
 
 The build writes an ad hoc signed app bundle, `.exact/build/macos/<name>.app`, which runs on the Mac that built it. It also carries features that the app does not use, so that a later edit compiles nothing. Measure the size of a `--release` build, and give others only that one. Pass `--out <dir>` to write it elsewhere. The compiled host is kept in `work` inside that directory, so keep the directory between builds. If you remove it, the next build takes minutes again. The app's icon is the largest PNG in `icons` of `app.json`, taking one with the `any` purpose first. macOS 26 and later round the corners of a full square. Earlier versions show the picture as drawn.
 
+To see in advance whether an app builds, run `exact build macos --plan`, with `--release` for a release. It works on any computer. It refuses the source that the build refuses, and lists what signing still needs.
+
 To share the app, build a release signed with a Developer ID and notarize it:
 
 ```sh
@@ -183,6 +214,10 @@ exact build macos --release --profile direct --dmg \
 `--release` adds a zip of the debug symbols. `--dmg` also writes a disk image. `--notary-profile` names a profile that `xcrun notarytool store-credentials` saved in your Keychain: the build submits the app to Apple, waits and staples the ticket. `--dmg`, `--sign-identity` and `--notary-profile` need `--release`.
 
 To send a zip in place of the disk image, make it with `ditto -c -k --norsrc --noextattr --keepParent MyApp.app MyApp.zip`. Without `--norsrc --noextattr`, the zip can hold extended attributes as `._` files, and `unzip` leaves them in the app, which breaks its signature.
+
+Exact refuses `host.macos.entitlements`, even without an `infoPlist` entry. Declare the capabilities your module requires and approve them in `app.json` under `grants`.
+
+For [iCloud Documents](../../../@main/modules/AUTHORING.md#ask-for-access), require `device.icloud-documents` in the Swift module and grant the container in `app.json`. Inspect `entitlements` with `exact build macos --unsigned --plan --json`. Build with `--unsigned` and have your signer embed a matching profile and sign with the plist at `entitlements_path`. Add `--release` to both commands for the production environment.
 
 ### Include a signed helper
 
@@ -268,7 +303,7 @@ Separate the steps with `;`.
 
 | Step | What it does |
 | --- | --- |
-| `press:<testId>` | Presses a mounted, enabled button or link once. |
+| `press:<testId>` | Presses a mounted, enabled button, link, checkbox or switch once. |
 | `bench-press:<testId>:<count>` | Presses it 1 to 5000 times and times each press. |
 | `wait:<milliseconds>` | Waits for that long. |
 | `wait-for:<testId>:<milliseconds>` | Waits until the element is mounted, for 1 to 60000 milliseconds at most. |
@@ -277,8 +312,8 @@ Separate the steps with `;`.
 | `focus:<testId>`, `blur:<testId>` | Moves the focus to the element, or away from the element that has it. |
 | `select:<testId>:<value>`, `range:<testId>:<number>`, `toggle:<testId>` | Changes a menu of options, a slider, or a checkbox or switch. |
 | `shortcut:<chord>` | Presses the enabled element whose `aria-keyshortcuts` has the chord, such as `shortcut:Meta+Shift+K`. `cmd` and `command` also mean `Meta`, and case does not matter. While a field is being edited, it keeps its own keys, such as `Meta+Z` and `Meta+A`, and the step is missed. |
-| `key:<characters>`, `key:<characters>:<key code>` | Sends a key-down event to the window. |
-| `tab` | Moves the focus to the next control. |
+| `key:<characters>`, `key:<characters>:<key code>` | Sends a key-down event to the window, without modifiers. For a chord, write `shortcut:Meta+Z` in place of `key:cmd+z`. |
+| `tab`, `tab:back` | Moves the focus to the next control or the previous one, as Tab and Shift-Tab do, also in an open sheet. |
 | `back` | Goes back a page, as the toolbar’s Back button and ⌘[ do. |
 | `scroll:<testId>:<points>`, `scroll-settle:<testId>` | Scrolls to an offset, or ends the scroll. |
 | `drag:<testId>:<dx>,<dy>` | Presses the middle of the element, moves by that many points, right and down for positive numbers, and lets go. The pointer on the screen stays where it is. A slider follows the drag from its middle. The step is missed if the page is the same afterwards. It does not drag a link or a file, select text or open a menu. |

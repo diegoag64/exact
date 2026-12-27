@@ -347,6 +347,9 @@ pub fn open_style_supported(p: P) -> bool {
                 | P::FONT_STYLE
                 | P::FONT_FAMILY
                 | P::FONT_VARIANT_NUMERIC
+                | P::FONT_VARIANT_CAPS
+                | P::SYMBOL_VARIANT
+                | P::ALLOWS_TIGHTENING
                 | P::WEIGHT
                 | P::TEXT_ALIGN
                 | P::DIRECTION

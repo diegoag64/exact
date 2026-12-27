@@ -64,8 +64,9 @@ fn lanes_shape(
     }
 }
 
-fn track_areas(tracks: &[Track]) -> impl Iterator<Item = (i64, LayoutUnit)> + '_ {
-    tracks.iter().map(|track| (track.start, track.base))
+fn track_records(tracks: &[Track]) -> impl Iterator<Item = (i64, LayoutUnit, bool)> + '_ {
+    let record = |track: &Track| (track.start, track.base, track.min == Breadth::Auto);
+    tracks.iter().map(record)
 }
 
 /// How far each lane is filled, and where the search for the next one starts.
@@ -624,7 +625,7 @@ impl GridFrame {
                 [columns.gap(), lanes.gap],
                 lanes.tolerance,
             ),
-            tracks: track_areas(&columns.tracks).collect(),
+            tracks: track_records(&columns.tracks).collect(),
             checkpoints: core::mem::take(&mut lanes.checkpoints),
             overflow_contained: lanes.contained && geometry.block_holds_content(),
             tail: lanes.state.checkpoint(placement.items.len()),

@@ -1,4 +1,4 @@
-//! The extension that draws the `widgets` of app.json (LLP 1126.000).
+//! The extension that draws the `widgets` and `live_activities` of app.json (LLP 1126.000).
 use super::*;
 use contract::snapshot::{compile_drawn, timelines, Declaration, Entry};
 use exact_apple_stamp::plist::{Entitlements, PlistOptions};
@@ -16,11 +16,37 @@ pub(crate) fn entries(app_dir: &Path, manifest: &contract::Manifest) -> Result<E
         .map_err(|errors| Failure::check(contract::format_compile_errors(&errors)))
 }
 
+/// The table of the `live_activities`, or nothing for an app without one.
+fn activities(entries: &Entries) -> String {
+    let mut rows = String::new();
+    for (kind, entry) in entries {
+        if let Declaration::Activity(_) = entry.declaration {
+            let shape = contract::snapshot::shape_digest(&entry.plan);
+            let shown = entry.public;
+            let viewport =
+                entry.plan.resources.iter().any(|resource| {
+                    entry.plan.str(resource.name) == contract::snapshot::VIEWPORT_SLOT
+                });
+            let _ = writeln!(
+                rows,
+                "  {kind:?}: DeclaredActivity(shape: {shape:?}, shown: {shown:?}, viewport: {viewport}),"
+            );
+        }
+    }
+    return_if!(rows.is_empty() => rows);
+    format!("let declaredActivities: [String: DeclaredActivity] = [\n{rows}]\n")
+}
+
 /// The `WidgetBundle` that names each entry of app.json.
-fn bundle(widgets: &[&contract::Widget]) -> String {
+fn bundle(widgets: &[&contract::Widget], activities: &str) -> String {
     let hidden = exact_scene::state::HIDDEN;
     let mut swift =
         format!("import SwiftUI\nimport WidgetKit\nlet hiddenState: UInt32 = {hidden}\n");
+    if chooses(widgets) {
+        swift += "import AppIntents\n";
+    } else {
+        swift += "struct WidgetSelection { func apply(_ session: UnsafeMutableRawPointer) -> Bool { true } }\n";
+    }
     for (index, widget) in widgets.iter().enumerate() {
         let words = || title(&widget.kind);
         let name = widget.title.clone().unwrap_or_else(words);
@@ -28,11 +54,18 @@ fn bundle(widgets: &[&contract::Widget]) -> String {
         let families = widget.families.iter().map(|family| format!(".{family}"));
         let families = families.collect::<Vec<_>>().join(", ");
         let kind = &widget.kind;
+        let source = if let Some(configuration) = &widget.configuration {
+            swift += &choices::swift(widget, configuration);
+            let intent = choices::intent(widget);
+            format!("AppIntentConfiguration(kind: {kind:?}, intent: {intent}.self, provider: ChoicesProvider<{intent}>(kind: {kind:?}))")
+        } else {
+            format!("StaticConfiguration(kind: {kind:?}, provider: WidgetProvider(kind: {kind:?}))")
+        };
         let _ = write!(
             swift,
             "private struct Widget{index}: Widget {{\n\
              \x20 var body: some WidgetConfiguration {{\n\
-             \x20   StaticConfiguration(kind: {kind:?}, provider: WidgetProvider(kind: {kind:?})) {{\n\
+             \x20   {source} {{\n\
              \x20     WidgetContent(entry: $0)\n\
              \x20   }}.declared({}, {}, [{families}])\n\
              \x20 }}\n\
@@ -52,11 +85,30 @@ fn bundle(widgets: &[&contract::Widget]) -> String {
         );
         let _ = writeln!(body, "    Group{index}().body");
     }
+    if !activities.is_empty() {
+        body += "    ActivityWidget()\n";
+        swift += activities;
+    }
     let _ = write!(
         swift,
         "@main struct {NAME}: WidgetBundle {{\n\x20 var body: some Widget {{\n{body}\x20 }}\n}}\n"
     );
     swift
+}
+
+fn widgets(entries: &Entries) -> Vec<&contract::Widget> {
+    entries
+        .values()
+        .filter_map(|entry| match &entry.declaration {
+            Declaration::Widget(widget) => Some(widget),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the Edit Widget sheet of a widget has a row.
+fn chooses(widgets: &[&contract::Widget]) -> bool {
+    widgets.iter().any(|widget| widget.configuration.is_some())
 }
 
 /// `next-trains` as `Next Trains`.
@@ -70,7 +122,7 @@ fn title(kind: &str) -> String {
 }
 
 /// A Swift string literal. The manifest admits no control character in a label.
-fn literal(text: &str) -> String {
+pub(super) fn literal(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
@@ -79,10 +131,11 @@ fn plan(entry: &Entry) -> Vec<u8> {
     let mut plan = entry.plan.clone();
     plan.snapshot_entry.clear();
     plan.snapshot_refresh = None;
+    plan.activity_slots.clear();
     plan.encode()
 }
 
-/// Each widget's name in the list that an update is compared with (LLP 1126.000 D13). The digest
+/// The name of each widget and Live Activity in the list that an update is compared with (LLP 1126.000 D13). The digest
 /// covers what the binary alone holds: the entry of app.json, the drawing, and the names that the
 /// app saves the values by.
 pub(crate) fn digests(
@@ -90,19 +143,25 @@ pub(crate) fn digests(
     manifest: &contract::Manifest,
     app: &exact_plan::Plan,
 ) -> Result<Vec<String>> {
-    return_if!(manifest.json["widgets"].get(0).is_none() => Ok(Vec::new()));
-    let entries = entries(app_dir, manifest)?;
+    use exact_delivery::{IOS_ACTIVITY, IOS_WIDGET};
+    let keys = [("widgets", IOS_WIDGET), ("live_activities", IOS_ACTIVITY)];
+    return_if!(keys.iter().all(|(key, _)| manifest.json[key].get(0).is_none()) => Ok(Vec::new()));
+    let manifest = crate::build::activities::for_plan(manifest, app, false);
+    let entries = entries(app_dir, &manifest)?;
     let saved = timelines(&entries, app)
         .map_err(|errors| Failure::check(contract::format_compile_errors(&errors)))?;
-    let declared = manifest.json["widgets"].as_array().into_iter().flatten();
-    let names = declared.filter_map(|widget| {
+    let declared = keys.iter().flat_map(|(key, name)| {
+        let rows = manifest.json[key].as_array().into_iter().flatten();
+        rows.map(move |widget| (name, widget))
+    });
+    let names = declared.filter_map(|(name, widget)| {
         let kind = widget["kind"].as_str()?;
         let saved = saved.iter().find(|row| row.kind == kind);
         let saved = saved.map(|row| (&row.value, &row.resources));
         let mut digest = Sha256::new_with_prefix(json!([widget, saved]).to_string());
         digest.update(plan(entries.get(kind)?));
         let digest = digest.finalize();
-        Some(format!("{}{kind}#{digest:x}", exact_delivery::IOS_WIDGET))
+        Some(format!("{name}{kind}#{digest:x}"))
     });
     Ok(names.collect())
 }
@@ -114,19 +173,15 @@ fn module(
     sdk_name: &str,
     sdk: &str,
     triple: &str,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, bool)> {
     fs::create_dir_all(work)?;
     let (header, scene) = scene_headers(false, false, true, true, true, false);
     fs::write(work.join("Scene.h"), header)?;
     fs::write(work.join("Scene.swift"), scene)?;
-    let widgets: Vec<_> = entries
-        .values()
-        .filter_map(|entry| match &entry.declaration {
-            Declaration::Widget(widget) => Some(widget),
-            _ => None,
-        })
-        .collect();
-    fs::write(work.join("Declared.swift"), bundle(&widgets))?;
+    let widgets = widgets(entries);
+    let activities = activities(entries);
+    let bundle = bundle(&widgets, &activities);
+    fs::write(work.join("Declared.swift"), bundle)?;
 
     let mut args = strings(&["--sdk", sdk_name]);
     args.extend(swift_link::optimized_module(NAME, "6", sdk, triple));
@@ -138,18 +193,35 @@ fn module(
         let file = root().join(format!("apple/widget/{name}.swift"));
         args.push(file.display().to_string());
     }
+    let mut optional = Vec::new();
+    let choices = chooses(&widgets);
+    if choices {
+        optional.push("widget/WidgetChoices");
+    }
+    if !activities.is_empty() {
+        optional.extend(["activities/Attributes", "widget/ActivityView"]);
+    }
+    for name in optional {
+        let file = root().join(format!("apple/{name}.swift"));
+        args.push(file.display().to_string());
+    }
     for name in ["Scene.swift", "Declared.swift"] {
         args.push(work.join(name).display().to_string());
     }
-    Ok(args)
+    Ok((args, choices))
 }
 
-/// The session library that lays the widgets out.
-fn session(simulator: bool) -> Result<PathBuf> {
+/// The session library that lays the widgets out. An activity's state arrives as JSON.
+fn session(simulator: bool, activities: bool) -> Result<PathBuf> {
     let target = catalogue::target(simulator);
     let base = Path::new("target/skelios");
-    let mut args = rust_archive_in(target, "target/skelios/rust-widget", "exact-apple-session");
     let mut flags = Vec::new();
+    let mut dir = "target/skelios/rust-widget".to_owned();
+    if activities {
+        dir += "-activities";
+        flags.extend(["--cfg", "exact_activities"]);
+    }
+    let mut args = rust_archive_in(target, &dir, "exact-apple-session");
     catalogue_flags(&mut flags, "rust-native", true);
     flags.extend_from_slice(release_size_flags(target, false));
     push_rustflags(&mut args, &flags);
@@ -164,7 +236,8 @@ pub(super) fn package(
     opts: &PlistOptions,
     app: &Entitlements,
 ) -> Result<()> {
-    return_if!(ctx.manifest.json.pointer("/widgets/0").is_none() => Ok(()));
+    let declared = |key: &str| ctx.manifest.json[key].get(0).is_some();
+    return_if!(!declared("widgets") && !declared("live_activities") => Ok(()));
     let entries = entries(ctx.app_dir, ctx.manifest)?;
     let extension = ctx.bundle.join(EXTENSION);
     let newer = opts
@@ -187,8 +260,13 @@ pub(super) fn package(
 
     let work = ctx.out.join("widgets");
     let triple = ctx.triple.replace(ctx.minimum_os, minimum_os);
-    let mut args = module(&work, &entries, ctx.sdk_name, ctx.sdk, &triple)?;
-    args.push(session(ctx.options.simulator)?.display().to_string());
+    let (mut args, choices) = module(&work, &entries, ctx.sdk_name, ctx.sdk, &triple)?;
+    let session = session(ctx.options.simulator, declared("live_activities"))?;
+    args.push(session.display().to_string());
+    if choices {
+        fs::write(ctx.out.join("protocols.json"), INTENTS)?;
+        collect(ctx, &mut args, "widget");
+    }
     let executable = extension.join(NAME);
     args.extend(strings(&["-Xlinker", "-dead_strip", "-o"]));
     args.push(executable.display().to_string());
@@ -200,6 +278,11 @@ pub(super) fn package(
     )?;
     run_swift(&args, ctx.swift_cache_root)?;
     sections.remove()?;
+    if choices {
+        let system = (minimum_os, triple.as_str());
+        let intents = [work.join("Declared.swift")];
+        extract(ctx, system, &extension, NAME, "widget", &intents)?;
+    }
     publication::finish_extension(&extension, &executable, ctx.options.simulator)
 }
 

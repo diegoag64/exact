@@ -13,6 +13,9 @@ pub struct Release {
     pub surface: ArtifactSurfaceSet,
     pub grants: BTreeSet<GrantSpec>,
     pub implementations: BTreeMap<String, String>,
+    /// What the grant of `process.run` names.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub programs: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub swift_pins: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -53,6 +56,9 @@ impl Release {
         for grant in &self.grants {
             add("grant", serde_json::json!(grant));
         }
+        for program in &self.programs {
+            add(PROCESS_RUN, serde_json::json!(program));
+        }
         if self.background_audio {
             add("UIBackgroundModes", serde_json::json!("audio"));
         }
@@ -85,6 +91,11 @@ impl Release {
         .map_err(|errors| format!("{id}: {}", errors[0].reason))?;
         if let Some(grant) = candidate.grants.difference(&self.grants).next() {
             return Err(format!("{id}: new grant {grant:?} requires a new binary"));
+        }
+        if let Some(program) = candidate.programs.difference(&self.programs).next() {
+            return Err(format!(
+                "{id}: adding {program} to {PROCESS_RUN} requires a new binary"
+            ));
         }
         if candidate.background_audio && !self.background_audio {
             return Err(format!(
@@ -339,9 +350,13 @@ fn selected_release(
     let mut speech = None;
     for id in packages {
         if *id == MAPS_PROVIDER {
-            let layers = maps::has_layers(plan);
+            let level = maps::Level::of(plan);
+            let layers = level >= maps::Level::Layers;
             // Apple updates can drop the separately recorded overlay implementation.
-            let schema = maps::projected(target != Target::Web || layers);
+            let schema = maps::projected(match target {
+                Target::Web => level,
+                _ => maps::Level::Layers,
+            });
             let digest = if target == Target::Web {
                 let url = manifest["config"][MAPS]["styleUrl"]
                     .as_str()
@@ -350,7 +365,7 @@ fn selected_release(
                     MAPS.into(),
                     BTreeMap::from([("styleUrl".into(), url.into())]),
                 );
-                crate::digest::sha256_hex(maps::web(layers).as_bytes())
+                crate::digest::sha256_hex(maps::web(level).as_bytes())
             } else {
                 if layers {
                     implementations.insert(
@@ -466,9 +481,16 @@ fn selected_release(
         .artifact_surfaces
         .pop()
         .ok_or("missing app surface")?;
+    let mut programs = BTreeSet::new();
+    let runs =
+        |grant: &GrantSpec| matches!(grant, GrantSpec::Capability { name } if name == PROCESS_RUN);
+    if result.grants.iter().any(runs) {
+        programs.extend(self::programs(&manifest).map(str::to_owned));
+    }
     Ok(Release {
         target,
         surface,
+        programs,
         grants: result.grants,
         implementations,
         swift_pins,

@@ -19,7 +19,11 @@ use exact_plan::Plan;
 use exact_scene::{Snapshot, Text};
 
 fn host(viewport: Viewport) -> exact_core_engine::HostInputs {
-    struct Grid;
+    grid_host(viewport, None)
+}
+
+fn grid_host(viewport: Viewport, line: Option<f32>) -> exact_core_engine::HostInputs {
+    struct Grid(Option<f32>);
     impl exact_engine_api::StyledPlatform for Grid {
         fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> exact_engine_api::Metrics {
             let width = match r.width {
@@ -39,14 +43,16 @@ fn host(viewport: Viewport) -> exact_core_engine::HostInputs {
             }
             exact_engine_api::Metrics::new(
                 (advance * widest as f32).min(width),
-                size * lines as f32,
+                self.0
+                    .map_or(size, |normal| r.runs[0].style.line_height.unwrap_or(normal))
+                    * lines as f32,
                 size - size / 4.,
             )
         }
     }
     exact_core_engine::HostInputs {
         viewport,
-        platform: Box::new(Grid),
+        platform: Box::new(Grid(line)),
         column: exact_kernel_style::style::metrics::Column::Web,
     }
 }
@@ -1375,6 +1381,9 @@ mod container_units;
 
 #[path = "layout_env_1245/captions.rs"]
 mod captions;
+
+#[path = "layout_env_1245/face_options.rs"]
+mod face_options;
 
 #[test]
 fn fixed_window_padding_refreshes_credit_without_changing_rows() {

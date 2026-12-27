@@ -276,6 +276,9 @@ pub struct TerminalNodeMeta {
     pub retain_focus: bool,
     pub border_style: [u8; 4],
     pub opacity: f32,
+    /// The declaration can give this node another opacity later. A node without children has this
+    /// only in an app with motion, where the exit of its last child can still play in it.
+    pub opacity_varies: bool,
     /// The author drew the disabled state, so a host does not fade it.
     pub disabled_styled: bool,
     pub text_decoration_line: u8,

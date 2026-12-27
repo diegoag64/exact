@@ -153,7 +153,8 @@ final class SceneTextView: SceneIdentifiedView, MacAccessibilityLeaf {
   func configure(
     text: String, font: NSFont, lightInk: UInt32, darkInk: UInt32, hasInk: Bool,
     alignment: NSTextAlignment, decoration: UInt32, spacing: Float, lineHeight: CGFloat?,
-    clamp: Int, ellipsis: Bool, keepsEnd: Bool, whitespace: UInt32, paint: ExactScenePaint?,
+    clamp: Int, ellipsis: Bool, keepsEnd: Bool, tightening: Bool?, whitespace: UInt32,
+    paint: ExactScenePaint?,
     runs: MacInlineRuns, insets: NSEdgeInsets, smoothing: MacSmoothing, language: TextLanguage
   ) {
     configurations += 1
@@ -205,6 +206,7 @@ final class SessionView: NSView {
   var createdViewCount = 0
   var recycledViewCount = 0
   var keyViewLoopDirty = false
+  var keyGroups = MacKeyGroups()
   var isWindowKey = false
   var buttonBezels = MacButtonBezels()
   var scrollReportsStorage: AnyObject?
@@ -231,6 +233,13 @@ final class SessionView: NSView {
 }
 
 func macTabRank(_ s: Snapshot, _ id: UInt32) -> Int? { nil }
+struct MacKeyGroups {
+  static let enabled = false
+  func asked(_: UInt32, _: Snapshot) -> Bool? { nil }
+  static func move(_: NSEvent, _: SessionView?, in _: NSWindow?) -> Bool { false }
+  static func hold(_: SessionView) -> Never? { nil }
+  static func recover(_: Never?, _: SessionView) {}
+}
 func macRetainsFocus(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func focusMacList(_ row: SceneControlView) {}
 func forwardBoxWheelToScrollOwner(_ v: NSView, _ e: NSEvent) -> Bool { false }
@@ -243,6 +252,8 @@ enum MacWindowRegion {
   case around
   var hits: Bool { false }
 }
+func clearMacAccessValue(_ box: SceneBoxView) {}
+func hasMacButtonSpinner(_ face: MacButtonFace?) -> Bool { false }
 func macMovesWindow(_ hit: NSView?, unless taker: NSView? = nil) -> Bool? { nil }
 func paintMacChoice(_ view: SceneControlView, _ layer: CALayer, _ pressed: Bool) {
   guard view.choiceSelected else { return }
@@ -1132,6 +1143,42 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   checkInertTabs(host, &revNum)
 }
 
+/// A revision names only the boxes and records that changed. The lines of the card follow both.
+@MainActor
+private func checkGroupedLines() {
+  let win = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 240, height: 80),
+    styleMask: [.titled], backing: .buffered, defer: false)
+  let host = SessionView(frame: win.contentView!.bounds)
+  win.contentView = host
+  host.session = Unmanaged.passUnretained(host).toOpaque()
+  var revNum: UInt64 = 0
+  func start(_ artwork: Float?, _ edges: [ExactSceneSite], whole: Bool = false) -> CGFloat? {
+    try! host.apply(
+      makeRevision(&revNum, whole: whole, roots: [1]) { rev, add in
+        if whole {
+          add(1, .box, 0, 0, 0, 240, 80, [2, 3])
+          add(2, .box, 0, 0, 0, 240, 40, [4, 5])
+          add(3, .box, 0, 0, 40, 240, 40, [])
+          rev.paints[1] = uniformRounded
+        }
+        if let artwork {
+          add(4, .box, 0, 10, 8, artwork, 24, [])
+          add(5, .text, 0, 18 + artwork, 10, 212 - artwork, 20, [])
+        }
+        rev.sites = edges
+      })
+    return (host.views[1] as! SceneBoxView).groupedLines.shape?.path?.boundingBox.minX
+  }
+  func row(_ edges: UInt32) -> ExactSceneSite { .init(node: 2, grouped_edges: edges) }
+  let title = ExactSceneSite(node: 5, grouped_edges: 1 << 31)
+  let first = start(24, [row(1), .init(node: 3, grouped_edges: 1), title], whole: true)
+  precondition(first == 42, "the line starts at the title: \(String(describing: first))")
+  precondition(start(40, []) == 58, "the line follows the title past wider artwork")
+  precondition(start(nil, [row(5)]) == nil, "a zero border alone hides the line")
+  precondition(start(nil, [row(1)]) == 58, "the line comes back when the border goes")
+}
+
 MainActor.assumeIsolated {
   let app = NSApplication.shared
   app.setActivationPolicy(.prohibited)
@@ -1144,4 +1191,5 @@ MainActor.assumeIsolated {
   checkLiveRecycleAndRetiredSubtreeLeaves()
   checkIdleTrim()
   checkOuterShadows()
+  checkGroupedLines()
 }

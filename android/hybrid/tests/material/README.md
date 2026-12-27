@@ -13,9 +13,10 @@ gradle -p android/hybrid/tests/material \
 
 The hourly unit `android-hybrid-jvm` runs the same command.
 
-After a change to how a field ends a composition, also run the command with `-PunlimitedFields`. It links
-`FieldLengthStub.kt`, as an app without `maxlength` does. The limit code also ends compositions, so only
-this build shows whether a field does so without it. No scheduled unit runs it.
+Run the command again with `-PplainHost` after changing field composition or dark mode.
+That build links the stubs for `maxlength` and colour schemes. No scheduled unit runs it.
+On API 29, `WindowEdgesTest` changes the mode of a paused activity. The plain host shows
+the new mode on resume. The full host samples it and waits for the matching scene.
 
 `MinContentTest` and `LanguageTest` measure text here too, because they need Android's own line
 breaker and fonts.

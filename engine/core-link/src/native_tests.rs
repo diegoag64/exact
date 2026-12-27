@@ -288,6 +288,52 @@ fn android_moves_a_video_or_an_audio_and_refuses_fast_seek_without_one() {
 }
 
 #[test]
+fn android_floats_a_video_and_refuses_what_its_small_window_cannot_show() {
+    let plan = |target: &str, command: &str| {
+        contract::compile(&format!(
+            r#"component App
+  state heard = ""
+  action go
+    {command}
+  action entered
+    heard = "in"
+  action refused(reason: string)
+    heard = reason
+  view
+    column
+      button "Go" press=go
+      {target}
+      text heard
+"#
+        ))
+        .unwrap()
+    };
+    let float = r#"requestPictureInPicture("film")"#;
+    let film = r#"video "film.mp4" id="film" disablepictureinpicture=true enterpictureinpicture=entered pictureinpictureerror=refused"#;
+    let window = r#"requestPictureInPicture("film", presentation="window")"#;
+    for target in android_targets() {
+        for command in [float, "exitPictureInPicture()"] {
+            require_presenters(&plan(film, command), Some(target)).unwrap();
+        }
+        for (node, command, repair) in [
+            (
+                "text \"No film\"",
+                "exitPictureInPicture()",
+                "the `id` of a video, or remove",
+            ),
+            (film, window, "Remove the image window options"),
+        ] {
+            let error = require_presenters(&plan(node, command), Some(target)).unwrap_err();
+            assert!(error.contains(repair), "{error}");
+        }
+    }
+    let checked = crate::DYNAMIC
+        .admit_on(AdmissionHost::AndroidCanvas, &plan(film, float), |_, _| {})
+        .unwrap();
+    assert!(checked.missing.is_empty(), "{:?}", checked.missing);
+}
+
+#[test]
 fn android_links_a_range_and_refuses_the_inputs_it_cannot_draw() {
     for (kind, repair) in [
         ("range", None),
@@ -436,9 +482,8 @@ fn android_links_refuse_missing_canvas_effects() {
 }
 
 #[test]
-fn android_links_refuse_a_transition_on_a_dragged_photo() {
-    let plan = contract::compile(
-        r#"component App:
+fn android_links_time_the_pan_and_zoom_of_a_dragged_photo() {
+    let source = r#"component App:
   state width = 0
   action measure(cw: number, ch: number, pw: number, ph: number):
     width = cw
@@ -448,12 +493,35 @@ fn android_links_refuse_a_transition_on_a_dragged_photo() {
     column overflow="hidden":
       column id="photo" transition="translate 1s":
         column transformDragFor="photo" transformgeometry=measure transformrelease=place
+"#;
+    let timed = contract::compile(source).unwrap();
+    let turned = contract::compile(&source.replace("translate 1s", "scale 1s, rotate 1s")).unwrap();
+    // The percentages of a photo's translation do not reach the engine of its handle.
+    let moved = |unit: &str, timing: &str| {
+        let place = format!("transition=\"{timing}\" translate=`${{width}}{unit} 0px`");
+        contract::compile(&source.replace("transition=\"translate 1s\"", &place)).unwrap()
+    };
+    let panned = contract::compile(
+        r#"component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    column:
+      button "Flip" press=flip
+      view gesture="pan" translate=(on ? "50% 3px" : "0px 0px") transition="translate 1s"
 "#,
     )
     .unwrap();
     for target in android_targets() {
-        let message = require_presenters(&plan, Some(target)).unwrap_err();
-        assert!(message.contains("translate"), "{message}");
+        require_presenters(&timed, Some(target)).unwrap();
+        require_presenters(&panned, Some(target)).unwrap();
+        require_presenters(&moved("px", "translate 1s"), Some(target)).unwrap();
+        require_presenters(&moved("%", "scale 1s"), Some(target)).unwrap();
+        let message = require_presenters(&moved("%", "translate 1s"), Some(target)).unwrap_err();
+        assert!(message.contains("percentage"), "{message}");
+        let message = require_presenters(&turned, Some(target)).unwrap_err();
+        assert!(message.contains("rotate"), "{message}");
     }
 }
 

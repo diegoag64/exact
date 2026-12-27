@@ -31,7 +31,7 @@ fn work(rows: u32, seed: bool) -> (usize, usize) {
     let visits = Cell::new(0);
     let start = std::time::Instant::now();
     assert_eq!(
-        scene.hit_in(1, (0., 0.), (50., 50.), &|_| (0., 0.), false, &|| visits
+        scene.hit_in(1, (0., 0.), (50., 50.), &|_| (0., 0.), Above::default(), &|| visits
             .update(|count| count + 1)),
         Some(4),
     );

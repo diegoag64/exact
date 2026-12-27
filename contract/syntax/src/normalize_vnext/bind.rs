@@ -9,12 +9,38 @@ const LIST_PRESS: &str = "@__list_press";
 /// Each component's value prop, setter prop and payload type.
 pub(super) type ComponentPairs = BTreeMap<String, (String, String, TypeExpr)>;
 
+/// The declared type, if any, and the position of each parameter of the actions that a component
+/// can name: its own, its props and its injects. A bare `action` prop declares no parameters
+/// and is absent.
+type ActionParams = BTreeMap<String, Vec<(Option<TypeExpr>, crate::Span)>>;
+
+fn action_params(c: &Component) -> ActionParams {
+    let own = c.actions.iter().map(|a| {
+        let params = a.params.iter().map(|p| (p.ty.clone(), p.span));
+        (a.name.clone(), params.collect())
+    });
+    let given = c
+        .props
+        .iter()
+        .chain(&c.injects)
+        .filter_map(|p| match &p.ty {
+            Some(TypeExpr::Action(Some(types), _)) => {
+                let params = types.iter().map(|ty| (Some(ty.clone()), ty.span()));
+                Some((p.name.clone(), params.collect()))
+            }
+            _ => None,
+        });
+    own.chain(given).collect()
+}
+
 /// Lower a binding in the component that owns the state, before expansion (LLP 1259.003).
 pub(super) fn desugar_binds(c: &mut Component, pairs: &ComponentPairs) -> Result<(), SyntaxError> {
     let mut bindings = Bindings {
         pairs,
         dialogs: BTreeMap::new(),
         generated: Vec::new(),
+        choices: Vec::new(),
+        actions: action_params(c),
         persist: c.persist.iter().map(|p| p.name.as_str()).collect(),
         states: c
             .states
@@ -40,6 +66,7 @@ pub(super) fn desugar_binds(c: &mut Component, pairs: &ComponentPairs) -> Result
             body: vec![],
             span,
         }));
+    c.states.extend(bindings.choices);
     Ok(())
 }
 
@@ -47,6 +74,9 @@ struct Bindings<'a> {
     pairs: &'a ComponentPairs,
     dialogs: BTreeMap<String, String>,
     generated: Vec<crate::Action>,
+    /// A state for each dialog whose buttons give its close action a value.
+    choices: Vec<crate::Binding>,
+    actions: ActionParams,
     persist: Vec<&'a str>,
     states: BTreeMap<&'a str, &'a Expr>,
     setters: BTreeMap<(String, String), crate::Action>,
@@ -88,7 +118,12 @@ fn bind_writes(body: &mut [Stmt], dialogs: &BTreeMap<String, String>) {
 }
 
 impl Bindings<'_> {
-    fn dialog(&mut self, attrs: &mut Vec<Attr>, pos: usize) -> Result<(), SyntaxError> {
+    fn dialog(
+        &mut self,
+        attrs: &mut Vec<Attr>,
+        pos: usize,
+        children: &mut [Node],
+    ) -> Result<(), SyntaxError> {
         let span = attrs[pos].span;
         let invalid = || {
             bind_error(span, "For dialog `bind`, declare an optional state in this component, such as `state pending: string? = none`.")
@@ -129,6 +164,7 @@ impl Bindings<'_> {
                 "Use a separate state for each dialog `bind`.",
             ));
         }
+        let choice = self.dialog_choice(attrs, slot, id, children)?;
         let current = Expr::Ident(slot.clone(), span);
         let next = Expr::Ident(Expr::BIND_PARAM.into(), span);
         let different =
@@ -154,6 +190,20 @@ impl Bindings<'_> {
             expr,
             span,
         };
+        // Each opening starts without a value, also when the last `close` never arrived.
+        let forget = || {
+            choice.as_ref().map(|name| Stmt::Assign {
+                target: name.clone(),
+                expr: Expr::None(span),
+                span,
+            })
+        };
+        let mut replace = vec![
+            present(current.clone(), "close"),
+            present(next.clone(), "showModal"),
+            store(next.clone()),
+        ];
+        replace.extend(forget());
         self.generated.push(crate::Action {
             name: setter,
             params: vec![crate::Param {
@@ -162,20 +212,14 @@ impl Bindings<'_> {
                 span,
             }],
             requires: vec![],
-            body: vec![when(
-                different(current.clone(), next.clone()),
-                vec![
-                    present(current.clone(), "close"),
-                    present(next.clone(), "showModal"),
-                    store(next),
-                ],
-            )],
+            body: vec![when(different(current.clone(), next), replace)],
             span,
         });
 
         let name = format!("{}{slot}", super::BOUND_DIALOG_CLOSE);
         // Clear first, so that an item assigned by the authored close action stays.
         let mut finish = vec![store(Expr::None(span))];
+        finish.extend(forget());
         if let Some(close) = attrs.iter_mut().find(|a| a.name == "close") {
             let Expr::Ident(action, _) = &close.value else {
                 return Err(bind_error(
@@ -185,7 +229,10 @@ impl Bindings<'_> {
             };
             finish.push(Stmt::Command {
                 name: action.clone(),
-                args: vec![],
+                args: choice
+                    .map(|name| Expr::Ident(name, span))
+                    .into_iter()
+                    .collect(),
                 span: close.span,
             });
             close.value = Expr::Ident(name.clone(), span);
@@ -205,6 +252,99 @@ impl Bindings<'_> {
             span,
         });
         Ok(())
+    }
+
+    /// The state that carries the `value` of the button that closes the dialog to its `close`
+    /// action. `None` when no button has one.
+    fn dialog_choice(
+        &mut self,
+        attrs: &[Attr],
+        slot: &str,
+        id: &str,
+        children: &mut [Node],
+    ) -> Result<Option<String>, SyntaxError> {
+        let close = attrs.iter().find(|a| a.name == "close");
+        let params = close.and_then(|a| match &a.value {
+            Expr::Ident(name, _) => self.actions.get(name),
+            _ => None,
+        });
+        if let Some([_, (_, span), ..]) = params.map(Vec::as_slice) {
+            return Err(bind_error(
+                *span,
+                "The close action of a dialog with `bind` takes one parameter at most, the \
+                 `value` of the button that closed it. Remove this one.",
+            ));
+        }
+        let ty = params.and_then(|p| p.first()).cloned();
+        let takes_none = close.is_none() || params.is_some_and(Vec::is_empty);
+        let mut buttons = Vec::new();
+        closing_values(children, id, &mut buttons)?;
+        let Some(first) = buttons.first().map(|value| value.span) else {
+            return match ty {
+                Some((_, span)) => Err(bind_error(
+                    span,
+                    format!(
+                    "The close action of a dialog takes the `value` of the button that closed it. \
+                     Remove the parameter, or give a button in this dialog a `value` beside \
+                     `commandfor=\"{id}\" command=\"close\"`."
+                ),
+                )),
+                None => Ok(None),
+            };
+        };
+        if takes_none {
+            return Err(bind_error(
+                first,
+                "The `value` of this button goes to the close action of its dialog. Remove it, or \
+                 give the dialog a close action that takes it, such as \
+                 `action finish(choice: string?)` or a prop `onClose: action(string?)`.",
+            ));
+        }
+        let ty = match ty {
+            Some((Some(ty @ TypeExpr::Option(..)), _)) => ty,
+            Some((Some(_), span)) => {
+                return Err(bind_error(
+                    span,
+                    "Declare this parameter as optional, such as `choice: string?`, or \
+                     `action(string?)` in a prop. It is `none` when Cancel, Escape or an action \
+                     closes the dialog.",
+                ))
+            }
+            _ => TypeExpr::Option(Box::new(TypeExpr::Named("string".into(), first)), first),
+        };
+        let TypeExpr::Option(item, _) = &ty else {
+            unreachable!("an optional type")
+        };
+        let state = format!("{}{slot}", super::BOUND_DIALOG_VALUE);
+        let param = crate::Param {
+            name: Expr::BIND_PARAM.into(),
+            ty: Some((**item).clone()),
+            span: first,
+        };
+        let chosen = Expr::Some(Box::new(Expr::Ident(param.name.clone(), first)), first);
+        let choose = format!("{state}@set");
+        self.generated.push(crate::Action {
+            name: choose.clone(),
+            params: vec![param],
+            requires: vec![],
+            body: vec![Stmt::Assign {
+                target: state.clone(),
+                expr: chosen,
+                span: first,
+            }],
+            span: first,
+        });
+        for value in buttons {
+            value.name = "press".into();
+            let given = std::mem::replace(&mut value.value, Expr::None(value.span));
+            value.value = Expr::Call(choose.clone(), vec![given], value.span);
+        }
+        self.choices.push(crate::Binding {
+            name: state.clone(),
+            expr: Expr::Typed(Box::new(Expr::None(first)), ty, first),
+            span: first,
+        });
+        Ok(Some(state))
     }
 
     fn expand(
@@ -375,7 +515,7 @@ impl Bindings<'_> {
                         let span = attrs[pos].span;
                         refuse_explicit_pair(tag, attrs, span)?;
                         if tag == "dialog" {
-                            self.dialog(attrs, pos)?;
+                            self.dialog(attrs, pos, children)?;
                         } else if tag == "list" {
                             self.list_row(&attrs[pos], children)?;
                         } else {
@@ -445,6 +585,49 @@ impl Bindings<'_> {
         }
         Ok(())
     }
+}
+
+/// The `value` of each button under `nodes` that closes the dialog `id`.
+fn closing_values<'n>(
+    nodes: &'n mut [Node],
+    id: &str,
+    found: &mut Vec<&'n mut Attr>,
+) -> Result<(), SyntaxError> {
+    let is = |attrs: &[Attr], name: &str, word: &str| {
+        let mut named = attrs.iter().filter(|a| a.name == name);
+        named.any(|a| matches!(&a.value, Expr::Str(s, _) if s == word))
+    };
+    for node in nodes {
+        if !matches!(node, Node::Element { tag, attrs, .. }
+            if tag == "button" && is(attrs, "commandfor", id))
+        {
+            for (list, _) in node.scoped_child_lists_mut() {
+                closing_values(list, id, found)?;
+            }
+            continue;
+        }
+        let Node::Element { attrs, .. } = node else {
+            continue;
+        };
+        let Some(at) = attrs.iter().position(|a| a.name == "value") else {
+            continue;
+        };
+        // A `cancel` action could refuse the request after the button gave its value.
+        if !is(attrs, "command", "close") {
+            return Err(bind_error(
+                attrs[at].span,
+                "Only `command=\"close\"` gives a `value` to the close action of a dialog.",
+            ));
+        }
+        if let Some(press) = attrs.iter().find(|a| a.name == "press") {
+            return Err(bind_error(
+                press.span,
+                "Remove `press` from this button. The close action of the dialog takes its `value` and can do the work.",
+            ));
+        }
+        found.push(&mut attrs[at]);
+    }
+    Ok(())
 }
 
 fn bind_error(span: crate::Span, message: impl Into<String>) -> SyntaxError {

@@ -119,6 +119,7 @@ mod routes;
 mod row_look;
 mod scale;
 mod scroll_bounds;
+mod scroll_zoom;
 mod search;
 mod selection;
 mod shape_types;
@@ -156,6 +157,7 @@ mod values;
 pub mod var_tokens;
 pub mod warning_rank;
 pub use shorthands::style_values;
+mod visible_keys;
 pub mod vocab;
 mod warnings;
 pub use class::rows as style_class_rows;
@@ -170,8 +172,8 @@ pub use native::{is_module_tag, module_tags, names_tokens_outside_views};
 pub use native_typed::{DeclaredView, EVENT_MARKER};
 pub use selection::{AttributeArms, Selection};
 pub use sites::{
-    ButtonSite, CaptureSites, Declared, EventFields, Expansions, NodeSite, Origin, Presentation,
-    Sites, Written,
+    ButtonSite, CaptureSites, Declared, DragPath, EventFields, Expansions, NodeSite, Origin,
+    Presentation, Sites, Written,
 };
 pub use states::PRESS_OPACITY_TO;
 pub use stmts::{local_effect, merge_updates, EFFECTS};
@@ -285,6 +287,7 @@ pub(crate) struct Lowerer<'a> {
     pub root: &'a contract_syntax::Component,
     /// Check keyed targets before repeated views become component calls.
     reveal_view: &'a [Node],
+    pub(crate) visible_readers: Vec<visible_keys::Reader>,
     pub canvas_targets: std::collections::BTreeSet<String>,
     pub ty_ids: BTreeMap<String, TypesId>,
     pub slots: Vec<exact_plan::SlotsId>,
@@ -527,6 +530,7 @@ fn lower_with_sites(
         sharing: sharing::Sharing::new(ex),
         root,
         reveal_view: &full_ex.root.view,
+        visible_readers: Vec::new(),
         canvas_targets: file
             .components
             .iter()

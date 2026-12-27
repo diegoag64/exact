@@ -124,9 +124,12 @@ fn linked_styles_keep_separate_wire_slots() {
             P::OVERSCROLL_BEHAVIOR_Y.0,
             P::TEXT_FIT.0,
             P::LANGUAGE.0,
-            P::MODE.0
+            P::MODE.0,
+            P::FONT_VARIANT_CAPS.0,
+            P::SYMBOL_VARIANT.0,
+            P::ALLOWS_TIGHTENING.0
         ),
-        (101, 102, 103, 104, 105)
+        (101, 102, 103, 104, 105, 106, 107, 108)
     );
     for (prop, value, enabled) in [
         (P::ORDER, StyleValue::Integer(1), cfg!(exact_item_order)),
@@ -144,6 +147,11 @@ fn linked_styles_keep_separate_wire_slots() {
             P::LANGUAGE,
             StyleValue::Language(Language::new(*b"zh-Hans\0\0\0\0")),
             TEXT_LANGUAGE,
+        ),
+        (
+            P::ALLOWS_TIGHTENING,
+            StyleValue::Keyword(2),
+            cfg!(exact_face_options),
         ),
     ] {
         let ir = StyleIr::compile(&[rule(prop, value)]);

@@ -84,11 +84,8 @@ pub(super) fn icon_rows(file: &File, host: Option<&str>) -> Result<(), contract_
         };
         let place = attrs.iter().rev().find(|a| a.name == "-exact-menu")?;
         let words = word(attrs, "-exact-menu")?;
-        // A menu's own title can hold the word.
-        let title = words.find("menu(").zip(words.find(')'));
-        let (head, tail) = title.map_or((words, ""), |(a, b)| (&words[..a], &words[b..]));
-        let mut names = head.split_whitespace().chain(tail.split_whitespace());
-        names.any(|name| name == "icon").then_some(place.span)
+        let (_, names) = contract_syntax::menu_words(words);
+        names.contains(&"icon").then_some(place.span)
     });
     marked.map_or(Ok(()), |span| {
         Err(contract_lower::LowerError {
@@ -97,6 +94,72 @@ pub(super) fn icon_rows(file: &File, host: Option<&str>) -> Result<(), contract_
             span,
         })
     })
+}
+
+/// AppKit shows a command with `alternate` in the place of the one above it while Option is held. It
+/// folds two neighbours that have one key and differ in Option alone (LLP 1253.001 D1).
+pub(super) fn alternates(file: &File) -> Result<(), contract_lower::LowerError> {
+    use contract_syntax::Node;
+    fn read(placement: &str) -> (Option<&str>, bool) {
+        let (title, names) = contract_syntax::menu_words(placement);
+        let alternate = names.contains(&"alternate");
+        if names.iter().any(|word| {
+            matches!(
+                *word,
+                "icon" | "dock" | "status" | "search" | "none" | "selection"
+            )
+        }) {
+            return (None, alternate);
+        }
+        let id = names
+            .into_iter()
+            .find(|name| !matches!(*name, "alternate" | "separator" | "only"));
+        (title.or(id), alternate)
+    }
+    // The one shortcut of a button on a Mac: Option, its other modifiers and its key.
+    let chord = |keys: &str| {
+        let mut keys = keys.split_whitespace();
+        let (held, key) = contract_analyze::split_chord(keys.next()?, "Meta").ok()?;
+        let key = if key == "+" { "Plus" } else { key };
+        let others = ["Meta", "Control", "Shift"].map(|name| held.contains(&name));
+        let option = held.contains(&"Alt");
+        (keys.next().is_none()).then(|| (option, others, key.to_lowercase()))
+    };
+    let folds = |base: &str, keys: &str| match (chord(base), chord(keys)) {
+        (Some((false, base, key)), Some((true, held, same))) => base == held && key == same,
+        _ => false,
+    };
+    for component in &file.components {
+        let root = component.view.as_slice();
+        for siblings in std::iter::once(root).chain(Node::walk(root).flat_map(Node::child_lists)) {
+            let mut above: Option<(&str, &str)> = None;
+            for node in siblings {
+                let before = above.take();
+                let Node::Element { tag, attrs, .. } = node else {
+                    continue;
+                };
+                let Some(words) = word(attrs, "-exact-menu").filter(|_| tag == "button") else {
+                    continue;
+                };
+                let (menu, alternate) = read(words);
+                let keys = word(attrs, "aria-keyshortcuts").unwrap_or_default();
+                if !alternate {
+                    above = menu.map(|name| (name, keys));
+                } else if !before
+                    .is_some_and(|(place, base)| Some(place) == menu && folds(base, keys))
+                {
+                    return Err(contract_lower::LowerError {
+                        id: "lower-menu-placement",
+                        message: r#"A command with `alternate` replaces the button directly before it while Option is held. Put both in the same menu, give that button one shortcut, and give this one the same shortcut with Alt, as in `aria-keyshortcuts="Mod+Shift+C"` and `"Mod+Alt+Shift+C"`. To list both commands, remove `alternate`"#.into(),
+                        span: (attrs.iter().rev())
+                            .find(|a| a.name == "-exact-menu")
+                            .map_or(node.span(), |a| a.span),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A host without a native sidebar refuses the literal placement. A value that follows

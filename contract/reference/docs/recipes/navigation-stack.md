@@ -196,10 +196,10 @@ is on the right in a right-to-left layout. A second line of text supplies the
 subtitle. Leave off `text-align` for a centered title. A level-one heading
 stays large.
 
-A button in the header can open a menu directly under the route. A button
-in the page can open a menu beside it, even without a navigation stack.
-Give each menu a unique ID and `popover="auto" role="menu"`. Set the opener's
-`popovertarget` to that ID. Each action button needs the same target,
+A button in the header can open a menu written in the header or directly under
+the route. A button in the page can open a menu beside it, even without a
+navigation stack. Give each menu a unique ID and `popover="auto" role="menu"`.
+Set the opener's `popovertarget` to that ID. Each action button needs the same target,
 `popovertargetaction="hide"` and a press handler. Put a symbol image before
 the action title, a second line of text after it and an `hr` between sections.
 UIKit reads the visible title and subtitle unless you give the action an

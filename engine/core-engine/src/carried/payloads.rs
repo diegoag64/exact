@@ -1,4 +1,4 @@
-//! The text payloads of native views, hatches and keyboard events.
+//! The text payloads of native views, video posters, hatches and keyboard events.
 use super::*;
 
 #[cfg(exact_native)]
@@ -177,4 +177,34 @@ pub(in super::super) fn parse_keyboard_event(payload: &str) -> Option<(String, e
     }
     let (key, record) = keyboard_event(chord, Some((code, repeat, is_composing)));
     Some((key.to_owned(), record))
+}
+
+/// A poster is an image of its video's node, so the host loads and keeps it as any other.
+#[cfg(all(exact_native, exact_canvas_images, exact_video_poster))]
+pub(in super::super) fn publish_poster(
+    sides: &mut exact_scene::Sides,
+    node: u32,
+    properties: &Properties,
+    fit: u32,
+) -> Result<(), exact_core::CoreFault> {
+    let Some(set) = properties.carried() else {
+        return Ok(());
+    };
+    let Some(source) = column_text(set.as_ref(), PropId::Poster) else {
+        return Ok(());
+    };
+    let source = source.try_string()?;
+    if source.is_empty() {
+        return Ok(());
+    }
+    let remote = source.starts_with("https://") || source.starts_with("http://");
+    crate::publication::insert(
+        sides,
+        exact_scene::ImageSource::new(node, u32::from(!remote)),
+        source,
+    );
+    if let Some(style) = exact_scene::ImageStyle::for_image(node, fit, 0, None, 0, 0, &[]) {
+        crate::publication::side(sides, style);
+    }
+    Ok(())
 }

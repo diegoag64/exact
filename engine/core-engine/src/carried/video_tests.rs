@@ -193,3 +193,32 @@ fn story_metadata_keeps_the_source_and_empty_fields_distinct() {
     assert_eq!(super::append_metadata(&mut src, set.as_ref()).unwrap(), 128);
     assert_eq!(src, "a.mp4\0One�Two\0\0夜\0assets/a.png");
 }
+
+#[test]
+fn a_part_of_a_file_follows_the_source() {
+    use exact_core::scene_delta::columns::{link, Value};
+    use exact_core_plan::vocab::PropId::{EndTime, StartTime};
+    let mut held = None;
+    let write = link(|_, _| unreachable!()).write;
+    let mut part = |start: Option<Value>, end: Option<Value>| {
+        write(&mut held, StartTime as u16, start.as_ref()).unwrap();
+        write(&mut held, EndTime as u16, end.as_ref()).unwrap();
+        let mut src = String::from("a.mp4");
+        let set = held.as_deref();
+        (set.map_or(0, |set| super::append_part(&mut src, set)), src)
+    };
+    let float = |n: f64| Some(Value::Float(n.to_bits()));
+    assert_eq!(part(None, None), (0, "a.mp4".into()));
+    assert_eq!(
+        part(float(2.5), Some(Value::Int(5))),
+        (1024, "a.mp4\04004000000000000\04014000000000000".into())
+    );
+    assert_eq!(
+        part(None, float(47. / 30.)),
+        (1024, "a.mp4\0\03ff9111111111111".into())
+    );
+    assert_eq!(
+        part(Some(Value::Int(0)), float(f64::NAN)),
+        (1024, "a.mp4\00000000000000000\0".into())
+    );
+}

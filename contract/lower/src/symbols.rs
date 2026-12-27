@@ -4,7 +4,7 @@
 //! host see the role, which is what each draws by.
 
 use crate::{err, LowerError};
-use contract_syntax::{Expr, Span, TemplatePart};
+use contract_syntax::{Attr, Expr, Span, TemplatePart};
 use std::collections::HashSet;
 
 mod data;
@@ -203,6 +203,29 @@ pub(crate) fn aliases(
         }
         _ => Vec::new(),
     }
+}
+
+/// `lower-symbol-variant`: an image that asks for the filled form of a symbol whose name states it.
+pub(crate) fn variant(source: &Expr, attrs: &[Attr]) -> Option<LowerError> {
+    let asked = attrs.iter().rev().find(|a| {
+        a.name == "-exact-symbol-variant" && matches!(&a.value, Expr::Str(v, _) if v == "fill")
+    })?;
+    let filled = |source: &&str| {
+        source.strip_prefix("symbol:").is_some_and(|name| {
+            let apple = name.strip_prefix("sf/").or_else(|| {
+                let role = symbol_role(name)?;
+                Some(exact_kernel_style::generated::symbol(role)?.0)
+            });
+            apple.is_some_and(|name| name.split('.').any(|part| part == "fill"))
+        })
+    };
+    let names = literals(source);
+    let name = names.first().filter(|_| names.iter().all(filled))?;
+    Some(LowerError {
+        id: "lower-symbol-variant",
+        message: format!("`{name}` is a filled symbol already, so `-exact-symbol-variant=\"fill\"` changes nothing here: drop it, or name the symbol without its fill"),
+        span: asked.span,
+    })
 }
 
 /// Every literal source of `e`, at the top and in each arm of a choice.

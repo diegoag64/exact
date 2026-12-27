@@ -134,6 +134,7 @@ define_style_names! {
     ("text-overflow", "css CSS Overflow 3", AttrTarget::Styles(&[StyleId::TextOverflow])),
     // @ref LLP 1053 §0 G4 — `normal` and `tabular-nums`; others refused by name.
     ("font-variant-numeric", "css CSS Fonts 4", AttrTarget::Styles(&[StyleId::FontVariantNumeric])),
+    ("font-variant-caps", "css CSS Fonts 4", AttrTarget::Styles(&[StyleId::FontVariantCaps])),
     ("font-variant-ligatures", "css CSS Fonts 4", AttrTarget::Styles(&[StyleId::FontVariantLigatures])),
     ("font-feature-settings", "css CSS Fonts 4", AttrTarget::Styles(&[StyleId::FontFeatureSettings])),
     ("column-width", "css CSS Multi-column Layout 1", AttrTarget::Styles(&[StyleId::ColumnWidth])),
@@ -361,6 +362,8 @@ define_style_names! {
     ("backface-visibility", "css CSS Transforms 2", AttrTarget::Styles(&[StyleId::BackfaceVisibility])),
     // @ref LLP 1077 §5 — declared rows CSS has no name for.
     ("-exact-symbol-rendering", "exact LLP 1077", AttrTarget::Styles(&[StyleId::SymbolRendering])),
+    ("-exact-symbol-variant", "exact LLP 1077", AttrTarget::Styles(&[StyleId::SymbolVariant])),
+    ("-exact-allows-tightening", "exact LLP 1077", AttrTarget::Styles(&[StyleId::AllowsTightening])),
     ("-exact-tint-adjustment", "exact LLP 1077", AttrTarget::Styles(&[StyleId::TintAdjustment])),
     // @ref LLP 1121 D5 — a subtree's app modes, pinned.
     ("-exact-mode", "exact LLP 1121", AttrTarget::Styles(&[StyleId::Mode])),
@@ -452,6 +455,7 @@ pub const RENAMED_TOKENS: &[(&str, &str)] = &[
     ("drag-timeline", "-exact-drag-timeline"),
     ("symbol-rendering", "-exact-symbol-rendering"),
     ("symbol-palette", "-exact-symbol-palette"),
+    ("symbol-variant", "-exact-symbol-variant"),
     ("symbol-value", "-exact-symbol-value"),
     ("symbol-effect", "-exact-symbol-effect"),
     ("press-haptic", "-exact-press-haptic"),

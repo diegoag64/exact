@@ -22,10 +22,14 @@ const fn higher(width: i32, height: i32) -> i32 {
     2 * UNEVEN + loaded(width, height)
 }
 
-/// [`Words`], [`Uneven`] ones, or an image from [`UNLOADED`] on.
+/// [`Words`], [`Uneven`] or [`after_resizes::Offered`] ones, or an image from [`UNLOADED`] on.
 pub fn source(n: i32) -> Option<Rc<dyn MeasureLeaf>> {
     if let Some(uneven) = Uneven::of(n) {
         return Some(Rc::new(uneven));
+    }
+    if n >= after_resizes::OFFERED {
+        let words = after_resizes::Offered::new(n - after_resizes::OFFERED);
+        return Some(Rc::new(words));
     }
     if n < UNLOADED {
         return Some(Rc::new(Words(n)));
@@ -743,5 +747,98 @@ fn a_row_with_an_image_that_was_stretched_follows_its_next_height() {
         assert_fresh(tree.clone(), &edits);
         let after = turns(&ConstraintSpace::default(), &tree, &edits, Lay::Edited).0;
         assert!(n == 2 || after[3][3].2.width == units(20));
+    }
+}
+
+/// An image whose width is given is laid out from its style and the box around it, before it loads
+/// and after, and where another one takes its place. A resize between those edits changes the box.
+#[test]
+fn an_image_of_given_width_follows_its_source_and_the_box_around_it() {
+    let auto = LengthValue::Auto;
+    let [half, most] = [0.5, 0.8].map(LengthValue::Percent);
+    let limits: [fn(&mut BoxStyle, LengthValue); 5] = [
+        |_, _| {},
+        |s, most| s.max_size[0] = most,
+        |s, most| s.min_size[0] = most,
+        |s, _| s.max_size[1] = px(25.),
+        |s, _| s.min_size[1] = px(45.),
+    ];
+    let absolute: fn(&mut BoxStyle) = |s| (s.position, s.inset[0]) = (Position::Absolute, px(4.));
+    for around in [style(Display::Block), flex(FlexDirection::Column)] {
+        // As wide as its column, or as its content.
+        for align_self in [AlignSelf::Stretch, AlignSelf::FlexStart] {
+            for size in [
+                [px(90.), auto],
+                [half, auto],
+                [px(90.), px(30.)],
+                [half, half],
+            ] {
+                for limit in limits {
+                    for place in [|_: &mut BoxStyle| {}, absolute] {
+                        let mut image = sized(size[0], size[1]);
+                        image.leaf_sizing = LeafSizing::Replaced {
+                            ratio_from_host: true,
+                        };
+                        limit(&mut image, most);
+                        place(&mut image);
+                        let around = BoxStyle {
+                            position: Position::Relative,
+                            align_self,
+                            ..around.clone()
+                        };
+                        let beside = text(style(Display::Block), 7);
+                        let inside = vec![Node(image.clone(), UNLOADED, vec![]), beside];
+                        let page = |width| BoxStyle {
+                            size: [px(width), auto],
+                            ..column()
+                        };
+                        let root = node(page(200.), vec![node(around, inside)]);
+                        let edits = [
+                            Edit::Text(2, loaded(6, 3)),
+                            Edit::Style(0, page(70.)),
+                            Edit::Text(2, loaded(3, 6)),
+                            Edit::Style(0, page(140.)),
+                            Edit::Text(3, 2),
+                            Edit::Text(2, UNLOADED),
+                            Edit::Style(0, page(200.)),
+                            Edit::Text(2, uneven(3, 5)),
+                        ];
+                        let result = std::panic::catch_unwind(|| assert_fresh(root, &edits));
+                        assert!(result.is_ok(), "{align_self:?} {image:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The set height of the column around an image gives the image another width through its ratio,
+/// and the column that width. The numbers are Chromium's and Firefox's.
+#[test]
+fn a_column_around_an_image_of_two_percentages_follows_a_resize() {
+    let image = BoxStyle {
+        leaf_sizing: LeafSizing::Replaced {
+            ratio_from_host: true,
+        },
+        ..sized(LengthValue::Percent(0.5), LengthValue::Percent(1.))
+    };
+    let around = BoxStyle {
+        align_items: AlignItems::FlexEnd,
+        ..column()
+    };
+    let root = |width| BoxStyle {
+        size: [px(width), px(400.)],
+        ..column()
+    };
+    for (source, expected) in [(loaded(15, 10), [75., 37.5]), (loaded(30, 10), [150., 75.])] {
+        for before in [100., 200., 800.] {
+            let inner = node(column(), vec![Node(image.clone(), source, vec![])]);
+            let tree = node(root(before), vec![node(around.clone(), vec![inner])]);
+            let edits = [Edit::Style(0, root(300.))];
+            assert_fresh(tree.clone(), &edits);
+            let after = turns(&ConstraintSpace::default(), &tree, &edits, Lay::Edited).0;
+            let widths = [2, 3].map(|n| after[1][n].2.width.to_f64());
+            assert_eq!(widths, expected, "{source} from {before}");
+        }
     }
 }

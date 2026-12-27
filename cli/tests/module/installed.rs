@@ -137,7 +137,7 @@ export async function countFiles(): Promise<number> {
 }
 
 #[test]
-fn seeded_window_capture_requires_its_own_grant_on_macos() {
+fn seeded_window_capture_requires_its_own_grant_on_macos_and_windows() {
     let tmp = tempfile::tempdir().unwrap();
     let app = tmp.path();
     let manifest = app.join("app.json");
@@ -154,14 +154,30 @@ fn seeded_window_capture_requires_its_own_grant_on_macos() {
     let check = |host: &str| exact_cli::run(&["check".into(), host.into()], app);
     doc["grants"] = serde_json::json!(["device.screen-capture"]);
     fs::write(&manifest, doc.to_string()).unwrap();
-    let out = check("macos");
-    assert_ne!(out.verdict, Verdict::Pass);
-    assert!(format!("{:?}", out.findings).contains("device.window-capture"));
+    for host in ["macos", "windows"] {
+        let out = check(host);
+        assert_ne!(out.verdict, Verdict::Pass, "{host}");
+        assert!(
+            format!("{:?}", out.findings).contains("device.window-capture"),
+            "{host}: {:?}",
+            out.findings
+        );
+    }
     doc["grants"] = serde_json::json!(["device.window-capture"]);
     fs::write(&manifest, doc.to_string()).unwrap();
-    let out = check("macos");
-    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
-    assert_ne!(check("ios").verdict, Verdict::Pass);
+    for host in ["macos", "windows"] {
+        let out = check(host);
+        assert_eq!(out.verdict, Verdict::Pass, "{host}: {:?}", out.findings);
+    }
+    for host in ["linux", "ios", "web", "android"] {
+        let out = check(host);
+        let why = format!("{:?}", out.findings);
+        assert!(why.contains("window-capture"), "{host}: {why}");
+        if host != "web" {
+            assert!(why.contains("macOS or Windows"), "{host}: {why}");
+        }
+        assert_ne!(out.verdict, Verdict::Pass, "{host}");
+    }
 }
 
 #[test]
@@ -519,7 +535,8 @@ fn seeded_the_shortcut_module_checks_for_windows_and_names_its_grant() {
     );
 }
 
-/// The article of the guide goes on after a finished sentence, and stays where it is after another end.
+/// The article of the guide goes on after a finished sentence. It stays where it is after another
+/// end, and after the end of a sentence that a press on Listen replaced.
 #[test]
 fn the_article_of_the_guide_advances_only_on_completion() {
     let tmp = tempfile::tempdir().unwrap();
@@ -574,7 +591,46 @@ fn the_article_of_the_guide_advances_only_on_completion() {
   expect state line == 0
 ";
     let stays = "  expect sent speak times == 1\n  expect state line == 0\n";
-    let tests = case("finished", "null", advances) + &case("stopped", r#""interrupted""#, stays);
+    // The end of "a" is successful but late: it arrives after the second press started "b".
+    let restarted = |name: &str, press: &str, then: &str| {
+        format!(
+            r#"test "{name}":
+  answer call "speak" with {{"id": "a"}}
+  answer call "speechSynthesisEnd" with {{"utterance": "a", "error": null}}
+  defer call "speechSynthesisEnd"
+  tap "Listen"
+  clock settle
+  answer call "speak" with {{"id": "b"}}
+  answer call "speechSynthesisEnd" with {{"utterance": "b", "error": null}}
+{press}  tap "Listen slowly"
+  clock settle
+  release call "speechSynthesisEnd" times 1
+  clock settle
+  expect sent speak times == 2
+  expect state line == 0
+{then}"#
+        )
+    };
+    let restarts = "  release call \"speechSynthesisEnd\" times 1
+  clock settle
+  expect sent speak times == 3
+  expect state line == 1
+  expect state pace == 0.6
+  expect no failures
+";
+    let tests = case("finished", "null", advances)
+        + &case("stopped", r#""interrupted""#, stays)
+        + &restarted("late, after the new ID", "", restarts)
+        + &restarted(
+            "late, before the new ID",
+            "  defer call \"speak\"\n",
+            &format!("  release call \"speak\"\n  clock settle\n{restarts}"),
+        )
+        + &restarted(
+            "late, and the new voice fails",
+            "  fail call \"speak\" as unavailable times 1\n",
+            "",
+        );
     fs::write(app.join("app.test.contract"), tests).unwrap();
     for host in ["ios", "macos", "android", "web"] {
         fs::write(app.join("app.contract"), page).unwrap();
@@ -584,7 +640,10 @@ fn the_article_of_the_guide_advances_only_on_completion() {
     let (passed, said) = read(page);
     assert!(passed, "{said}");
     for (from, to) in [
-        ("if end.error == none:", "if true:"),
+        (" && end.error == none:", ":"),
+        ("reading is Ok && ", ""),
+        ("reading is Ok && ", "!pending(reading) && "),
+        (" && reading?.id == some(end.utterance)", ""),
         ("read(line + 1, pace)", "read(line, pace)"),
     ] {
         assert_eq!(page.matches(from).count(), 1, "{from}");
@@ -845,4 +904,225 @@ test "a folder is listed and kept":
     );
     let (passed, said) = run(&["test"]);
     assert!(passed, "{said}");
+}
+
+/// The page of the guide. `exact-linux` runs it too.
+#[test]
+fn the_process_module_checks_for_linux_and_compares_each_program_with_the_grant() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let write_for = |hosts: &str, grants: &str| {
+        let manifest = format!(
+            r#"{{"app":{{"id":"example.site","name":"Site"}},"host":{{{hosts}}},"packages":["local/process"],"grants":[{grants}]}}"#
+        );
+        fs::write(app.join("app.json"), manifest).unwrap();
+    };
+    let write = |grants: &str| write_for("", grants);
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"example.site","name":"Site"}}"#,
+    )
+    .unwrap();
+    let install = ["module", "install", "process"].map(String::from);
+    let out = exact_cli::run(&install, app);
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    let guide = include_str!("../../../modules/AUTHORING.md");
+    let (_, section) = guide.split_once("## Run a command-line tool\n").unwrap();
+    let (_, page) = section.split_once("```contract\n").unwrap();
+    let (page, _) = page.split_once("```").unwrap();
+    let ran = include_str!("../../../modules/schema/src/local/install/process/build.contract");
+    assert_eq!(page, ran);
+    let check = |page: &str, host: &str| {
+        fs::write(app.join("app.contract"), page).unwrap();
+        let words = format!("check {host}");
+        let words: Vec<_> = words.split_whitespace().map(String::from).collect();
+        let out = exact_cli::run(&words, app);
+        (out.verdict == Verdict::Pass, format!("{:?}", out.findings))
+    };
+    for (grants, remedy) in [
+        ("", "as in `process.run git node`"),
+        (r#""process.run""#, "as in `process.run git node`"),
+        (r#""process.run git""#, "Add `node` to `process.run git`"),
+        (r#""process.run node""#, "Add `git` to `process.run node`"),
+        (
+            r#""process.run node","process.run /usr/bin/git""#,
+            "Add `git` to",
+        ),
+    ] {
+        write(grants);
+        let (passed, said) = check(page, "linux");
+        assert!(!passed && said.contains(remedy), "{grants}: {said}");
+    }
+    write(r#""process.run git","process.run node""#);
+    let (passed, said) = check(page, "linux");
+    assert!(passed, "{said}");
+    let computed = page.replace(r#"command="git""#, r#"command=folder + "/git""#);
+    assert_ne!(computed, page);
+    let (passed, said) = check(&computed, "linux");
+    assert!(passed, "{said}");
+    for (host, instead) in [
+        ("macos", "with `Process`"),
+        ("windows", "with `std::process::Command`"),
+        ("ios", "on a server"),
+        ("android", "on a server"),
+        ("web", "on a server"),
+    ] {
+        let (passed, said) = check(page, host);
+        assert!(
+            !passed && said.contains("runs programs on Linux") && said.contains(instead),
+            "{host}: {said}"
+        );
+        // A host that never runs the module needs no grant for it.
+        for grants in ["", r#""process.run git""#] {
+            write(grants);
+            let (passed, said) = check(page, host);
+            assert!(!passed && said.contains("runs programs on Linux"), "{said}");
+            assert!(!said.contains("manifest-grant-missing"), "{host}: {said}");
+        }
+        write(r#""process.run git","process.run node""#);
+    }
+    // Without a host in the command, those of app.json count.
+    let widens = "Add `node` to `process.run git`";
+    write_for(r#""macos":{}"#, r#""process.run git""#);
+    let (passed, said) = check(page, "");
+    assert!(!passed && said.contains("runs programs on Linux"), "{said}");
+    assert!(!said.contains(widens), "{said}");
+    write_for(r#""linux":{},"macos":{}"#, r#""process.run git""#);
+    let (passed, said) = check(page, "");
+    assert!(!passed && said.contains(widens), "{said}");
+}
+
+#[test]
+fn group_storage_needs_the_named_grant_and_the_matching_signature() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    let manifest = app.join("app.json");
+    let group = "group.org.example.shared";
+    let grant = format!("group:{group}/");
+    let mut doc = serde_json::json!({"app":{"id":"org.example.sleep","name":"Sleep"},
+        "grants":[grant], "host":{"ios":{"appGroups":[group]}}});
+    fs::write(&manifest, doc.to_string()).unwrap();
+    let run = |args: &[&str]| {
+        exact_cli::run(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), app)
+    };
+    let out = run(&["module", "install", "group-storage"]);
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    fs::write(
+        app.join("app.contract"),
+        r#"use writeText from "local/group-storage"
+
+component App:
+  resource goal = readGoal() as shape string
+  mutation saved as shape bool
+  action save:
+    send saved = writeText(name="goal", value="405")
+  view:
+    column:
+      text goal
+      button "Save" press=save
+"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.ts"),
+        r#"import { readText } from "local/group-storage";
+export async function readGoal(): Promise<string> {
+  return await readText({name: "goal"});
+}
+"#,
+    )
+    .unwrap();
+    let check = |host| run(&["check", host]);
+    let out = check("ios");
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    for host in ["macos", "web", "android", "linux", "windows"] {
+        let out = check(host);
+        let reason = format!("{:?}", out.findings);
+        assert_ne!(out.verdict, Verdict::Pass, "{host}");
+        assert!(reason.contains(group), "{host}: {reason}");
+    }
+    doc = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    for field in ["/host/ios/appGroups/0", "/grants/0"] {
+        let mut wrong = doc.clone();
+        *wrong.pointer_mut(field).unwrap() = serde_json::json!("group.org.example.other");
+        fs::write(&manifest, wrong.to_string()).unwrap();
+        let out = check("ios");
+        let reason = format!("{:?}", out.findings);
+        assert_ne!(out.verdict, Verdict::Pass, "{field}");
+        assert!(
+            reason.contains(group)
+                && reason.contains(if field.starts_with("/host") {
+                    "host.ios.appGroups"
+                } else {
+                    "grants"
+                }),
+            "{reason}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn group_files_replace_whole_values_and_refuse_links() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path();
+    fs::write(
+        app.join("app.json"),
+        r#"{"grants":["group:group.org.example.shared/"]}"#,
+    )
+    .unwrap();
+    let out = exact_cli::run(
+        &["module".into(), "install".into(), "group-storage".into()],
+        app,
+    );
+    assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
+    let source = app.join("test.swift");
+    let mut code = fs::read_to_string(app.join("modules/group-storage/ios/Files.swift")).unwrap();
+    code.push_str(
+        r#"
+let root = URL(fileURLWithPath: CommandLine.arguments[1])
+let files = try GroupFiles(root)
+let a = Data(repeating: 0, count: 65536)
+let b = Data(repeating: 255, count: 65537)
+try files.write("goal", a)
+DispatchQueue.concurrentPerform(iterations: 24) { i in
+  try! files.write("goal", i.isMultiple(of: 2) ? a : b)
+  let value = try! files.read("goal")
+  precondition(value == a || value == b)
+}
+try files.write("goal", b)
+precondition((try? files.readText("goal")) == nil)
+try files.write("goal", Data("café".utf8))
+precondition((try? files.readText("goal")) == "café")
+let dir = root.appendingPathComponent("ExactFiles")
+let outside = root.appendingPathComponent("outside")
+try a.write(to: outside)
+let fm = FileManager.default
+try fm.createSymbolicLink(at: dir.appendingPathComponent("link"), withDestinationURL: outside)
+try fm.linkItem(at: outside, to: dir.appendingPathComponent("hard"))
+for name in ["link", "hard", "..", "", "a/b", "../outside", "/outside", "x\0y", ".hidden", "a\\b"] {
+  precondition((try? files.read(name)) == nil)
+  precondition((try? files.write(name, b)) == nil)
+  precondition((try? files.remove(name)) == nil)
+}
+precondition((try? files.list()) == ["goal"])
+precondition((try? files.remove("goal")) == true)
+precondition((try? files.remove("goal")) == false)
+try fm.moveItem(at: dir, to: root.appendingPathComponent("moved"))
+try fm.createSymbolicLink(at: dir, withDestinationURL: root)
+precondition((try? GroupFiles(root)) == nil)
+"#,
+    );
+    fs::write(&source, code).unwrap();
+    let result = std::process::Command::new("xcrun")
+        .arg("swift")
+        .arg(source)
+        .arg(app)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
 }

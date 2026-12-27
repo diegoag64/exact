@@ -825,3 +825,29 @@ fn a_directory_goes_with_the_checkout_that_it_was_built_from() {
     assert!(!kind.join("gone").exists());
     assert!(kind.join("here/sdk").exists() && kind.join("building").exists());
 }
+
+#[test]
+fn only_a_host_of_this_machine_skips_whole_program_optimization() {
+    let skips = |args: &[String]| args.iter().any(|arg| arg == "profile.release.lto=\"off\"");
+    let shipped = Recipe {
+        quick: false,
+        ..Recipe::LIVE
+    };
+    assert!(skips(&Recipe::LIVE.cargo_args("out")));
+    assert!(!skips(&shipped.cargo_args("out")));
+    assert_ne!(Recipe::LIVE.cache_recipe(), shipped.cache_recipe());
+    let app = |development, target| {
+        core_product::Selected::default()
+            .ios_plan(development, ("rust", target, "session"), false)
+            .quick
+    };
+    let simulator = catalogue::target(true);
+    assert!(app(true, simulator));
+    // An iPhone takes the engine as it ships, and so does every release.
+    assert!(!app(false, simulator));
+    assert!(!app(true, catalogue::target(false)));
+    for quick in [false, true] {
+        let kit = BuildAction::ModuleHost(Path::new("kit"), quick);
+        assert_eq!(core_product::Selected::of(&kit).quick, quick);
+    }
+}

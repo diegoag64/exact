@@ -145,3 +145,100 @@ export function upload(path: string): string {{
     assert!(server.next_within(Duration::ZERO).is_none());
     Ok(())
 }
+
+#[test]
+#[ignore = "runs a data actor against a local server on the iOS simulator"]
+fn actor_reads_before_eof_and_cancels_a_silent_response() -> Result<()> {
+    use server::Server;
+    let mut server = Server::new();
+    let app = tempfile::tempdir().unwrap();
+    let source = app.path().join("app.contract");
+    fs::write(
+        &source,
+        "component App:\n  resource report = run() as shape string\n  view:\n    text report\n",
+    )?;
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"id":"test.exact.reader","name":"Reader"},"dataActor":{"scope":"session-reset","sources":["run"]}}"#,
+    )?;
+    fs::write(
+        app.path().join("app.ts"),
+        r#"
+import { fetch } from "exact:fetch"
+export const grants = "net.fetch ORIGIN"
+async function ack(path: string) {
+  const response = await fetch("ORIGIN/" + path)
+  await response.body.cancel()
+}
+export async function run(): Promise<string> {
+  const first = await fetch("ORIGIN/pieces")
+  const decoder = new TextDecoder()
+  let text = ""
+  let received = 0
+  for await (const chunk of first.body) {
+    text += decoder.decode(chunk, {stream:true})
+    received += chunk.length
+    if (received === 2) await ack("first")
+  }
+  text += decoder.decode()
+  const silent = (await fetch("ORIGIN/silent")).body
+  const reader = silent.getReader()
+  try { silent.getReader(); return "two readers" } catch {}
+  if ((await reader.read()).value?.[0] !== 120) return "missing first byte"
+  const reading = reader.read()
+  await ack("waiting")
+  await reader.cancel()
+  if (!(await reading).done || !(await reader.read()).done) return "late bytes"
+  for await (const chunk of (await fetch("ORIGIN/break")).body) {
+    if (chunk.length) break
+  }
+  try {
+    for await (const chunk of (await fetch("ORIGIN/drop")).body) {
+      await ack("partial")
+    }
+    return "unexpected EOF"
+  } catch { return first.status + " " + text + " dropped" }
+}
+"#
+        .replace("ORIGIN", &server.origin),
+    )?;
+    let name = &format!("http-reader-{}", std::process::id());
+    let product = build::build_path(
+        build::Options {
+            simulator: true,
+            development: true,
+            reference: false,
+        },
+        name,
+        &source,
+        true,
+    )?;
+    let mut device = Simulator::named(name)?;
+    device.install(&product)?;
+    let expected = "200 A€B dropped";
+    let file = &format!("{name}.json");
+    let pid = device.start(&product, &["--tree", file, "--main-stall-probe", expected])?;
+    let mut start = |path, len, bytes: &[u8]| {
+        eprintln!("waiting for {path}");
+        let mut socket = server.accept(path);
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {len}\r\n\r\n").unwrap();
+        socket.write_all(bytes).unwrap();
+        socket
+    };
+    let mut pieces = start("/pieces", 5, b"A\xe2");
+    start("/first", 0, b"");
+    pieces.write_all(b"\x82\xacB").unwrap();
+    let mut silent = start("/silent", 8, b"x");
+    start("/waiting", 0, b"");
+    Server::aborted(&mut silent);
+    Server::aborted(&mut start("/break", 8, b"x"));
+    let cut = start("/drop", 8, b"x");
+    start("/partial", 0, b"");
+    Server::reset(cut);
+    let tree = device.tree(&product, file, pid)?;
+    device.stop(pid)?;
+    device.delete()?;
+    let nodes = tree["sessions"][0]["nodes"].as_array().unwrap();
+    assert!(nodes.iter().any(|n| n["text"] == expected), "{tree}");
+    Ok(())
+}

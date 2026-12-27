@@ -17,7 +17,7 @@
       if button { info["button"] = names[shared ? 1 : 0] as NSString }
       return UIApplicationShortcutItem(
         type: button ? "exact.button" : "exact.link", localizedTitle: title,
-        localizedSubtitle: subtitle, icon: symbol.map { .init(systemImageName: $0) },
+        localizedSubtitle: subtitle, icon: symbol.map { .init(systemImageName: symbolName($0)) },
         userInfo: info)
     }
 

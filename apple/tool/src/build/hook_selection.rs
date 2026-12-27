@@ -27,6 +27,7 @@ impl SwiftHooks {
             self.material && (reloadable || selection::material_container(plan));
         self.route_zoom = navigation
             && (reloadable || selection::native_property(plan, &[PropId::NavigationSource]));
+        self.shared_elements = navigation && (reloadable || exact_core_plan::shared_elements(plan));
         self.moving_mounts = reloadable
             || navigation
             || selection::moving_mounts(plan)
@@ -43,6 +44,7 @@ impl SwiftHooks {
         self.pad_buttons = reloadable || selection::pad_buttons(plan);
         self.button_hints = reloadable || selection::control_hints(plan);
         self.access_options = reloadable || exact_core_plan::access_options(plan);
+        self.access_focus = reloadable || selection::accessibility_focus(plan);
         self.search_field = self.field && (reloadable || selection::search_field(plan));
         self.in_app_abi = in_app_abi;
         self.in_app_styled = styled;
@@ -103,6 +105,7 @@ impl SwiftHooks {
             menus && self.images => [include_str!("../../../swift/MenuSymbol.swift")];
             menus && !self.images => ["@MainActor func menuSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32, render: Bool) -> (key: String?, image: UIImage?) { (nil, nil) }\n"];
             !menus => ["@inline(__always) func bindButtonMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n@inline(__always) func refreshButtonMenus(_ host: SessionView) {}\n"];
+            menus && contexts && !self.hrefs => ["extension Snapshot { @inline(__always) func hrefValue(_ id: UInt32) -> String { \"\" } }\n"];
             !(menus && contexts) => ["@inline(__always) func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n"];
         }
     }
@@ -130,6 +133,8 @@ impl SwiftHooks {
         sources.push(root().join("apple/accessibility/Accessibility.swift"));
         let default_focus = reloadable || exact_core_plan::default_focus(plan);
         sources.swift(default_focus, "accessibility/DefaultFocus");
+        let focus = reloadable || selection::accessibility_focus(plan);
+        sources.swift(focus, "accessibility/AccessFocus");
         sources.group("", &selection::element_access(plan, reloadable));
         if self.accessibility_acceptance {
             sources.group("tool/tests/accessibility", &["Checks", "Reference", "Tree"]);
@@ -149,6 +154,7 @@ impl SwiftHooks {
         self.atom_press_checks = app == "press-atoms" && config.atom_press;
         self.run_checks = app == "inline-runs" && pads_runs;
         self.fit_checks = app == "fitting-text";
+        self.leaving_checks = app == "leaving-field";
         self.language_checks = app == "languages" && config.text_language;
         self.selected_run_checks = app == "selected-runs";
         self.measured_checks = app == "measured" && config.range_frames;
@@ -158,6 +164,7 @@ impl SwiftHooks {
             (self.atom_press_checks, "AtomPressChecks"),
             (self.run_checks, "RunChecks"),
             (self.fit_checks, "FitChecks"),
+            (self.leaving_checks, "LeavingChecks"),
             (self.language_checks, "LanguageChecks"),
             (self.selected_run_checks, "SelectedRunChecks"),
             (self.measured_checks, "MeasuredChecks"),
@@ -232,6 +239,8 @@ impl SwiftHooks {
                 | "editor-hints"
                 | "disclosure-access"
                 | "input-labels"
+                | "access-focus"
+                | "button-value"
                 | "activation-point"
         );
         self.notes_acceptance = development && app == "notes" && !is_resident;

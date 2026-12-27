@@ -692,10 +692,6 @@ fn getter(
     exact_js_ibex::IbexActorRuntime,
     impl Fn(&mut exact_js_ibex::IbexActorRuntime, &str) -> exact_js_ibex::actor::ActorTicket,
 ) {
-    use exact_js_api::ExecutionMode;
-    let mut plan = PlanBuilder::new(0, 0);
-    let text = plan.primitive(TypeKind::String);
-    plan.source("get", &[text], text);
     let source = r#"import { fetch } from "exact:http";
 const kept = [];
 async function get(name) {
@@ -706,6 +702,20 @@ async function get(name) {
     } catch (e) { return e.name + ": " + e.message; }
 }
 export { get };"#;
+    actor_get(config, source)
+}
+
+fn actor_get(
+    config: EngineConfig,
+    source: &str,
+) -> (
+    exact_js_ibex::IbexActorRuntime,
+    impl Fn(&mut exact_js_ibex::IbexActorRuntime, &str) -> exact_js_ibex::actor::ActorTicket,
+) {
+    use exact_js_api::ExecutionMode;
+    let mut plan = PlanBuilder::new(0, 0);
+    let text = plan.primitive(TypeKind::String);
+    plan.source("get", &[text], text);
     let range = source.rfind("export").unwrap()..source.len();
     let names = [("get".into(), "get".into())];
     let input = exact_js_ibex_compile::BundleInput::admit(source, range.clone(), &names)
@@ -835,4 +845,203 @@ fn an_actor_reply_that_does_not_fit_beside_another_fails_alone() {
             assert!(answers.iter().all(alive), "{size} of {fits}: {answers:?}");
         }
     }
+}
+
+#[test]
+fn seeded_actor_reader_decodes_split_utf8_and_recovers_after_fatal_errors() {
+    let decoder = include_str!("../../ts-build/src/stream-decoder.mjs")
+        .split("export {")
+        .next()
+        .unwrap();
+    let source = r#"
+function get() {
+    const d = new StreamingDecoder();
+    const part = bytes => d.decode(new Uint8Array(bytes), {stream:true});
+    const text = part([239]) + part([187,191,65,240,159,140]) + part([141,239,187,191,226]) + d.decode();
+    const fatal = new StreamingDecoder("utf-8", {fatal:true});
+    function recover(bad, good) {
+        try { fatal.decode(new Uint8Array(bad), {stream:true}); return "accepted"; }
+        catch(e) { if (!(e instanceof TypeError)) throw e; }
+        return fatal.decode(new Uint8Array(good));
+    }
+    return text + recover([255,226],[65]) + recover([255],[239,187,191,66]);
+}
+export { get };"#;
+    let (mut actor, start) = actor_get(Default::default(), &format!("{decoder}{source}"));
+    let call = start(&mut actor, "");
+    assert_eq!(
+        actor.take_replies(),
+        [(
+            call,
+            Reply::Called(Ok(Value::str("A🌍\u{feff}�AB").to_bytes()))
+        )]
+    );
+}
+
+#[test]
+fn seeded_actor_reader_iterates_and_cancels_through_exact_fetch() {
+    let fetch = include_str!("../../ts-build/src/exact-fetch.mjs").replacen("export ", "", 1);
+    let source = r#"
+async function get(mode) {
+    const { body } = await fetch("https://api.example.test/bytes-65537");
+    if (mode === "pending") {
+        const reader = body.getReader();
+        try { body.getReader(); return "two readers"; }
+        catch (e) { if (!(e instanceof TypeError)) throw e; }
+        const pending = reader.read();
+        await reader.cancel();
+        return (await pending).done && (await reader.read()).done ? "closed" : "late bytes";
+    }
+    if (mode === "cancel") {
+        await body.cancel();
+        return "closed";
+    }
+    if (mode === "return") {
+        const result = await body[Symbol.asyncIterator]().return();
+        return result.done && Object.hasOwn(result, "value") && result.value === undefined
+            ? "closed" : "missing return value";
+    }
+    const sizes = [];
+    for await (const chunk of body) {
+        if (!(chunk instanceof Uint8Array)) return "wrong chunk type";
+        sizes.push(chunk.length);
+        if (mode === "break") break;
+    }
+    return sizes.join(",");
+}
+export { get };"#;
+    let (mut actor, start) = actor_get(Default::default(), &format!("{fetch}{source}"));
+    for (mode, reads, expected) in [
+        ("all", 3, "65536,1"),
+        ("break", 1, "65536"),
+        ("pending", 0, "closed"),
+        ("cancel", 0, "closed"),
+        ("return", 0, "closed"),
+    ] {
+        let call = start(&mut actor, mode);
+        let request = actor.take_fetch().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let owner = Arc::new(HttpCalls::default());
+        let live = Arc::downgrade(&owner);
+        let worker = std::thread::spawn(move || {
+            request.dispatch(Arc::new(Echo), owner, |reply| tx.send(reply).unwrap())
+        });
+        // Deliver the head, then only the reads that finish before cancellation.
+        for _ in 0..=reads {
+            assert!(actor.take_replies().is_empty(), "{mode} finished early");
+            actor.complete_fetch(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+        }
+        let reply = Reply::Called(Ok(Value::str(expected).to_bytes()));
+        assert_eq!(actor.take_replies(), [(call, reply)], "{mode}");
+        assert!(live.upgrade().is_none(), "{mode} kept the request open");
+        worker.join().unwrap();
+        if mode == "pending" {
+            actor.complete_fetch(rx.recv().expect("the cancelled read was in flight"));
+            assert!(actor.take_replies().is_empty());
+        }
+        assert!(rx.try_recv().is_err(), "{mode} pulled an extra chunk");
+    }
+}
+
+#[test]
+fn seeded_actor_reader_holds_a_slot_and_reads_only_on_demand() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[derive(Default)]
+    struct Count(Arc<AtomicUsize>);
+    impl std::io::Read for Count {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            buf.fill(42);
+            Ok(buf.len())
+        }
+    }
+    impl HttpTransport for Count {
+        fn resolve_ips(&self, host: &str) -> Result<Vec<IpAddr>, String> {
+            Echo.resolve_ips(host)
+        }
+        fn send_hop(
+            &self,
+            req: &HttpRequest,
+            _: IpAddr,
+            _: &mut dyn FnMut(usize) -> Result<(), CarrierError>,
+        ) -> Result<HttpResponse<Box<dyn std::io::Read>>, CarrierError> {
+            assert!(req.streaming);
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: Box::new(Count(self.0.clone())),
+            })
+        }
+    }
+    let source = r#"import {fetch, readBody} from "exact:http";
+let response;
+async function get(name) {
+    const url = "https://api.example.test/run";
+    try {
+        if (name === "open") { response = await fetch(url, {}, true); return "open"; }
+        if (name === "file") await fetch(url, {exactBodyTo:"app:/data/out"}, true);
+        if (name === "pull") return "" + (await readBody(response)).byteLength;
+        if (name === "guess") { readBody(1, true); return "done"; }
+        await fetch(url, {});
+        return "whole";
+    } catch(e) { return e.message; }
+}
+export { get };"#;
+    let (mut actor, start) = actor_get(Default::default(), source);
+    let answer = |s: &str| Reply::Called(Ok(Value::str(s).to_bytes()));
+    let file = start(&mut actor, "file");
+    assert_eq!(
+        actor.take_replies(),
+        [(
+            file,
+            answer("exact:fetch cannot write exactBodyTo. Use exact:http")
+        )]
+    );
+    let local = start(&mut actor, "open");
+    actor.complete_fetch(actor.take_fetch().unwrap().send(Arc::new(Echo)));
+    assert_eq!(
+        actor.take_replies(),
+        [(
+            local,
+            answer("Run exact:fetch in a standalone Apple development app")
+        )]
+    );
+
+    let open = start(&mut actor, "open");
+    let request = actor.take_fetch().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let count = Arc::new(Count::default());
+    let transport = count.clone();
+    let owner = Arc::new(HttpCalls::default());
+    let live = Arc::downgrade(&owner);
+    let worker = std::thread::spawn(move || {
+        request.dispatch(transport, owner, |reply| tx.send(reply).unwrap())
+    });
+    let next = || rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    actor.complete_fetch(next());
+    assert_eq!(actor.take_replies(), [(open, answer("open"))]);
+    for _ in 0..7 {
+        start(&mut actor, "whole");
+    }
+    let ninth = start(&mut actor, "whole");
+    assert_eq!(
+        actor.take_replies(),
+        [(
+            ninth,
+            answer("dataActor has 8 requests out. Await one before starting another")
+        )]
+    );
+    let guess = start(&mut actor, "guess");
+    assert_eq!(actor.take_replies(), [(guess, answer("done"))]);
+    assert!(
+        live.upgrade().is_some(),
+        "a number cancelled another response"
+    );
+    let pull = start(&mut actor, "pull");
+    actor.complete_fetch(next());
+    assert_eq!(actor.take_replies(), [(pull, answer("65536"))]);
+    actor.retire();
+    assert!(live.upgrade().is_none());
+    worker.join().unwrap();
+    assert_eq!(count.0.load(Ordering::Relaxed), 1);
 }

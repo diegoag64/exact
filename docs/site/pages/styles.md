@@ -105,6 +105,33 @@ component App:
 
 The `text` needs a literal `white-space="nowrap"` and no elements inside it. Screen readers and copied text have the whole line. The web, Windows and the terminal refuse the value: give the file name a `text` of its own there.
 
+### Tighten a line before it is cut
+
+On iOS and macOS, `-exact-allows-tightening=true` draws the letters of a line a little closer when it misses its box by a few points. The line is cut only when that is not enough. The font size and the baseline stay as they are, and a line that fits is drawn as before.
+
+```contract
+component App:
+  view:
+    text "Wednesday" font="-exact-body" width="5rem" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" -exact-allows-tightening=true
+```
+
+Without the style, macOS tightens letters that have no `letter-spacing`, and iOS tightens none. Use `true` to allow tightening even with letter spacing on a Mac, or `false` to turn tightening off. A boolean state can supply the value. Set the style on the `text` itself. The web, Android, Linux and Windows refuse it.
+
+### Break a long word
+
+A name or a link can be one word that is wider than its box. Give the `text` a `max-width` and `overflow-wrap="break-word"`:
+
+```contract
+component App:
+  view:
+    column width="12rem" align-items="flex-start":
+      text "LongUnbrokenNameContinuesPastTheEdgeOfTheCard" max-width="100%" overflow-wrap="break-word"
+```
+
+- Without `max-width`, a text in a box with `align-items="flex-start"` is as wide as its longest word. A text that its box stretches, as a `column` does by default, needs no `max-width`. In a `row`, give the text `min-width=0`.
+- Without `overflow-wrap`, the word runs past the edge of the text on the web. iOS and macOS break it there.
+- `overflow-wrap="anywhere"` needs neither `max-width` nor `min-width`. `exact dev macos` compiles another host for it, which takes a few minutes the first time.
+
 ### Change a style with the width of the window
 
 Give a style other values in a narrow or a wide window with `@media (max-width: …)` and `@media (min-width: …)`. The width is in pixels, and a window of exactly that width matches.
@@ -124,7 +151,7 @@ component App:
       text "Milk" testId="milk"
 ```
 
-This app passes `exact check` on the web, iOS, Android, macOS, Linux and Windows. In a window that does not match, a row in `@media` changes nothing: a `column` with `flex-direction="row"` for wide windows is a column in a narrow one. An element's own attributes win over the rows in `@media`, as they win over the rest of the style. An element also takes `@media` directly, among its attributes. To show other elements in a narrow window, read `width` from [`exactViewport()`](../../@main/modules/BUILTINS.md#viewport-fields) and branch on it.
+This app passes `exact check` on the web, iOS, Android, macOS, Linux and Windows. In a window that does not match, a row in `@media` changes nothing: a `column` with `flex-direction="row"` for wide windows is a column in a narrow one. An element's own attributes win over the rows in `@media`, as they win over the rest of the style. An element also takes `@media` directly, among its attributes. iOS, Android, macOS, Linux and Windows refuse a `grid-template-columns` or `grid-template-rows` in `@media` (`style-binding.computed`). Write one list that fits its columns to the width, such as `repeat(auto-fill, minmax(160px, 1fr))`, or put a grid for each width under an `if`, as below. To show other elements in a narrow window, read `width` from [`exactViewport()`](../../@main/modules/BUILTINS.md#viewport-fields) and branch on it with `if`.
 
 ### Choose a style from state
 
@@ -606,6 +633,22 @@ component App:
 
 On the web and in a macOS app this covers text, inputs, text areas and their placeholders. The titles of native macOS buttons and selects keep the system's drawing. iOS, Android, Linux and Windows accept the property and draw text the same with or without it.
 
+## Small capitals
+
+`font-variant-caps="small-caps"` draws lowercase letters as small capitals, and `"all-small-caps"` draws capital letters that way too. The style applies to all text inside the element. `"normal"` brings the ordinary letters back.
+
+```contract
+component App:
+  view:
+    column gap=8:
+      text "Read Later" font="-exact-body" font-variant-caps="small-caps"
+      column font-variant-caps="all-small-caps":
+        text "Chapter 12"
+        text "Read Later" font-variant-caps="normal"
+```
+
+The text itself keeps its case, so a copy and a screen reader have "Read Later". On iOS and macOS the small capitals come from the font. The system font has them, and a font without them shows its ordinary letters, as do scripts without case. A browser can scale capitals down for such a font. Native buttons, inputs and text areas start again with `normal`, as they do with their fonts. Android, Linux and Windows refuse the style.
+
 ## Bundled fonts
 
 A `font` declaration, outside any component, bundles a font file with the app. Name the family in `font-family`, in a style or on an element, with a fallback after it, such as a generic family: `system-ui`, `ui-sans-serif`, `sans-serif`, `ui-serif`, `serif`, `ui-monospace`, `monospace` or `ui-rounded`.
@@ -676,6 +719,27 @@ The button is as wide as the longest of these titles and its own, in its current
 On iOS and macOS, a symbol that points along the line, such as `symbol:forward-chevron`, points left under `direction="rtl"`, in a native button and in a pill too. On Linux, `symbol:back` and `symbol:forward` turn around there too.
 
 To change a symbol, write each one in the image's source, as in `image (liked ? "symbol:heart-fill" : "symbol:heart") alt=""`. On the web, the name can also come from [a state, a record](../../@main/web/ELEMENTS-AND-STYLES.md#text-dates-images-and-lists) or a function call. To choose between a symbol and a file, use two images and an `if`, because the web can refuse a source that lists both.
+
+On iOS and macOS, set `-exact-symbol-variant="fill"` on a container to request filled symbols for its images. A component can take an icon without knowing the name of its filled form.
+
+```contract
+component App:
+  state selected = false
+  action toggle:
+    selected = !selected
+  view:
+    button press=toggle -exact-symbol-variant=(selected ? "fill" : "none"):
+      Filter(icon="symbol:star", title="Starred")
+      Filter(icon="symbol:sf/wifi", title="Nearby")
+
+component Filter(icon: string, title: string):
+  view:
+    row gap=8 align-items="center":
+      image icon aria-hidden=true
+      text title
+```
+
+The star is filled while the button is selected. Wi-Fi has no filled form and stays as it is, and so does a name that already has `fill` in it. Colour, rendering mode and accessible name do not change. `-exact-symbol-variant="none"` on an image or a box inside keeps the names as written. The icons of a tab bar follow the system. Symbols in native toolbars and inline text keep their original names. SVG files have no variants. The web, Android, Linux and Windows refuse the style.
 
 This `app.forma` declares the icon for the app below:
 
@@ -779,7 +843,7 @@ component App:
 
 ## Calculated sizes, padding and offsets
 
-On iOS, macOS and Android, use one changing number followed by `px` in a `calc()`, `min()` or `max()` template. This works for width, height, their minimum and maximum values, padding and the four offsets. You can pass the result through a component prop or return it from a helper.
+On iOS, macOS and Android, use one changing number in a `calc()`, `min()` or `max()` template. The number can carry `px`, `%`, `rem`, a viewport unit or a container unit, or it can multiply or divide a length. This works for width, height, their minimum and maximum values, `flex-basis`, padding, margins and the four offsets. You can pass the result through a component prop, return it from a helper, or place it inside another calculation.
 
 ```contract
 component App:
@@ -793,7 +857,7 @@ The view is 158px wide. For a lower bound of zero, write `` width=`max(0px, ${ga
 
 To leave a changing gap below the safe area, write `` padding-top=`calc(env(safe-area-inset-top) + ${gap}px)` ``. With a 34px inset and a 7px gap, the scroll view has 41px of top padding. Only 34px counts toward safe-area clearance.
 
-**Limits.** Keep the percentage fixed. If two pixel values change, combine them inside one slot, as in `` width=`calc(50% - ${gap + inset}px)` ``. Return the template directly. A string operation such as `.trim()` on the result can hide the calculation from the native linker. The app can then pass `exact check` and fail to open.
+**Limits.** A calculation holds one changing number. If two pixel values change, combine them inside one slot, as in `` width=`calc(50% - ${gap + inset}px)` ``. Return the template directly. A string operation such as `.trim()` on the result, or a copy kept in a record or a list, can hide the calculation from the native linker. The app can then pass `exact check` and fail to open.
 
 ## SwiftUI's spacing
 

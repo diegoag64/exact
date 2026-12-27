@@ -24,8 +24,13 @@ func bindLinkDestination(_ host: SessionView, _ view: UIView) {
   }
 #endif
 
+/// `TabDrops` replaces this for an app with a tab that takes a drop.
+@MainActor private func tabDropPath(
+  _: some UIView, _: LocalLinkTransfer, _: UIDropSession, _: Snapshot, drops: Bool
+) -> DropPath? { nil }
+
 extension SessionView: UIDropInteractionDelegate {
-  private func localItem(_ session: UIDropSession) -> LocalLinkTransfer? {
+  func localItem(_ session: UIDropSession) -> LocalLinkTransfer? {
     guard session.localDragSession != nil, session.items.count == 1 else { return nil }
     guard let item = session.items.first?.localObject as? LocalLinkTransfer, !item.ended else {
       return nil
@@ -39,8 +44,9 @@ extension SessionView: UIDropInteractionDelegate {
 
   private func localPath(
     _ interaction: UIDropInteraction, _ session: UIDropSession, _ item: LocalLinkTransfer,
-    _ scene: Snapshot
+    _ scene: Snapshot, drops: Bool = false
   ) -> DropPath {
+    if let path = tabDropPath(self, item, session, scene, drops: drops) { return path }
     var path = DropPath()
     guard let root = interaction.view, let window = root.window else { return path }
     let point = session.location(in: window)
@@ -88,6 +94,14 @@ extension SessionView: UIDropInteractionDelegate {
   }
 
   func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+    performLocalDrop(session) { item, scene in
+      self.localPath(interaction, session, item, scene, drops: true)
+    }
+  }
+
+  func performLocalDrop(
+    _ session: UIDropSession, _ path: (LocalLinkTransfer, Snapshot) -> DropPath
+  ) {
     guard let item = localItem(session) else { return }
     #if REPORTS
       // A scroll action can move the receiver before the next run loop turn.
@@ -97,7 +111,7 @@ extension SessionView: UIDropInteractionDelegate {
       item.end()?.finish()
       return
     }
-    _ = item.commit(localPath(interaction, session, item, scene), on: self, scene: scene)
+    _ = item.commit(path(item, scene), on: self, scene: scene)
   }
 
   func postLocalDrag(_ id: UInt32, _ kind: SceneNativeEvent, _ wire: String, _ scene: Snapshot)

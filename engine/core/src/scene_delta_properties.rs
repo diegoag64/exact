@@ -222,6 +222,11 @@ impl Properties {
     pub fn style_choice_pair(&self, field: u16) -> Option<[u32; 2]> {
         self.0.as_ref()?.read(|f| f.entry::<[u32; 2], 3>(field))
     }
+    #[cfg(exact_moved_rows)]
+    pub(super) fn moved(&self, was: &Self, field: u16) -> Option<[[u32; 2]; 2]> {
+        let (now, was) = (self.0.as_ref()?, was.0.as_ref()?);
+        now.read(|now| was.read(|was| now.moved(was, field)))
+    }
     pub fn carried(&self) -> Option<Rc<dyn columns::Set>> {
         self.0.as_ref()?.read(columns::held)
     }
@@ -521,6 +526,11 @@ impl Field {
         })
     }
 
+    /// Adjacent style bindings of a row settle its cascade once.
+    pub fn styles(self) -> bool {
+        matches!(self, Self::Style(..) | Self::Border { .. })
+    }
+
     /// A refused text or lookup-name binding clears the value. Any other
     /// binding refusal must abort the transaction.
     pub fn unsets_on_refusal(self) -> bool {
@@ -755,8 +765,13 @@ impl DisplayFields {
 }
 pub struct ImageFields {
     pub kind: u32,
+    /// A symbol's name ends in `+fill` when a style asks for its filled form.
     pub source: alloc::string::String,
     pub tint: Option<[u32; 2]>,
+}
+#[cfg(exact_face_options)]
+fn filled(symbol: &str) -> bool {
+    symbol.split('.').any(|part| part == "fill")
 }
 impl super::TextNode {
     pub fn image(&self, resolve: fn(&str) -> &str) -> Result<Option<ImageFields>, CoreFault> {
@@ -775,10 +790,19 @@ impl super::TextNode {
             .and(self.layout)
             .filter(|l| l.text.colour())
             .map(|l| l.text.ink(l.color, l.dark));
+        #[cfg(exact_face_options)]
+        let can_fill = symbol.is_some() && !source.starts_with(env!("EXACT_BUTTON_SPINNER"));
         let source = symbol
             .map(resolve)
             .map(alloc::string::String::from)
             .unwrap_or(source);
+        #[cfg(exact_face_options)]
+        let source = match self.layout {
+            Some(l) if can_fill && l.text.face.numeric & 8 != 0 && !filled(&source) => {
+                source + "+fill"
+            }
+            _ => source,
+        };
         Ok(Some(ImageFields { kind, source, tint }))
     }
     fn typography(&self, heading: bool) -> Option<Typography> {
@@ -973,6 +997,16 @@ impl Turn<'_> {
             widths,
             outlets: outlets.into_iter().collect(),
         }
+    }
+
+    /// Whether this turn removes a mounted element with this ID.
+    pub fn unmounts(&self, id: &str) -> bool {
+        let reader = &self.session.scene.reader;
+        self.session.scratch.writes.iter().any(|write| {
+            matches!(write, crate::journal::Write::Remove(slot) if reader
+                .get(*slot)
+                .is_some_and(|n| n.properties.string_eq(StringProperty::Id, id)))
+        })
     }
 
     /// Resolve the first matching ID in document order before checking its role.

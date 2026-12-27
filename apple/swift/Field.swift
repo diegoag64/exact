@@ -21,6 +21,11 @@ protocol TextInputView: UIView, UITextInput {
   ) -> Bool
 }
 extension TextInputView {
+  func clearWindowEditing() {
+    #if FIELD_KEYS
+      if let window = self.window as? KeyWindow, window.editing === self { window.editing = nil }
+    #endif
+  }
   var textInputSelection: NSRange? {
     guard let range = selectedTextRange else { return nil }
     return NSRange(
@@ -367,10 +372,9 @@ extension SessionView: UITextFieldDelegate {
   }
   private func endTextInputFocus(_ id: UInt32, _ input: TextInputView) {
     settleFieldLength(input)
-    clearTextInputHeldKeys(id)
-    #if FIELD_KEYS
-      if let window = input.window as? KeyWindow, window.editing === input { window.editing = nil }
-    #endif
+    // A late end-editing callback must leave a replacement’s held keys alone.
+    if views[id] === input { clearTextInputHeldKeys(id) }
+    input.clearWindowEditing()
     textInputFocus(input, focused: false)
   }
   func fieldEditsQueued(_ session: UnsafeMutableRawPointer) -> Set<UInt32> {

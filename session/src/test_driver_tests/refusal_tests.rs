@@ -667,9 +667,8 @@ test "each refused turn is reported once, even across reload":
         );
     }
     let checkpoint = out.result["tests"][1]["checkpoint"].as_str().unwrap();
-    let trace = format!(
-        "open /; press refuse; press refuse; open /; press refuse -> checkpoint {checkpoint}"
-    );
+    let trace =
+        format!("open /; press refuse (2 times); open /; press refuse -> checkpoint {checkpoint}");
     assert_eq!(out.findings.len(), 3);
     assert_eq!(out.findings[0].actual.as_ref(), Some(&trace));
     for finding in &out.findings[1..] {

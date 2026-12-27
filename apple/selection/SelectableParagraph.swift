@@ -94,7 +94,8 @@ import UIKit
     if container.lineBreakMode != mode { container.lineBreakMode = mode }
     var attributes = lineAttributes(
       font, height, alignment, mode, CGFloat(row?.spacing ?? 0),
-      host.writingDirection(id), hyphenate: row?.hyphens == SceneKernelHyphens.auto.rawValue)
+      host.writingDirection(id), hyphenate: row?.hyphens == SceneKernelHyphens.auto.rawValue,
+      tightening: tightens(row?.numeric ?? 0) ?? false)
     attributes.merge(textDecoration(row?.decoration ?? 0)) { _, new in new }
     attributes[.foregroundColor] = host.labelInk(ink)
     markLanguage(&attributes, snapshot, id)

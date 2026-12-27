@@ -55,6 +55,9 @@ pub fn host_note(name: &str) -> Option<&'static str> {
         "-exact-accessibility-activation-point" => Some(
             "Where a double tap and hold of VoiceOver on iOS starts in this element, in the form of `transform-origin`: `-exact-accessibility-activation-point=\"80% 50%\"`. Without it, the touch starts in the middle.",
         ),
+        "-exact-accessibility-value" => Some(
+            "The current value of a button for screen readers on iOS, macOS and Android. Use `button value aria-label=\"Edit reading for 生\" -exact-accessibility-value=value press=edit`. An empty string clears the value.",
+        ),
         "-exact-input-labels" => Some(
             "The names that Voice Control takes for a button on iOS and macOS, in order: `-exact-input-labels=[\"Play pronunciation\", \"Listen\"]`. The first one is shown. VoiceOver keeps the button's own name, and an empty list gives that name back to Voice Control.",
         ),
@@ -122,6 +125,12 @@ pub struct CompileAttr {
 
 /// Attributes that affect expansion or the compiler's default sheet.
 pub const COMPILE_ATTRS: &[CompileAttr] = &[
+    CompileAttr {
+        name: crate::menu_rows::INDICATOR,
+        accepts: r#""automatic", "visible" or "hidden", optionally chosen by a boolean name or its negation"#,
+        only: r#"a native page button opening a role="menu" popover on iOS or macOS"#,
+        note: "A visible chevron follows the title and takes the button's symbol slot. Omit the attribute for the platform default.",
+    },
     CompileAttr {
         name: crate::dataset::BLOCK_HANDLES,
         accepts: "a literal `true` or `false`",
@@ -233,6 +242,7 @@ pub const CONTEXTUAL: &[(&str, &str)] = &[
         "-exact-fallback-title",
         "a `button` with an `-exact-button-role`",
     ),
+    ("-exact-max-zoom", "a `scroll` with one child"),
     ("-exact-lift-shape", "a draggable link"),
     ("-exact-lift-background", "a draggable link"),
     ("draggable", "`link` with `href` and `dataTransfer`"),
@@ -302,9 +312,9 @@ pub const BUTTON_DEFAULT_NOTE: &str = button_default!();
 /// the web: `contract vocab <tag>` prints it under the tag.
 pub const TAG_NOTES: &[(&str, &str)] = &[
     ("source", "In a `video` or `audio` without a `src`, one of its files: `source \"assets/clip.webm\" type=\"video/webm; codecs=vp9\"`. The browser plays the first that it can, by `type`, and an app the first that its system plays: iOS and macOS no WebM or Ogg file, Android an MPEG-4 file. `alpha=\"stacked\"` marks a file whose lower half is the mask of its upper half. Android takes that file first, and no other host takes it. Linux and Windows take no `source`."),
-    ("optgroup", "In a `select`, options under a heading in the menu: `optgroup label=\"Installed\":` and its `option`s. `label` is required, and `disabled` disables them all. Web, iOS and macOS."),
+    ("optgroup", "In a `select`, options under a heading in the menu: `optgroup label=\"Installed\":` and its `option`s. `label` is required, and `disabled` disables them all."),
     ("datalist", "The suggestions of an `input`, which names it: `datalist id=\"goals\":` and its `option`s, then `input type=\"range\" list=\"goals\"`. It shows nothing itself. See `contract vocab list`."),
-    ("option", "One choice of a `select`, or one suggestion of a `datalist`: `option \"Team\" value=\"team\"`. On the web, iOS and macOS it can hold two `text`s, its title and the line under it in the menu, and then needs a `value`."),
+    ("option", "One choice of a `select`, or one suggestion of a `datalist`: `option \"Team\" value=\"team\"`. It can hold two `text`s, its title and the line under it in the menu, and then needs a `value`."),
     ("text", "A `text` can hold others, each with its own style, `href` or `press`: `contract vocab rich-text`."),
     (
         "iframe",
@@ -343,7 +353,7 @@ pub fn tag_note(name: &str) -> Option<&'static str> {
 }
 
 /// A link offer binds these public field names to private kernel columns.
-pub const TRANSFER_FIELDS: [(&str, PropId); 7] = [
+pub const TRANSFER_FIELDS: [(&str, PropId); 8] = [
     ("text", PropId::TransferText),
     ("html", PropId::TransferHtml),
     ("type", PropId::TransferType),
@@ -351,6 +361,7 @@ pub const TRANSFER_FIELDS: [(&str, PropId); 7] = [
     ("pictures", PropId::TransferPictures),
     ("files", PropId::TransferFiles),
     ("names", PropId::TransferNames),
+    ("effectAllowed", PropId::TransferEffect),
 ];
 
 /// The open set of tags: app modules and declared package views.
@@ -424,6 +435,8 @@ pub fn attributes<'a>(
         }
         let eligible = if tag == "head" {
             tags::HEAD_FIELDS.contains(name)
+        } else if tag == "datalist" {
+            crate::options::datalist_attr(name)
         } else if !ordinary {
             false
         } else {

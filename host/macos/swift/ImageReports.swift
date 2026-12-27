@@ -52,7 +52,7 @@ private func macRightToLeft(_ symbol: NSImage) -> NSImage {
     source.isEmpty
     ? nil
     : spinner ?? macTemplateIcon(source, points, tint: tint)
-      ?? NSImage(systemSymbolName: source, accessibilityDescription: nil)?
+      ?? symbolNamed(source) { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }?
       .withSymbolConfiguration(config).map { view.isRtl ? macRightToLeft($0) : $0 }
   if cell.image == nil {
     cell.imagePosition = .noImage

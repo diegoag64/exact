@@ -505,6 +505,7 @@ const FONT_LONGHANDS: &[StyleId] = &[
     StyleId::FontOpticalSizing,
     StyleId::FontFeatureSettings,
     StyleId::FontVariantNumeric,
+    StyleId::FontVariantCaps,
     StyleId::FontVariantLigatures,
 ];
 

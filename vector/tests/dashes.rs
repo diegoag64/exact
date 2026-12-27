@@ -3,6 +3,7 @@ use exact_vector::{
     bake, bake_android, bake_appkit, bake_uikit, has_live_dashes,
     lower::{lower_plan, Lowered, Refusal},
     record::{validate_runtime_wire, Dynamic},
+    Catalogue,
 };
 
 /// The report's stroke: `d`, and how much of it is drawn, come from data.
@@ -48,13 +49,26 @@ fn a_path_from_data_draws_itself() {
     assert_eq!(rows(&drawing), [Dynamic::DashOffset(0), Dynamic::Path(0)]);
     assert_eq!(drawing.record.nodes[0].shape.as_ref().unwrap().dashes, [1.0, 1.0]);
     assert_eq!(drawing.path_lengths, [(0, 1.0)]);
-    assert!(has_live_dashes(&plan));
+    assert!(has_live_dashes(&plan, Catalogue::Uikit));
     let bytes = bake_uikit(&plan).unwrap();
     assert_eq!(bytes, bake_appkit(&plan).unwrap());
     // The table comes last. A streamed drawing has no rows, so it cannot carry one.
     assert_eq!(bytes[12] & 128, 128);
     assert_eq!(bytes[bytes.len() - 8..], [1, 0, 0, 0, 0, 0, 128, 63]);
     assert!(validate_runtime_wire(&bytes[12..]).is_err());
+}
+
+/// Android leaves the list of an `svg` to its box. UIKit refuses one that names a value of a shape.
+#[test]
+fn a_host_finds_the_dashes_of_every_drawing_that_it_accepts() {
+    let plan = contract::compile(
+        &STROKES.replace("width=100 height=100 viewBox", "transition=\"r 1s\" width=100 height=100 viewBox"),
+    )
+    .unwrap();
+    assert!(bake_uikit(&plan).is_err() && bake_android(&plan).is_ok());
+    for host in [Catalogue::Android, Catalogue::Desktop] {
+        assert!(has_live_dashes(&plan, host));
+    }
 }
 
 #[test]
@@ -75,7 +89,7 @@ fn a_literal_shape_bakes_its_dashes_in_user_units() {
     ] {
         let (measured, plain) = (drawing(measured), drawing(plain));
         assert_eq!(bake_uikit(&measured).unwrap(), bake_uikit(&plain).unwrap());
-        assert!(!has_live_dashes(&measured));
+        assert!(!has_live_dashes(&measured, Catalogue::Uikit));
     }
     let circle = lowered(&drawing("circle cx=9 cy=9 r=8 pathLength=1 stroke-dasharray=0.25"));
     let quarter = circle.record.nodes[0].shape.as_ref().unwrap().dashes[0];
@@ -107,9 +121,9 @@ fn every_bound_value_moves_the_dashes_of_its_own_shape() {
         assert_eq!(rows(&drawing), expected, "{shape}");
         assert_eq!(drawing.path_lengths, Vec::from_iter(units.map(|n| (0, n))), "{shape}");
         let moves = expected.iter().any(|row| !matches!(row, StrokeWidth(_)));
-        assert_eq!(has_live_dashes(&plan), moves, "{shape}");
+        assert_eq!(has_live_dashes(&plan, Catalogue::Uikit), moves, "{shape}");
     }
-    assert!(!has_live_dashes(&drawing("path d=d")));
+    assert!(!has_live_dashes(&drawing("path d=d"), Catalogue::Uikit));
 }
 
 #[test]

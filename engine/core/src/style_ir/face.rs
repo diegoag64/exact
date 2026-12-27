@@ -5,6 +5,9 @@ use alloc::vec::Vec;
 pub struct TextFace {
     pub family: u16,
     pub slant: u8,
+    /// Bit 0 is `tabular-nums` and the two bits above hold `font-variant-caps`. Bit 3 asks for
+    /// the filled form of an image's symbol, and the two bits above it
+    /// hold `-exact-allows-tightening`.
     pub numeric: u8,
 }
 impl TextFace {

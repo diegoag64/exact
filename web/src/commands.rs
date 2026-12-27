@@ -901,9 +901,9 @@ pub(crate) fn lower(
         let handler = handler.ok_or_else(|| {
             format!("browser Command {name} in a dialog copy needs its own handler")
         })?;
-        if can_remove_dialog(plan, handler.body, dialog.site) {
-            let operation = choose(name == "close", "closing", "opening");
-            return Err(format!("browser Command {name} target {target:?} may be removed by this handler. Keep its arm and row unchanged while {operation} it."));
+        // A dialog that goes away in this turn has closed.
+        if name != "close" && can_remove_dialog(plan, handler.body, dialog.site) {
+            return Err(format!("browser Command {name} target {target:?} may be removed by this handler. Keep its arm and row unchanged while opening it."));
         }
         plan.facts.scoped_dialog.set(true);
         let id = if idref::repeated_site(plan, dialog.site) {
@@ -1143,7 +1143,9 @@ pub(crate) fn wire(
             pages,
             crate::control::Inert::for_plan(plan),
         )?;
-        script.push_str(&idref::field::read_authored(plan, &focus));
+        // A focus target already has the authored id of its row.
+        let field = idref::field::authored_field(plan);
+        script.push_str(&idref::field::read_authored(field, &focus));
         if plan.facts.mounted_refs {
             let references = select_template(
                 &select_template(
@@ -1294,7 +1296,7 @@ pub(crate) fn wire(
     }
     if selection.blur {
         script.push_str(&idref::field::read_authored(
-            plan,
+            idref::field::authored(plan),
             include_str!("blur-target.js"),
         ));
     }

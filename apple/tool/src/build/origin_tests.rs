@@ -157,7 +157,7 @@ fn frame_health_refuses_shared_and_reference_hosts_before_compiling() {
     for (action, reference) in [
         (BuildAction::Link, true),
         (BuildAction::LinkOwn(core_product::Own::DynamicCore), false),
-        (BuildAction::ModuleHost(&app.0), false),
+        (BuildAction::ModuleHost(&app.0, false), false),
     ] {
         let err = Options {
             reference,
@@ -523,7 +523,7 @@ fn the_compiler_refuses_a_second_collection_before_apple_selection() {
 }
 
 #[test]
-fn an_ios_build_refuses_the_reached_package_at_its_manifest_entry() {
+fn an_ios_build_refuses_the_reached_package_where_it_is_used() {
     let app = App::new(
         "module-target",
         include_str!(
@@ -582,8 +582,8 @@ fn an_ios_build_refuses_the_reached_package_at_its_manifest_entry() {
         .unwrap_err()
         .to_string();
         assert!(
-            error.contains("app.json:0:0")
-                && error.contains("/packages/0")
+            error.contains("app.contract:")
+                && !error.contains("app.contract:0")
                 && error.contains("contract-module-target-unsupported")
                 && error.contains("/desktop-shell`"),
             "{error}"
@@ -1219,6 +1219,7 @@ fn origin_archives_select_their_readers_and_spacing_from_the_envelope() -> Resul
         let typography = crate::selection::typography(&plan);
         let catalogue = swift_hooks::scene_catalogue(bound, bound, false, typography, bound);
         let hooks = swift_hooks::SwiftHooks {
+            access_focus: bound,
             images: bound,
             ..Default::default()
         };
@@ -1233,6 +1234,7 @@ fn origin_archives_select_their_readers_and_spacing_from_the_envelope() -> Resul
             background_layers: false,
             button_hints: false,
             access_options: false,
+            access_focus: hooks.access_focus,
             live_options: false,
         };
         let (_, account) =
@@ -1275,6 +1277,7 @@ fn origin_archives_select_their_readers_and_spacing_from_the_envelope() -> Resul
                 ("exact_typography", spacing || bound || language),
                 ("exact_list_selection", selects.contains(&"-list-selection")),
                 ("exact_geometry_observers", geometry),
+                ("exact_access_focus", bound),
                 ("exact_native", bound),
                 ("exact_vectors", bound),
                 ("exact_canvas_images", bound),

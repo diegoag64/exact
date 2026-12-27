@@ -34,7 +34,7 @@ private let templateIcons: [String: VectorRecord] = {
 
 /// An icon whose longest side is `points`: a template, or filled with `tint`.
 func macTemplateIcon(_ name: String, _ points: CGFloat, tint: NSColor? = nil) -> NSImage? {
-  guard let icon = templateIcons[name], let box = icon.viewBox else { return nil }
+  guard let icon = templateIcons[plainSymbol(name)], let box = icon.viewBox else { return nil }
   let factor = points / max(box.width, box.height)
   let size = NSSize(width: box.width * factor, height: box.height * factor)
   let image = NSImage(size: size, flipped: true) { rect in

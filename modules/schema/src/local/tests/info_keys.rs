@@ -44,6 +44,18 @@ fn an_app_sets_the_keys_that_the_build_does_not_write() {
                 "control characters",
             ),
             (
+                serde_json::json!({(LOCALIZATIONS):["en", "Japanese language"]}),
+                "BCP 47 language tags",
+            ),
+            (serde_json::json!({(LOCALIZATIONS):"ja"}), "BCP 47"),
+            (serde_json::json!({(LOCALIZATIONS):[]}), "BCP 47"),
+            (serde_json::json!({"CFBundleLocalizations~ipad":"bad"}), "BCP 47"),
+            (serde_json::json!({"CFBundleLocalizations-iphoneos":[]}), "BCP 47"),
+            (
+                serde_json::json!({"CFBundleDevelopmentRegion":"ja"}),
+                "Set strings.base or lang",
+            ),
+            (
                 serde_json::json!({"CFBundleIdentifier":"other"}),
                 "Set app.id",
             ),
@@ -88,14 +100,18 @@ fn seeded_ubiquitous_containers_name_only_the_container_of_the_grant() {
             "host": {(host): {"infoPlist": {"NSUbiquitousContainers": value}}}
         });
         if let Some(id) = bundle {
-            doc["host"][host]["bundleId"] = id.into();
+            doc["host"]["ios"]["bundleId"] = id.into();
         }
         let target = if host == "ios" {
             Target::Ios
         } else {
             Target::Macos
         };
-        info_keys(&doc, target).map(drop)
+        info_keys(&doc, target)?;
+        if host == "macos" {
+            check_mac_containers(&doc, "org.example.reader")?;
+        }
+        Ok::<_, String>(())
     };
     let shows = |name: &str| serde_json::json!({(name): {"NSUbiquitousContainerName": "Books"}});
     let own = "device.icloud-documents";
@@ -109,6 +125,9 @@ fn seeded_ubiquitous_containers_name_only_the_container_of_the_grant() {
         let error = check("ios", &[grant], bundle, shows("iCloud.org.other")).unwrap_err();
         assert!(error.contains("names iCloud.org.other"), "{error}");
     }
+    let raw = serde_json::json!({"host":{"macos":{"entitlements":{"com.apple.developer.icloud-services":["CloudDocuments"]}}}});
+    let error = info_keys(&raw, Target::Macos).unwrap_err();
+    assert!(error.contains("Remove host.macos.entitlements"), "{error}");
     // CloudKit alone gives the app no documents to show.
     for grants in [vec![], vec!["device.cloudkit iCloud.org.example.shared"]] {
         let error = check("ios", &grants, None, shows("iCloud.org.example.shared")).unwrap_err();
@@ -116,8 +135,30 @@ fn seeded_ubiquitous_containers_name_only_the_container_of_the_grant() {
     }
     let error = check("ios", &[own], None, serde_json::json!("iCloud.a")).unwrap_err();
     assert!(error.contains("use an object"), "{error}");
-    // The grant is for iOS, so a Mac app sets the key for its own signer.
-    check("macos", &[], None, shows("iCloud.org.example.shared")).unwrap();
+    // Only a build knows the bundle ID that an unnamed grant stands for on the Mac.
+    let doc = serde_json::json!({
+        "app": {"id": "org.example.reader"}, "grants": [own],
+        "host": {"macos": {"infoPlist": {"NSUbiquitousContainers": shows("iCloud.org.example.alt")}}}
+    });
+    info_keys(&doc, Target::Macos).unwrap();
+    check_mac_containers(&doc, "org.example.alt").unwrap();
+    assert!(check_mac_containers(&doc, "org.example.reader").is_err());
+    check(
+        "macos",
+        &[own],
+        Some("org.example.phone"),
+        shows("iCloud.org.example.reader"),
+    )
+    .unwrap();
+    check("macos", &[own], None, shows("iCloud.org.example.reader")).unwrap();
+    check("macos", &[shared], None, shows("iCloud.org.example.shared")).unwrap();
+    for grants in [vec![], vec![own]] {
+        let error = check("macos", &grants, None, shows("iCloud.org.example.shared")).unwrap_err();
+        assert!(
+            error.contains("host.macos.infoPlist.NSUbiquitousContainers"),
+            "{error}"
+        );
+    }
 }
 
 /// Keys that a build writes, or that decide what an app may do.
@@ -142,7 +183,7 @@ const GUARDED: &str = "\
 const OPEN: &[(&str, &str, &str)] = &[
     (
         "ios macos",
-        "no setting or grant decides it",
+        "no setting or grant decides it, or the app's value replaces the derived one",
         "CFBundleLocalizations ITSAppUsesNonExemptEncryption LSSupportsOpeningDocumentsInPlace \
          NSAccentColorName NSBonjourServices NSSupportsLiveActivitiesFrequentUpdates \
          UIApplicationShortcutItems UIRequiredDeviceCapabilities UTImportedTypeDeclarations \
@@ -152,8 +193,8 @@ const OPEN: &[(&str, &str, &str)] = &[
     (
         "ios",
         "only the Mac build writes it",
-        "CFBundleDevelopmentRegion CFBundleDocumentTypes LSMinimumSystemVersion LSUIElement \
-         NSHighResolutionCapable NSLocationUsageDescription UTExportedTypeDeclarations",
+        "CFBundleDocumentTypes LSMinimumSystemVersion LSUIElement NSHighResolutionCapable \
+         NSLocationUsageDescription UTExportedTypeDeclarations",
     ),
     (
         "macos",
@@ -187,7 +228,11 @@ fn seeded_a_key_that_exact_decides_is_refused_with_a_route() {
             let open = OPEN.iter().any(|(hosts, _, keys)| {
                 hosts.split(' ').any(|h| h == host) && keys.split(' ').any(|k| k == key)
             });
-            let error = match keys(host, serde_json::json!({(key):"x"})) {
+            let value = match key {
+                LOCALIZATIONS => serde_json::json!(["en", "pt-BR"]),
+                _ => serde_json::json!("x"),
+            };
+            let error = match keys(host, serde_json::json!({(key):value})) {
                 Ok(_) => {
                     assert!(open, "{host} accepts {key}");
                     continue;

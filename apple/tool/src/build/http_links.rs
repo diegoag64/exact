@@ -3,6 +3,15 @@
 pub const APP_HTTP_STUB: &str = "@inline(__always) func installIbexHTTP(_ worker: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? { worker }\n";
 pub const APP_HTTP_HEADER: &str = "bool exact_http_sender_install(void *, void *(*)(const uint8_t *, size_t, const uint8_t *, size_t, const void *, bool (*)(const void *, uint8_t, uint16_t, const uint8_t *, size_t)), void (*)(void *, bool));\n";
 
+/// Only data actors can read a response without a file destination.
+pub fn http_reader_link(actor: bool) -> &'static str {
+    if actor {
+        "@inline(__always) func ibexReadsBody(_ head: [String]) -> Bool { head.first == \"stream\" }\n"
+    } else {
+        "@inline(__always) func ibexReadsBody(_ head: [String]) -> Bool { false }\n"
+    }
+}
+
 pub fn app_http(ibc: Option<&[u8]>) -> bool {
     ibc.is_some_and(|bytes| exact_js_ibex::fetch_grants(bytes).is_ok_and(|lines| !lines.is_empty()))
 }

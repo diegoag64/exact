@@ -25,6 +25,7 @@ exact-pkg-notifications = { path = "../../modules/packages/notifications" }
 exact-pkg-passkeys = { path = "../../modules/packages/passkeys" }
 exact-pkg-media = { path = "../../modules/packages/media" }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard" }
+exact-pkg-webview = { path = "../../modules/packages/webview" }
 exact-pkg-background = { path = "../../modules/packages/background" }
 exact-module-schema = { path = "../../modules/schema" }
 exact-apple-stamp = { path = "../stamp" }
@@ -63,6 +64,8 @@ toml = "1"
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+base64 = "0.23"
+sha1 = "0.10"
 exact-core = { path = "../../engine/core" }
 exact-trust = { path = "../../trust" }
 exact-js-ibex-compile = { path = "../../js/ibex-compile" }

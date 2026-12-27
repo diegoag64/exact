@@ -98,7 +98,7 @@ struct SnapAreas {
     var best: (distance: CGFloat, node: UInt32)?
     for area in (groups[id] ?? [:]).values {
       guard let stop = Self.stop(area, vertical, edge: edge, length: length, near: at),
-        abs(max(low, min(high, stop)) - at) < 0.5
+        abs(max(low, min(high, stop)) - at) <= 0.5
       else { continue }
       let one = (abs(stop - at), area.node)
       if best.map({ one < $0 }) ?? true { best = one }

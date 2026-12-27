@@ -482,6 +482,20 @@ fn an_absolute_image_with_given_sizes_keeps_its_limits() {
             [auto, auto, auto, px(5.)],
             [5., 0., 20., 30.],
         ),
+        (
+            [part(1.); 2],
+            [auto; 2],
+            [auto; 2],
+            [px(0.), auto, auto, px(0.)],
+            [0., 0., 100., 80.],
+        ),
+        (
+            [part(0.5), px(30.)],
+            [auto, part(0.5)],
+            [px(40.), auto],
+            [px(0.); 4],
+            [30., 20., 40., 40.],
+        ),
     ];
     for (size, min_size, max_size, inset, expected) in shapes {
         let s = BoxStyle {
@@ -493,18 +507,21 @@ fn an_absolute_image_with_given_sizes_keeps_its_limits() {
             inset,
             ..style(Display::Block)
         };
-        let around = |child| {
-            let mut around = style(Display::Block);
-            around.position = Position::Relative;
-            around.size = [px(100.), px(80.)];
-            node(around, vec![child])
-        };
-        let [image, empty] = [super::unread_ratios::host_image(s.clone()), node(s, vec![])]
-            .map(|child| node(style(Display::Block), vec![around(child)]));
-        for layout in LAYOUTS {
-            assert_eq!(boxes(&layout(&image))[2], expected);
+        for display in [Display::Block, Display::Flex] {
+            let around = |child| {
+                let mut around = style(display);
+                around.position = Position::Relative;
+                around.size = [px(100.), px(80.)];
+                node(around, vec![child])
+            };
+            let image = super::unread_ratios::host_image(s.clone());
+            let [image, empty] = [image, node(s.clone(), vec![])]
+                .map(|child| node(style(Display::Block), vec![around(child)]));
+            for layout in LAYOUTS {
+                assert_eq!(boxes(&layout(&image))[2], expected);
+            }
+            let charges = |root| solve_and_charge(root, u32::MAX).1;
+            assert_eq!(charges(&image), charges(&empty), "declined {expected:?}");
         }
-        let charges = |root| solve_and_charge(root, u32::MAX).1;
-        assert_eq!(charges(&image), charges(&empty), "declined {expected:?}");
     }
 }

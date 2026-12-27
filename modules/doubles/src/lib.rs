@@ -794,20 +794,90 @@ pub fn normalize_door_trace(events: &[DoorTraceEvent]) -> Vec<NormalizedDoorActi
         .collect()
 }
 
+// Each binding allocates three independent ID sequences. First appearance identifies
+// the same work across runs even when two commands or operations share a name.
+fn target_order(events: &[DoorTraceEvent]) -> impl Iterator<Item = usize> + '_ {
+    use DoorTraceEvent::*;
+    let mut calls = BTreeMap::new();
+    let mut commands = BTreeMap::new();
+    let mut writes = BTreeMap::new();
+    events.iter().filter_map(move |event| {
+        let (ids, id) = match event {
+            CallAdmitted { request_id, .. }
+            | CallRefused { request_id, .. }
+            | CallCompleted { request_id, .. }
+            | CallCancelled { request_id } => (&mut calls, *request_id),
+            CallbackInvoked { authority, .. } | CallbackDroppedStale { authority, .. } => {
+                (&mut calls, authority.request_id)
+            }
+            ViewCommandRecorded { command_seq, .. }
+            | ViewCommandDelivered { command_seq, .. }
+            | ViewCommandDiscarded { command_seq, .. } => (&mut commands, *command_seq),
+            DurableIssued { operation_id, .. } | DurableSettled { operation_id, .. } => {
+                (&mut writes, *operation_id)
+            }
+            _ => return None,
+        };
+        let next = ids.len();
+        Some(*ids.entry(id).or_insert(next))
+    })
+}
+
 /// Checks door-alphabet trace parity between a `double` run and a recorded `fixture`/`real` run (E12).
 pub fn compare_door_traces(
     double_trace: &[DoorTraceEvent],
     reference_trace: &[DoorTraceEvent],
 ) -> Result<(), String> {
+    // Normalization erases the binding. A double cannot be its own reference.
+    if double_trace.iter().any(|event| {
+        matches!(event, DoorTraceEvent::CallAdmitted { binding, .. } if *binding != Binding::Double)
+    }) {
+        return Err("expected a double for every admitted call in the double trace".into());
+    }
+    let mut bindings = BTreeMap::new();
+    for event in reference_trace {
+        match event {
+            DoorTraceEvent::CallAdmitted {
+                package_id,
+                binding,
+                ..
+            } => {
+                if !matches!(binding, Binding::Fixture | Binding::Real) {
+                    return Err(
+                        "expected a fixture or real binding for every admitted reference call"
+                            .into(),
+                    );
+                }
+                if bindings.entry(package_id).or_insert(*binding) != binding {
+                    return Err(format!(
+                        "reference changed binding for {package_id} within a session"
+                    ));
+                }
+            }
+            DoorTraceEvent::SessionDestroyed { .. } => bindings.clear(),
+            _ => {}
+        }
+    }
     let a = normalize_door_trace(double_trace);
     let b = normalize_door_trace(reference_trace);
-    if a == b {
-        Ok(())
-    } else {
-        Err(format!(
+    if a != b {
+        return Err(format!(
             "door-alphabet trace parity mismatch:\n  double:    {a:?}\n  reference: {b:?}"
-        ))
+        ));
     }
+    // Equal action sequences have the same sequence of target kinds.
+    for (index, (a, b)) in target_order(double_trace)
+        .zip(target_order(reference_trace))
+        .enumerate()
+    {
+        if a != b {
+            return Err(format!(
+                "door-alphabet trace parity mismatch at target event {index}: \
+                 double refers to target {a}, reference to target {b}, numbered by first appearance"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Blocking exploration reorder window bound (`LLP 1196` D4): covers pairwise swaps

@@ -547,6 +547,14 @@ struct RecycledLabelMain {
       }
 
       do {
+        for numeric: UInt32 in [32, 2] {
+          var config = UIButton.Configuration.plain()
+          applyButtonTitleTextStyle(
+            &config, explicitFont: nil, textRow: ExactSceneTextStyle(numeric: numeric),
+            traits: btn.traitCollection, familyFont: { .systemFont(ofSize: 17) }, styledFont: { $0 })
+          check((config.titleTextAttributesTransformer != nil) == (numeric == 2),
+                "only the capitals change a button font")
+        }
         snap.faces[50] = ButtonFaceOverride(style: 4)
         snap.slops[50] = ExactSceneSlop(top: 4, left: 6, bottom: 4, right: 6)
         host.buttonFace(50)
@@ -708,7 +716,12 @@ fn recycled_and_transitioned_labels_clear_stale_attributed_text_with_w1_seeds() 
     fs::write(&text_style_path, &text_style_src).unwrap();
     fs::write(&button_path, &button_src).unwrap();
     fs::write(&control_path, &control_src).unwrap();
-    fs::write(&harness_path, RECYCLED_LABEL_HARNESS).unwrap();
+    let options = include_str!("../../../fonts/FaceOptionsStub.swift");
+    fs::write(
+        &harness_path,
+        format!("{RECYCLED_LABEL_HARNESS}\n{options}"),
+    )
+    .unwrap();
     let compile_recycle = |source: &Path, out: &Path| {
         compile_swift(
             &[

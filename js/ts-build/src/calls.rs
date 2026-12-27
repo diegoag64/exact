@@ -11,6 +11,14 @@ pub fn watch_inputs(dir: &Path) -> BTreeSet<PathBuf> {
     watch_hoisted_inputs(dir, "app.ts")
 }
 
+/// Whether `app.ts` reaches `exact:secrets`, which only a host linked with a secret store
+/// loads. An entry that does not stage answers false and is reported by the build.
+pub fn imports_secrets(dir: &Path) -> bool {
+    dir.join("app.ts").is_file()
+        && snapshot::stage(dir, "app.ts", None, Some(&mut Default::default()), None)
+            .is_ok_and(|staged| staged.work.keeps)
+}
+
 /// Remove each native source once. An omitted or repeated owner would
 /// leave the host and the generated declarations with different routes.
 pub fn partition(mut sources: Vec<String>, native: &[String]) -> Result<Vec<String>, String> {
@@ -56,6 +64,7 @@ pub fn compile(
         None,
     )
     .map(|(bytes, _)| bytes)
+    .map_err(String::from)
 }
 
 /// For a session without a host. Exact's own Ibex carrier runs the calls there, and it
@@ -81,6 +90,7 @@ pub fn compile_hostless(
         kept.filter(|_| actor.is_empty()),
     )
     .map(|(bytes, _)| bytes)
+    .map_err(String::from)
 }
 
 /// As [`compile`]. The window has nothing that answers a module call from the interpreter.
@@ -126,8 +136,43 @@ pub fn compile_app(
     release: bool,
     env: &PublicEnv,
     actor: &[String],
-) -> Result<Vec<u8>, String> {
-    let publication = publication(sources, actor)?;
+) -> Result<Vec<u8>, BuildError> {
+    compile_app_with(dir, declarations, sources, release, env, actor, None)
+}
+
+/// As [`compile_app`], for an iOS host with a secret store: the bytecode carries the
+/// `secret.keep` lines that no name in `reserved` takes.
+pub fn compile_app_keeping_secrets(
+    dir: &Path,
+    declarations: &str,
+    sources: &[String],
+    release: bool,
+    env: &PublicEnv,
+    actor: &[String],
+    reserved: &exact_js_admit::secrets::Reservations,
+) -> Result<Vec<u8>, BuildError> {
+    compile_app_with(
+        dir,
+        declarations,
+        sources,
+        release,
+        env,
+        actor,
+        Some(reserved),
+    )
+}
+
+fn compile_app_with(
+    dir: &Path,
+    declarations: &str,
+    sources: &[String],
+    release: bool,
+    env: &PublicEnv,
+    actor: &[String],
+    kept: Option<&exact_js_admit::secrets::Reservations>,
+) -> Result<Vec<u8>, BuildError> {
+    let publication = publication(sources, actor)
+        .map_err(|message| BuildError::new("contract-ts-exports", message))?;
     app_bytecode_with_env(
         dir,
         declarations,
@@ -135,7 +180,7 @@ pub fn compile_app(
         build_mode(release),
         env,
         publication,
-        None,
+        kept,
     )
     .map(|(bytes, _)| bytes)
 }

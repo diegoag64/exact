@@ -13,7 +13,8 @@ fn each_entry_becomes_a_widget_of_the_bundle() {
         ..Default::default()
     };
     let widgets = manifest.widgets().unwrap();
-    let swift = bundle(&widgets.iter().collect::<Vec<_>>());
+    let swift = bundle(&widgets.iter().collect::<Vec<_>>(), "");
+    assert!(!swift.contains("AppIntents"));
     for part in [
         r#"StaticConfiguration(kind: "card-1", provider: WidgetProvider(kind: "card-1"))"#,
         r#".declared("Say \"hi\" \\(now)", "Card 1", [.systemSmall, .accessoryRectangular])"#,
@@ -25,8 +26,108 @@ fn each_entry_becomes_a_widget_of_the_bundle() {
     }
 }
 
+fn plan_widget() -> Value {
+    json!({"kind": "plan-card", "title": "Daily plan", "component": "Card", "props": "Props",
+    "refresh": "card", "families": ["systemSmall"], "preview": {"title": "Preview"},
+    "configuration": {"title": "Plan", "parameters": [{
+        "name": "categories", "type": "enum", "title": "Categories", "default": "three",
+        "values": [{"value":"automatic","title":"Automatic"}, {"value":"one","title":"1"},
+                   {"value":"three","title":"3"}, {"value":"seven","title":"7"}]
+    }]}})
+}
+
+#[test]
+fn a_configured_widget_offers_its_choices_alongside_static_widgets() {
+    let mut plain = plan_widget();
+    plain["kind"] = "plain".into();
+    plain.as_object_mut().unwrap().remove("configuration");
+    let mut other = plan_widget();
+    other["kind"] = "plan_card".into();
+    other["configuration"]["parameters"][0]["values"] = json!([
+        {"value": "three", "title": "3"}, {"value": "é", "title": "É"},
+        {"value": "e\u{301}", "title": r#"Say "hi" \(now)"#}
+    ]);
+    let manifest = contract::Manifest {
+        json: json!({"widgets": [plan_widget(), other, plain]}),
+        ..Default::default()
+    };
+    let mut widgets = manifest.widgets().unwrap();
+    for _ in 0..2 {
+        let swift = bundle(&widgets.iter().collect::<Vec<_>>(), "");
+        for part in [
+            r#"AppIntentConfiguration(kind: "plan-card", intent: Choices_plan_2dcard.self"#,
+            r#"AppIntentConfiguration(kind: "plan_card", intent: Choices_plan_5fcard.self"#,
+            r#"StaticConfiguration(kind: "plain""#,
+            "default: .vthree) var choice_categories: Choice_plan_2dcard_categories?",
+            ".vseven: \"7\"",
+            "case .v_c3_a9: \"é\"",
+            r#".ve_cc_81: "Say \"hi\" \\(now)""#,
+        ] {
+            assert!(swift.contains(part), "{part}\n{swift}");
+        }
+        widgets.reverse();
+        for widget in &mut widgets {
+            if let Some(config) = &mut widget.configuration {
+                config.parameters[0].values.reverse();
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "builds an iOS simulator app and extracts its widget intent"]
+fn edit_widget_has_the_declared_parameter() -> Result<()> {
+    let app = tempfile::tempdir()?;
+    let source = app.path().join("app.contract");
+    fs::write(
+        &source,
+        r#"type Props = { title: string }
+type Entry = { date: number, props: Props }
+type Options = { categories: string }
+component App:
+  state title = "Plan"
+  derive card = [Entry(date=0, props=Props(title=title))]
+  view:
+    text title
+component Card:
+  inject:
+    snapshot_configuration: Options
+  props:
+    title: string
+  view:
+    column:
+      text title
+      text snapshot_configuration.categories
+"#,
+    )?;
+    let manifest = json!({"app": {"id": "org.example.dailyplan", "name": "Daily Plan"},
+        "widgets": [plan_widget()]});
+    fs::write(app.path().join("app.json"), manifest.to_string())?;
+    let product = build_path(Options::development(true), "daily-plan", &source, true)?;
+    let extension = product.bundle.join(EXTENSION);
+    let data = fs::read(extension.join("Metadata.appintents/extract.actionsdata"))?;
+    let intents: Value = serde_json::from_slice(&data)?;
+    let row = &intents["actions"]["Choices_plan_2dcard"]["parameters"][0];
+    assert_eq!(row["name"], "choice_categories", "{intents}");
+    assert_eq!(row["title"]["key"], "Categories");
+    let cases = intents["enums"][0]["cases"].as_array().unwrap();
+    let titles: Vec<_> = cases
+        .iter()
+        .map(|item| {
+            item["displayRepresentation"]["title"]["key"]
+                .as_str()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(titles, ["Automatic", "1", "3", "7"]);
+    Ok(())
+}
+
 /// Each view that the check admits, with what the extension draws of it.
 const CARD: &str = r##"component Card
+  inject
+    snapshot_configuration: Choices
   props
     title: string
   view
@@ -45,7 +146,35 @@ const CARD: &str = r##"component Card
           image "symbol:sf/train" width=20 height=10 color="#ff0000"
           image "assets/kettle.png" width=20 height=10 object-fit="cover" alt="A kettle"
           progress value=3 max=4 width=40
+        if snapshot_configuration.note != "off"
+          text snapshot_configuration.note font-size=10 line-height=12px
+type Choices = { note: enum<"off", "°C"> }
 type CardProps = { title: string }
+type Fast = { left: number, note: string? }
+component FastActivity
+  props
+    left: number
+    note: string?
+  view
+    view slot="lockScreen" data-privacy="public" background-color="#102030"
+      row gap=4
+        text (note ?? "none") font-size=10 line-height=12px
+        progress value=left max=4 width=40
+    view slot="compactLeading"
+      image "symbol:sf/flame" width=16 height=16
+    view slot="compactTrailing"
+      link `${left} h` href="/fast" font-size=10 line-height=12px
+    view slot="minimal"
+      text "m"
+    view slot="expanded"
+      view slot="leading"
+        text "l"
+      view slot="trailing"
+        text "t"
+      view slot="center"
+        text "c"
+      view slot="bottom" data-privacy="public" background-color="#405060"
+        text "b" font-size=10 line-height=12px
 component App
   view
     text "App"
@@ -55,14 +184,35 @@ fn card() -> (tempfile::TempDir, Entries) {
     let app = tempfile::tempdir().unwrap();
     let manifest = json!({
         "app": {"id": "example.card", "name": "Card"},
+        "data": ["privacy"],
         "widgets": [{"kind": "card", "families": ["systemSmall"], "component": "Card",
-            "props": "CardProps", "refresh": "card", "preview": {"title": "Kettle"}}]
+            "props": "CardProps", "refresh": "card", "preview": {"title": "Kettle"},
+            "configuration": {"title": "Card", "parameters": [{"name": "note", "type": "enum",
+                "title": "Note", "values": [{"value": "off", "title": "None"},
+                    {"value": "°C", "title": "Unit"}]}]}}],
+        "live_activities": [{"kind": "fast", "component": "FastActivity", "state": "Fast",
+            "preview": {"left": 3, "note": null}}]
     });
     fs::write(app.path().join("app.contract"), CARD).unwrap();
     fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
     let manifest = contract::Manifest::read(app.path()).unwrap();
     let entries = entries(app.path(), &manifest).unwrap_or_else(|e| panic!("{e}"));
     (app, entries)
+}
+
+#[test]
+fn an_unused_activity_adds_nothing_to_a_widget_bundle() {
+    let (app, _) = card();
+    let mut manifest = contract::Manifest::read(app.path()).unwrap();
+    let plan = contract::compile("component App\n  view\n    text \"App\"\n").unwrap();
+    let names = digests(app.path(), &manifest, &plan).unwrap();
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert!(names[0].starts_with("host.ios.v1.widget:card#"));
+
+    manifest.json.as_object_mut().unwrap().remove("widgets");
+    let selected = crate::build::activities::for_plan(&manifest, &plan, false);
+    assert!(!crate::build::images::declared(&selected));
+    assert!(entries(app.path(), &selected).unwrap().is_empty());
 }
 
 /// An update brings nothing of a widget (LLP 1126.000 D13).
@@ -128,20 +278,57 @@ component Card
 #[test]
 fn a_session_opens_the_packaged_plan() {
     let (_app, entries) = card();
-    let entry = &entries["card"];
-    assert!(exact_plan::Plan::decode(&entry.plan.encode()).is_err());
-    exact_plan::Plan::decode(&plan(entry)).unwrap();
+    for entry in ["card", "fast"].map(|kind| &entries[kind]) {
+        assert!(exact_plan::Plan::decode(&entry.plan.encode()).is_err());
+        exact_plan::Plan::decode(&plan(entry)).unwrap();
+    }
+}
+
+/// A locked phone hides each placement that does not say `data-privacy="public"`.
+#[test]
+fn the_extension_knows_the_shape_and_the_public_placements_of_an_activity() {
+    let (_app, entries) = card();
+    let table = activities(&entries);
+    let shape = contract::snapshot::shape_digest(&entries["fast"].plan);
+    assert!(table.contains(&shape), "{table}");
+    let shown = "shown: [true, false, false, false, false, false, false, true]";
+    assert!(table.contains(shown), "{table}");
+    assert!(bundle(&[], &table).contains("some Widget {\n    ActivityWidget()\n  }"));
 }
 
 #[cfg(target_os = "macos")]
-const PROBE: &str = r#"
+const PROBE: &str = r##"
 import UIKit
 @main struct Probe {
   static func main() {
+    let plan = try! Data(contentsOf: URL(fileURLWithPath: "\(plans)/fast.plan"))
+    let drawing = ActivityDrawing(plan: plan, state: #"{"note":"Eat","left":1}"#,
+      place: 0, textSize: 17, date: Date(), viewport: false)
+    let measured = drawing.items(CGSize(width: 140, height: 200))!
+    let painted = drawing.items(measured[0].frame.size)!
+    measured.withUnsafeBufferPointer { first in
+      painted.withUnsafeBufferPointer { second in
+        precondition(first.baseAddress == second.baseAddress)
+      }
+    }
+    precondition(drawing.items(CGSize(width: 190, height: 200))![0].frame.width == 190)
+    draw("card", nil, nil)
+    var intent = Choices_card()
+    intent.choice_note = .v_c2_b0C
+    draw("card", nil, nil, WidgetSelection(intent.choices))
+    for place in [0, 1, 2, 7] { draw("fast", #"{"note":"Eat","left":1}"#, place) }
+    draw("fast", #"{"left":1}"#, 0)
+  }
+  static func draw(
+    _ kind: String, _ props: String?, _ place: Int?, _ choices: WidgetSelection = WidgetSelection()
+  ) {
     do {
-      let plan = try Data(contentsOf: URL(fileURLWithPath: planPath))
+      let plan = try Data(contentsOf: URL(fileURLWithPath: "\(plans)/\(kind).plan"))
       let size = CGSize(width: 140, height: 200)
-      for item in try widgetFrame(plan: plan, size: size, body: 17, date: Date()) {
+      print("\(kind) \(place ?? 0)")
+      for item in try widgetFrame(
+        plan: plan, props: props, choices: choices, size: size, body: 17, date: Date(), place: place)
+      {
         let frame = item.frame
         var line = "\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))"
         if let paint = item.paint {
@@ -166,7 +353,7 @@ import UIKit
     }
   }
 }
-"#;
+"##;
 
 #[cfg(target_os = "macos")]
 #[test]
@@ -180,25 +367,29 @@ fn the_extension_lays_out_what_the_check_admits() {
     )
     .unwrap();
     let triple = "arm64-apple-ios17.0-simulator";
-    let mut args = module(&work, &entries, "iphonesimulator", sdk.trim(), triple).unwrap();
+    let (mut args, _) = module(&work, &entries, "iphonesimulator", sdk.trim(), triple).unwrap();
     // The probe starts instead of the extension.
     let declared = work.join("Declared.swift");
     let swift = fs::read_to_string(&declared).unwrap();
     fs::write(&declared, swift.replace("@main ", "")).unwrap();
-    let card = work.join("card.plan");
-    fs::write(&card, plan(&entries["card"])).unwrap();
+    for (kind, entry) in &entries {
+        fs::write(work.join(format!("{kind}.plan")), plan(entry)).unwrap();
+    }
     let main = work.join("Probe.swift");
-    fs::write(&main, format!("{PROBE}let planPath = {card:?}\n")).unwrap();
+    fs::write(&main, format!("{PROBE}let plans = {work:?}\n")).unwrap();
     let probe = work.join("Probe");
     args.push(main.display().to_string());
-    args.push(session(true).unwrap().display().to_string());
+    args.push(session(true, true).unwrap().display().to_string());
     args.extend(strings(&["-emit-executable", "-o"]));
     args.push(probe.display().to_string());
     crate::run_swift(&args, &work).unwrap();
     let simulator = crate::simulator::Simulator::named_for_automation("widgets").unwrap();
     let output = simulator.run_probe(&probe).unwrap();
     let drawn = String::from_utf8_lossy(&output.stdout);
-    let expected = "\
+    let card = |note: &str| {
+        format!(
+            "\
+card 0
 0,0 160x220 ground ffffffff border 2.0
 10,10 140x28 Kettle 22/400 112233ff heading
 10,40 140x23 Seen 20/700 3c3c4399
@@ -208,11 +399,57 @@ fn the_extension_lays_out_what_the_check_admits() {
 10,117 20x24 One two 10/0 112233ff
 10,143 140x12 opens exact3:///kettles/1?from=widget
 10,143 140x12 Open 10/0 112233ff
-148,2 10x10 ground ffff border 0.0
+{note}148,2 10x10 ground ffff border 0.0
 10,157 140x17
 34,157 20x10 picture assets/kettle.png 0 fit 3 'A kettle'
 58,157 40x17 done 0.75
 10,157 20x10 symbol train ff0000ff fit 0 ''
+"
+        )
+    };
+    let activities = "\
+fast 0
+0,0 140x17 ground 102030ff border 0.0
+0,0 140x17
+0,0 16x17 Eat 10/0 0
+20,0 40x17 done 0.25
+fast 1
+0,0 16x16
+0,0 16x16 symbol flame 0 fit 0 ''
+fast 2
+0,0 14x12
+0,0 14x12 opens exact3:///fast
+0,0 14x12 1 h 10/0 88ffff
+fast 7
+0,0 140x12 ground 405060ff border 0.0
+0,0 140x12 b 10/0 0
+fast 0
+error: the state has another shape
 ";
-    assert_eq!(drawn, expected, "{output:?}");
+    let chosen = card("10,176 140x12 °C 10/0 112233ff\n");
+    assert_eq!(
+        drawn,
+        format!("{}{chosen}{activities}", card("")),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn an_origin_omits_activities_even_when_it_reads_them() {
+    let (app, _) = card();
+    let mut manifest = contract::Manifest::read(app.path()).unwrap();
+    manifest.json.as_object_mut().unwrap().remove("widgets");
+    let plan = contract::compile(
+        r#"type Facts = { linked: bool }
+component App:
+  resource facts = exactActivities() as shape Facts
+  view:
+    text `${facts.linked}`
+"#,
+    )
+    .unwrap();
+    assert!(exact_core_plan::uses_activities(&plan));
+    let selected = crate::build::activities::for_plan(&manifest, &plan, true);
+    assert!(!crate::build::images::declared(&selected));
+    assert!(digests(app.path(), &selected, &plan).unwrap().is_empty());
 }

@@ -184,7 +184,7 @@ fn seeded_reader_messages_require_the_live_source_and_fit_the_byte_limit() {
     assert_eq!(scene.row::<Text>(label).unwrap().1, boundary);
 }
 
-#[cfg(all(exact_native, exact_host_appkit, exact_mac_frames))]
+#[cfg(all(exact_native, exact_host_appkit, exact_document_commands))]
 #[test]
 fn commands_go_to_the_document_that_the_same_action_shows() {
     use exact_core_engine::{FrameCommand, HostCommand};

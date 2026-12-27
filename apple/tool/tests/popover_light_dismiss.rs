@@ -721,7 +721,7 @@ fn popover_light_dismissal_and_w1_negative_controls() -> exact_apple_tool::Resul
         ),
         (
             "every_touch",
-            "touch.view?.isDescendant(of: sheet) == false",
+            "!touched.isDescendant(of: sheet)",
             "sheet.window != nil",
             "a touch in the pageSheet must not count as a tap outside",
         ),

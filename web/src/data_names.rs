@@ -32,6 +32,7 @@ const DATA_MARKERS: &[&str] = &[
     "route-traverse",
     "route-width",
     "route-window",
+    "section-end",
     "section-pos",
     "selection",
     "sheet-back",

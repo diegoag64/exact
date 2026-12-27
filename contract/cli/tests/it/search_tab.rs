@@ -96,6 +96,7 @@ component App:
         "row padding=8 navigationTabAccessory=true:\n          text \"No connection\"",
         "row class=Floating:\n          text \"No connection\"",
         "column height=1",
+        "column popover=\"auto\" role=\"menu\":\n          button \"Settings\" press=pick(\"more\")",
     ] {
         assert_eq!(app("", quiet), [], "{quiet}");
     }

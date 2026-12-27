@@ -11,7 +11,7 @@ daily = true
 
 package = "exact-android-tool"
 
-paths = ["android/tool", "android/hybrid/build.sh", "android/hybrid/consumer_rules.py", "android/hybrid/app/proguard-rules.pro", "android/hybrid/app/src/main/java/exact/android/localcalls", "android/hybrid/app/src/main/java/exact/android/nativeviews/ExactNativeApi.kt", "modules/packages/local-auth", "modules/packages/location"]
+paths = ["android/tool", "android/hybrid/build.sh", "android/hybrid/consumer_rules.py", "android/hybrid/app/proguard-rules.pro", "android/hybrid/app/src/main/java/exact/android/localcalls", "android/hybrid/app/src/main/java/exact/android/nativeviews/ExactNativeApi.kt", "modules/packages/local-auth", "modules/packages/location", "modules/packages/media/android", "modules/packages/media/tests/clip"]
 
 requires = ["test -n \"$R8_JAR\"", "test -n \"$EXACT_ANDROID_JAR\""]
 

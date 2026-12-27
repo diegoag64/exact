@@ -28,6 +28,7 @@ fn seeded_app_image_files_are_read_afresh_inside_their_roots() {
         include_str!("../../../../modules/apple-runtime/ExactAppModules.swift"),
         include_str!("../../swift/ImageOriginal.swift"),
         include_str!("../../swift/Images.swift"),
+        include_str!("../../../../apple/image-pipeline/SymbolVariantStub.swift"),
         include_str!("AppImageFiles.swift"),
         "MainActor.assumeIsolated { try! MacImageLoader.checkAppFiles() }\n",
     ));

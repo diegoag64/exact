@@ -75,7 +75,7 @@ component Search:
 - On the web, iOS, macOS and Android, a field with `opacity=0` still takes focus and typing, so it can receive the keyboard for something you draw yourself. On iOS and Android a tap passes through it, so call `focus("id")` from the element behind it.
 - `maxlength` limits what a person can type or paste into an `input` or `textarea`, in UTF-16 code units. A server may count bytes instead: [set a third of its limit, or count them](contract.md#send-a-mutation). The web, iOS, Android, macOS, Linux and [terminal apps](platforms/terminal.md) cut a paste to fit and never keep half an emoji. Text that an input method composes is cut when it is committed. An action can still assign a longer value. Windows takes a limit from 1 to 4,096 and refuses a whole edit that does not fit. A field with `type="email" multiple` has no limit on iOS, Android or macOS.
 - The web, iOS, macOS and Linux accept [commands to select or replace text](contract-grammar.md#focus-and-selection). A field can report `selectionchange` on the web, iOS and macOS. The `select` event is web only. For text that arrives later, such as a transcript, [replace the range it was asked for](contract-grammar.md#replace-a-range-later).
-- Set `user-select="text"` on a `text` to let readers select and copy words on iOS, macOS, Android and the web. The `text` can hold elements with a background or a press. [Android](platforms/android.md#known-limits) takes it on fewer texts. On macOS and the web you can also [open a menu on that paragraph](#a-menu-on-selectable-text).
+- Set `user-select="text"` on a `text` to let readers select and copy words on iOS, macOS, Android and the web. The `text` can hold elements with a background or a press. On Android, put it on a `column` to let readers drag between paragraphs. **Select all** takes the group and **Copy** puts a line break between paragraphs. Set `user-select="none"` on a text or box to skip it. A tap still opens a link. On Android, macOS and the web you can also [open a menu on that paragraph](#a-menu-on-selectable-text).
 
 ### Dismiss the keyboard with a drag
 
@@ -253,7 +253,7 @@ A canvas does not show text while a person composes it, as in Japanese or Chines
 
 ## Dialogs, menus and sheets
 
-A `dialog` opens with `command="show-modal"` on a button, or the `showModal("id")` action, and closes with `command="close"` or the `close("id")` action. Its `close` event calls an action, and `closedby="any"` lets a click outside or Escape close it. Every host draws a dialog.
+A `dialog` opens with `command="show-modal"` on a button, or the `showModal("id")` action, and closes with `command="close"` or the `close("id")` action. Its `close` event calls an action, and `closedby="any"` lets a click outside or Escape close it. An action can close a dialog and also leave the screen that holds it. Every host draws a dialog.
 
 An iPhone shows a dialog as a sheet, as tall as its content until the screen is full. If the content can be taller, put all of it in one `scroll height="100%"` directly inside the `dialog`. To keep a title or a button in view, use `display="flex" flex-direction="column"` on the `dialog` and `flex=1 min-height=0` on the `scroll` between them. Leave out the dialog's own height so that the `scroll` can end above the keyboard.
 
@@ -395,6 +395,33 @@ component Sort:
 
 The Sort menu works on the web, iOS, macOS, Android and Linux. On iOS, the Sort button opens a native pull-down in the page body.
 
+On iOS and macOS, set `-exact-menu-indicator="visible"` on a native page button that opens a `role="menu"` popover by its literal ID. A chevron follows the title and takes the button's one symbol slot. With `"hidden"` the chevron takes no space. Omit the attribute or use `"automatic"` for the platform default.
+
+Keep the button horizontal. On iOS, `exact check` refuses a pull-down opener with its own `press` action. Put the action on the menu item instead.
+
+To switch to an icon in a narrow row, use the same boolean for the indicator and the button's content. Make one `if` the button's only child, with the icon in one branch and the text in the other. You can negate the name with `!`. For a compound condition, derive a boolean first. Omit `-exact-sizing-titles` when the symbol changes. Give the button a name that works at either width.
+
+```contract
+component App:
+  state compact = false
+  state group = "Frequency"
+  action pick(value: string):
+    group = value
+  action resize:
+    compact = !compact
+  view:
+    column gap=8:
+      button "Change width" press=resize
+      button aria-label="Group by" popovertarget="choices" -exact-menu-indicator=(compact ? "hidden" : "visible"):
+        if compact:
+          image "symbol:sf/square.stack"
+        else:
+          text group
+      column id="choices" popover="auto" role="menu":
+        button "Frequency" press=pick("Frequency") popovertarget="choices" popovertargetaction="hide"
+        button "Date" press=pick("Date") popovertarget="choices" popovertargetaction="hide"
+```
+
 On the web, press Enter or Down on Sort to open the menu at the first available item. Press Up to start at the last one. If you set `autofocus` on an item, it takes focus instead. If the items load later, the menu takes focus when an item becomes available.
 
 For an iOS page menu, give the menu an ID that nothing else on the page has. The ID is constant or contains fixed text. Mount the menu once, wherever its openers are mounted: beside them, elsewhere on the page or around all pages. Set `popovertarget` on each button that opens it and omit `popovertargetaction` and event handlers. An opener can have its own background, border or glass, except in the page's navigation bar or bottom toolbar. Give each item a `press` action or a [dialog to open](#open-a-dialog-from-a-menu), and a text label. You can put one `symbol:` image before the label, as in `image "symbol:star"`, and a second `text` after it as a subtitle. iOS refuses a menu whose image has a size, a color or `alt`.
@@ -466,9 +493,54 @@ component App:
 ```
 
 - iOS also draws a native menu in a routed navigation bar (`header` `row role="group"` inside a `navigationKey`).
-- A long-press menu is the same column, named by `contextPopover` on the element, with a `contextmenu` action. The web, macOS, Linux and Android draw it on elements, and iOS draws it on routed `link` elements. On macOS a Control-click opens it as a right click does. On Linux the Menu key and Shift+F10 open it for the element that has the keyboard focus or the closest one around it.
+- A long-press menu is the same column, named by `contextPopover` on the element, with a `contextmenu` action. The web, macOS, Linux and Android draw it on elements, and iOS draws it on routed `link` elements and on [tabs](#open-a-menu-from-a-tab). On macOS a Control-click opens it as a right click does. On Linux the Menu key and Shift+F10 open it for the element that has the keyboard focus or the closest one around it.
 - A button can act on a tap and open a menu on a hold. Keep its `press` action and name the menu in `contextPopover`, without `contextmenu`: `button "Back" press=previous contextPopover="history"`. On iOS this works in a routed `header` and in the page, and on Android wherever the button is. On the web, macOS and Linux a right click opens the menu.
 - Write `modal` on a route to open a [sheet](navigation.md#sheets) on the web, iOS, macOS and Android. `contract vocab modal` shows one.
+
+### Open a menu from a tab
+
+A tab of a [native tab bar or sidebar](navigation.md#tabs) keeps its `press` action and names a menu in `contextPopover`:
+
+```contract
+routes nav:
+  tab library "/" Library
+  tab review "/review" Review
+
+component App:
+  state result = ""
+  action pick(name: string):
+    nav = select(nav, name)
+  action settings:
+    result = "Review settings"
+  view:
+    main navigationKey=`${top(nav).id}` width="100%" height="100%" display="flex" flex-direction="column":
+      text result
+      column flex=1 min-height=0 position="relative":
+        outlet
+      column id="options" popover="auto" role="menu":
+        button "Settings" press=settings popovertarget="options" popovertargetaction="hide"
+      row role="tablist" toolbarPlacement="sidebar-adaptable":
+        button role="tab" aria-controls="panel-library" aria-selected=(nav.tab == "library") press=pick("library"):
+          image "symbol:book"
+          text "Library"
+        button role="tab" aria-controls="panel-review" aria-selected=(nav.tab == "review") press=pick("review") contextPopover="options":
+          image "symbol:star"
+          text "Review"
+
+component Library:
+  view:
+    text "Library"
+
+component Review:
+  view:
+    text "Review"
+```
+
+A long press on **Review**, or a secondary click on an iPad with a pointer, opens the menu. In the sidebar of a Mac window a right click or a Control-click does. The selected tab stays. A tap or a click opens the tab as before.
+
+A `contextmenu` action on the tab runs before its menu opens. It also runs on a tab without a menu. `offsetX` and `offsetY` count from the corner of the tab in the bar or in the sidebar.
+
+On iOS 16 the native tab bar opens no menu and runs no `contextmenu` action because UIKit does not report tab positions. `exact check ios` warns about these tabs until you set `host.ios.minimumOS` to `"17.0"` or later. A tab list drawn with `appearance="none"` can still open a menu. The **More** button and the tabs it lists have no tab menu.
 
 ### Open a submenu
 
@@ -722,6 +794,7 @@ component Chapters:
 - If no element on the screen has the `id`, nothing moves. A development build says so on the web in the browser console, on macOS in the terminal and on iOS in the device log.
 - `scrollBy("id", x, y)` works on the web, iOS and macOS. On the web, `scrollBy(x, y)` without an `id` moves the page itself and leaves the scrollers inside it alone. An app that another page embeds names a scroller of its own.
 - On the web, iOS and macOS, [`scrollMetrics("id")`](geometry.md#is-there-more-below) tells an action where a scroller is and how much it holds.
+- On iOS, the vertical offset of a `scroll` goes below 0 while the content bounces at the top and past the end while it bounces at the bottom. For a value that must stay in range, such as a progress bar, clamp it: `max(0, min(y, e.scrollHeight - e.clientHeight))`, where `e` is the action's [`ScrollEvent`](contract-grammar.md#scrolling-and-layout).
 - There is no `scrollTo`.
 
 ### Hold new rows while a finger drags a list
@@ -892,6 +965,29 @@ component Shelf:
 
 On Android it also works on a vertical `scroll`, where it shows more at the left and right.
 
+### Zoom a photo
+
+On the web and Android, set `-exact-max-zoom` on a `scroll` to let people zoom its child. The number is the most that the child grows, so this photo zooms up to four times its size:
+
+```contract
+component App:
+  state photo = "https://picsum.photos/id/10/1200/800"
+  view:
+    scroll height=300 -exact-max-zoom=4:
+      image photo width="100%" height="100%" object-fit="contain" alt="A lake between hills"
+```
+
+- A pinch zooms around the fingers. A double tap zooms to the point under the finger, and a second one returns to the full photo. With Reduce Motion the double tap changes the size at once. In a browser, Control with the wheel and a pinch on a trackpad zoom too.
+- The `scroll` moves over the enlarged photo. While the photo is smaller than the `scroll`, it stays in the middle.
+- In a [row of pages](#rest-on-a-card-or-a-page), a swipe turns the page. On an enlarged photo, a swipe moves the photo first, and a swipe that begins at its edge turns the page.
+- Put one element in the `scroll`. To zoom a photo together with its caption, put both in a `column`. The `scroll` moves and scales that element, so give it no `transform`, `translate`, `rotate`, `scale` or `gesture`.
+- A new image source starts again at the full size.
+- Two taps on a button, a link or a field inside press it and do not zoom. To turn the double tap off everywhere, set `touch-action="manipulation"` on the `scroll`.
+- TalkBack offers "Zoom in" and "Zoom out" as actions of the photo.
+- On Android a `scroll` action receives positions within the size before the zoom.
+
+`exact check` refuses `-exact-max-zoom` for iOS, macOS, Linux and Windows. On iOS, use [`gesture="photo-transform(...)"`](motion.md#gestures). On the others, let a button give the photo a larger `width` and `height`.
+
 ### Open a sideways scroll at its end
 
 On the web, iOS, macOS and Android, set `scroll-start="end"` on a sideways `scroll` to open it at its trailing edge. The newest week comes last in this chart, and the chart opens there:
@@ -936,7 +1032,7 @@ component Slides:
 - "In view" means inside the nearest scroller around the element, or inside the window when there is none. A box with `overflow="hidden"` counts as a scroller.
 - `intersect-margin` makes that area larger or smaller, with one to four px or % lengths. `"200px 0px"` reports an element 200 pixels early. `"0px -50%"` leaves only the vertical line in the middle, so the slide on that line is the current one. The value is written out in the app and cannot follow state.
 - An element that only touches the edge of the area is in view, with a ratio of 0. Slides that are as wide as their scroller always touch it, so give them a margin as above.
-- The web, macOS and iOS send `intersect`. `exact check` refuses it for Android, Linux and Windows, and for an iOS app with a `canvas` drawer or `worlds`. `exact test` accepts it and never runs its action.
+- The web, macOS and iOS send `intersect`. `exact check` refuses it for Android, Linux and Windows, and for an iOS app with a `canvas` drawer or `worlds`. For the rows of a list on Android, [read their keys](#know-which-rows-show). `exact test` accepts it and never runs its action.
 
 ### Pull to refresh
 
@@ -948,7 +1044,7 @@ For a screen shared with Linux or Windows, omit both attributes and use a button
 
 ## Long and grouped lists
 
-A `list virtualized=true` builds the rows in and near the visible area. Give the list a bounded height and one direct `for` with a `key`. An optional `estimated-item-height` tells the list how much space to reserve for each item before measuring it. `reachend` calls an action as the person nears the end, which suits [loading the next page](contract.md#load-more-pages).
+A `list virtualized=true` builds the rows in and near the visible area. Give the list a bounded height and one direct `for` with a `key`. A list needs a height for each item before it measures it. It takes the numeric `height`, `min-height` and `max-height` of the element under the `for`, combined as CSS combines them. When the content decides the height, write a typical one as `estimated-item-height`, which the list uses instead. `reachend` calls an action as the person nears the end, which suits [loading the next page](contract.md#load-more-pages).
 
 ```contract
 type Item = {
@@ -962,7 +1058,7 @@ component Feed:
   action more:
     asked = asked + 1
   view:
-    list virtualized=true height=400 estimated-item-height=48 reachend=more:
+    list virtualized=true height=400 reachend=more:
       for i in items key=i.id:
         row height=48:
           text i.title
@@ -997,7 +1093,7 @@ component Cards:
     column:
       button "Select" press=choose
       button "Done" press=finish
-      list virtualized=true bind=selected height=200 estimated-item-height=48:
+      list virtualized=true bind=selected height=200:
         for card in cards key=card:
           button card press=open(card) height=48
 ```
@@ -1031,7 +1127,7 @@ component Notes:
     notes = notes.filter(note => !selected.includes(note))
   view:
     column:
-      list virtualized=true bind=selected delete=ask height=200 estimated-item-height=48:
+      list virtualized=true bind=selected delete=ask height=200:
         for note in notes key=note:
           button note height=48
       dialog id="confirm" role="alertdialog" aria-label="Delete the selected notes?":
@@ -1050,7 +1146,7 @@ component Move:
   state destination: string? = none
   view:
     column:
-      list virtualized=true bind=destination height=200 estimated-item-height=48:
+      list virtualized=true bind=destination height=200:
         for deck in decks key=deck:
           button deck height=48 background-color=(destination == some(deck) ? "-exact-fill" : "transparent")
       button "Move" disabled=(destination == none)
@@ -1085,6 +1181,33 @@ component Groceries:
 - The web keeps every row mounted if the list snaps or the row starts with a field, a video or an absolutely positioned element. A negative or computed `margin-block` also keeps every row mounted.
 - To window rows with `min-height` or `max-height`, use literal pixel values. For a height cap, set `overflow="hidden"` if clipping is acceptable. Images can use a cap on their own. If you set `height`, use literal pixels too. A plain view or text row can also vary in height when it has no vertical margins or height limits and the list has no vertical border. Avoid percentage heights because a windowed row cannot size itself against the list.
 
+### Know which rows show
+
+On the web and Android, `exactGeometry` reports the keys of the rows that show in a virtualized list. Use it to mark messages as read or to fetch the details of the rows on the screen:
+
+```contract
+type Port = { visibleKeys: string[] }
+type Seen = { scroll: Port? }
+
+component Words:
+  state words = ["apple", "bread", "cheese", "dates"]
+  resource seen = exactGeometry("words", threshold=0.5) as shape Seen
+  view:
+    column gap=8:
+      text (seen.scroll?.visibleKeys ?? []).join(", ")
+      list id="words" virtualized=true height=120 estimated-item-height=40:
+        for word in words key=word:
+          text word
+```
+
+- The first argument is the `id` of the list. `threshold` is the share of a row's area that has to show, a number from 0 to 1 written in place. Without it, any part of a row counts.
+- The keys are in the order of the list. They change when a row comes into view or leaves it, by a scroll, an edit or a change of size. The first keys come with the first layout, and `scroll` is `none` until then and while the list is not in the view.
+- A row shows where neither the list nor a scroller or a clipping box around it cuts it off. A row without height never shows, and neither does one that the list only holds ready.
+- Android does not count a `transform` on a row, on the list or on a box around it. The row counts where the layout put it.
+- Declare `visibleKeys` as `string[]`, or as `number[]` for a `for` with number keys. `exact check` compares the two if the `id` of the list is written in place. Read other fields of `scroll` with a second resource.
+- `exact test` has no layout. `scroll` is `none` there.
+- `exact check` refuses `visibleKeys` for iOS, macOS, Linux and Windows. On iOS and macOS, put [`intersect`](#know-when-an-element-comes-into-view) on each row. On Linux, the `scroll` event reports the first row as `firstVisibleKey`.
+
 ### Let people swipe a card to delete it
 
 `delete` also works on a card in a page of your own layout. The card keeps its place, its spacing and its corners:
@@ -1105,7 +1228,7 @@ component Queue:
 ```
 
 - iOS, macOS and Android draw the swipe. The web, Linux and Windows refuse `delete` on a card, so give it a visible Delete button there instead.
-- Swipe a card a little to show Delete. On iOS and macOS, a full swipe deletes, showing Delete on one card closes the other, and VoiceOver offers Delete as an action of the card.
+- Swipe a card a little to show Delete. Showing Delete on one card closes the other. On iOS and macOS, a full swipe deletes, and VoiceOver offers Delete as an action of the card.
 - Put the card in a `column`, a `scroll` or another box whose children go down the page. In a `row` or a grid, `exact check` warns that `delete` does nothing.
 - A `width` or `height` of the card includes its padding, as with `box-sizing="border-box"`.
 - `disabled=true` beside `delete` turns only Delete off.
@@ -1137,7 +1260,7 @@ component App:
 - A row that leaves while it is open says that it closed, so `open` does not keep the name of a row that is gone.
 - On iOS and macOS the same `toggle` works on a `scroll` with `swipeLeading` or `swipeTrailing` actions of your own. It does not say which side opened.
 - On iOS and macOS a tap elsewhere, a choice and another row that opens all close a card or a row with actions of your own. Delete in a list stays open until the person drags the row back, the app closes it or the row leaves. In a grouped list on iOS the next sideways drag closes it too.
-- On Android a row stays open until the person drags it back, the app closes it or it leaves, so two rows can be open at once.
+- On Android a row closes when the person drags it back, drags another row or taps elsewhere, when the app closes it or when it leaves. A tap on its Delete leaves it open until the row leaves or the app closes it.
 - The web, Linux and Windows have no swipe actions and refuse this `toggle` in `exact check`.
 
 ### Lay out a row's title and value
@@ -1322,17 +1445,12 @@ Bind one `dialog` to an optional item. Put it beside the container of repeated r
 component Orders:
   state orders: string[64] = ["A12", "B34"]
   state pending: string? = none
-  state confirmed = false
   derive target = match pending { case some(id) => id, case none => "" }
   action ask(id: string):
     pending = some(id)
-    confirmed = false
-  action confirm:
-    confirmed = true
-  action finish:
-    if confirmed && orders.includes(target):
+  action finish(choice: string?):
+    if choice == some("remove"):
       orders = orders.filter(id => id != target)
-    confirmed = false
   view:
     column:
       column:
@@ -1341,12 +1459,14 @@ component Orders:
       dialog id="remove" role="alertdialog" bind=pending close=finish aria-label=`Remove order ${target}?`:
         text "You cannot undo this."
         button "Cancel" commandfor="remove" command="close"
-        button "Remove" press=confirm destructive=true commandfor="remove" command="close"
+        button "Remove" value="remove" destructive=true commandfor="remove" command="close"
 ```
 
-Remove records the choice. When the dialog closes, including on Cancel or Escape, Exact clears `pending` and runs `finish` in one turn. `finish` still reads the opening item and checks that the order exists. Calling `preventDefault()` in a `cancel` action keeps the dialog open and preserves `pending`.
+When the dialog closes, including on Cancel or Escape, Exact clears `pending` and runs `finish` in one turn. `finish` still reads the opening item. If that order is already gone, the filter removes nothing. Calling `preventDefault()` in a `cancel` action keeps the dialog open and preserves `pending`.
 
-Assigning a different item closes the first dialog and opens a fresh one. Reset the choice in `ask` so it belongs to that opening. `finish` can also assign a different item to ask a second question. An action can assign `pending` once, and `pending` cannot use `persist`.
+The `value` of the button that closed the dialog is the argument of `finish`. With several buttons, such as Archive and Always Archive, give each its own `value`. The parameter is optional: Cancel, Escape and `close("remove")` pass `none`. To let `exact check` catch a misspelled value, declare `enum Choice = *"once" | "always"` and `choice: Choice?`. A `value` needs `command="close"` and takes the place of `press`. A dialog without `bind` passes none.
+
+Assigning a different item closes the first dialog and opens a fresh one, which starts without a value. `finish` can also assign a different item to ask a second question. An action can assign `pending` once, and `pending` cannot use `persist`.
 
 To close the dialog from an action, write `pending = none`. That runs no `finish`, because no item is left to act on.
 
@@ -1397,16 +1517,100 @@ component Stats:
 ```
 
 - `compact` goes after `inset-grouped` or `grouped`. It leaves less space between sections. The space above the first card, the space around a header or footer and the height of the rows stay as they are. A `margin-top` or `margin-bottom` of your own on a section wins. macOS has no compact spacing, so the list keeps its ordinary spacing there.
-- `readable` goes after `plain`. It asks for the platform's readable margins on a wide screen. The web, Android, Linux, Windows and macOS have none, so the list keeps its ordinary margins there.
+- `readable` goes after `plain`. On iOS and iPadOS, the text of the rows, headers and footers keeps to a width that is comfortable to read, and the lines between the rows start and end with it. The rows still reach across the list, so the highlight, a press and a swipe do too. The margins follow the list's own width and the text size, and are never less than a row's ordinary margin. The web, Android, Linux, Windows and macOS have no readable margins, so the list keeps its ordinary margins there.
 - A `strong` heading has a larger type style and the color of a label. It follows the text size and keeps the alignment of the list. In a `plain` list it has the size and color of an ordinary header.
 
-iOS refuses `compact`, `readable` and the `strong` heading for now, and macOS refuses the `strong` heading. `exact check` names the word and what to write there.
+iOS refuses `compact` and the `strong` heading for now, and macOS refuses the `strong` heading. `exact check` names the word and what to write there.
+
+### Lines between rows
+
+The platform draws the line between two rows of a grouped list. When a picture or a drawn box comes first in a row, the line starts at the title after it. The title is a `text`, or a `column` with a `text` in it. To hide one line, write `border-bottom-width=0` on the row above it or `border-top-width=0` on the row below:
+
+```contract
+component Decks:
+  state editing = false
+  action edit:
+    editing = !editing
+  view:
+    list listStyle="inset-grouped":
+      section:
+        button press=edit border-bottom-width=(editing ? 0 : none):
+          view width=36 height=36 border-radius=8 background-color="AccentColor"
+          text "Vocabulary"
+        if editing:
+          row:
+            text "New cards per day"
+            text "20"
+        row:
+          view width=36 height=36 border-radius=8 background-color="AccentColor"
+          column:
+            text "Grammar"
+            text "12 cards"
+```
+
+While the editor is open, no line stands between it and its deck. The other lines stay, and no row moves.
+
+- The line follows the title when the picture changes its width, and in right-to-left layouts. You write no inset.
+- A box with both a `width` and a `height` counts as a picture, so the line does not start at the initials in an avatar. A box that holds a control does not.
+- `none` leaves the line to the platform, as if you had not written the border.
+- With a `button`, an `input` or another control before the title, the line starts where the row's content does.
+- On the web, a row with a `position` of its own keeps its line at the start of the row's content. So does a row whose absolutely positioned child belongs to a box around the row.
+- On macOS, the line starts at the title in a `"plain"` list. In an `"inset-grouped"` or `"grouped"` list it has the same space at both ends, as in the system's own forms.
+- Android, Linux and Windows draw no lines between rows.
 
 ## Drag and drop
 
 A `link` with `draggable=true` and a `dataTransfer` is a drag source. An element with `dropAccept` and a `drop` action is a drop target. iOS, macOS and Linux carry drags from source to target. The web refuses drag sources, but an element there can take files, text and links from outside the page. Android accepts both but does not start a drag yet. `exact check windows` refuses both, but an app with its own Windows host can [offer text to other apps](https://github.com/expo/exact/blob/main/host/windows/README.md#drag-text-to-an-editor).
 
+To drag files out of the app, give the link `files` and a name for each of them. This link gives another app a copy of a file that `app.ts` [saved](typescript.md#save-a-reply-to-an-app-file):
+
+```contract
+component App:
+  view:
+    link href="/report" draggable=true dataTransfer=DataTransfer(files=["app:/data/mail/a81f.pdf"], names=["Report.pdf"]):
+      text "Report.pdf"
+```
+
+- On Linux, `files` takes paths below `app:/data/` in an app whose `app.ts` uses `exact:http`. Its `grants` need an `fs.read` line that covers them, such as `fs.read app:/data/mail`. Write each path exactly, without `..`, `%` or `\`. One drag carries at most 20 of these files and 512 MiB.
+- On iOS, macOS and Linux, `files` takes JPEG and PNG pictures below `assets/`.
+- `exact check` refuses any other path that it can read in the source, and `exact check android` refuses `files`.
+- The other app always gets a copy. The app's own file stays as it is.
+- If a file is missing on Linux when the drag starts, nothing is dragged. The log of the app names the path.
+
+On Linux, an app with drags needs [presenters with the `transfers` feature](platforms/linux.md#install-the-tools).
+
 On Linux the drop target needs a source in the same app. Give both the same literal type, such as `dataTransfer=DataTransfer(text="Peak", type="x-exact/card", data="item-41")` on the link and `dropAccept="x-exact/card"` on the target.
+
+The `text` is public: any app can take it. On Linux, leave it out to keep the item inside the app. Such an item can also move. This app moves a card between two decks:
+
+```contract
+component App:
+  state draws: string[60] = ["Oak", "Elm"]
+  state keeps: string[60] = []
+  state status = ""
+  action keep(e: DragEvent):
+    draws = draws.filter((card) => !e.items.some((item) => item.data == card))
+    keeps = keeps.concat(e.items.map((item) => item.data))
+  action finish(e: DragEvent):
+    status = (e.dropEffect == "none" ? "The card stays where it was" : "")
+  view:
+    column gap=12:
+      for card in draws key=card:
+        link href="/" draggable=true dataTransfer=DataTransfer(type="x-exact/card", data=card, effectAllowed="move") dragend=finish:
+          text card
+      column padding=24 dropAccept="x-exact/card" dropReject=keeps drop=keep:
+        text "Move here"
+        for card in keeps key=card:
+          text card
+      text status
+```
+
+- `effectAllowed` is `"copy"`, the default, or `"move"`. The pointer shows that operation over a target that accepts the item. An item with `text`, `html` or `files` can only be copied.
+- Change both decks in the `drop` action. It runs once for each drop.
+- `dragend` can take a `DragEvent`. Its `dropEffect` is `"move"` or `"copy"` after a drop, and `"none"` after a drag that was cancelled or refused. Do not remove the card there. If the drop has already removed the link, `dragend` does not run.
+- Another app cannot read the item or its type.
+
+`exact check` refuses such an item, and a `dragend` action that takes a `DragEvent`, on the other hosts. There, add `text` for a copy that other apps can also take, or offer a Move button.
 
 On macOS, a target with `dropAccept="x-exact/file"` receives regular files from Finder, without a drag source in the app:
 
@@ -1498,7 +1702,18 @@ Set the list and row heights to at least 44. Put the 44 by 44 grip first and the
 
 The action receives `none` after the last row with a grip, even when “Add…” or another section follows. Both `from` and `to` are `"choices"`. Leave `virtualized` and `reorderGroup` unset.
 
-### Reorder a grid of tiles on the web
+### Drop on a tab
+
+A tab with `dropAccept` and `drop` takes a drag from the same app in a [native tab bar or sidebar](navigation.md#tabs) of iOS and macOS. Add `dropAccept="x-exact/card" drop=receive` to the **Review** tab of the [example above](#open-a-menu-from-a-tab) and a card can be dropped on it.
+
+The action gets the same `DragEvent` as from any other target, and runs once. A drag that leaves the tab or is cancelled runs no `drop`. If a tab disappears under a drag, move the pointer out of its old row and onto the new target before releasing. Releasing alone cannot redirect the drop.
+
+- On iPadOS 18 or later, the system opens a tab when a drag rests on it. The tab’s `press` action runs once and the drop still arrives.
+- The **More** button takes no drop for the tabs it lists. On iOS 16 the native tab bar receives no drag events. `exact check ios` warns even if a tab listens only for `dragenter`, `dragover` or `dragleave`.
+
+### Reorder a grid of tiles
+
+On Android and the web, people can drag a tile to another place in a grid. The other hosts refuse the grid when you check the app.
 
 For a small grid, leave all the tiles mounted. Give the `list` one direct `for` with a unique string key per tile. Each iteration draws one element in normal flow. Give the tiles the same numeric width and height, inline or in a shared style. Put any padding or borders that vary by tile on a child. Leave `virtualized` and `reorderGroup` unset.
 
@@ -1520,7 +1735,7 @@ component App:
 
 For three fixed columns, replace `display="flex" flex-wrap="wrap"` with `display="grid" grid-template-columns="100px 100px 100px"`. Drag **b** to the first position in the second row. **c** moves left and **d** moves up to the end of the first row. Releasing calls `move("b", some("e"))` once.
 
-With a handle focused, press Space to lift, use the arrows to move, then press Enter to drop or Escape to cancel.
+On the web, focus a handle and press Space to lift, use the arrows to move, then press Enter to drop or Escape to cancel. On Android, TalkBack offers “Move earlier” and “Move later” on each handle.
 
 ## Gestures and pointer events
 
@@ -1531,9 +1746,9 @@ With a handle focused, press Space to lift, use the arrows to move, then press E
 | `swipeleft`, `swiperight` | On release after a sideways drag of at least 64 points by default | Yes | Yes | Yes | Yes | Yes |
 | `hover` | With `true` and `false` as the pointer enters and leaves | Yes | Yes | Yes | Not yet | Yes |
 | `pan` | With the distance moved | Yes | Yes | Yes | Yes | Refused |
-| `pointerdown`, `pointerup` | With a `PointerEvent` | Yes | Refused | Yes | Refused | On a range |
-| `pointermove` | With a `PointerEvent` | Yes | Refused | Yes | Refused | Refused |
-| `pointercancel` | With a `PointerEvent`, when the system takes the pointer | Yes | Refused | Refused | Refused | On a range |
+| `pointerdown`, `pointerup` | With a `PointerEvent` | Yes | Refused | Yes | [Yes](#track-one-hold) | On a range |
+| `pointermove` | With a `PointerEvent` | Yes | Refused | Yes | [While held](#track-one-hold) | Refused |
+| `pointercancel` | With a `PointerEvent`, when the system takes the pointer | Yes | Refused | Refused | [Yes](#track-one-hold) | On a range |
 | `wheel` | With a `WheelEvent` | Yes | Refused | Yes | Refused | Refused |
 
 "Not yet" means that `exact check` accepts the event, but the host does not send it yet.
@@ -1664,17 +1879,55 @@ The second button does the opposite. It fills its row, so the empty space betwee
 
 ### Track one hold
 
-On the web, Exact sends `pointerdown`, `pointermove` and `pointerup` only for the primary pointer. With two fingers down, lifting the first ends the hold. The second finger doesn't take over. `e.isPrimary` is therefore true in these three handlers.
+On the web and Android, Exact sends `pointerdown`, `pointermove` and `pointerup` only for the primary pointer. With two fingers down, lifting the first ends the hold. The second finger doesn't take over. `e.isPrimary` is therefore true in these three handlers.
 
-An element with `pointerdown` and `pointerup` hears a press of the primary button and, once, the end of that press. On the web it hears the end wherever the pointer is by then, also when the browser cancels the press. These two handlers don't take the pointer: text inside can be selected, the controls inside keep their `press`, and the elements inside and around it hear the pointer too. To keep a press from the elements around this one, call `stopPropagation()` in the `pointerdown` action. On macOS and Windows, only the innermost element with a pointer handler hears a press.
+An element with `pointerdown` and `pointerup` hears a press of the primary button and, once, the end of that press. On the web it hears the end wherever the pointer is by then, also when the browser cancels the press. These two handlers don't take the pointer: text inside can be selected, the controls inside keep their `press`, and the elements inside and around it hear the pointer too. To keep a press from the elements around this one, call `stopPropagation()` in the `pointerdown` action. On macOS, Windows and Android, only the innermost element with a pointer handler hears a press.
 
 To make an element that can be dragged, bind `pointermove` on it as well. On the web, a drag begins when the pointer has moved more than four CSS pixels. From then on the element captures the pointer: it keeps receiving moves and the release outside its bounds, the other elements hear no moves, and the drag ends without a `press`. An element around it that heard the press still hears its end. Save `e.pointerId` on `pointerdown` and handle only the moves and release that match it.
 
 Use `pointerup` to clear the hold and `press` to activate the button. A tap sends `pointerup` followed by `press`. If the browser interrupts a captured touch, the button gets `pointerup` without `press`. In both cases, `e.buttons` is zero on `pointerup`.
 
-To tell an interruption from a release, add `pointercancel` on the web and Windows, or on [a range on Linux](controls.md#sliders-and-progress). The element then hears one of the two at the end of each press: `pointerup` for a release and `pointercancel` for an interruption. Without a `pointercancel` handler it hears `pointerup` for both.
+To tell an interruption from a release, add `pointercancel` on the web, Android and Windows, or on [a range on Linux](controls.md#sliders-and-progress). The element then hears one of the two at the end of each press: `pointerup` for a release and `pointercancel` for an interruption. Without a `pointercancel` handler it hears `pointerup` for both.
 
 On macOS and Windows, the same pattern works with the mouse. If the window loses focus during a hold, the button gets the end of the press once and no `press`. On Windows, the element that hears the press also hears the release, wherever it happens. If it has `pointermove`, it receives every move until then, also outside its bounds, and moving more than four layout pixels ends the hold without a `press`. A press on a slider, a scroll bar or a text field stays with that control, so the elements around it do not hear it. A slider sends the events of its own press.
+
+On Android, an element with one of the four events hears a finger, a pen or the main button of a mouse. It keeps the pointer until the end, also outside its bounds. `e.pointerType` is `"touch"`, `"pen"` or `"mouse"`, and `e.pressure` is 0.5 on a screen that can't measure it. `pointermove` comes only during a hold, when the point has changed. Android gathers the moves of a frame, so you usually get one for each frame, with its last point.
+
+A hold on Android ends with `pointercancel`, and no `press` follows, when:
+
+- The finger moves more than a few points, in any direction, and the page or a list around the element can scroll. To keep a finger that moves sideways, set `touch-action="pan-y"` on the element. To keep every finger and hold the page still, set `touch-action="none"`.
+- A dialog or a sheet opens, or the person leaves the app or goes back.
+- A long press opens a `contextmenu` or selects text.
+- The app disables or hides the element, or another page covers it.
+
+As on the web, a `pan` or a `gesture` shares the finger with the elements in it: a drag ends their hold with `pointerup` and without a `press`.
+
+An element that an `if` removes during a hold hears nothing more, so end the hold in the action that removes it. A text field, an `iframe`, a native view and a `text` inside another `text` send no pointer events there, and `exact check` refuses the handlers on them. TalkBack and a keyboard send only `press`.
+
+This button records while it is held. A finger that scrolls away discards the recording, and a tap opens the chat. It works on the web, Android and Windows:
+
+```contract
+component Record:
+  state recording = false
+  state status = "Hold to talk"
+  action start(e: PointerEvent):
+    recording = true
+    status = "Recording"
+  action send(e: PointerEvent):
+    recording = false
+    status = "Sent"
+  action discard(e: PointerEvent):
+    recording = false
+    status = "Discarded"
+  action openChat:
+    status = "Chat open"
+  view:
+    column:
+      button "Talk" pointerdown=start pointerup=send pointercancel=discard press=openChat
+      text status
+```
+
+The next example follows the finger and also works on macOS, which refuses `pointercancel`:
 
 ```contract
 component Talk:

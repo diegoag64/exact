@@ -395,6 +395,8 @@ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
 @MainActor func bindButtonMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}
 @MainActor func refreshButtonMenus(_ host: SessionView) {}
 @MainActor func detachGestureBridge(_ id: UInt32) {}
+@MainActor func holdLeavingField(_: SessionView, _: Bool, _: [UInt32], _: [UInt32]) {}
+@MainActor func keepsLeavingField(_: SessionView, _: UIView) -> Bool { false }
 
 struct ScrollPositionWrites {
   init(_ revision: Revision, _ snapshot: Snapshot, replacing ids: [UInt32]) {}

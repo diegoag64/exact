@@ -281,21 +281,8 @@ worker_ffi! {
         }
     }
 
-    /// The worker publishes what changes, so main has nothing to take yet.
-    ///
-    /// # Safety
-    /// The caller exclusively owns this worker handle during the post. `json` is readable for
-    /// `len`.
-    #[cfg(any(exact_activities, test))]
-    unsafe fn exact_worker_activities(&mut session, json: *const u8, len: usize) -> i32 {
-        let json = String::from_utf8_lossy(slice::from_raw_parts(json, len)).into_owned();
-        match session.queue_signal(WorkerSignal::Activities(json)) {
-            Ok(_) => 0,
-            Err(error) => {
-                session.error = format!("activity facts refused ({error:?})");
-                -1
-            }
-        }
+    unsafe fn exact_worker_present_frames(&s, interval_ms: f64) -> bool {
+        s.queue_signal(WorkerSignal::Frames(interval_ms)).is_ok()
     }
 
     unsafe fn exact_worker_deadline(

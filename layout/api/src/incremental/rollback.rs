@@ -104,7 +104,7 @@ impl LayoutJob {
                 self.cancel();
                 self.state.txn.retired.clear();
                 self.state.memos_from = Epoch(u64::MAX);
-                self.state.deferred.drop_turn(&self.state.arena);
+                self.state.drop_resizes_of_turn();
                 if let Some(work) = &mut self.state.spare_work {
                     work.memos_of = Default::default();
                 }
@@ -161,6 +161,11 @@ impl LayoutJob {
                     self.tree.calc.expressions.pop();
                 } else {
                     if self.drain_turn_releases() {
+                        #[cfg(debug_assertions)]
+                        {
+                            let first = self.state.txn.first_made;
+                            self.state.txn.undone = Some(first..self.state.arena.next_id());
+                        }
                         self.clear_txn();
                         return Some(replayed);
                     }
@@ -171,6 +176,30 @@ impl LayoutJob {
         self.state.txn.ancestor_undo =
             suspended.or_else(|| local.pending().then(|| Box::new(local)));
         None
+    }
+
+    /// No cache answers with a layout that a turn made around another of its layouts and that a
+    /// rollback undid. Whatever puts one there without an observation or a record that waits has to
+    /// note the box with `note_cached`. The first layouts of an undone turn are looked for only
+    /// here, before the next turn, since `settle` takes them out.
+    #[cfg(debug_assertions)]
+    pub(super) fn assert_no_undone_layout(&mut self) {
+        let Some(undone) = self.state.txn.undone.take() else {
+            return;
+        };
+        let made = |id: &FragmentId| undone.contains(id);
+        for (node, cache) in self.state.caches.nodes() {
+            for id in cache.held().filter(made) {
+                let (epoch, around) = self.state.arena.with(id, |f| {
+                    let mut children = f.children.iter();
+                    (f.key.1, children.any(|child| made(&child.fragment)))
+                });
+                assert!(
+                    !around || epoch != self.tree.epoch(node),
+                    "{node:?} keeps {id:?} after a rollback"
+                );
+            }
+        }
     }
 
     /// One part of putting back the held boundary the record at the top of the log
@@ -296,6 +325,7 @@ impl LayoutJob {
                     }
                 }
             }
+            TxnUndo::Cached(key) => self.state.drop_answers(key),
             TxnUndo::Recorded(resize) => self.state.deferred.waiting.push(*resize),
             TxnUndo::Fields { key, snapshot } => {
                 let parent_epoch = snapshot.parent_epoch;

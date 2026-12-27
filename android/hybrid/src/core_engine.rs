@@ -104,7 +104,8 @@ pub(crate) fn boot_with_plan(
 #[cfg(all(exact_vectors, not(exact_core_product)))]
 fn binds_unlinked_shapes(plan: &Plan) -> bool {
     !cfg!(exact_bound_shapes) && exact_vector::lower::binds_shapes(plan)
-        || !cfg!(exact_bound_dashes) && exact_vector::has_live_dashes(plan)
+        || !cfg!(exact_bound_dashes)
+            && exact_vector::has_live_dashes(plan, exact_vector::Catalogue::Android)
 }
 
 #[cfg(not(any(exact_vectors, exact_core_product)))]
@@ -146,8 +147,14 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         "Android video and audio handlers require --cfg exact_native --cfg exact_audio_reports"
     } else if !cfg!(exact_video_alpha) && native_tables::stacked_video(plan) {
         "alpha on a video requires --cfg exact_video_alpha"
+    } else if !cfg!(all(exact_canvas_images, exact_video_poster))
+        && native_tables::video_poster(plan)
+    {
+        "poster requires --cfg exact_canvas_images --cfg exact_video_poster"
     } else if !cfg!(exact_media_seek) && exact_core_plan::uses_media_seek(plan) {
         "fastSeek requires --cfg exact_media_seek"
+    } else if !cfg!(exact_video_picture) && native_tables::drives_picture(plan) {
+        "picture in picture requires --cfg exact_video_picture"
     } else if !cfg!(exact_motion_transaction) && exact_core_plan::uses_motion_transaction(plan) {
         "motion requires --cfg exact_motion_transaction"
     } else if !(native && cfg!(exact_select_control)) && link::plan_uses_select(plan) {
@@ -172,10 +179,20 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
     {
         "user-select=\"text\" requires --cfg exact_android_selection"
     } else if cfg!(target_os = "android")
+        && !cfg!(exact_android_groups)
+        && exact_core_plan::uses_selection_group(plan, false)
+    {
+        "user-select on a container requires --cfg exact_android_groups"
+    } else if cfg!(target_os = "android")
         && !cfg!(exact_context_events)
         && link::plan_uses_context_menus(plan)
     {
         "contextmenu and contextPopover require --cfg exact_context_events"
+    } else if cfg!(target_os = "android")
+        && !(native && cfg!(exact_pointer_events))
+        && exact_core_plan::pointer_events(plan)
+    {
+        "pointer events require --cfg exact_native --cfg exact_pointer_events"
     } else if cfg!(target_os = "android")
         && !(native && cfg!(exact_access_actions))
         && exact_core_plan::access_actions(plan)
@@ -186,6 +203,11 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         && exact_core_plan::access_sets(plan)
     {
         "An app's own list box, tree or grid requires --cfg exact_native --cfg exact_access_sets"
+    } else if cfg!(target_os = "android")
+        && !(native && cfg!(exact_access_options))
+        && exact_core_plan::button_value(plan)
+    {
+        "-exact-accessibility-value requires --cfg exact_native --cfg exact_access_options"
     } else if cfg!(target_os = "android")
         && !(native && cfg!(exact_android_shortcuts))
         && exact_core_plan::key_shortcuts(plan)
@@ -232,6 +254,11 @@ fn check_presenters(plan: &Plan) -> Result<(), String> {
         "Android external links require --cfg exact_native --cfg exact_hrefs"
     } else if !(native && cfg!(exact_composition)) && link::plan_uses_composition(plan) {
         "Rebuild the Android host with compositionstart, compositionend and isComposing."
+    } else if cfg!(target_os = "android")
+        && !(native && cfg!(exact_focus_pairs))
+        && link::plan_uses_focus_pairs(plan)
+    {
+        "An action that takes a FocusEvent requires --cfg exact_native --cfg exact_focus_pairs"
     } else if !(native && cfg!(exact_geometry_observers)) && link::plan_uses_resize(plan) {
         "Android resize requires --cfg exact_native --cfg exact_geometry_observers"
     } else if !(native && cfg!(exact_field_sizing)) && link::plan_uses_growing_textarea(plan) {
@@ -340,6 +367,10 @@ pub(crate) fn boot_in_app(
 ) -> Result<CoreEngine, String> {
     let mut engine = from_plan(&app.app.plan_input(), session_id, platform, viewport)?;
     engine.set_rooted(rooted);
+    #[cfg(any(test, exact_android_delivery))]
+    if app.release_sequence != 0 {
+        engine.update_host_facts(|facts| facts.delivery.seq = app.release_sequence);
+    }
     // Attaching shares the installed store with the app's other windows (LLP 1172.009 E7).
     #[cfg(any(test, exact_root_settings))]
     if let Some(settings) = &app.settings {

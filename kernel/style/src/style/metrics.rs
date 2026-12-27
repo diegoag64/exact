@@ -35,7 +35,7 @@
 pub use crate::generated::MetricValue;
 use crate::generated::{StyleCodec, StyleId};
 use crate::style::{roles, StyleValue};
-pub use exact_schema::metrics::{length_in, named, number_in, value, Column};
+pub use exact_schema::metrics::{length_in, named, number_in, value, Column, READABLE_ROW_INSET};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 /// Default section label padding on a card with a fixed outer inset.
@@ -66,9 +66,10 @@ impl SheetMetric {
     }
 }
 
-/// Only the compiler's grouped row inset can carry a fixed card margin.
+/// Only the compiler's grouped row inset can carry a fixed card margin or follow the readable width.
 pub fn sheet(text: &str) -> Option<SheetMetric> {
     let (name, inset) = match text.strip_prefix("-exact-grouped-row-inset+") {
+        Some(_) if text == READABLE_ROW_INSET => ("-exact-grouped-row-inset", 0.),
         Some(s) => (
             "-exact-grouped-row-inset",
             exact_num::css_f64(s).filter(|n| *n >= 0.)?,

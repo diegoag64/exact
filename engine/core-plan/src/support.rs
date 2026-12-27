@@ -89,7 +89,7 @@ pub(crate) const URL_ROWS: bool = HOST_TOOL || crate::ANDROID_URL_BRIDGE;
 pub(crate) const SHARE_ROWS: bool = HOST_TOOL || crate::host_facts::NATIVE_SHARE;
 pub(crate) const FRAME_ROWS: bool = HOST_TOOL || cfg!(exact_android_frames);
 /// The dynamic host and an app with a command to its own document can open Find in it.
-pub(crate) const FIND_ROWS: bool = cfg!(any(not(exact_core_product), exact_mac_frames));
+pub(crate) const FIND_ROWS: bool = cfg!(any(not(exact_core_product), exact_document_commands));
 pub(crate) const SEEK_ROWS: bool = HOST_TOOL || cfg!(exact_media_seek);
 pub(crate) const MOTION_ROWS: bool = HOST_TOOL || cfg!(exact_motion_transaction);
 /// No native host answers `motion("id", then=action)` yet, so no host tool admits it.
@@ -222,6 +222,11 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         }
         "command.showPopover" | "command.hidePopover" if !apple => None,
         "style.resize" | "style.overscroll_behavior_y" if !appkit => None,
+        "style.font_variant_caps" | "style.symbol_variant" | "style.allows_tightening"
+            if !apple =>
+        {
+            None
+        }
         #[cfg(any(not(exact_core_product), exact_vector_clips, exact_vector_gradients))]
         "node.SvgDefs" if host != crate::AdmissionHost::UIKit => None,
         #[cfg(any(not(exact_core_product), exact_vector_clips))]
@@ -299,6 +304,9 @@ pub(crate) fn style_name(id: u16) -> Option<&'static str> {
         .split_once('\0')
         .map(|(name, _)| name)
 }
+
+/// The rows that show in a list, which a host answers from its own scroll reports.
+pub(crate) const VISIBLE_KEYS: &str = "resource.exactGeometry.visibleKeys";
 
 pub(crate) fn node(id: u8) -> Option<Lower> {
     SUPPORT

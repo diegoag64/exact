@@ -93,6 +93,7 @@ struct ReaderFindWindow {
     // One action can show the document and open Find.
     reader.openFind()
     await opens()
+    precondition(reader.content?.allowsLinkPreview == false)
     precondition(bar(NSButton.self).filter { !$0.isHidden }.count == 1, "only Done, no Replace")
     for letter in "old harbour" { key(String(letter)) }
     await shows("one", "typing finds the first match")

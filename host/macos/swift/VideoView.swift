@@ -89,6 +89,7 @@ final class SceneVideoView: NSView, MacBorderSurface {
     nodeId = newId
     incarnation &+= 1
     stopPlayback()
+    forgetPart(self)
     source = ""
     resolvedAssetURL = nil
     boxPaint = nil
@@ -119,6 +120,7 @@ final class SceneVideoView: NSView, MacBorderSurface {
     player?.removeAllItems()
     playerLayer.player = nil
     player = nil
+    enterPart(self, nil)
     pendingSeek = nil
     playsAfterSeek = false
     snapshotStillLayer.contents = nil
@@ -135,15 +137,24 @@ final class SceneVideoView: NSView, MacBorderSurface {
       lastLabel = label
       setAccessibilityLabel(label.isEmpty ? nil : label)
     }
+    let source = takePart(self, source, flags)
     let previous = playback
-    playback = Playback(flags: flags, fit: fit, volume: volume, rate: rate, position: position)
+    playback = Playback(
+      flags: playsPart(self) ? flags & ~2 : flags, fit: fit, volume: volume, rate: rate,
+      position: position)
     let layoutChanged = previous.fit != fit || previous.showsControls != playback.showsControls
     let sourceChanged = self.source != source || previous.bundled != playback.bundled
     if sourceChanged {
       self.source = source
       rebuildPlayer()
     } else if previous.looping != playback.looping {
-      requeue()
+      if playsPart(self), player?.currentItem != nil {
+        looper?.disableLooping()
+        looper = nil
+        watchVideo(self, player, source, nil)
+      } else {
+        requeue()
+      }
     }
     if sourceChanged || layoutChanged { updateVideoLayout() }
     // The transport owns play state and volume between authored changes.
@@ -154,21 +165,27 @@ final class SceneVideoView: NSView, MacBorderSurface {
       player.defaultRate = rate
       if player.rate != 0 { player.rate = rate }
     }
+    let part =
+      sourceChanged ? nil : changePart(self, paused: playback.paused || previous.paused)
     if position >= 0 && (sourceChanged || previous.position != position) {
       seek(to: Double(position))
+    } else if let part {
+      seek(to: part.start)
     }
     if sourceChanged || previous.paused != playback.paused {
       playsAfterSeek = false
       if playback.paused {
         player.pause()
-      } else if pendingSeek == nil, let item = player.currentItem, item.duration.isNumeric,
-        item.currentTime() >= item.duration
+      } else if pendingSeek == nil, let item = player.currentItem,
+        partRests(self) ?? (item.duration.isNumeric && item.currentTime() >= item.duration)
       {
         playsAfterSeek = true
         seek(to: .zero, on: item)
       } else {
         player.play()
       }
+    } else if part?.goesOn == true {
+      playsAfterSeek = true
     }
   }
 
@@ -247,6 +264,8 @@ final class SceneVideoView: NSView, MacBorderSurface {
     let queuePlayer = AVQueuePlayer()
     fillQueue(queuePlayer, url)
     player = queuePlayer
+    enterPart(self, queuePlayer)
+    if playsPart(self) { seek(to: .zero, on: queuePlayer.currentItem) }
     watchVideo(self, queuePlayer, source, looper)
     currentItemObserver = queuePlayer.observe(\.currentItem, options: [.initial, .new]) {
       [weak self] qPlayer, _ in
@@ -265,6 +284,7 @@ final class SceneVideoView: NSView, MacBorderSurface {
   }
 
   private func seek(to time: CMTime, on item: AVPlayerItem?) {
+    let time = withinPart(self, time)
     seekID &+= 1
     pendingSeek = (time, item)
     guard let item else { return }
@@ -272,6 +292,7 @@ final class SceneVideoView: NSView, MacBorderSurface {
       DispatchQueue.main.async {
         guard let self, self.seekID == seekID else { return }
         self.pendingSeek = nil
+        partArrived(self)
         videoMoves(self, arrived: true)
         guard self.playsAfterSeek else { return }
         self.playsAfterSeek = false
@@ -380,3 +401,15 @@ final class SceneVideoView: NSView, MacBorderSurface {
 ) {}
 @MainActor private func unwatchVideo<T: NSView>(_: T) {}
 @MainActor private func videoMoves<T: NSView>(_: T, arrived: Bool) {}
+
+// VideoPart.swift replaces these in an app that plays a part of a video.
+@MainActor private func takePart<T: NSView>(_: T, _ raw: String, _: UInt32) -> String { raw }
+@MainActor private func forgetPart<T: NSView>(_: T) {}
+@MainActor private func playsPart<T: NSView>(_: T) -> Bool { false }
+@MainActor private func enterPart<T: NSView>(_: T, _: AVPlayer?) {}
+@MainActor private func changePart<T: NSView>(_: T, paused: Bool) -> (
+  start: Double, goesOn: Bool
+)? { nil }
+@MainActor private func withinPart<T: NSView>(_: T, _ time: CMTime) -> CMTime { time }
+@MainActor private func partRests<T: NSView>(_: T) -> Bool? { nil }
+@MainActor private func partArrived<T: NSView>(_: T) {}

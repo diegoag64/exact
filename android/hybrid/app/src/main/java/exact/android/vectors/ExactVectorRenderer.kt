@@ -7,8 +7,10 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.SystemClock
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Collections
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -96,6 +98,7 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
         val roots: IntArray,
         val rows: Array<DynamicRow>,
         val bound: Map<Int, List<DynamicRow>>?,
+        val moving: List<LiveDashes>,
     )
 
     private class PartOverride(
@@ -113,12 +116,20 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
         val hasCurrent: Boolean,
         val currentArgb: Int,
         val overrides: HashMap<Int, PartOverride>,
+        val mount: Long,
         val cuts: DashCuts?,
     )
 
     private var catalogueLoaded = false
     private val records = HashMap<Int, VectorRecord>(64)
     private val nodeStates = HashMap<Int, NodeVectorState>(64)
+
+    /** The drawings with a dash offset on its way to its next value. */
+    private val moving: MutableSet<Int> = if (BOUND_DASHES) HashSet() else Collections.emptySet()
+    val moves get() = moving.isNotEmpty()
+
+    /** The drawings that a whole frame replaces, until its own values have followed them. */
+    private var replaced: Map<Int, NodeVectorState>? = null
     private val icons = VectorIconCache<VectorRecord>()
     private val iconBounds = Rect()
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -127,21 +138,32 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
     private var drawStack = IntArray(32)
 
     fun attach(scene: SceneState) {
-        scene.vectorTailHook = { buf, markDirty -> applyTail(buf, markDirty) }
-        scene.vectorClearHook = { clear() }
+        scene.vectorTailHook = { buf, markDirty ->
+            applyTail(buf, if (BOUND_DASHES) scene else null, markDirty)
+            if (BOUND_DASHES) replaced = null
+        }
+        scene.vectorClearHook = {
+            if (BOUND_DASHES) replaced = HashMap(nodeStates)
+            clear()
+        }
         scene.vectorRemoveHook = { id -> removeNode(id) }
+        if (BOUND_DASHES && MOTION_TRANSACTION) {
+            scene.landed = { for (id in moving) nodeStates[id]?.cuts?.settle(scene.still) }
+        }
     }
 
     fun clear() {
         nodeStates.clear()
+        if (BOUND_DASHES) moving.clear()
         icons.clear()
     }
 
     fun removeNode(nodeId: Int) {
         nodeStates.remove(nodeId)
+        if (BOUND_DASHES) moving.remove(nodeId)
     }
 
-    fun applyTail(buf: ByteBuffer, markDirty: (Int) -> Unit) {
+    fun applyTail(buf: ByteBuffer, scene: SceneState? = null, markDirty: (Int) -> Unit) {
         if (buf.remaining() < 4) return
         val startPos = buf.position()
         val magic = buf.int
@@ -191,11 +213,16 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
                     hasCurrent = (flags and 2) != 0,
                     currentArgb = currentArgb,
                     overrides = overrides,
+                    mount = if (BOUND_DASHES) mountOf(scene, nodeId) else 0,
                     cuts = if (BOUND_DASHES) dashCuts() else null,
                 ),
             )
         }
 
+        if (BOUND_DASHES) {
+            for ((id, state) in parsed) if (followDashes(id, state)) moving.add(id) else moving.remove(id)
+            moving.removeAll(removed.asList())
+        }
         if (whole) nodeStates.clear()
         for (id in removed) {
             if (nodeStates.remove(id) != null) markDirty(id)
@@ -204,6 +231,27 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
             nodeStates[id] = state
             markDirty(id)
         }
+    }
+
+    private fun followDashes(id: Int, next: NodeVectorState): Boolean {
+        val last = (nodeStates[id] ?: replaced?.get(id))?.takeIf { it.site == next.site && it.mount == next.mount } ?: return false
+        ensureCatalogue()
+        val moving = records[next.site]?.moving ?: return false
+        return next.cuts!!.follow(last.cuts!!, SystemClock.uptimeMillis(), moving, { last.overrides[it]?.dashes }, { next.overrides[it]?.dashes })
+    }
+
+    /** Which element has an id, which a new one can take over. It has no transition from the old one's value. */
+    private fun mountOf(scene: SceneState?, id: Int): Long =
+        if (scene == null) 0 else (scene.generation.toLong() shl 32) or (scene.nodes[id]?.generation ?: 0).toLong()
+
+    /** Moves the dashes that a transition moves, and returns whether one is still on its way. */
+    fun step(scene: SceneState, now: Long, animated: Boolean): Boolean {
+        if (!BOUND_DASHES || moving.isEmpty()) return false
+        moving.removeAll { id ->
+            scene.markEnclosingRowDirty(id)
+            nodeStates[id]?.cuts?.advance(now, animated) != true
+        }
+        return moving.isNotEmpty()
     }
 
     fun currentColorOf(nodeId: Int, fallbackInk: Int, lightInk: Int, darkInk: Int): Int {
@@ -639,10 +687,11 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
             }
             if (BOUND_DASHES && what >= ROW_DASH_OFFSET) {
                 checkNotNull(nodes[node].shape!!.liveDashes) { "vectors.bin binds missing dashes: $node" }
-                    .bind(offset = what == ROW_DASH_OFFSET)
+                    .bind(offset = what == ROW_DASH_OFFSET, site)
             }
             DynamicRow(site, what, node)
         }
+        if (BOUND_DASHES && (flags and 64) != 0) readDashTimings(r) { nodes.getOrNull(it)?.shape?.liveDashes }
         if (BOUND_DASHES && (flags and 128) != 0) readPathLengths(r) { nodes.getOrNull(it)?.shape?.liveDashes }
         return VectorRecord(
             hasViewBox = hasViewBox,
@@ -656,6 +705,7 @@ class ExactVectorRenderer internal constructor(private val files: ReleaseFiles) 
             roots = IntArray(rootList.size) { rootList[it] },
             rows = rows,
             bound = if (BOUND_SHAPES) rows.filter { it.node >= 0 }.groupBy { it.node }.ifEmpty { null } else null,
+            moving = if (BOUND_DASHES) movingDashes(nodes.mapNotNull { it.shape?.liveDashes }) else emptyList(),
         )
     }
 

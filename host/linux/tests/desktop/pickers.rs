@@ -357,7 +357,7 @@ fn an_open_file_dialog_keeps_the_count_that_it_was_opened_with() {
         .concat()
         .join("\0")
     };
-    assert!(host.pick_files(t, &files("one", "two")).unwrap());
+    assert!(host.pick_files(t, Some(&files("one", "two"))).unwrap());
     host.frame().unwrap();
     assert!(controls(&host).iter().any(|c| c.title == "one,two"));
 
@@ -367,7 +367,7 @@ fn an_open_file_dialog_keeps_the_count_that_it_was_opened_with() {
     let revision = host.snapshot().header.revision;
     let field = Event::Field {
         node: t.node,
-        action: FieldAction::Files(files("three", "four")),
+        action: FieldAction::Files(Some(files("three", "four"))),
     };
     host.engine
         .post_shown(identity, revision, t.generation, field);
@@ -379,13 +379,22 @@ fn an_open_file_dialog_keeps_the_count_that_it_was_opened_with() {
 
 /// A window with only the button of the `Attach` input.
 fn attach_button(controls: &[Control]) -> (Window, forms::picker::Field) {
+    let (parent, field, ..) = attach_button_to(controls);
+    (parent, field)
+}
+
+type Worker = (mpsc::Sender<Action>, mpsc::Receiver<Action>);
+
+/// The same with the channel to the session worker.
+fn attach_button_to(controls: &[Control]) -> (Window, forms::picker::Field, Worker) {
     let attach = controls.iter().find(|c| c.files.is_some()).unwrap();
-    let field = forms::picker::Field::new(attach.target, mpsc::channel().0);
+    let (tx, rx) = mpsc::channel();
+    let field = forms::picker::Field::new(attach.target, tx.clone());
     let parent = Window::new();
     parent.set_child(Some(&field.button));
     field.update(attach, attach.picker.as_ref().unwrap());
     parent.present();
-    (parent, field)
+    (parent, field, (tx, rx))
 }
 
 #[gtk4::test]
@@ -432,21 +441,23 @@ fn seeded_file_input_delivers_one_ordered_list_to_the_current_field() {
     let a = ["app:/tmp/picked/a/0", "one", "text/plain", "3"];
     let b = ["app:/tmp/picked/a/1", "two", "image/png", "77"];
     let both = [a, b].concat().join("\0");
-    assert!(host.pick_files(plain, &a.join("\0")).unwrap());
-    assert!(!host.pick_files(t, &both.replace("/a/", "/../")).unwrap());
-    assert!(host.pick_files(t, &both).unwrap());
+    assert!(host.pick_files(plain, Some(&a.join("\0"))).unwrap());
+    assert!(!host
+        .pick_files(t, Some(&both.replace("/a/", "/../")))
+        .unwrap());
+    assert!(host.pick_files(t, Some(&both)).unwrap());
     host.frame().unwrap();
     let next = staged.stage(controls(&host), 0);
     assert!(next.iter().any(|c| c.title
         == "Input one,two then app:/tmp/picked/a/0 text/plain 3,app:/tmp/picked/a/1 image/png 77"));
     assert!(staged.current(t, &field));
     assert!(host
-        .pick_files(t, &a.join("\0").replace("one", "lock"))
+        .pick_files(t, Some(&a.join("\0").replace("one", "lock")))
         .unwrap());
     host.frame().unwrap();
     let last = staged.stage(controls(&host), 0);
     assert!(last.iter().any(|c| c.title == "Input lock"));
-    assert!(!host.pick_files(t, &both).unwrap());
+    assert!(!host.pick_files(t, Some(&both)).unwrap());
     staged.stage(Vec::new(), 0);
     staged.stage(controls(&host), 0);
     assert!(!staged.current(t, &field));
@@ -459,11 +470,11 @@ fn seeded_collection_files_recheck_the_field_before_dispatch() {
     let (target, _) = selected(&controls(&host), "Attach");
     let identity = host.engine.shown_identity();
     let revision = host.snapshot().header.revision;
-    let mut deliver = |generation| {
-        let wire = ["app:/tmp/picked/key/0", "lock", "text/plain", "4"].join("\0");
+    let wire = ["app:/tmp/picked/key/0", "lock", "text/plain", "4"].join("\0");
+    let mut deliver = |generation, files: Option<&str>| {
         let field = Event::Field {
             node: target.node,
-            action: FieldAction::Files(wire),
+            action: FieldAction::Files(files.map(str::to_owned)),
         };
         assert_eq!(
             host.engine
@@ -472,9 +483,14 @@ fn seeded_collection_files_recheck_the_field_before_dispatch() {
         );
         host.engine.run()
     };
-    assert_eq!(deliver(target.generation + 1), Verdict::Dropped);
+    assert_eq!(
+        deliver(target.generation + 1, Some(&wire)),
+        Verdict::Dropped
+    );
+    // No action hears of a dismissal.
+    assert_eq!(deliver(target.generation, None), Verdict::Dropped);
     // The filter is advisory. Input disables the field before change.
-    assert_eq!(deliver(target.generation), Verdict::Accepted);
+    assert_eq!(deliver(target.generation, Some(&wire)), Verdict::Accepted);
     host.settle().unwrap();
     host.frame().unwrap();
     assert!(controls(&host).iter().any(|c| c.title == "Input lock"));
@@ -511,6 +527,7 @@ fn label_click_must_begin_and_end_outside_the_control() {
 }
 
 /// Runs GTK until `ready` finds something.
+#[track_caller]
 fn until<T>(ready: impl Fn() -> Option<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -522,48 +539,63 @@ fn until<T>(ready: impl Fn() -> Option<T>) -> T {
     }
 }
 
-#[gtk4::test]
-#[ignore = "requires a GTK display"]
-#[allow(deprecated)] // `GtkFileDialog` opens this window where no portal answers.
-fn a_failed_import_leaves_the_file_button_ready_for_another_try() {
-    // GTK adds what the dialog returns to the recently used files in this directory.
+/// Runs a display test of this file in a process with a data directory of its own, because GTK
+/// adds what a file dialog returns to the recently used files there. Returns whether this is
+/// that process.
+fn keeps_recent_files_apart(test: &str) -> bool {
     const CHILD: &str = "EXACT_TEST_RECENT_FILES";
-    if std::env::var_os(CHILD).is_none() {
-        let name = concat!(
-            module_path!(),
-            "::a_failed_import_leaves_the_file_button_ready_for_another_try"
-        );
-        let name = name.split_once("::").unwrap().1;
-        let home = tempfile::tempdir().unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([name, "--exact", "--ignored", "--nocapture"])
-            .env("XDG_DATA_HOME", home.path())
-            .env(CHILD, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        return;
+    if std::env::var_os(CHILD).is_some() {
+        return true;
     }
-    use gtk4::{gio, FileChooserDialog, ResponseType};
+    let name = format!("{}::{test}", module_path!());
+    let name = name.split_once("::").unwrap().1;
+    let home = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--ignored", "--nocapture"])
+        .env("XDG_DATA_HOME", home.path())
+        .env(CHILD, "1")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    false
+}
+
+/// `NARROW` with an action that adds each failure and each dismissal to the log.
+fn listening() -> Host {
     let source = NARROW
-        .replace("change=picked", "change=picked error=failed")
+        .replace("change=picked", "change=picked error=failed cancel=dismissed")
         .replace(
             "  action narrow:",
-            "  action failed(message: string):\n    log = log + message\n  action narrow:",
+            "  action failed(message: string):\n    log = log + message\n  action dismissed:\n    log = log + \" cancel\"\n  action narrow:",
         );
     let plan = contract::compile(&source).unwrap();
     let links = api::desktop_links();
     let mut host: Host = Host::boot_product(plan, "/", (), (), (400, 500), links).unwrap();
     host.frame().unwrap();
+    host
+}
+
+/// The window that `GtkFileDialog` opens where no portal answers.
+#[allow(deprecated)]
+fn file_dialog() -> Option<gtk4::FileChooserDialog> {
+    let mut windows = Window::list_toplevels().into_iter();
+    windows.find_map(|w| {
+        w.downcast()
+            .ok()
+            .filter(|d: &gtk4::FileChooserDialog| d.is_visible())
+    })
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+#[allow(deprecated)]
+fn a_failed_import_leaves_the_file_button_ready_for_another_try() {
+    if !keeps_recent_files_apart("a_failed_import_leaves_the_file_button_ready_for_another_try") {
+        return;
+    }
+    let mut host = listening();
     let mut staged = input::Pickers::default();
-    let frame = staged.stage(controls(&host), 0);
-    let attach = frame.iter().find(|c| c.files.is_some()).unwrap();
-    let (tx, rx) = mpsc::channel();
-    let field = forms::picker::Field::new(attach.target, tx.clone());
-    let parent = Window::new();
-    parent.set_child(Some(&field.button));
-    field.update(attach, attach.picker.as_ref().unwrap());
-    parent.present();
+    let (parent, field, (tx, rx)) = attach_button_to(&staged.stage(controls(&host), 0));
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("one.txt");
     let mut store = forms::files::Store::default();
@@ -571,18 +603,14 @@ fn a_failed_import_leaves_the_file_button_ready_for_another_try() {
     for (title, log) in [("Attach", "Waitingcopy-failed"), ("one.txt", "one.txt")] {
         std::fs::write(&path, "1").unwrap();
         field.button.emit_clicked();
-        let dialog = until(|| {
-            let mut windows = Window::list_toplevels().into_iter();
-            windows.find_map(|w| w.downcast::<FileChooserDialog>().ok())
-        });
-        let file = gio::File::for_path(&path);
-        dialog.set_file(&file).unwrap();
+        let dialog = until(file_dialog);
+        dialog.set_file(&gtk4::gio::File::for_path(&path)).unwrap();
         // The dialog reads the folder before it selects the file.
         until(|| (dialog.files().n_items() == 1).then_some(()));
         if title == "Attach" {
             std::fs::remove_file(&path).unwrap();
         }
-        dialog.response(ResponseType::Accept);
+        dialog.response(gtk4::ResponseType::Accept);
         // The worker gets the answer of the dialog and then the finished copy.
         for _ in 0..2 {
             let Action::Files(job) = until(|| rx.try_recv().ok()) else {
@@ -595,4 +623,96 @@ fn a_failed_import_leaves_the_file_button_ready_for_another_try() {
         assert!(controls(&host).iter().any(|c| c.title == log), "{log}");
     }
     glib::MainContext::default().block_on(native::destroy(&parent));
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+#[allow(deprecated)]
+fn seeded_a_dismissed_file_dialog_sends_one_cancel_and_keeps_the_selection() {
+    let name = "seeded_a_dismissed_file_dialog_sends_one_cancel_and_keeps_the_selection";
+    if !keeps_recent_files_apart(name) {
+        return;
+    }
+    let mut host = listening();
+    let mut staged = input::Pickers::default();
+    let (parent, field, (tx, rx)) = attach_button_to(&staged.stage(controls(&host), 0));
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("one.txt");
+    std::fs::write(&path, "1").unwrap();
+    let mut store = forms::files::Store::default();
+    let caption = |text: &str| (field.button.label()? == text).then_some(());
+    let job = || match until(|| rx.try_recv().ok()) {
+        Action::Files(job) => *job,
+        _ => panic!("missing answer"),
+    };
+    let mut handle = |host: &mut Host, job| {
+        store.handle(job, &tx, None, host).unwrap();
+        host.frame().unwrap();
+    };
+    let log = |host: &Host, text: &str| controls(host).iter().any(|c| c.title == text);
+    let closed = || file_dialog().is_none().then_some(());
+
+    let choose = || {
+        field.button.emit_clicked();
+        let dialog = until(file_dialog);
+        dialog.set_file(&gtk4::gio::File::for_path(&path)).unwrap();
+        until(|| (dialog.files().n_items() == 1).then_some(()));
+        dialog.response(gtk4::ResponseType::Accept);
+        until(closed);
+        // The dialog is told of a cancellation once GTK has nothing else to do.
+        while glib::MainContext::default().iteration(false) {}
+    };
+
+    choose();
+    handle(&mut host, job());
+    handle(&mut host, job());
+    until(|| caption("one.txt"));
+    assert!(log(&host, "one.txt"));
+
+    // Cancel in the dialog.
+    field.button.emit_clicked();
+    until(file_dialog).response(gtk4::ResponseType::Cancel);
+    handle(&mut host, job());
+    until(closed);
+    assert!(log(&host, "one.txt cancel"));
+    assert!(caption("one.txt").is_some());
+
+    // The button that opened the dialog closes it too.
+    field.button.emit_clicked();
+    until(file_dialog);
+    field.button.emit_clicked();
+    assert!(caption("one.txt").is_some());
+    handle(&mut host, job());
+    until(closed);
+    assert!(log(&host, "one.txt cancel cancel"));
+
+    // The button stops an import whose copy waits for the worker.
+    choose();
+    handle(&mut host, job());
+    let copied = job();
+    field.button.emit_clicked();
+    handle(&mut host, job());
+    handle(&mut host, copied);
+    until(|| caption("one.txt"));
+    assert!(log(&host, "one.txt cancel cancel cancel"));
+    while glib::MainContext::default().iteration(false) {}
+    let windows = Window::list_toplevels();
+    assert_eq!(windows.iter().filter(|w| w.is_visible()).count(), 1);
+
+    // The worker gives up an import on its own thread, and the field leaves.
+    let child = parent.child().unwrap();
+    choose();
+    forms::files::tests::cancel_on_another_thread(job());
+    parent.set_child(gtk4::Widget::NONE);
+    parent.set_child(Some(&child));
+    until(|| child.is_mapped().then_some(()));
+
+    // The field leaves while its dialog is open.
+    field.button.emit_clicked();
+    until(file_dialog);
+    parent.set_child(gtk4::Widget::NONE);
+    until(closed);
+    glib::MainContext::default().block_on(native::destroy(&parent));
+    assert!(rx.try_recv().is_err());
+    assert!(log(&host, "one.txt cancel cancel cancel"));
 }

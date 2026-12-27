@@ -5,14 +5,32 @@ class SnapScroll: SnapScrollBase {
   var snapDragStart = CGPoint.zero
   var snapSettle: (release: CGPoint, target: CGPoint)?
 
-  // A coasting scroller claims a touch before the finger shows a direction. A vertical scroller
-  // inside a horizontal one tracks that touch too. UIKit keeps it still during a sideways drag.
+  // A coasting pager claims a touch before the finger shows a direction. Let its list track it too.
   @objc(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:)
   func sharesCoastingPan(_ pan: UIGestureRecognizer, _ other: UIGestureRecognizer) -> Bool {
     guard pan === panGestureRecognizer, let outer = other.view as? SnapScroll,
       other === outer.panGestureRecognizer, outer.isDecelerating, isDescendant(of: outer)
     else { return false }
     return gestureScrollAxes(self) == 2 && gestureScrollAxes(outer) == 1
+  }
+
+  // UIKit can admit both pans even for a sideways flick. Once the direction is known, decline
+  // the list's pan without cancelling the pager's. A diagonal drag can still move both.
+  override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+    guard super.gestureRecognizerShouldBegin(gesture) else { return false }
+    guard gesture === panGestureRecognizer else { return true }
+    let travel = panGestureRecognizer.translation(in: nil)
+    guard abs(travel.x) > 2 * abs(travel.y) else { return true }
+    var parent = superview
+    while let view = parent {
+      if let outer = view as? SnapScroll, outer.isDragging,
+        sharesCoastingPan(gesture, outer.panGestureRecognizer)
+      {
+        return false
+      }
+      parent = view.superview
+    }
+    return true
   }
 }
 

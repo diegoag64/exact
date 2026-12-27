@@ -1360,3 +1360,21 @@ fn a_press_changes_opacity_and_scale() {
     }
     assert!(page.contains("transition:scale 0.3s linear"), "{page}");
 }
+
+#[test]
+fn small_capitals_print_and_the_native_type_options_are_refused_by_name() {
+    let page = |style: &str| format!("component App:\n  view:\n    text \"Go\" {style}\n");
+    let (_dir, request) = crate::regressions_tests::fixture(&page(""));
+    let check = |style: &str| {
+        crate::check_source(&request.app.join("app.contract"), &page(style))
+            .iter()
+            .map(|found| found.message.clone())
+            .collect::<Vec<_>>()
+    };
+    let caps = check(r#"font-variant-caps="small-caps""#);
+    assert!(caps.is_empty(), "{caps:?}");
+    for (name, value) in [("allows-tightening", "true"), ("symbol-variant", "fill")] {
+        let found = check(&format!("-exact-{name}=\"{value}\""));
+        assert!(found.iter().any(|said| said.contains(name)), "{found:?}");
+    }
+}

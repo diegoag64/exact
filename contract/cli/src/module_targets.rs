@@ -38,9 +38,7 @@ fn reached(plan: &Plan) -> impl Iterator<Item = (&str, &str, &str, &str)> {
         let (slice, digest) = match provider {
             local::MAPS_PROVIDER => (
                 "core",
-                extension
-                    .strip_prefix(local::maps::CAMERA)
-                    .or_else(|| extension.strip_prefix(local::maps::OVERLAYS)),
+                extension.strip_prefix(local::maps::Level::from_extension(extension).prefix()),
             ),
             _ => {
                 let view = local::standard_view(provider)?;
@@ -105,8 +103,13 @@ impl SourceMap {
 
 type Location = (PathBuf, [u32; 3]);
 
+/// Where the app imports the source of this name.
+pub(crate) fn import(sources: &Sources, name: &str) -> Option<Span> {
+    Some(sources.imports.iter().find(|i| i.name == name)?.span)
+}
+
 fn module_use(sources: &Sources, name: &str) -> Option<Location> {
-    let at = sources.imports.iter().find(|i| i.name == name)?.span;
+    let at = import(sources, name)?;
     Some((sources.path(at).into(), [at.line, at.col, at.end_col]))
 }
 
@@ -156,6 +159,23 @@ fn declaration(pkg: &str, digest: &str, sources: Option<&Sources>, input: &Path)
     (plan_digest(text.as_bytes()) == digest).then(|| serde_json::from_str(&text).ok())?
 }
 
+/// Refuse a plan that holds only what another platform shows. `chosen` is the platform whose
+/// files `use … by platform` lines selected.
+fn check_platform(
+    plan: &Plan,
+    chosen: Option<&str>,
+    target: &str,
+) -> Result<(), Vec<CompileError>> {
+    if plan.check_page_target(target).is_ok() && chosen.is_none_or(|known| known == target) {
+        return Ok(());
+    }
+    Err(vec![name_error(
+        "page-platform-target",
+        format!("This plan is for another platform. Rebuild it for {target}."),
+        Span::default(),
+    )])
+}
+
 /// Check the reached package declarations for the build's target.
 pub fn check_plan_target(
     plan: &Plan,
@@ -163,13 +183,7 @@ pub fn check_plan_target(
     map: Option<&SourceMap>,
     input: &Path,
 ) -> Result<(), Vec<CompileError>> {
-    if plan.check_page_target(target).is_err() {
-        return Err(vec![name_error(
-            "page-platform-target",
-            format!("Rebuild the plan for {target} to read exactPage().platform"),
-            Span::default(),
-        )]);
-    }
+    check_platform(plan, None, target)?;
     if map.is_none()
         && !matches!(target, "ios" | "macos")
         && exact_core_plan::native_tables::plan_uses_return_default(plan)
@@ -205,6 +219,11 @@ pub fn check_plan_target(
     }
     if map.is_none() && exact_core_plan::scroll_clip_margin(plan) {
         if let Some(error) = scroll_clip_margin_refusal(target, Span::default()) {
+            return Err(vec![error]);
+        }
+    }
+    if map.is_none() && exact_core_plan::max_zoom(plan) {
+        if let Some(error) = max_zoom_refusal(target, Span::default()) {
             return Err(vec![error]);
         }
     }
@@ -278,6 +297,17 @@ fn check_target_with(
             Span::default(),
         )]);
     }
+    if let Some(error) = map_user_refusal(plan, target, sources) {
+        return Err(vec![error]);
+    }
+    if local::maps::Level::of(plan).has_points() && matches!(target, "ios" | "macos") {
+        let message = "`map-points` needs Android or the web. On iOS and macOS, draw the places that `onregionchange` shows, up to about 200, with `map-marker`.";
+        return Err(vec![name_error(
+            "contract-view-prop",
+            message.into(),
+            Span::default(),
+        )]);
+    }
     if sources.is_none() && !can_bind_dialog(target) && binds_dialog(plan) {
         return Err(vec![dialog_bind_refusal(target, Span::default())]);
     }
@@ -340,10 +370,13 @@ fn check_target_with(
     // Some of these share a slice with `writeText`, which these targets have.
     for row in &plan.modules {
         let package = local::provider_interface(plan.str(row.package));
-        if let Some(message) = clipboard_refusal(package, plan.str(row.declared), target) {
+        if let Some(message) = call_refusal(package, plan.str(row.declared), target) {
             let name = plan.str(plan.source(row.source).name);
             errors.push(at_use(name, "contract-module-target-unsupported", message));
         }
+    }
+    for (name, message) in option_refusals(plan, target) {
+        errors.push(at_use(name, "contract-module-target-unsupported", message));
     }
     errors.is_empty().then_some(()).ok_or(errors)
 }
@@ -429,6 +462,8 @@ struct SavedAdmission<T> {
     linked_locals: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     used_elsewhere: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    platform: Option<String>,
     packages: T,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     declarations: Option<String>,
@@ -548,6 +583,7 @@ fn encode_admission(
         source_root: portable_path(&sources.admission_root),
         linked_locals: sources.linked_locals.clone(),
         used_elsewhere: sources.used_elsewhere.clone(),
+        platform: sources.platform.clone(),
         packages,
         declarations,
         text_template,
@@ -952,6 +988,7 @@ fn saved_requirements(
         })
         .collect();
     if role == "app" {
+        check_platform(plan, record.platform.as_deref(), "web")?;
         let target = check_target_with(plan, "web", None, input, |pkg, digest| {
             selected.iter().find_map(|(row, declaration)| {
                 let declaration = declaration.as_ref()?;

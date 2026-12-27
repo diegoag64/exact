@@ -26,6 +26,7 @@ import UIKit
 
 // An app with `compositionstart` links the concrete overloads.
 extension SessionView {
+  @inline(__always) func forgetDraft<T>(_ input: T) {}
   @inline(__always) func keepDraft<T>(_ input: T, _ id: UInt32) {}
   @inline(__always) func beginComposition<T>(
     _ input: T, _ head: Int, _ tail: Int, _ events: UInt32
@@ -36,6 +37,8 @@ extension SessionView {
 extension SessionView {
   func forgetMarkedRange(_ input: TextInputView) {
     objc_setAssociatedObject(input, MarkedRange.key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    // A reused view must not start with the text of its former field.
+    forgetDraft(input)
   }
 
   func observeMarkedRange(_ input: TextInputView, beforeWrite: String? = nil) {

@@ -291,6 +291,13 @@ class SceneSelectView: MacFormView {
   }
 }
 
+@MainActor func macGroupTabStop(_ control: NSControl) -> Bool {
+  guard MacKeyGroups.enabled, macHasTabRanks, let form = control.superview as? MacFormView,
+    let host = form.host, let scene = host.snapshot
+  else { return false }
+  return host.keyGroups.asked(form.nodeId, scene) == true
+}
+
 private final class MacCheckbox: NSButton {
   override var canBecomeKeyView: Bool { isMacTabStop || super.canBecomeKeyView }
 }

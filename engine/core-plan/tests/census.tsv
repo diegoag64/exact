@@ -312,7 +312,7 @@ used	opcode.Ne	391
 used	opcode.Neg	160
 used	opcode.None	742
 used	opcode.Not	865
-used	opcode.Number	13351
+used	opcode.Number	13364
 used	opcode.PendingMoreResource	2
 used	opcode.PendingMutation	25
 used	opcode.PendingResource	100
@@ -321,7 +321,7 @@ used	opcode.Record	332
 used	opcode.Refresh	29
 used	opcode.Rem	16
 used	opcode.RetryResource	2
-used	opcode.Return	37955
+used	opcode.Return	37968
 used	opcode.Send	80
 used	opcode.Some	127
 used	opcode.StoreSlot	2209
@@ -329,9 +329,9 @@ used	opcode.Str	27621
 used	opcode.Sub	432
 used	opcode.Unit	917
 used	opcode.Unwrap	936
-used	pool.code	277950
+used	pool.code	277974
 used	pool.data	834
-used	pool.strings	14051
+used	pool.strings	14050
 used	prop.accessibilityBusy	3
 used	prop.accessibilityChecked	24
 used	prop.accessibilityControls	25
@@ -369,7 +369,7 @@ used	prop.disabledStyled	30
 used	prop.draggable	1
 used	prop.editable	7
 used	prop.enterKeyHint	3
-used	prop.estimatedItemHeight	19
+used	prop.estimatedItemHeight	22
 used	prop.fetchpriority	2
 used	prop.focusGuide	6
 used	prop.fontShorthand	164
@@ -540,7 +540,7 @@ used	stdlib.toString	1525
 used	stdlib.toUpperCase	2
 used	stdlib.top	79
 used	stdlib.trim	49
-used	style-binding.implied	7088
+used	style-binding.implied	7090
 used	style.accent_color	1
 used	style.align_items	504
 used	style.align_self	44
@@ -588,13 +588,13 @@ used	style.font_variant_numeric	72
 used	style.font_weight	735
 used	style.glass_tint	1
 used	style.grid_template_columns	4
-used	style.height	741
+used	style.height	745
 used	style.hyphens	26
 used	style.justify_content	279
 used	style.left	153
 used	style.letter_spacing	27
 used	style.line_clamp	21
-used	style.line_height	24
+used	style.line_height	26
 used	style.margin_bottom	21
 used	style.margin_left	34
 used	style.margin_right	36
@@ -649,7 +649,7 @@ used	style.translate	2
 used	style.translate_percent	2
 used	style.translate_z	2
 used	style.white_space	84
-used	style.width	681
+used	style.width	685
 used	style.x	2
 used	style.y	2
 used	style.z_index	5
@@ -659,7 +659,7 @@ used	table.actions	849
 used	table.activity_slots	16
 used	table.args	899
 used	table.arms	1835
-used	table.bindings	32634
+used	table.bindings	32647
 used	table.component_def_frames	8
 used	table.component_defs	19
 used	table.component_use_actions	41

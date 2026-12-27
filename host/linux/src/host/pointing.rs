@@ -90,6 +90,13 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         match self.hit(x, y).filter(|&n| self.enabled(n)) {
             Some(n) if self.editable(n) => Cursor::Text,
             Some(n)
+                if self.text_action(n)
+                    && self.kind(n) == Some(Kind::Text)
+                    && self.snapshot.parent(n).and_then(|p| self.kind(p)) == Some(Kind::Text) =>
+            {
+                Cursor::Link
+            }
+            Some(n)
                 if self
                     .companion
                     .nodes

@@ -20,6 +20,7 @@ mod appkit;
 pub use appkit::appkit_workspace_refusal;
 pub use appkit::{appkit_presenter_refusals, appkit_scale_keyframes, appkit_scale_pairs};
 mod atoms;
+pub mod command;
 pub use atoms::{check_atoms, check_canvas_atoms};
 mod decorations;
 pub use decorations::check_decorations;
@@ -112,6 +113,11 @@ pub fn emit_collection(plan: &exact_plan::collection::CollectionPlan) -> String 
     links
 }
 
+/// Whether the design has an axis, or a dial that changes while the app runs.
+fn changes_colours(plan: &Plan) -> bool {
+    !plan.axes.is_empty() || plan.has_dials()
+}
+
 /// The code storage and evaluator features an archive needs for this plan.
 pub fn archive_code(plan: &Plan) -> exact_plan::code_links::Archive {
     exact_plan::code_links::Archive {
@@ -134,7 +140,8 @@ pub fn archive_code(plan: &Plan) -> exact_plan::code_links::Archive {
         run_room: exact_core_plan::pads_runs(plan),
         text_language: exact_core_plan::text_language(plan),
         accent_roles: predicates::follows_accent(plan),
-        theme_modes: !plan.axes.is_empty(),
+        theme_modes: changes_colours(plan),
+        dials: plan.has_dials(),
     }
 }
 
@@ -333,15 +340,33 @@ fn link_product<const EMIT: bool>(
     if any || has("style.fit") {
         out.push_str(exact_plan::code_links::TEXT_FIT);
     }
+    if any
+        || has("style.font_variant_caps")
+        || has("style.symbol_variant")
+        || has("style.allows_tightening")
+    {
+        out.push_str(exact_plan::code_links::FACE_OPTIONS);
+    }
     if reach == Reach::Development || exact_core_plan::text_language(p) {
         out.push_str(exact_plan::code_links::TEXT_LANGUAGE);
     }
-    if any || !p.axes.is_empty() {
+    if any || changes_colours(p) {
         out.push_str(exact_plan::code_links::THEME_MODES);
+    }
+    if p.has_dials() {
+        out.push_str(exact_plan::code_links::DIALS);
     }
     let labels = matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit);
     if labels && (reach == Reach::Development || exact_core_plan::pads_runs(p)) {
         out.push_str(exact_plan::code_links::RUN_ROOM);
+    }
+    // Rows that no timer moves change once for each event, which a whole render can afford.
+    let paced = !p.timers.is_empty();
+    if any || paced && exact_core_plan::lists::refreshes_rows(p) {
+        out.push_str(exact_plan::code_links::LIST_REFRESH);
+    }
+    if any || paced && exact_core_plan::computes_translate(p) {
+        out.push_str(exact_plan::code_links::MOVED_ROWS);
     }
     if any || p.has_http_context() {
         out.push_str(exact_plan::code_links::REREADS);
@@ -703,19 +728,14 @@ fn link_product<const EMIT: bool>(
                 && (plan_uses_element_scroll(p)
                     || leaves_app
                     || has("command.fastSeek")
-                    || has("command.motion"))
-            || apple
-                && [
-                    "command.requestPictureInPicture",
-                    "command.exitPictureInPicture",
-                    "send.commitTextRange",
-                ]
-                .into_iter()
-                .any(has)
+                    || has("command.motion")
+                    || has("command.requestPictureInPicture")
+                    || has("command.exitPictureInPicture"))
+            || apple && has("send.commitTextRange")
+            || apple && plan::document_commands_required(p)
             || host == AdmissionHost::AppKit
                 && (has("command.saveFile.text")
                     || plan_closes_window(p)
-                    || plan::document_commands_required(p)
                     || plan::lists::uses_selection(p)),
     );
     select(plan::ROOT_FONT, plan::sets_root_font(used));

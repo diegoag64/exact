@@ -276,3 +276,32 @@ fn an_edit_between_two_resizes_writes_no_records_for_a_later_one() {
     assert!(6 * last("rere") < 5 * recorded);
     assert_eq!(last("reree"), recorded);
 }
+
+/// Where a wrapping row breaks, an item counts with the least width of its content, which is over
+/// its flex basis here. Each edit that keeps that width stays in the text, however many are beside
+/// it, also where the fast path leaves another box of the page to the general solver.
+#[test]
+fn an_edit_stays_in_an_item_that_is_wider_than_its_flex_basis() {
+    let row = |flex_wrap| BoxStyle {
+        flex_wrap,
+        ..flex(FlexDirection::Row)
+    };
+    let item = BoxStyle {
+        flex_grow: 1.,
+        flex_basis: px(0.),
+        ..column()
+    };
+    let words = || text(style(Display::Block), 2);
+    for wrap in [FlexWrap::Wrap, FlexWrap::WrapReverse] {
+        let [few, many] = [4, 40].map(|lines| {
+            let lines = (0..lines).map(|_| node(column(), vec![words()])).collect();
+            let wide = node(row(FlexWrap::Wrap), vec![node(item.clone(), lines)]);
+            let below = node(row(wrap), vec![words()]);
+            let tree = node(wide_column(300.), vec![wide, below]);
+            let edits = [1, 2, 1, 2].map(|words| Edit::Text(4, words));
+            let [work, _] = assert_fresh(tree, &edits);
+            work[1..].to_vec()
+        });
+        assert_eq!(few, many);
+    }
+}

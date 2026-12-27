@@ -135,6 +135,11 @@ pub trait Native {
         false
     }
 
+    /// The delegate shows the last node it took as one picture with all that is in it.
+    fn blends(&self) -> bool {
+        false
+    }
+
     fn replay(&mut self, _frame: &mut Frame, _quads: &[Quad]) {}
 }
 
@@ -145,18 +150,23 @@ impl<F: FnMut(u32, Kind, Rect) -> bool> Native for F {
 }
 
 #[cfg(feature = "desktop")]
-pub(crate) struct Scoped<F> {
+pub(crate) struct Scoped<'a, F> {
     pub composes: bool,
+    pub blends: &'a std::cell::Cell<bool>,
     pub delegate: F,
 }
 
 #[cfg(feature = "desktop")]
-impl<F: FnMut(u32, Kind, Rect, Palette) -> bool> Native for Scoped<F> {
+impl<F: FnMut(u32, Kind, Rect, Palette) -> bool> Native for Scoped<'_, F> {
     fn delegate_scoped(&mut self, id: u32, kind: Kind, rect: Rect, palette: Palette) -> bool {
         (self.delegate)(id, kind, rect, palette)
     }
 
     fn composes(&self) -> bool {
         self.composes
+    }
+
+    fn blends(&self) -> bool {
+        self.blends.get()
     }
 }

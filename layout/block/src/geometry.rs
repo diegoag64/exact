@@ -284,9 +284,8 @@ impl Metrics {
                 self.grows[0] = s.automatic_content_minimum(0);
             }
         } else if self.size == [None; 2] && !sp.ignore_own_size[0] {
-            if !s.min_size[1].is_auto() {
-                self.min[0] = self.clamp(0, raw(self.min[1], 0));
-            }
+            // The least height is the box's own edges, also where no minimum is set.
+            self.min[0] = self.clamp(0, raw(self.min[1], 0));
             if self.max[1] != U::MAX {
                 self.max[0] = self.max[0].min(raw(self.max[1], 0).max(self.min[0]));
             }

@@ -159,6 +159,10 @@ pub(crate) fn publish(plan: &Plan, page: &mut Page) {
         .any(|(_, node)| crate::press_keys::widget(plan, &node));
     let source = crate::routes::select_template(&source, "press-keys", widgets);
     let pads = exact_core_plan::names_shortcut(plan, exact_stdlib::shortcut::names_gamepad);
-    let source = crate::routes::select_template(&source, "pads", pads);
+    let mut source = crate::routes::select_template(&source, "pads", pads);
+    if !policy.when_hidden.is_empty() {
+        use crate::projection::props::idref::field;
+        source = field::read_authored(field::authored(plan), &source);
+    }
     page.run_once(&format!("{{const policy={flags};{source}}}"));
 }

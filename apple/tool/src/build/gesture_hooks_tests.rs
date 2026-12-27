@@ -22,7 +22,7 @@ fn a_text_seed_links_the_gesture_readers_each_host_can_use_later() {
         (BuildAction::Compile, Some(&canvas), false, false),
         (BuildAction::Compile, Some(&canvas_calls), false, false),
         (
-            BuildAction::ModuleHost(std::path::Path::new("kit")),
+            BuildAction::ModuleHost(std::path::Path::new("kit"), false),
             None,
             true,
             true,

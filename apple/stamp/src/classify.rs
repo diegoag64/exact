@@ -17,7 +17,7 @@ use exact_module_schema::closure::{
     check_ota_containment, ArtifactKind, ArtifactSurfaceSet, SurfaceEntry,
 };
 use exact_module_schema::{local, GrantSpec};
-use exact_plan::{BindingKind, BindingsRow, NodesId, NodesRow, Plan};
+use exact_plan::{BindingKind, BindingsId, BindingsRow, NodesId, NodesRow, Plan};
 use exact_schema::StyleId;
 use exact_toolchain_api::{plan_ios_build_mode, HostBuildMode};
 pub use exact_toolchain_api::{HostEnvironment, Target};
@@ -146,6 +146,8 @@ pub struct ClassifyRequest<'a> {
     pub host_env: HostEnvironment,
     /// A release links its own host and has no development template.
     pub development_host: Option<DevelopmentHost<'a>>,
+    /// The app keeps secrets, so its link signs the app's private Keychain group.
+    pub keeps_secrets: bool,
 }
 
 pub(crate) struct ClassifiedCompiled {
@@ -166,9 +168,13 @@ pub fn simulator_link_fields(
         ("associatedDomains", "associated_domains_unlinked"),
         ("keychainGroups", "keychain_groups_unlinked"),
         ("appGroups", "app_groups_unlinked"),
+        ("mailClient", "mail_client_unlinked"),
     ]
     .into_iter()
-    .filter(|(key, _)| manifest.json["host"]["ios"][key].get(0).is_some())
+    .filter(|(key, _)| {
+        let value = &manifest.json["host"]["ios"][key];
+        value == true && *key == "mailClient" || value.get(0).is_some()
+    })
 }
 
 pub fn classify(req: &ClassifyRequest<'_>) -> Result<PlanClassification, StampError> {
@@ -347,7 +353,8 @@ pub(crate) fn classify_and_compile(
         req.overrides,
         template.map_or(&manifest.name, |t| &t.executable_name),
         req.development_host.map(|dev| dev.manifest.sdk.clone()),
-    )?;
+    )?
+    .with_languages(req.app_dir, &manifest)?;
     let local = packages.values().any(|id| id.starts_with("local/"));
     let mut entitlements = Entitlements::new(
         &manifest,
@@ -355,7 +362,7 @@ pub(crate) fn classify_and_compile(
         req.sdk,
         development,
         local || exact_core_link::plan_uses_native_views(&plan),
-        account,
+        account || req.keeps_secrets,
     );
     let signs = |grant: &str| grant == APPLE_SIGN_IN || local::signs_entitlements(grant);
     if local && strings(&manifest.json["grants"]).any(signs) {
@@ -850,6 +857,7 @@ pub fn module_supplies(reason: &NativeReason, local: bool, app_code: bool) -> bo
         | "associated_domains_unlinked"
         | "keychain_groups_unlinked"
         | "app_groups_unlinked"
+        | "mail_client_unlinked"
         | "clipboard_writer_unlinked"
         | "core_engine_unsupported" => true,
         _ => false,
@@ -861,6 +869,14 @@ fn contract_reason(out: &mut Vec<NativeReason>, kind: &str, detail: impl Into<St
 }
 
 pub const TOUCH_ACTION_HINT: &str = r#"Use a literal `touch-action` value. "auto" leaves scrolling to UIKit, "none" blocks it, "pan-x" allows left and right, and "pan-y" allows up and down."#;
+
+pub const WRAP_HINT: &str = "Write a literal `overflow-wrap=\"anywhere\"` or `\"break-word\"` on the outermost `text` of the paragraph.";
+
+pub fn style_binding(plan: &Plan, site: u32, name: &str) -> Option<BindingsId> {
+    let style = StyleId::from_name(name)?;
+    let ids = plan.node(NodesId(site)).bindings;
+    ids.iter().find(|&id| plan.binding(id).is_style(style))
+}
 
 /// Keep the binding so a host refusal can replace the engine's generic computed-style error.
 pub fn touch_action_refusal(
@@ -918,6 +934,7 @@ fn classify_plan(
         ("video_policy_unlinked", unlinked_video_policy(plan)),
         ("video_seek_unlinked", unlinked_video_seek(plan)),
         ("video_events_unlinked", unlinked_video_events(plan)),
+        ("video_part_unlinked", unlinked_video_part(plan)),
         ("video_picture_unlinked", unlinked_video_picture(plan)),
         ("list_placement_unlinked", unlinked_list_placement(plan)),
         ("list_selection_unlinked", unlinked_list_selection(plan)),
@@ -928,6 +945,7 @@ fn classify_plan(
         ("orientationlock_unlinked", unlinked_orientationlock(plan)),
         ("wakelock_unlinked", unlinked_wakelock(plan)),
         ("sounds_unlinked", unlinked_sounds(plan)),
+        ("reader_unlinked", unlinked_reader(plan)),
     ] {
         if let Some((_, message)) = check {
             contract_reason(reasons, kind, message);
@@ -1018,6 +1036,15 @@ fn classify_plan(
     for (node, style) in uikit_style_refusals(plan) {
         let (path, detail) = if let Some((id, message)) = touch_action_refusal(plan, node, style) {
             binding_detail(node, id, format!("{message} {TOUCH_ACTION_HINT}"))
+        } else if let Some(id) = style_binding(plan, node, style) {
+            let name = style.replace('_', "-");
+            let fix = if name == "overflow-wrap" {
+                WRAP_HINT
+            } else {
+                "Remove it."
+            };
+            let detail = format!("The prebuilt iOS host cannot present `{name}` here. {fix}");
+            binding_detail(node, id, detail)
         } else {
             (
                 "app.contract",

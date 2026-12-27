@@ -4,8 +4,8 @@
 //!
 //! The bounds are those that a generated client writes after a field. One warning names every
 //! such field of the app. A `maxlength` of a third of the bound is quiet, since a UTF-16 unit
-//! takes at most 3 bytes (more once normalized, see [`growth`]), and so is an app that counts
-//! bytes or reads `InvalidArguments`.
+//! takes at most 3 bytes (more once normalized or uppercased, see [`growth`]), and so is an
+//! app that counts bytes or reads `InvalidArguments`.
 
 use super::{clock::visit_statements, first_page::exprs, launch::authored};
 use crate::LowerError;
@@ -82,10 +82,10 @@ pub(super) fn check(checked: &Checked<'_>, out: &mut Vec<LowerError>) {
         false => format!(". The same goes for {others}"),
     };
     let (bytes, target) = (3 * *growth as u32, authored(target));
-    let once = if bytes > 3 {
-        " once it is normalized"
-    } else {
-        ""
+    let once = match bytes {
+        3 => "",
+        6 => " once it is uppercased",
+        _ => " once it is normalized",
     };
     let set = match most / bytes {
         0 => "Refuse".to_owned(),
@@ -104,13 +104,14 @@ pub(super) fn check(checked: &Checked<'_>, out: &mut Vec<LowerError>) {
 /// 3 bytes, the most that a UTF-16 unit takes, and the most of these that one unit becomes.
 type Carried = BTreeMap<String, (f64, f64)>;
 
-/// What [`Carried`] counts for one UTF-16 unit once `name` normalized it: 9 bytes in a
-/// canonical form (U+0CCB) and 33 in a compatibility form (U+FDFA). A byte grows by the same
-/// factors at most, so they also hold for text that was cut before.
+/// What [`Carried`] counts for one UTF-16 unit once `name` changed it: 6 bytes in upper case
+/// (U+0390), 9 in a canonical form (U+0CCB) and 33 in a compatibility form (U+FDFA). A unit
+/// that several of these calls change takes at most what the largest of them allows.
 fn growth(name: &str, form: Option<&Expr>) -> Option<f64> {
     match (name, form) {
         ("normalize", Some(Expr::Str(form, _))) if form.starts_with("NFK") => Some(11.0),
         ("normalize" | "foldAccents", _) => Some(3.0),
+        ("toUpperCase", _) => Some(2.0),
         _ => None,
     }
 }
@@ -195,10 +196,7 @@ fn texts(checked: &Checked<'_>, e: &Expr, locals: &[(String, Carried)]) -> Carri
                 next.extend(args.first().map(|text| (text, (cut, grown))));
             }
             Expr::Call(name, args, _)
-                if matches!(
-                    &**name,
-                    "trim" | "toLowerCase" | "toUpperCase" | "replaceAll"
-                ) =>
+                if matches!(&**name, "trim" | "toLowerCase" | "replaceAll") =>
             {
                 next.extend(args.first().map(|text| (text, most)));
             }

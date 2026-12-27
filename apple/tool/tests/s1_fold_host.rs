@@ -163,6 +163,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let sidebar = if hinge {
         concat!(
             include_str!("../../panes/TabSidebar.swift"),
+            include_str!("../../tabs/SidebarDelegate.swift"),
             include_str!("../../swift/ControllerBar.swift")
         )
     } else {

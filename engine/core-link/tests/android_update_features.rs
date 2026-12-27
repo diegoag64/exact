@@ -50,9 +50,12 @@ fn an_update_lists_each_feature_that_its_apk_would_leave_undrawn() {
         ("text \"b\" text-box-trim=\"trim-both\"", "--has-text-box"),
         ("text \"b\" letter-spacing=3", "--has-font-typography"),
         ("text:\n        text \"a\"\n        text \"b\" padding-left=8", "--has-paragraphs"),
+        ("column user-select=\"text\":\n        text \"b\"", "--has-text-groups"),
         ("text \"b\" user-select=\"text\"", "--has-text-selection"),
         ("button \"b\" press=go contextmenu=go", "--has-context-menus"),
         ("text \"**b**\" markup=\"markdown\"", "--has-markdown"),
+        ("select aria-label=\"b\":\n        optgroup label=\"c\":\n          option \"d\" value=\"d\"", "--has-option-groups"),
+        ("select aria-label=\"b\":\n        option value=\"c\":\n          text \"c\"\n          text \"d\"", "--has-option-lines"),
     ] {
         assert!(!own.iter().any(|name| name == feature), "{feature}");
         assert!(features(view).iter().any(|name| name == feature), "{view}");

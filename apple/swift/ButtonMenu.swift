@@ -10,11 +10,14 @@ func menuTarget(_ scene: Snapshot?, _ id: UInt32) -> UInt32? {
   return binding.target
 }
 
-/// The menu that a hold opens on a button with an action of its own. A link's `contextmenu`
-/// action runs before its menu opens, so `LinkMenu` shows that one.
+/// The menu that a hold opens on a button with an action of its own. The `contextmenu` action of a
+/// link or a tab runs before its menu opens, so `LinkMenu` shows that one.
 func holdMenu(_ scene: Snapshot, _ id: UInt32) -> ExactSceneContextMenu? {
   let link: ExactSceneHref? = scene.row(id, .href)
-  return link == nil ? scene.row(id, .contextmenu) : nil
+  if link != nil || scene.node(id).map({ $0.flags & SceneFlag.nativeContextMenu != 0 }) == true {
+    return nil
+  }
+  return scene.row(id, .contextmenu)
 }
 
 func menuElementOrder(_ scene: Snapshot, _ id: UInt32) -> UIContextMenuConfiguration.ElementOrder {

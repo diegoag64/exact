@@ -210,7 +210,7 @@ where
     pub(crate) config: DoorConfig,
     pub(crate) windows: W,
     directories: Directories<D>,
-    wake: Arc<dyn Fn() + Send + Sync>,
+    pub(crate) wake: Arc<dyn Fn() + Send + Sync>,
     /// The inner plan: the shapes of the account sources' rows.
     plan: Plan,
     name: String,

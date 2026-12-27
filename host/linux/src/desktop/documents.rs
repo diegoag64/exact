@@ -87,6 +87,16 @@ const LIBRARIES: &[Linked] = &[Linked {
     },
 }];
 
+#[cfg(test)]
+pub(super) fn opened(
+    library: PathBuf,
+    plan: &exact_plan::Plan,
+    module: Vec<u8>,
+    binding: api::documents::Binding,
+) -> Result<impl crate::Calls + use<>, String> {
+    open_linked(library, plan.clone(), module, binding, LIBRARIES)
+}
+
 fn open_linked(
     root: PathBuf,
     plan: exact_plan::Plan,

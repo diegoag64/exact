@@ -165,7 +165,9 @@ fn activity_connects_the_scheme_controller_to_the_window_and_session() {
     let (resume, config) = callbacks
         .split_once("override fun onConfigurationChanged(")
         .unwrap();
-    assert!(resume.contains("requestTheme(if (VIEWPORT_SCHEME || APP_SCHEME) isNightMode(resources.configuration) else darkMode, palette)"));
+    assert!(resume.contains(
+        "\n        requestTheme(isNightMode(resources.configuration), themeState.sampleFrom(this))"
+    ));
     assert!(config.contains("windowInsets.resample()\n        requestTheme(isNightMode(newConfig), themeState.sampleFrom(this))"));
     assert!(config.contains("themeState.drainScheme({ themeState.setDark(h, it, nowMs()) })"));
     assert!(config.contains("themeState.takeScheme(whole)"));

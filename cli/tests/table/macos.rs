@@ -197,7 +197,27 @@ fn alert_checkbox_has_a_targeted_plain_dialog_remedy() {
 }
 
 #[test]
-fn only_macos_opens_find_in_a_document() {
+fn ios_refuses_find_without_a_document() {
+    let source = br#"component App:
+  state target = "chapter"
+  action search:
+    openFind(target)
+  view:
+    button "Find" press=search
+"#;
+    let (out, _) = run("exact check ios", &[("app.contract", source)]);
+    assert_eq!(out.exit_code, 1);
+    assert!(
+        out.findings
+            .iter()
+            .any(|f| f.message.contains("`openFind` needs an `iframe`")),
+        "{:?}",
+        out.findings
+    );
+}
+
+#[test]
+fn ios_and_macos_open_find_in_a_document() {
     let source = r#"component App:
   action search():
     openFind("chapter")
@@ -213,21 +233,27 @@ fn only_macos_opens_find_in_a_document() {
             br#"{"app":{"id":"org.example.reader","name":"Reader"}}"#,
         ),
     ];
-    let (out, _) = run("exact check macos --strict", files);
-    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+    for host in ["ios", "macos"] {
+        let (out, _) = run(&format!("exact check {host} --strict"), files);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
+    }
     // The web takes no `data:` address.
     let page = source.replace("data:text/html,Hello", "https://example.org/chapter");
     let files: Files = &[("app.contract", page.as_bytes()), files[1]];
-    for host in ["web", "ios", "android", "linux", "windows"] {
+    for host in ["web", "android", "linux", "windows"] {
         let (out, _) = run(&format!("exact check {host}"), files);
         assert_eq!(out.exit_code, 1, "{host}");
         let named = out.findings.iter().any(|f| f.message.contains("openFind"));
         assert!(named, "{host}: {:?}", out.findings);
+        if matches!(host, "android" | "linux") {
+            let refusal = finding(&out, "command.openFind").unwrap();
+            assert!(refusal.message.contains("iOS and macOS"), "{refusal:?}");
+        }
     }
 }
 
 #[test]
-fn only_macos_opens_a_document_at_a_place_and_reports_the_next() {
+fn ios_and_macos_open_a_document_at_a_place_and_report_the_next() {
     let source = r#"component App:
   state place = 0
   action moved(left: number, top: number):
@@ -241,18 +267,20 @@ fn only_macos_opens_a_document_at_a_place_and_reports_the_next() {
     for (place, word) in [("scrollTop=place", "scrolltop"), ("scroll=moved", "scroll")] {
         let app = source.replace("PLACE", place);
         let page = app.replace("data:text/html,Hello", "https://example.org/chapter");
-        let (out, _) = run(
-            "exact check macos --strict",
-            &[("app.contract", app.as_bytes()), ("app.json", manifest)],
-        );
-        assert_eq!(out.exit_code, 0, "{place}: {:?}", out.findings);
+        for host in ["ios", "macos"] {
+            let (out, _) = run(
+                &format!("exact check {host} --strict"),
+                &[("app.contract", app.as_bytes()), ("app.json", manifest)],
+            );
+            assert_eq!(out.exit_code, 0, "{host}: {place}: {:?}", out.findings);
+        }
         for host in ["web", "ios", "android", "linux", "windows"] {
             let (out, _) = run(
                 &format!("exact check {host}"),
                 &[("app.contract", page.as_bytes()), ("app.json", manifest)],
             );
             assert_eq!(out.exit_code, 1, "{host}: {place}");
-            // No `iframe` works on iOS yet.
+            // No web page works on iOS yet.
             let word = if host == "ios" { "iframe" } else { word };
             let named = |f: &exact_diag::Diagnostic| f.message.to_lowercase().contains(word);
             assert!(out.findings.iter().any(named), "{host}: {:?}", out.findings);
@@ -294,7 +322,7 @@ fn frame_sizing_names_the_targets_that_take_it() {
                     .message
                     .contains("Omit `frame-sizing` or target web or Android."));
                 let own = error.message.contains("a document of the app");
-                assert_eq!(own, host != "ios", "{host}");
+                assert!(own, "{host}");
                 assert_eq!(error.actual.as_deref(), Some("[lower-attr-tag]"));
                 let range = error.range.as_ref().unwrap();
                 assert_eq!(&source[range.start..range.end], "frame-sizing");
@@ -380,20 +408,22 @@ fn focus_within_requires_a_host_that_knows_both_elements() {
     column focusout=left
       input aria-label="Search"
 "#;
-    let web = check_focus("web", source);
-    assert_eq!(web.verdict, Verdict::Pass, "{:?}", web.findings);
     let compare = source
         .replace("state open = true", "state last: FocusEvent? = none")
         .replace("!e.within", "last != some(e)")
         .replace("open = false", "last = some(e)");
-    for host in ["ios", "macos", "android", "linux", "windows"] {
+    for host in ["web", "android", "linux"] {
+        for source in [source, &compare] {
+            let out = check_focus(host, source);
+            assert_eq!(out.verdict, Verdict::Pass, "{host} {:?}", out.findings);
+        }
+    }
+    for host in ["ios", "macos", "windows"] {
         let out = check_focus(host, source);
         let error = finding(&out, "[focus-within-target]").unwrap();
         let range = error.range.as_ref().unwrap();
         assert_eq!(&source[range.start..range.end], "within");
-        assert!(
-            error.message.contains("FocusEvent.within") && error.message.contains("target web")
-        );
+        assert!(error.message.contains("Target web, Android or Linux"));
         if host != "windows" {
             let out = check_focus(host, &compare);
             assert!(finding(&out, "[focus-within-target]").is_some());
@@ -1082,7 +1112,7 @@ fn native_checks_and_builds_refuse_an_icon_that_cannot_be_decoded() {
         drop(writer);
         file
     };
-    let icons = r#""icons":[{"src":"assets/icon.png"}]"#;
+    let icons = r#""icons":[{"src":"assets/icon.png","sizes":"1024x1024"}]"#;
     let findings = |command: &str, icons: &str, png: &[u8]| {
         let manifest = format!(r#"{{"app":{{"id":"org.example.kiln","name":"Kiln"}},{icons}}}"#);
         let files: Files = &[

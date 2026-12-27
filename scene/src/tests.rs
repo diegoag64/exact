@@ -259,8 +259,9 @@ fn appkit_inherits_native_controls_and_adds_desktop_controls() {
     }
     assert!(Kind::Checkbox.presented(Host::Appkit));
     assert!(!Kind::Radio.presented(Host::Appkit));
-    assert!(!Kind::WebView.presented(Host::Uikit));
-    assert_eq!(Kind::WebView.presented(Host::Appkit), Kind::Video.presented(Host::Uikit));
+    for host in [Host::Uikit, Host::Appkit] {
+        assert_eq!(Kind::WebView.presented(host), Kind::Video.presented(Host::Uikit));
+    }
     assert!(Role::Dialog.presented(Host::Appkit) && !Role::Dialog.presented(Host::Uikit));
     assert!(Role::Listbox.presented(Host::Appkit));
     assert!(!Role::Listbox.presented(Host::Uikit));

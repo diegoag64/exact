@@ -22,7 +22,7 @@ internal fun keyboardHeight(imeBottom: Int, navigationBottom: Int, height: Float
 }
 
 /** UI-thread window measurements. Only immutable samples cross to the session owner. */
-internal class ExactWindowInsets(
+internal open class ExactWindowInsets(
     private val activity: Activity,
     val density: Float,
     private val onResize: (WindowSample) -> Unit,
@@ -78,25 +78,29 @@ internal class ExactWindowInsets(
 
     fun attach(root: View) {
         root.setOnApplyWindowInsetsListener { view, insets ->
-            if (Build.VERSION.SDK_INT >= 30) {
-                readSafeArea(insets.getInsets(safeTypes))
-                val ime = WindowInsets.Type.ime()
-                imeBottom = if (insets.isVisible(ime)) insets.getInsets(ime).bottom else 0
-                navigationBottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
-            } else {
-                readLegacyInsets(view, insets)
-            }
-            updateSize(view)
+            readInsets(view, insets)
             insets
         }
         root.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ -> updateSize(view) }
     }
 
-    private fun updateSize(view: View) {
+    protected open fun readInsets(view: View, insets: WindowInsets) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            readSafeArea(insets.getInsets(safeTypes))
+            val ime = WindowInsets.Type.ime()
+            imeBottom = if (insets.isVisible(ime)) insets.getInsets(ime).bottom else 0
+            navigationBottom = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+        } else {
+            readLegacyInsets(view, insets)
+        }
+        updateSize(view)
+    }
+
+    protected open fun updateSize(view: View) {
         if (view.width > 0 && view.height > 0) resample(view.width / density, view.height / density)
     }
 
-    fun resample(width: Float = current.width, height: Float = current.height) {
+    open fun resample(width: Float = current.width, height: Float = current.height) {
         val next = sample(width, height, current)
         if (next == current) return
         current = next
@@ -153,21 +157,26 @@ internal fun View.reportVelocity(pxPerSec: Float) {
     }
 }
 
+/** The fastest rate the display has at its current resolution. */
+@Suppress("DEPRECATION")
+internal fun Window.fastestRefreshRate(): Float {
+    val display = windowManager.defaultDisplay
+    val size = display.mode
+    var fastest = 0f
+    for (mode in display.supportedModes) {
+        if (mode.physicalWidth == size.physicalWidth && mode.physicalHeight == size.physicalHeight &&
+            mode.refreshRate > fastest
+        ) fastest = mode.refreshRate
+    }
+    return fastest
+}
+
 /** Some phones keep a window at 60 Hz unless it asks for a faster rate. */
 @Suppress("DEPRECATION")
 internal fun Window.preferFastestRefresh(active: Boolean, displayChanged: Boolean = false) {
     val params = attributes
     if (!displayChanged && active == (params.preferredRefreshRate != 0f)) return
-    var fastest = 0f
-    if (active) {
-        val display = windowManager.defaultDisplay
-        val size = display.mode
-        for (mode in display.supportedModes) {
-            if (mode.physicalWidth == size.physicalWidth && mode.physicalHeight == size.physicalHeight &&
-                mode.refreshRate > fastest
-            ) fastest = mode.refreshRate
-        }
-    }
+    val fastest = if (active) fastestRefreshRate() else 0f
     if (params.preferredRefreshRate != fastest) {
         params.preferredRefreshRate = fastest
         attributes = params

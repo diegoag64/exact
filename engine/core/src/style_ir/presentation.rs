@@ -134,7 +134,7 @@ impl TextPresentation {
             *inherits &= !(1 << 7);
         }
         if stopped(P::FONT_VARIANT_NUMERIC) {
-            self.face.numeric = 0;
+            self.face.numeric &= !1;
             *inherits &= !(1 << 8);
         }
         if stopped(P::FONT_FAMILY) {

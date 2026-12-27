@@ -1,5 +1,6 @@
 //! `exact build macos`: the app bundle, its archive and disk image, and what admission refuses.
 use super::*;
+use exact_macos::build::{self, BuildError};
 
 pub(in crate::ops) fn macos_build_refusal(
     cwd: &Path,
@@ -22,7 +23,10 @@ pub(in crate::ops) fn macos_build_refusal(
                 &mut out.findings,
             );
         } else {
-            let ranges = admit::refusal_ranges(&ctx, r.key.as_deref(), &r.sites);
+            let ranges = match r.range {
+                Some(range) => vec![range],
+                None => admit::refusal_ranges(&ctx, r.key.as_deref(), &r.sites),
+            };
             out.findings
                 .push(admit::host_finding(r.message, r.key, r.guidance, ranges));
         }
@@ -33,6 +37,52 @@ pub(in crate::ops) fn macos_build_refusal(
     out
 }
 
+fn build_refusal(request: &Request, release: bool, error: BuildError) -> Outcome {
+    let refuse = |id, error: BuildError, fix| {
+        Outcome::refused(vec![Diagnostic::new(id, error.to_string()).fix(fix)])
+    };
+    match error {
+        e @ BuildError::ExternalSigning => {
+            let args = ["exact", "build", "macos", "--unsigned"]
+                .into_iter()
+                .chain(release.then_some("--release"));
+            let fix = Fix::command(
+                "Build for external signing",
+                Applicability::PossiblyWrong,
+                args,
+            );
+            refuse(ids::BUILD_SIGNING_UNAVAILABLE, e, fix)
+        }
+        BuildError::EntitlementsConflict(path, reason) => {
+            let path = path.strip_prefix(&request.cwd).unwrap_or(&path);
+            let error = BuildError::EntitlementsConflict(path.to_owned(), reason);
+            let fix = Fix::command(
+                "Rebuild after moving the conflicting entries",
+                Applicability::None,
+                &request.argv,
+            );
+            refuse(ids::BUILD_ENTITLEMENTS_CONFLICT, error, fix)
+        }
+        BuildError::Source(findings) => {
+            let fix = |d: Diagnostic| d.fix(check_source_fix("macos"));
+            Outcome::refused(findings.into_iter().map(fix).collect())
+        }
+        BuildError::Admission(reason) => contract::module_findings(&request.cwd, "macos")
+            .map_or_else(|| source_finding("macos", reason), Outcome::refused),
+        BuildError::Presentation(failure) => macos_build_refusal(&request.cwd, *failure),
+        BuildError::Tool(e) => {
+            let id = if e.starts_with(build::HOST_PACK_ERROR) {
+                ids::BUILD_PRODUCER_UNAVAILABLE
+            } else {
+                ids::CLI_INTERNAL
+            };
+            Outcome::refused(vec![
+                Diagnostic::new(id, e).lost("The macOS build did not complete.")
+            ])
+        }
+    }
+}
+
 pub(super) fn build_macos(
     request: &Request,
     profile: DistributionProfile,
@@ -40,8 +90,6 @@ pub(super) fn build_macos(
     dmg: bool,
     manifest: Option<&contract::Manifest>,
 ) -> Outcome {
-    use exact_macos::build::{self, BuildError};
-
     let plan_only = request.flag("plan");
     let sign_identity = request
         .string("sign-identity")
@@ -94,7 +142,9 @@ pub(super) fn build_macos(
         Err(e) => return host_unavailable(e),
     };
     let flavor = if release { "release" } else { "development" };
-    let builder = if export_host_pack && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some() {
+    let installed = std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some();
+    let use_pack = installed || host_pack.is_some() || export_host_pack;
+    let builder = if export_host_pack && installed {
         Err("Export a macOS host pack from the source build of this CLI.".into())
     } else if host_pack.is_some() || export_host_pack {
         Ok(host_pack)
@@ -127,10 +177,11 @@ pub(super) fn build_macos(
             return Outcome::refused(findings);
         }
         let mut blockers = builder.err().into_iter().collect::<Vec<_>>();
+        let (app, blocked) = (&request.cwd, &mut blockers);
         let instruction =
-            match build::record_signing_plan(&mut result, &request.cwd, &options, &mut blockers) {
+            match build::record_signing_plan(&mut result, app, &options, use_pack, blocked) {
                 Ok(step) => step,
-                Err(reason) => return source_finding("macos", reason),
+                Err(error) => return build_refusal(request, release, error),
             };
         let state = if blockers.is_empty() {
             "prepared"
@@ -165,53 +216,9 @@ pub(super) fn build_macos(
         export_host_pack,
         shares_caches: true,
     };
-    let refuse = |id, error: BuildError, fix| {
-        Outcome::refused(vec![Diagnostic::new(id, error.to_string()).fix(fix)])
-    };
     let (product, packaged) = match build::build_artifacts(&request.cwd, &options, &artifacts) {
         Ok(p) => p,
-        Err(e @ BuildError::ExternalSigning) => {
-            let args = ["exact", "build", "macos", "--unsigned"]
-                .into_iter()
-                .chain(release.then_some("--release"));
-            let fix = Fix::command(
-                "Build for external signing",
-                Applicability::PossiblyWrong,
-                args,
-            );
-            return refuse(ids::BUILD_SIGNING_UNAVAILABLE, e, fix);
-        }
-        Err(BuildError::EntitlementsConflict(path, reason)) => {
-            let path = path.strip_prefix(&request.cwd).unwrap_or(&path);
-            let error = BuildError::EntitlementsConflict(path.to_owned(), reason);
-            let fix = Fix::command(
-                "Rebuild after moving the conflicting entries",
-                Applicability::None,
-                &request.argv,
-            );
-            return refuse(ids::BUILD_ENTITLEMENTS_CONFLICT, error, fix);
-        }
-        Err(BuildError::Source(findings)) => {
-            let fix = |d: Diagnostic| d.fix(check_source_fix("macos"));
-            return Outcome::refused(findings.into_iter().map(fix).collect());
-        }
-        Err(BuildError::Admission(reason)) => {
-            return contract::module_findings(&request.cwd, "macos")
-                .map_or_else(|| source_finding("macos", reason), Outcome::refused);
-        }
-        Err(BuildError::Presentation(failure)) => {
-            return macos_build_refusal(&request.cwd, *failure);
-        }
-        Err(BuildError::Tool(e)) => {
-            let id = if e.starts_with(build::HOST_PACK_ERROR) {
-                ids::BUILD_PRODUCER_UNAVAILABLE
-            } else {
-                ids::CLI_INTERNAL
-            };
-            return Outcome::refused(vec![
-                Diagnostic::new(id, e).lost("The macOS build did not complete.")
-            ]);
-        }
+        Err(error) => return build_refusal(request, release, error),
     };
     let summary = artifacts.record(&mut result, &product, packaged.as_ref(), flavor);
     Outcome::new(result, summary)

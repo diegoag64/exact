@@ -40,6 +40,18 @@ struct ReaderPolicy {
     precondition(late == .cancel)
     let missing = await detached.decision(blank, .other, mainFrame: true)
     precondition(missing == .cancel)
+    let reader = ExactWebViewReader(frame: .zero)
+    await withCheckedContinuation { done in
+      reader.present(
+        session: 1, node: 1, generation: 1, document: 1, source: "data:text/html,Chapter",
+        width: 300,
+        policy: {
+          done.resume()
+          return false
+        }, resized: { _, _ in true }, csp: "", rules: "")
+      reader.openFind()
+    }
+    precondition(!reader.isLoading && reader.content == nil)
     await readerLinks()
   }
 

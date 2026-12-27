@@ -109,6 +109,17 @@ fn check_product_on(
 }
 
 #[test]
+#[ignore = "reads the documents of an app in an owned iOS simulator"]
+fn a_reader_shows_the_documents_of_an_app() -> exact_apple_tool::Result<()> {
+    check_native_fixture(
+        "reader",
+        "reader/app.contract",
+        "testReader",
+        include_str!("../reader/Observe.swift"),
+    )
+}
+
+#[test]
 #[ignore = "opens the system dictionary of an owned iOS simulator"]
 fn the_system_dictionary_closes_with_its_route() -> exact_apple_tool::Result<()> {
     check_native_fixture(

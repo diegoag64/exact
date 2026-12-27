@@ -99,7 +99,7 @@ impl Item {
         let swap = usize::from(vertical(s.writing) != vertical(c.writing));
         let axis = c.main ^ swap;
         let other = 1 - axis;
-        let basis = c.item_basis();
+        let basis = c.item_basis(swap != 0);
         // The gutter consumes part of the item after its CSS size is assigned.
         let mut metrics = BoxMetrics::new(s, [basis[swap], basis[1 ^ swap]], basis[0], calc, None)?;
         let basis_length = match s.flex_basis {
@@ -413,13 +413,19 @@ impl Item {
             .map(|v| self.metrics.clamp(b, v));
         room
     }
-    /// The fit-content offer in the cross axis, whatever an earlier probe fixed.
+    /// The fit-content offer in the cross axis, whatever an earlier probe fixed. A row whose
+    /// height comes from its content offers none.
     pub fn cross_offer(&self, c: &Container) -> Option<U> {
-        c.inner[1 - c.main].map(|v| unit(i64::from(v.raw()) - self.margin_sum(c, 1 - c.main)))
+        let room = if self.axis == 1 && c.main == 0 {
+            c.orthogonal_room()
+        } else {
+            c.inner[1 - c.main].filter(|_| c.main == 1 || c.definite[1])
+        };
+        room.map(|v| unit(i64::from(v.raw()) - self.margin_sum(c, 1 - c.main)))
     }
     pub fn base_space(&self, s: &BoxStyle, c: &Container, env: EnvRevision) -> ConstraintSpace {
         let swap = usize::from(vertical(s.writing) != vertical(c.writing));
-        let item_basis = c.item_basis();
+        let item_basis = c.item_basis(swap != 0);
         let mut space = ConstraintSpace {
             writing: s.writing,
             env,

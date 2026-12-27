@@ -153,6 +153,7 @@ pointer-events = ["pointing", "slider", "exact-core-engine/pointer-events"]
 hints = ["pointing"]
 # Keep where each element was painted, for assistive technology.
 places = ["pointing", "dialogs"]
+text-links = ["places"]
 # Symbols, vectors and picture results for a window that paints itself (LLP 1271.003).
 artwork = ["smooth-pictures", "dep:exact-image-api", "dep:exact-vector", "exact-core-engine/vector-roles", "exact-core-engine/shape-values"]
 smooth-view-pictures = ["smooth-pictures"]
@@ -240,7 +241,7 @@ documents = ["script", "dep:sha2"]
 account = ["exact-linux-api/account", "exact-secrets/linux-service", "dep:url", "origin", "reads", "dep:exact-auth-door", "dep:exact-auth-oauth", "dep:exact-secrets"]
 origin = ["desktop", "exact-linux-api/collections", "dep:exact-store-api", "dep:exact-engine-origin", "dep:exact-origin-start", "dep:exact-origin-state", "dep:exact-partition-writer", "dep:exact-store-file-host", "dep:exact-collection-door", "dep:getrandom"]
 wayland-desktop = ["desktop", "dep:accesskit_unix", "dep:unicode-segmentation"]
-desktop = ["full-screen", "dep:accesskit", "dep:exact-plan-observe", "dep:memmap2", "dep:exact-image-api", "dep:exact-vector", "exact-core-engine/shape-values", "gtk4", "gtk4/v4_14", "dep:pangocairo", "dep:exact-linux-api"]
+desktop = ["full-screen", "dep:accesskit", "dep:exact-origin-state", "dep:exact-plan-observe", "dep:memmap2", "dep:exact-image-api", "dep:exact-vector", "exact-core-engine/shape-values", "gtk4", "gtk4/v4_14", "dep:pangocairo", "dep:exact-linux-api"]
 http-tls = ["dep:ureq", "ureq/rustls", "ureq/platform-verifier"]
 loopback = ["dep:ureq"]
 # The read carrier without a desktop presenter (LLP 1197 D1).
@@ -288,6 +289,12 @@ test = false
 name = "exact-linux-script-http"
 path = "src/script_http_main.rs"
 required-features = ["script-http"]
+test = false
+
+[[bin]]
+name = "exact-linux-script-http-transfer"
+path = "src/script_http_transfer_main.rs"
+required-features = ["script-http", "transfers"]
 test = false
 
 [[bin]]

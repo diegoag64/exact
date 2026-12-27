@@ -343,8 +343,10 @@ r.exactDestroy=()=>{routeEmbedAc.abort();};"
     if !page.activation.is_empty() {
         adapter.extend(plan.facts.motion.layout_script(plan, "r", true));
     }
-    if crate::scroll_start::selected(plan) {
-        adapter.push_str(&crate::scroll_start::embedded());
+    for script in [crate::scroll_start::SCRIPT, crate::scroll_zoom::SCRIPT] {
+        if script.selected(plan) {
+            adapter.push_str(&script.embedded());
+        }
     }
     if page.boot.widget_press {
         adapter.push_str(&crate::press_keys::install("r,routeEmbedAc.signal"));

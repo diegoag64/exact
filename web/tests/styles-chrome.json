@@ -7205,6 +7205,30 @@
    "same": true,
    "absent": true,
    "inherited": false
+  },
+  "font_variant_caps=\"normal\"": {
+   "generated": "position:relative;display:flex;font-variant-caps:normal;",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
+  "font_variant_caps=\"small-caps\"": {
+   "generated": "position:relative;display:flex;font-variant-caps:small-caps;",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
+  "font_variant_caps=\"all-small-caps\"": {
+   "generated": "position:relative;display:flex;font-variant-caps:all-small-caps;",
+   "same": true,
+   "absent": false,
+   "inherited": true
+  },
+  "font_variant_caps=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": true
   }
  }
 }

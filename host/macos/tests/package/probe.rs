@@ -83,6 +83,8 @@ fn seeded_probe_waits_only_for_the_named_mount() {
   state blurs = 0
   state cue = ""
   state typed = false
+  state ring = false
+  state loud = false
   action play:
     playing = true
   action receive(value: string):
@@ -136,6 +138,9 @@ fn seeded_probe_waits_only_for_the_named_mount() {
       text `Sent ${sent}` testId="sent"
       text `Draft ${draft}` testId="drafted"
       text `Commits ${commits}, blurs ${blurs}` testId="left"
+      input type="checkbox" bind=ring aria-label="Ring" testId="ring"
+      input type="checkbox" switch bind=loud aria-label="Loud" testId="loud"
+      text `Ring ${ring}, loud ${loud}` testId="rung"
 "#,
     )
     .unwrap();
@@ -331,12 +336,26 @@ final class Typist: ExactNativeInstance {
         "{direct}"
     );
     assert!(probe_texts(&direct).contains(&"Sent 1"), "{direct}");
+    let toggled = run("press:ring;press:loud;press:ring");
+    assert!(
+        probe_texts(&toggled).contains(&"Ring false, loud true"),
+        "{toggled}"
+    );
+    // Tab leaves a field for the next stop, and Shift-Tab for the one before it.
+    for (steps, stop) in [
+        ("focus:query;tab", "quiet"),
+        ("focus:quiet;tab:back", "query"),
+    ] {
+        let report = run(steps);
+        assert_eq!(report["focused_test_id"], stop, "{steps}: {report}");
+    }
 
     // The report says why it left out each step, and the later steps still run.
     let reasons = [
         ("wait-for:playtest:60001", "whole number from 1 to 60000"),
         ("bench-press:playtest:5001", "whole number from 1 to 5000"),
         ("shortcut:cmd+z", "aria-keyshortcuts"),
+        ("key:cmd+z", "Write shortcut:cmd+z."),
         ("tap:playtest", "No step has this name"),
         ("sleep:500", "No step has this name"),
         ("press:absent", "No element with this testId"),

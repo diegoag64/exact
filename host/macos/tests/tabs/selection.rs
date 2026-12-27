@@ -75,6 +75,59 @@ fn only_plans_with_selectable_plain_tabs_or_radios_link_a_strip() {
 }
 
 #[test]
+fn a_sidebar_links_the_menus_and_drops_that_its_tabs_use() {
+    let cfg = MacosAppConfig::defaults_for("tabs");
+    let links = |adaptive: bool, page: &str, tab: &str| {
+        let place = match adaptive {
+            true => " toolbarPlacement=\"sidebar-adaptable\"",
+            false => "",
+        };
+        let source = format!(
+            r#"routes nav:
+  tab library "/"
+  tab review "/review"
+component App:
+  action pick(name: string):
+    nav = select(nav, name)
+  view:
+    main height="100%" navigationKey=`${{top(nav).id}}`:
+      column {page} flex=1 navigationKey=`${{top(nav).id}}`:
+        link href="/review" draggable=true dataTransfer=DataTransfer(text="Rain", type="x-exact/card", data="c1"):
+          text "Rain"
+      column id="options" popover="auto" role="menu":
+        button "Settings" press=pick("review") popovertarget="options" popovertargetaction="hide"
+      row role="tablist"{place}:
+        button role="tab" aria-selected=(nav.tab == "library") press=pick("library"):
+          image "symbol:book"
+          text "Library"
+        button role="tab" aria-selected=(nav.tab == "review") press=pick("review") {tab}:
+          image "symbol:star"
+          text "Review"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let links = emit_links(&select_for_plan(&plan, &cfg, true)).1;
+        [
+            "extension MacTabList {\n  override func rightMouseDown",
+            "validateDrop",
+        ]
+        .map(|code| links.contains(code))
+    };
+    let menu = "contextPopover=\"options\"";
+    let drop = "dropAccept=\"x-exact/card\" drop=pick(\"review\")";
+    let action = r#"contextmenu=pick("review")"#;
+    assert_eq!(
+        links(true, &format!("{menu} {action} {drop}"), ""),
+        [false, false]
+    );
+    assert_eq!(links(true, "", action), [true, false]);
+    assert_eq!(links(true, "", ""), [false, false]);
+    assert_eq!(links(true, "", menu), [true, false]);
+    assert_eq!(links(true, "", drop), [false, true]);
+    assert_eq!(links(false, "", &format!("{menu} {drop}")), [false, false]);
+}
+
+#[test]
 fn only_plans_with_an_expanded_state_link_it() {
     let cfg = MacosAppConfig::defaults_for("disclosure");
     let speaks = |view: &str| {

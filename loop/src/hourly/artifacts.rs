@@ -1038,7 +1038,7 @@ record_carrier_output() {
  carrier=${generation%/*}
  case "$carrier" in */.exact/carrier|*/.exact/drawing) ;; *) return 0;; esac
  case "$key" in ''|*[!0-9a-f]*) return 0;; esac
- [ "${#key}" -eq 16 ] || return 0
+ [ "${#key}" -eq 64 ] || return 0
  {
   IFS= read -r header && IFS= read -r package &&
    [ "$header" = '[package]' ] && [ "$package" = 'name = "exact-carrier"' ]

@@ -692,6 +692,21 @@ impl Sheet {
         })
     }
 
+    /// `script` with an empty style for each mark, so that it parses before the table is final.
+    pub(crate) fn parseable(&self, script: &str) -> String {
+        if self.mark.is_empty() {
+            return script.to_owned();
+        }
+        let parts = script.split(&self.mark).enumerate();
+        parts
+            .map(|(i, part)| match part.as_bytes().first() {
+                _ if i % 2 == 0 => part,
+                Some(b'Q') => "style:''+",
+                _ => "style:''",
+            })
+            .collect()
+    }
+
     pub(crate) fn snapshot_uses(&self) -> Vec<usize> {
         if !self.enabled || self.finalized {
             return Vec::new();

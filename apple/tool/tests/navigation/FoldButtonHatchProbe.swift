@@ -355,6 +355,8 @@ func hasRefreshControl(_: SessionView, _: UIScrollView) -> Bool { false }
 @MainActor func refreshButtonMenus(_ host: SessionView) {}
 @MainActor func syncListSelection(_: SessionView, _: Set<UInt32>, _: Set<UInt32>) {}
 @MainActor func detachGestureBridge(_ id: UInt32) {}
+@MainActor func holdLeavingField(_: SessionView, _: Bool, _: [UInt32], _: [UInt32]) {}
+@MainActor func keepsLeavingField(_: SessionView, _: UIView) -> Bool { false }
 @MainActor func openKeyboardMinY(in view: UIView) -> CGFloat? { nil }
 
 extension FoldHost {

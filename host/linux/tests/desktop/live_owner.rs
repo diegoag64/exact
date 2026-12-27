@@ -1,6 +1,6 @@
 use super::super::tests::{
     app,
-    handoff::{package, publish, SLOTS, SOURCE},
+    handoff::{package, package_in, publish, SLOTS, SOURCE},
 };
 use super::*;
 
@@ -197,4 +197,41 @@ fn seeded_live_gtk_second_swap_keeps_the_first_signed_release_for_recovery() {
     assert_eq!(host.text("period").as_deref(), Some("Day"));
     assert_eq!(host.text("release").as_deref(), Some("Content 1"));
     assert_eq!(host.text("value").as_deref(), Some("Count 2"));
+}
+
+#[test]
+#[cfg(feature = "origin")]
+fn an_app_with_signed_updates_opens_in_the_second_language() {
+    use crate::desktop::language::tests::{abroad, TABLES};
+    let name = "updates::live::tests::an_app_with_signed_updates_opens_in_the_second_language";
+    abroad(name, || {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("strings")).unwrap();
+        for (name, text) in TABLES {
+            std::fs::write(root.path().join(name), text).unwrap();
+        }
+        let source = SOURCE.replace("\"Morning\"", "t(\"greeting\", name=\"Exact\")");
+        let packaged = package_in(root.path(), &source, SLOTS).unwrap();
+        let (f, install) = app(api::Provider::Live, packaged);
+        let session = install.launch().unwrap();
+        let content = install.load(&session).unwrap();
+        let measurer = Box::new(crate::font::Measurer);
+        let (mut owner, mut host) =
+            Owner::start(install, session, content, (540, 480), measurer).unwrap();
+        host.frame().unwrap();
+        assert_eq!(host.text("period").as_deref(), Some("Hallo, Exact"));
+
+        // A new version opens beside the running one and takes over its languages.
+        let source = source.replace("name=\"Exact\"", "name=\"Update\"");
+        let packaged = package_in(root.path(), &source, SLOTS).unwrap();
+        publish(&f, &owner.install, 1, &packaged);
+        let start = Instant::now();
+        owner.painted(1, start).unwrap();
+        owner.healthy(1, start + Duration::from_secs(30)).unwrap();
+        owner.check(&mut host).unwrap();
+        press(&mut host, "apply", Some(Request::Activate));
+        assert!(owner.adopt(&mut host).unwrap());
+        host.frame().unwrap();
+        assert_eq!(host.text("period").as_deref(), Some("Hallo, Update"));
+    });
 }

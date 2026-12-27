@@ -74,6 +74,17 @@ pub struct EventField {
         std::collections::BTreeMap<exact_plan::ActionsId, std::collections::BTreeSet<u32>>,
 }
 
+/// A path in `files=` that the source gives in full or, before its first `${…}`, in part.
+#[derive(Clone, Debug)]
+pub struct DragPath {
+    /// The path, or its literal start.
+    pub text: String,
+    /// Whether `text` is the full path.
+    pub whole: bool,
+    /// Where it is written.
+    pub span: Span,
+}
+
 /// Where every row the map describes came from, in plan order.
 #[derive(Default, Debug, Clone)]
 pub struct Sites {
@@ -141,8 +152,8 @@ pub struct Sites {
     pub list_action: Option<Span>,
     /// First keyed list selection binding.
     pub list_selection: Option<Span>,
-    /// First use of `compact` and `readable` in a `listStyle`, and of a section's prominent
-    /// heading (`strong`), for host admission.
+    /// First use of `compact` in a `listStyle`, and of a section's prominent heading (`strong`),
+    /// for host admission.
     pub list_looks: std::collections::BTreeMap<&'static str, Span>,
     /// First dialog bound to an item.
     pub dialog_bind: Option<Span>,
@@ -155,6 +166,10 @@ pub struct Sites {
     /// The `files=` of each share request and its literal file paths, keyed as `commands`, for
     /// hosts that share less.
     pub share_files: std::collections::BTreeMap<(exact_plan::ActionsId, usize), (Span, Vec<Span>)>,
+    /// The `files=` of each `DataTransfer`, for a host that starts no drags.
+    pub drag_files: Vec<Span>,
+    /// What the source says about the paths in them.
+    pub drag_paths: Vec<DragPath>,
     /// The rows that a press gives a named child, for the hosts that leave them out.
     pub pressed_children: Vec<(Span, String)>,
     /// First node with inline atoms, for host admission.
@@ -185,6 +200,8 @@ pub struct Sites {
     pub activation_point: Option<Span>,
     /// First button with other spoken names.
     pub input_labels: Option<Span>,
+    /// First button with a spoken value.
+    pub button_value: Option<Span>,
     /// First slider whose fill starts at a neutral value.
     pub neutral_value: Option<Span>,
     /// First range drawn as a stepper.
@@ -228,6 +245,8 @@ pub struct Sites {
     pub text_language: Option<Span>,
     /// First `-exact-scroll-clip-margin`, for host admission.
     pub scroll_clip_margin: Option<Span>,
+    /// First `-exact-max-zoom`, for host admission.
+    pub max_zoom: Option<Span>,
     /// Authored translation calls that contribute keys to the locale tables.
     pub translations: Option<std::collections::BTreeSet<Span>>,
     /// Authored commands and sends keyed by action and instruction offset.
@@ -240,7 +259,7 @@ pub struct Sites {
 #[derive(Clone, Copy, Debug)]
 pub enum Presentation {
     /// Two direct labels or the first departure from that layout.
-    Grouped(Result<&'static str, (Span, &'static str)>),
+    Grouped(Result<&'static str, (Span, &'static str)>, &'static str),
     /// The mounted route decides whether this header projects.
     Header,
     /// A `listStyle` with a word after the style.

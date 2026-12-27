@@ -62,6 +62,8 @@ fn compile_swift_with(flags: &[&str], files: &[&Path], out_bin: &Path) {
     );
 }
 
+#[path = "face_options.rs"]
+mod face_options;
 #[path = "line_gap.rs"]
 mod line_gap;
 #[path = "middle_ellipsis.rs"]
@@ -69,7 +71,9 @@ mod middle_ellipsis;
 #[path = "pills.rs"]
 mod pills;
 
-const HARNESS: &str = r#"
+const HARNESS: &str = concat!(
+    include_str!("../../../fonts/FaceOptionsStub.swift"),
+    r#"
 import CoreText
 import UIKit
 
@@ -987,7 +991,8 @@ struct MultilineLineHeightMain {
     exit(0)
   }
 }
-"#;
+"#
+);
 
 #[test]
 #[ignore = "uses a dedicated iOS simulator for UIKit measurement and pixel readback"]
@@ -1080,8 +1085,8 @@ fn multiline_line_height_measurement_matches_rendered_label() {
             "FAIL: editor lines",
         ),
         (
-            "insets.map { CGFloat($0.top) + CGFloat($0.bottom) }",
-            "insets.map { _ in CGFloat.zero }",
+            "let padding = insets.top + insets.bottom",
+            "let padding = CGFloat.zero",
             "FAIL: padded text needs the full last line",
         ),
     ] {
@@ -1178,7 +1183,7 @@ fn multiline_line_height_measurement_matches_rendered_label() {
         .to_string();
     assert!(failure.contains("FAIL: natural height"), "{failure}");
 
-    let no_breaks = tmt_src.replace("hyphenate: hyphenate)", "hyphenate: false)");
+    let no_breaks = tmt_src.replace("hyphenate: hyphenate", "hyphenate: false");
     assert_ne!(no_breaks, tmt_src);
     let without_breaks = tmp.path().join("without_breaks");
     fs::write(&tmt_path, no_breaks).unwrap();

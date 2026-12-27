@@ -25,6 +25,7 @@ final class Snapshot {
   }
   func node(_ id: UInt32) -> Node? { target }
   func inert(_ id: UInt32) -> Bool { false }
+  func acceptsTarget(_: UInt32, generation _: UInt32) -> Bool { false }
 }
 func exact_snapshot_side_text(_ scene: Snapshot, _ table: UInt32, _ id: UInt64, _ count: inout Int)
   -> UnsafePointer<UInt8>?
@@ -37,6 +38,9 @@ final class SceneBoxView: NSView {
   let nodeId: UInt32 = 7
   func enclosingSessionView() -> SessionView? { superview as? SessionView }
 }
+@MainActor func macSidebarDropPath(
+  _: SessionView, _: NSPoint, _: NSView, _: Snapshot, _: LocalLinkTransfer, commit: Bool
+) -> DropPath? { nil }
 func macLocalTransfer(_ sender: NSDraggingInfo?) -> LocalLinkTransfer? { nil }
 func registerPickedFiles(_ view: SessionView, _ directory: URL, _ paths: [String]) -> Bool {
   view.registered.append(directory.lastPathComponent)

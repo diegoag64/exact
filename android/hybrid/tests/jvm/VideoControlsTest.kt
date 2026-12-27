@@ -389,7 +389,7 @@ object VideoControlsTest {
         // A border on a transparent wrapper must leave the controls visible through its center.
         hudWrapper.borderTop = 1f
         hudWrapper.borderColorTop = 0xff000000.toInt()
-        val z = ExactVideoHost.computeVideoStackZ(listOf(10, 2))
+        val z = computeVideoStackZ(listOf(10, 2))
         val videoZ = z.getValue(2)
         val controlsZ = ExactVideoControls.stackZ(videoZ)
         requireTrue(videoZ < controlsZ && controlsZ < 0f) { "bar between video and canvas" }

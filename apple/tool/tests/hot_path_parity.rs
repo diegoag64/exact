@@ -94,6 +94,7 @@ fn apple_host_hot_path_parity_and_edge_cases() {
             .arg(root.join("shadow/AlphaShadows.swift"))
             .arg(root.join("motion/ShadowKeyframes.swift"))
             .arg(root.join("vectors/Host.swift"))
+            .arg(root.join("image-pipeline/SymbolVariantStub.swift"))
             .arg(&harness_path)
             .arg(&vec_obj),
     );

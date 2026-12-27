@@ -5,7 +5,7 @@ use crate::native_views::{apply_next, compile_app, FixedMeasure};
 use exact_core_engine::{CoreEngine, HostInputs};
 use exact_core_plan::StyleColumn;
 use exact_engine_api::{Answered, Engine, Event, Question, ShownInput, ShownInputs, Verdict};
-use exact_scene::{NativeEvent, Snapshot, Target, Text};
+use exact_scene::{Acknowledgement, NativeEvent, Snapshot, Target, Text};
 
 const APP: &str = r#"routes nav:
   home "/" Home:
@@ -142,4 +142,65 @@ fn messages_that_wait_together_all_arrive() {
         apply_next(&mut engine, &mut scene);
     }
     assert_eq!(scene.row::<Text>(text).unwrap().1, "123");
+}
+
+/// Linux and Windows present dialogs themselves, so their scene does not say which one is open.
+#[test]
+fn a_dialog_the_host_presents_takes_presses_while_its_page_is_inert() {
+    let app = r#"component App:
+  state log = ""
+  action open:
+    showModal("draft")
+  action mark(word: string):
+    log = log + word
+  view:
+    column:
+      button "Open" press=open testId="open"
+      text log testId="log"
+      column inert=true:
+        button "Behind" press=mark("behind") testId="behind"
+        dialog id="draft":
+          button "Add" press=mark("add") testId="add"
+"#;
+    let host = HostInputs {
+        viewport: exact_engine_api::DEFAULT_VIEWPORT,
+        platform: Box::new(FixedMeasure),
+        column: StyleColumn::Web,
+    };
+    let mut engine = CoreEngine::new(&contract::compile(app).unwrap(), 1, host).unwrap();
+    let shown = engine.shown_identity();
+    let mut scene = Snapshot::default();
+    let mut companion = None;
+    engine.open("/").unwrap();
+    let mut press = |id: Option<&str>| {
+        let verdict = id.map(|id| {
+            let found = engine.sync(Question::Find { test_id: id.into() });
+            let Ok(Answered::Node(Some(node))) = found else {
+                panic!("missing {id}")
+            };
+            let generation = scene.item(node).unwrap().node.generation;
+            let input = ShownInput::from(Event::Press { node });
+            let posted = engine.post_shown(shown, scene.header.revision, generation, input);
+            assert_eq!(posted, Verdict::Queued);
+            engine.run()
+        });
+        let taken = engine.take_revision_with_display(companion.as_ref());
+        if let Some((revision, next)) = taken.unwrap() {
+            scene.apply(&revision).unwrap();
+            companion = Some(next);
+            let h = revision.header;
+            engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation));
+        }
+        verdict
+    };
+    press(None);
+    assert_eq!(press(Some("add")), Some(Verdict::Dropped), "it is closed");
+    assert_eq!(press(Some("open")), Some(Verdict::Accepted));
+    assert_eq!(press(Some("behind")), Some(Verdict::Dropped));
+    assert_eq!(press(Some("add")), Some(Verdict::Accepted));
+    let logged = scene
+        .rows::<Text>()
+        .values()
+        .any(|(_, text)| *text == "add");
+    assert!(logged, "only the button in the dialog acts");
 }

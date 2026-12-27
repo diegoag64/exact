@@ -452,8 +452,8 @@ fn presentation(r: &Request, site: &Site, mounted: &MountedDeclaration) -> Optio
     let shape = mounted.map.presentation(mounted.id)?;
     let web = r.host.is_some_and(crate::is_web);
     let (layout, reason, incompatible) = match shape {
-        Grouped(Ok(why)) => ("value-row", why, None),
-        Grouped(Err((span, why))) => ("custom", why, Some(span)),
+        Grouped(Ok(why), _) => ("value-row", why, None),
+        Grouped(Err((span, why)), _) => ("custom", why, Some(span)),
         List(style) => (style, "the list's `listStyle` asks for it", None),
         Header if web => (
             "custom",
@@ -493,13 +493,17 @@ fn presentation(r: &Request, site: &Site, mounted: &MountedDeclaration) -> Optio
         }
     } else if web {
         "DOM"
-    } else if let Grouped(Ok(_)) = shape {
+    } else if let Grouped(Ok(_), _) = shape {
         "Exact labels"
     } else {
         "Exact scene"
     };
     result["presenter"] = json!(presenter);
     let mut shown = format!("{layout} via {presenter} ({reason})\n");
+    if let Grouped(_, disclosure) = shape {
+        result["disclosure"] = json!(disclosure);
+        writeln!(shown, "Disclosure: {disclosure}").unwrap();
+    }
     if let Some((span, (file, child))) =
         incompatible.and_then(|span| Some((span, mounted.map.source_token(span)?)))
     {

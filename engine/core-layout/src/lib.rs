@@ -654,6 +654,7 @@ impl CoreLayoutDriver {
             || expansion.is_some()
             || padding.is_some()
             || style.reads_controller_margins()
+            || style.reads_list_margins()
             || is_math
             || self.asides.iter().any(|held| held.id == id))
         {

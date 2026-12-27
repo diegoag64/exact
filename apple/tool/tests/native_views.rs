@@ -747,6 +747,96 @@ mod local_fixture;
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "links a local Swift module with the iOS Simulator SDK"]
+fn local_module_can_use_system_apis_without_linking_optional_hosts() -> exact_apple_tool::Result<()>
+{
+    use exact_apple_tool::{build::build_simulator_app, selection::SymbolIndex};
+    let dir = tempfile::tempdir()?;
+    let app = dir.path();
+    let module = app.join("modules/probe");
+    fs::create_dir_all(module.join("ios"))?;
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"name":"Probe","id":"dev.exact.probe"},"packages":["local/probe"]}"#,
+    )?;
+    let source = app.join("app.contract");
+    fs::write(
+        &source,
+        r#"use probe-view from "local/probe"
+component App:
+  view:
+    probe-view label="Probe" width=100 height=100
+"#,
+    )?;
+    fs::write(
+        module.join("module.contract"),
+        "module:\n  view probe-view:\n    prop label: string\n",
+    )?;
+    let provider = module.join("ios/Probe.swift");
+    let swift = r#"import AVFoundation
+import CoreText
+import ExactAppModules
+import UIKit
+
+final class ProbeModule: ExactModule {
+  override class var views: [String: ExactNativeFactory] {
+    [Panel.tag: Panel.factory { _, events in Panel(events: events) }]
+  }
+}
+
+final class Panel: LocalProbe_ProbeView {
+  let control = PanelView()
+  override var view: UIView { control }
+  override func update(_ props: Props) throws { control.accessibilityLabel = props.label }
+}
+
+final class PanelView: UIView, UISceneDelegate {
+  func sceneDidBecomeActive(_ scene: UIScene) {
+    guard #available(iOS 26, *), let windowScene = scene as? UIWindowScene else { return }
+    let link = UIUpdateLink(windowScene: windowScene)
+    link.isEnabled = true
+    let classes: [AnyClass] = [
+      UIColorPickerViewController.self, AVQueuePlayer.self, AVPlayerLooper.self,
+      UIGlassEffect.self, UIGlassContainerEffect.self, UIRefreshControl.self, UITabAccessory.self,
+    ]
+    print(classes)
+    if let url = Bundle.main.url(forResource: "App", withExtension: "ttf") {
+      CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+    }
+  }
+}
+"#;
+    let build = || build_simulator_app("module-system-apis", &source);
+    fs::write(&provider, swift)?;
+    let product = build()?;
+    let symbols = fs::read_to_string(product.bundle.with_file_name("symbols.txt"))?;
+    let index = SymbolIndex::parse(&symbols)?;
+    for name in [
+        "UIUpdateLink",
+        "UIColorPickerViewController",
+        "AVQueuePlayer",
+        "AVPlayerLooper",
+        "UIGlassEffect",
+        "UIGlassContainerEffect",
+        "UIRefreshControl",
+        "UITabAccessory",
+        "CTFontManagerRegisterFontsForURL",
+        "sceneDidBecomeActive",
+    ] {
+        assert!(index.has_root(name), "fixture did not link {name}");
+    }
+
+    fs::write(provider, swift.replace("PanelView", "FrameHealthTap"))?;
+    let error = build().unwrap_err().to_string();
+    assert!(
+        error.contains(r#"without frame_health reaches ["FrameHealthTap"]"#),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "builds two providers and opens the app on an owned iOS simulator"]
 fn local_packages_deliver_a_typed_event_and_answer_a_call() -> exact_apple_tool::Result<()> {
     let app = tempfile::tempdir().unwrap();

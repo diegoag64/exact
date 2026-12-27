@@ -100,11 +100,11 @@ fn only_a_drawing_with_a_loop_has_parts_in_its_bytes() {
         let written: Vec<_> = table.chunks(7).map(|p| u32::from_le_bytes(p[3..].try_into().unwrap())).collect();
         assert_eq!(written, sites);
     }
-    assert!(exact_vector::has_loops(&plan));
+    assert!(exact_vector::has_loops(&plan, exact_vector::Catalogue::Uikit));
     let still = CHART.replace("for s in series key=s.id:\n        line", "g:\n        line");
     let still = still.split("        for s").next().unwrap().to_owned();
     let plan = contract::compile(&still).unwrap();
-    assert!(!exact_vector::has_loops(&plan));
+    assert!(!exact_vector::has_loops(&plan, exact_vector::Catalogue::Uikit));
     assert_eq!(placement(&exact_vector::bake_uikit(&plan).unwrap()), 5);
 }
 

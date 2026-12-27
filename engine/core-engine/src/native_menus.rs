@@ -283,7 +283,7 @@ impl Dialogs {
                 || kind == Kind::Pressable as u32
                     && props
                         .string(StringProperty::RoleTokens)
-                        .is_some_and(|role| role == "button");
+                        .is_some_and(|role| role == "button" || *press && role == "tab");
             if bar.is_none() && !button {
                 return Err(POPOVER_ERR.into());
             }

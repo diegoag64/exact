@@ -9,4 +9,4 @@
 -    }
      // Unlike a feature, a widget that the update no longer has is a difference too.
      let (listed, installed) = (&manifest.linked_capabilities, &envelope.linked_capabilities);
-     let mut widgets = listed.symmetric_difference(installed);
+     let widgets = listed.symmetric_difference(installed);

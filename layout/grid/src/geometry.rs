@@ -308,7 +308,9 @@ impl BoxGeometry {
                     geometry.basis[0] = Some(geometry.clamp(0, width));
                 }
             }
+            // An orthogonal grid fits its columns to the offer instead of filling it.
             if geometry.basis[0].is_none()
+                && !space.orthogonal_flow
                 && matches!(style.display, Display::Grid | Display::GridLanes)
             {
                 if let Available::Definite(width) = space.available[0] {

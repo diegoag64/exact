@@ -906,23 +906,48 @@ const BUNDLED: [(&str, &str); 8] = [
 ];
 
 /// The files that the list of an iOS build names with a digest. An update that comes with
-/// another one is refused. The widget is of the kind `kind`, as the extension writes the name.
+/// another one is refused. The kinds are the variables of the extension that hold them.
 fn listed() -> std::collections::BTreeSet<String> {
     let app = tempfile::tempdir().unwrap();
     let source = r#"type Props = { title: string }
 type Entry = { date: number, props: Props }
+type Facts = { linked: bool }
 component App
+  resource activities = exactActivities() as shape Facts
   state card = [Entry(date=0, props=Props(title="Tea"))]
   view
-    text "Tea" font-family="Georgia, serif"
+    text `Tea ${activities.linked}` font-family="Georgia, serif"
 component Card
   props
     title: string
   view
     text title
+component Status
+  props
+    title: string
+  view
+    view slot="lockScreen"
+      text title
+    view slot="compactLeading"
+      text title
+    view slot="compactTrailing"
+      text title
+    view slot="minimal"
+      text title
+    view slot="expanded"
+      view slot="leading"
+        text title
+      view slot="trailing"
+        text title
+      view slot="center"
+        text title
+      view slot="bottom"
+        text title
 "#;
     let manifest = serde_json::json!({
         "app": {"id": "example.card", "name": "Card"},
+        "live_activities": [{"kind": "activity", "component": "Status", "state": "Props",
+            "preview": {"title": "Tea"}}],
         "widgets": [{"kind": "kind", "families": ["systemSmall"], "component": "Card",
             "props": "Props", "refresh": "card", "preview": {"title": "Tea"}}]
     });
@@ -935,7 +960,8 @@ component Card
     let list: exact_delivery::DeliveryBootstrap = serde_json::from_slice(&bytes.unwrap()).unwrap();
     let names = list.linked_capabilities.iter().filter_map(|name| {
         let (name, _digest) = name.split_once('#')?;
-        match name.strip_prefix(exact_delivery::IOS_WIDGET) {
+        let kinds = [exact_delivery::IOS_WIDGET, exact_delivery::IOS_ACTIVITY];
+        match kinds.iter().find_map(|prefix| name.strip_prefix(prefix)) {
             Some(kind) => Some(format!("{kind}.plan")),
             None => name.strip_prefix("host.ios.v1.file:").map(str::to_owned),
         }

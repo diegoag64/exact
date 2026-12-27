@@ -60,7 +60,10 @@ internal class FrameDrag(private val canvas: ExactCanvasView, private val page: 
         else page.canScrollVertically(if (dy < 0f) 1 else -1)
 
     private fun appScrolls(start: MotionEvent, dx: Float, dy: Float) = onCanvas(start) {
-        val lock = canvas.hitTest(it.x / canvas.density, it.y / canvas.density).choose(canvas.scene, dx, dy)
+        val hit = canvas.hitTest(it.x / canvas.density, it.y / canvas.density)
+        // A list too short to scroll can still be pulled to refresh.
+        if (PULL_REFRESH && canvas.scene.pullTarget(hit, dx, dy) != null) return@onCanvas true
+        val lock = hit.choose(canvas.scene, dx, dy)
         // Without a scroller that can move, the lock names one that has nothing more to show.
         val node = canvas.scene.nodes[lock.nodeId]
         if (horizontalDrag(dx, dy)) lock.axis == ExactCanvasView.SCROLL_AXIS_X && node?.canScrollX == true

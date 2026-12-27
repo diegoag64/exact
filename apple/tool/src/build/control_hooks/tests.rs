@@ -157,6 +157,45 @@ fn block_moves_link_only_for_an_action_that_names_one() {
 }
 
 #[test]
+fn only_a_focus_listener_links_the_accessibility_observer() {
+    for listens in [false, true] {
+        let binding = if listens {
+            "accessibilityfocuschange=hold"
+        } else {
+            ""
+        };
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state active = false
+  action hold(within: bool):
+    active = within
+  view:
+    column {binding}:
+      text (active ? "Reading" : "Ready")
+"#
+        ))
+        .unwrap();
+        crate::admit::admit_ios_plan(&plan, &crate::root(), false).unwrap();
+        assert_eq!(crate::selection::native_hints(&plan), listens);
+        let hooks = SwiftHooks {
+            accessibility: crate::selection::accessibility(&plan),
+            ..Default::default()
+        };
+        let out = tempfile::tempdir().unwrap();
+        let mut sources = Vec::new();
+        hooks
+            .attach_accessibility(out.path(), &plan, (false, false), &mut sources)
+            .unwrap();
+        crate::build::captured_inputs::add_event_sources(&mut sources, &plan, false, false, false);
+        for name in ["AccessFocus.swift", "NativeInput.swift"] {
+            assert_eq!(sources.iter().any(|p| p.ends_with(name)), listens, "{name}");
+        }
+        let inputs = crate::build::CapturedInputs::for_plan(&plan, false, false, false, false);
+        assert_eq!(inputs.is_some_and(|i| i.shown), listens);
+    }
+}
+
+#[test]
 fn a_control_description_links_just_the_hint_reader() {
     let reader = |element: &str, reloadable| {
         let plan = contract::compile(&format!("component App:\n  view:\n    {element}\n")).unwrap();
@@ -173,6 +212,7 @@ fn a_control_description_links_just_the_hint_reader() {
         let names = source.contains("applyAccessAdvice(");
         let options = [
             "-exact-input-labels",
+            "-exact-accessibility-value",
             "-exact-accessibility-activation-point",
         ];
         let used = options.iter().any(|option| element.contains(option));
@@ -191,6 +231,10 @@ fn a_control_description_links_just_the_hint_reader() {
     ));
     assert!(reader(r#"button "Favorites""#, true));
     assert!(!reader(r#"button "Favorites""#, false));
+    assert!(reader(
+        r#"button "Favorites" -exact-accessibility-value="Three""#,
+        false
+    ));
     assert!(reader(
         r#"button "Favorites" -exact-input-labels=["Starred"]"#,
         false

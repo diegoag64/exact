@@ -81,7 +81,7 @@ macro_rules! dragged {
             picked!(),
             ",e.shiftKey,e.ctrlKey,e.altKey,e.metaKey,e.clientX,e.clientY,e.types,",
             $items,
-            "]"
+            ",e.dropEffect]"
         )
     };
 }
@@ -215,6 +215,7 @@ pub(crate) const fn disposition(kind: EventKind) -> Disposition {
         E::Swipeleft => Disposition::Lowered(Lowered { dom: "swipeleft", inline: false, carried: Carried::None, attachment: Attachment::Gesture }),
         E::Compositionstart => Disposition::Lowered(Lowered { dom: "compositionstart", inline: false, carried: Carried::Composition, attachment: Attachment::Listener }),
         E::Compositionend => Disposition::Lowered(Lowered { dom: "compositionend", inline: false, carried: Carried::Composition, attachment: Attachment::Listener }),
+        E::Accessibilityfocuschange => Disposition::Refused("The web does not expose screen reader focus to a page. Remove `accessibilityfocuschange` and keep the controls on screen."),
         E::Scrolldragstart => Disposition::Refused("The web does not send `scrolldragstart`. Use `scroll` and `scrollend` here: they run while the content moves and once it has come to rest. Only Android and a standalone iOS app report the start of a drag."),
         E::Scrolldragend => Disposition::Refused("The web does not send `scrolldragend`. Use `scrollend` here: it runs once the content has come to rest, momentum included. Only Android reports that a finger let go or lost the touch."),
         E::Detentrelease => Disposition::Lowered(Lowered { dom: "detentrelease", inline: false, carried: Carried::Fixed(&["e.target", "e.velocity"]), attachment: Attachment::Gesture }),

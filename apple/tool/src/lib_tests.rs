@@ -47,6 +47,65 @@ fn apple_tool_refusals_keep_the_status_and_both_streams() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_failed_compiler_shows_its_errors_and_names_a_missing_target() {
+    use std::os::unix::process::ExitStatusExt;
+    let refused = |stdout: &str, stderr: &str| {
+        let output = Output {
+            status: std::process::ExitStatus::from_raw(101 << 8),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        };
+        checked_output("cargo", &["build"], output).unwrap_err()
+    };
+    let record = |level: &str, rendered: &str| {
+        serde_json::json!({"reason": "compiler-message",
+            "message": {"level": level, "rendered": rendered}})
+        .to_string()
+    };
+    let artifact = r#"{"reason":"compiler-artifact","filenames":["/target/libcfg_if.rlib"]}"#;
+    let end = r#"{"reason":"build-finished","success":false}"#;
+
+    let absent = "error[E0463]: can't find crate for `std`\n  |\n  = note: the `aarch64-apple-ios` target may not be installed\n  = help: consider downloading the target with `rustup target add aarch64-apple-ios`\n\n";
+    let progress = "   Compiling cfg-if v1.0.4\nerror: could not compile `cfg-if` (lib) due to 1 previous error\n";
+    // Cargo gives rustc's errors in its records, or prints them with `json-render-diagnostics`.
+    for failure in [
+        refused(
+            &[artifact, &record("error", absent), end].join("\n"),
+            progress,
+        ),
+        refused(&[artifact, end].join("\n"), &format!("{absent}{progress}")),
+    ] {
+        let Failure::Environment(message) = failure else {
+            panic!("expected a missing target, got {failure}");
+        };
+        assert_eq!(message, "The Rust target `aarch64-apple-ios` is not installed. From the Exact checkout, run `rustup target add aarch64-apple-ios`, then repeat this command.");
+    }
+
+    let unused = "warning: unused variable: `x`\n --> src/lib.rs:1:9\n  |\n1 |     let x = 1;\n  |         ^\nnote: the lint level is defined here\n\n";
+    let wrong = "error[E0308]: mismatched types\n --> src/lib.rs:2:5\n\n";
+    let stdout = [
+        artifact,
+        &record("warning", unused),
+        &record("error", wrong),
+    ]
+    .join("\n");
+    let swift = "App.swift:3:7: warning: 'x' was never used\n1 | func f() {\n  |   `- warning: 'x' was never used\n\nApp.swift:9:1: error: cannot find 'y' in scope\n9 | y()\n";
+    let linker = "ld: warning: ignoring duplicate libraries: '-lc'\nUndefined symbols for architecture arm64:\n  \"_f\", referenced from:\n";
+    let message = refused(&stdout, &[unused, swift, linker].concat()).to_string();
+    assert_eq!(
+        message,
+        format!(
+            "cargo build refused (exit status: 101):\n{wrong}{}{}",
+            &swift[swift.find("App.swift:9").unwrap()..],
+            &linker[linker.find("Undefined").unwrap()..],
+        )
+    );
+    // A step that fails with a warning alone still says it.
+    assert!(refused("", unused).to_string().contains("unused variable"));
+}
+
 #[test]
 fn apple_tools_directory_replaces_only_xcrun_and_codesign() {
     let cwd = Path::new("/work");
@@ -313,29 +372,21 @@ fn build_request_checks_the_plan_before_prebuilding() {
 "#;
     fs::write(&unsupported, frame).unwrap();
     let resident = build::resident::Resident::preflight("frame", &staging).unwrap_err();
-    let plan = contract::compile(frame).unwrap();
-    let issues = admit_ios_plan(&plan, &staging, false).unwrap_err();
-    let [issue] = issues.as_slice() else {
-        panic!("{issues:?}");
-    };
-    assert_eq!(issue.nodes, [exact_plan::NodesId(0)]);
-    assert_eq!(issue.key.as_deref(), Some("host.ios.unpresented-iframe"));
-    for hint in [
-        "iframe",
-        "app-owned widget",
-        "`by platform`",
-        "Build a widget",
-        "modules/AUTHORING.md",
-    ] {
-        assert!(
-            issue.message.contains(hint),
-            "missing {hint:?} in {issue:?}"
-        );
-    }
-    assert_eq!(resident.to_string(), issue.message);
+    assert!(
+        resident.to_string().contains("standalone UIKit app"),
+        "{resident}"
+    );
+    fs::write(
+        &unsupported,
+        frame.replace("data:text/html,Hello", "https://example.org/"),
+    )
+    .unwrap();
     let refused = build_request_from(&request, &unsupported, prebuild_probe);
     assert_eq!(refused.findings[0].id, "apple.check-failed");
-    assert_eq!(refused.findings[0].message, issue.message);
+    assert!(
+        refused.findings[0].message.contains("a local HTML file"),
+        "{refused:?}"
+    );
 
     let menu = r#"component App:
   state picked = false

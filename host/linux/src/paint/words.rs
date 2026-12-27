@@ -81,7 +81,7 @@ pub(super) fn lines<const HARDWARE: bool>(
 ) {
     let (rect, clip) = (label.rect, label.clip);
     // Wrapped text may extend below its box, but never above its first line.
-    if rect.y >= clip.rect.y + clip.rect.h {
+    if rect.y >= clip.rect.y + clip.rect.h && !label.runs.iter().any(Run::tracks_hits) {
         return;
     }
     let scale = text_scale(snapshot, label.face);
@@ -107,6 +107,7 @@ pub(super) fn lines<const HARDWARE: bool>(
             // The measured line leaves out the space after its last glyph.
             let space = if run.bytes.end >= end { scale } else { 0 };
             let area = Rect::new(x, top, width - space as i32, (font::LINE * scale) as i32);
+            run.record_hit(area);
             for &rgba in &run.backgrounds {
                 fill_inline::<HARDWARE>(frame, batch, native, area, clip, rgba);
             }
@@ -130,14 +131,16 @@ pub(super) fn wrapped_for_paint(
     // Wrapped text can overflow its box. Each extra line costs at least one byte.
     let text = label.text;
     let bound = height.saturating_mul(text.len() as i64 + 1);
-    if bound <= i64::from(clip.y) - top {
+    // Tab must reach a link even when none of its lines is visible yet.
+    let links = label.runs.iter().any(Run::tracks_hits);
+    if !links && bound <= i64::from(clip.y) - top {
         return;
     }
     let limit = Some(label.width / scale);
     let paint = &mut |line: &str, width| {
         emit(line, width, top as i32);
         top += height;
-        top < bottom
+        links || top < bottom
     };
     font::each_line(text, limit, label.white_space, label.break_words, paint);
 }

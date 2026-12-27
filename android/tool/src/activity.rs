@@ -160,6 +160,9 @@ pub(crate) fn manifest_link(sdk: &Sdk, stage: &Path) -> std::process::Command {
     link
 }
 
+/// Lets the launch activity become the small window of a video.
+pub(crate) const PICTURE: &str = r#"android:supportsPictureInPicture="true""#;
+
 /// The launch activity's Android orientation name and its compiled manifest value.
 pub(crate) fn orientation(app: &Path) -> Result<Option<(&'static str, u32)>> {
     let path = app.join("app.json");

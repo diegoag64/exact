@@ -74,6 +74,50 @@ fn only_a_drag_listener_selects_the_drag_reports() {
 }
 
 #[test]
+fn only_a_row_with_delete_selects_the_code_that_closes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (row, swipes) in [("", false), (" delete=remove", true)] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state shown = true\n  action remove:\n    shown = false\n  view:\n    column:\n      if shown:\n        row height=48{row}:\n          text \"Oats\"\n"
+        ))
+        .unwrap();
+        let features = Features::for_plan(&plan);
+        let sources = features.kotlin_sources(&root, dir.path()).unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("scroll/SwipeRows.kt"), swipes, "{row}");
+        assert_eq!(has("SwipeRowsStub.kt"), !swipes, "{row}");
+        // The row closes at the stop of its content.
+        assert_eq!(has("scroll/ScrollSnap.kt"), swipes, "{row}");
+        let flag = "--cfg=exact_swipe_rows";
+        assert_eq!(features.link_flags.contains(&flag), swipes, "{row}");
+    }
+}
+
+#[test]
+fn only_a_grid_of_tiles_selects_the_tile_reorder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (layout, grid) in [
+        ("display=\"flex\" flex-wrap=\"wrap\"", true),
+        ("virtualized=true height=300", false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state last = \"\"\n  action move(item: string, before: string?):\n    last = item\n  view:\n    list id=\"tiles\" {layout} reorderdrop=move:\n      for tile in [\"a\", \"b\"] key=tile:\n        column width=100 height=100 reorderFor=\"tiles\"\n"
+        ))
+        .unwrap();
+        let features = Features::for_plan(&plan);
+        let sources = features.kotlin_sources(&root, dir.path()).unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("gestures/TileReorder.kt"), grid, "{layout}");
+        assert_eq!(has("TileReorderStub.kt"), !grid, "{layout}");
+        assert!(has("GestureController.kt"), "{layout}");
+        let flag = "--cfg=exact_tile_reorder";
+        assert_eq!(features.link_flags.contains(&flag), grid, "{layout}");
+    }
+}
+
+#[test]
 fn only_a_listening_scroller_that_snaps_selects_the_snap_changes() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);
@@ -223,6 +267,44 @@ fn seeded_source_selects_link_flags_independently() {
 }
 
 #[test]
+fn a_status_bar_style_and_a_shadow_select_the_parts_that_build_sh_selects() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    let script = include_str!("../../../../../hybrid/build.sh");
+    let status = r#" status-bar-style="light-content""#;
+    let shadow = r##" box-shadow="0 2px 4px #000000""##;
+    for (styles, bar, shade) in [
+        (String::new(), false, false),
+        (status.into(), true, false),
+        (shadow.into(), false, true),
+        (format!("{status}{shadow}"), true, true),
+    ] {
+        let body = format!("column{styles}:\n      text \"Hello\"");
+        let features = Features::for_plan(&hello_plan(dir.path(), &body));
+        let sources = features.kotlin_sources(&root, dir.path()).unwrap();
+        for (selected, variable, feature, folder, name) in [
+            (bar, "has_status_bar", "status-bar", "window", "StatusBar"),
+            (shade, "has_shadows", "box-shadows", "paint", "BoxShadow"),
+        ] {
+            for line in [
+                format!("\"${variable}:{feature}\""),
+                format!("{name}Stub.kt) [ \"${variable}\" = 0 ] || f=\"$host_dir/{folder}/{name}.kt\" ;;"),
+            ] {
+                assert!(script.contains(&line), "build.sh lacks {line}");
+            }
+            let linked = features.cargo_features().any(|f| f == feature);
+            assert_eq!(linked, selected, "{feature}: {body}");
+            for (file, chosen) in [
+                (root.join(folder).join(format!("{name}.kt")), selected),
+                (root.join(format!("{name}Stub.kt")), !selected),
+            ] {
+                assert_eq!(sources.contains(&file), chosen, "{file:?}: {body}");
+            }
+        }
+    }
+}
+
+#[test]
 fn decorations_select_the_encoder_and_drawing_paint_together() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);
@@ -234,6 +316,7 @@ fn decorations_select_the_encoder_and_drawing_paint_together() {
         ),
         (r#"text "Price" line-height=24"#, false),
         (r#"text "Price" text-decoration="none""#, false),
+        ("column user-select=\"text\":\n      text \"Price\"", false),
         (r#"text "Price" user-select="text""#, false),
         (
             r#"text "Price" user-select="text" overflow-wrap="anywhere""#,
@@ -251,6 +334,13 @@ fn decorations_select_the_encoder_and_drawing_paint_together() {
         );
         assert_eq!(has("TextDecoration.kt"), selected, "{body}");
         assert_eq!(has("TextDecorationStub.kt"), !selected, "{body}");
+        let group = body.starts_with("column user-select");
+        assert_eq!(
+            features.link_flags.contains(&"--cfg=exact_android_groups"),
+            group
+        );
+        assert_eq!(has("TextGroups.kt"), group);
+        assert_eq!(has("TextGroupsStub.kt"), !group);
         let selects = body.contains("user-select");
         assert_eq!(
             features
@@ -379,6 +469,32 @@ fn a_context_menu_selects_the_long_press_and_the_place_it_reports() {
         assert_eq!(has("press/ContextPress.kt"), selected);
         assert_eq!(has("ContextPressStub.kt"), !selected);
         assert_eq!(has("gestures/TapPositions.kt"), selected);
+    }
+}
+
+#[test]
+fn a_pointer_handler_selects_the_hold_and_the_place_it_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (event, selected) in [
+        ("press", false),
+        ("pointerdown", true),
+        ("pointermove", true),
+        ("pointerup", true),
+        ("pointercancel", true),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state n = 0\n  action go:\n    n = n + 1\n  view:\n    button `${{n}}` {event}=go\n"
+        ))
+        .unwrap();
+        let features = Features::for_plan(&plan);
+        let flag = features.link_flags.contains(&"--cfg=exact_pointer_events");
+        assert_eq!(flag, selected, "{event}");
+        let sources = features.kotlin_sources(&root, dir.path()).unwrap();
+        let has = |name: &str| sources.contains(&root.join(name));
+        assert_eq!(has("press/PointerInput.kt"), selected, "{event}");
+        assert_eq!(has("PointerInputStub.kt"), !selected, "{event}");
+        assert_eq!(has("gestures/TapPositions.kt"), selected, "{event}");
     }
 }
 
@@ -783,18 +899,70 @@ fn only_an_own_spinbutton_ships_its_steps() {
 }
 
 #[test]
+fn only_a_button_with_a_value_ships_its_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (attribute, ships) in [
+        ("title=reading", false),
+        ("-exact-accessibility-value=reading", true),
+    ] {
+        let source = format!(
+            r#"component App:
+  state reading = "a"
+  action edit:
+    reading = "b"
+  view:
+    button "Edit" press=edit {attribute}
+"#
+        );
+        write_contract(app, &source);
+        let plan = android::compile(app, Some(app), false).unwrap();
+        let sources = Features::for_plan(&plan)
+            .kotlin_sources(&root, app)
+            .unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("controls/ButtonValue.kt"), ships);
+        assert_eq!(has("ButtonValueStub.kt"), !ships);
+        for (class, right) in [("ButtonValueKt", ships), ("ButtonValueStubKt", false)] {
+            let dex = [format!("exact.android.{class}")].into();
+            let verdict = crate::hybrid_verify::jni::verify(&plan, false, &dex, "");
+            assert_eq!(verdict.is_ok(), right, "{attribute}, {class}: {verdict:?}");
+        }
+    }
+}
+
+#[test]
 fn only_a_select_ships_its_menu() {
     let dir = tempfile::tempdir().unwrap();
     let root = crate::workspace().unwrap().join(android::KOTLIN);
     let select = r#"select aria-label="Size":
       option "Small" value="s""#;
-    for (body, opens) in [(r#"text "Hello""#, false), (select, true)] {
+    let group = r#"select aria-label="Size":
+      optgroup label="Common":
+        option "Small" value="s""#;
+    let lines = r#"select aria-label="Size":
+      option value="s":
+        text "Small"
+        text "Fits a pocket""#;
+    let hello = r#"text "Hello""#;
+    let bodies = [
+        (hello, [false; 3]),
+        (select, [true, false, false]),
+        (group, [true, true, false]),
+        (lines, [true, false, true]),
+    ];
+    for (body, [opens, grouped, lined]) in bodies {
         let sources = Features::for_plan(&hello_plan(dir.path(), body))
             .kotlin_sources(&root, dir.path())
             .unwrap();
         let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
         assert_eq!(has("SelectMenuStub.kt"), !opens);
         assert_eq!(has("pickers/SelectMenu.kt"), opens);
+        for (name, linked) in [("OptionGroups", grouped), ("OptionLines", lined)] {
+            assert_eq!(has(&format!("pickers/{name}.kt")), linked, "{body}");
+            assert_eq!(has(&format!("pickers/{name}Stub.kt")), opens && !linked);
+        }
     }
 }
 
@@ -810,6 +978,21 @@ fn only_a_refresh_ships_its_indicator() {
         let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
         assert_eq!(has("PullRefreshStub.kt"), !ships);
         assert_eq!(has("scroll/PullRefresh.kt"), ships);
+    }
+}
+
+#[test]
+fn only_a_zooming_scroll_ships_its_zoom() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = crate::workspace().unwrap().join(android::KOTLIN);
+    for (attributes, ships) in [("", false), ("-exact-max-zoom=4 ", true)] {
+        let body = format!("scroll {attributes}height=200:\n      text \"Hello\"");
+        let sources = Features::for_plan(&hello_plan(dir.path(), &body))
+            .kotlin_sources(&root, dir.path())
+            .unwrap();
+        let has = |name: &str| sources.iter().any(|p| p.ends_with(name));
+        assert_eq!(has("ScrollZoomStub.kt"), !ships);
+        assert_eq!(has("scroll/ScrollZoom.kt"), ships);
     }
 }
 

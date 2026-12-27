@@ -131,6 +131,15 @@ impl ConstraintSpace {
         deps.viewport != 0 || (self.writing.mode.is_vertical() && deps.reads_basis(0, false))
     }
 
+    /// The height that vertical text takes percentages of where the box around it has none. A
+    /// height that the parent took from the content is not one.
+    pub fn orthogonal_fallback(&self) -> Available {
+        match self.fixed[1] {
+            Some((_, Definite(false))) => Available::MaxContent,
+            _ => self.available[1],
+        }
+    }
+
     pub fn intrinsic_input(&self, epoch: Epoch) -> crate::IntrinsicInput {
         crate::IntrinsicInput {
             writing: self.writing,

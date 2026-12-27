@@ -158,7 +158,18 @@ const SLICES: &[(&str, &str, Android)] = &[
         "camera",
         Served("ExactMediaCamera.kt", &["android.permission.CAMERA"]),
     ),
-    ("@exact/media", "video", Refused("only in an iOS app.")),
+    (
+        "@exact/media",
+        "video",
+        Called(
+            "VideoProvider.kt",
+            &[
+                "android.permission.CAMERA",
+                "android.permission.RECORD_AUDIO",
+            ],
+            &["startVideoRecording"],
+        ),
+    ),
     (
         "@exact/media",
         "playback",
@@ -396,7 +407,8 @@ fn served_failures(
         };
         if let Some(pressed) = pressed {
             let mut calls: Vec<_> = (schema.operations.iter())
-                .filter(|op| op.slice == slice)
+                // Contract refuses this call by name on Android.
+                .filter(|op| op.slice == slice && op.name != exact_pkg_media::MUTE_VIDEO)
                 .map(|op| (&op.name, op.requires_user_activation))
                 .collect();
             if calls.is_empty() {

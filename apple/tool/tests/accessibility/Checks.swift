@@ -74,6 +74,8 @@ final class AccessibilityChecks {
     if CommandLine.arguments.contains("--inline-controls") { return checkInline(host, snapshot) }
     if CommandLine.arguments.contains("--editor-hints") { return checkEditors(host, snapshot) }
     if CommandLine.arguments.contains("--input-labels") { return checkNames(host, snapshot) }
+    if CommandLine.arguments.contains("--access-focus") { return checkFocus(host, snapshot) }
+    if CommandLine.arguments.contains("--button-value") { return checkValues(host, snapshot) }
     if CommandLine.arguments.contains("--activation-point") { return checkPoints(host, snapshot) }
     if CommandLine.arguments.contains("--tab-hints") { return checkTabHints(host, snapshot) }
     if CommandLine.arguments.contains("--disclosure") { return checkDisclosure(host, snapshot) }
@@ -181,6 +183,76 @@ final class AccessibilityChecks {
     (step == 1 ? play : clear).sendActions(for: .touchUpInside)
     poll()
   }
+  /// What the groups heard as VoiceOver went from one element to the next. A simulator has no
+  /// VoiceOver, so the check posts the notification that UIKit sends for it.
+  private func checkFocus(_ host: SessionView, _ snapshot: Snapshot) {
+    func node(_ name: String) -> UInt32? {
+      snapshot.order.first { host.testIdentifier($0) == name }
+    }
+    guard let field = node("note").flatMap({ host.views[$0] }) as? UITextField,
+      let log = node("log")
+    else {
+      failures.append("missing a control")
+      return finish()
+    }
+    if step == 0 {
+      field.becomeFirstResponder()
+      field.selectAll(nil)
+    }
+    let range = field.selectedTextRange.map { field.offset(from: $0.start, to: $0.end) }
+    records.append([
+      "heard": snapshot.text(log), "editing": field.isFirstResponder, "selected": range ?? -1,
+    ])
+    // A move inside the group sends nothing, so it comes with the move after it.
+    let moves = [["previous", "next", "page"], ["article"], ["next"], ["note"], ["page"], []]
+    guard step < moves.count else { return finish() }
+    waitingFor = snapshot.header.revision
+    step += 1
+    if step == 2 {
+      // Notifications between disposal and the next session must not leave the reader.
+      disposeAccess(host)
+      NotificationCenter.default.post(
+        name: UIAccessibility.elementFocusedNotification, object: nil,
+        userInfo: [UIAccessibility.focusedElementUserInfoKey: field])
+      MainActor.assumeIsolated { watchAccessFocus(host) }
+    }
+    for name in moves[step - 1] {
+      guard let id = node(name), let element = host.views[id] ?? host.accessObject(id) else {
+        failures.append("no element for \(name)")
+        return finish()
+      }
+      NotificationCenter.default.post(
+        name: UIAccessibility.elementFocusedNotification, object: nil,
+        userInfo: [UIAccessibility.focusedElementUserInfoKey: element])
+    }
+    if moves[step - 1].isEmpty {
+      NotificationCenter.default.post(
+        name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
+    }
+    poll()
+  }
+  /// The name, the value and the button trait of each button, as they change and while one saves.
+  private func checkValues(_ host: SessionView, _ snapshot: Snapshot) {
+    // Read the group’s children in the order UIKit exposes them.
+    let elements = host.accessibleTree(nil).flatMap {
+      ($0 as? NSObject)?.accessibilityElements ?? [$0]
+    }
+    .compactMap { $0 as? NSObject }
+    let buttons = elements.filter { $0.accessibilityTraits.contains(.button) }
+    guard buttons.count == 5, buttons.last is UIAccessibilityElement else {
+      failures.append("only \(elements.map { $0.accessibilityLabel ?? "" })")
+      return finish()
+    }
+    records.append([
+      "values": buttons.map { $0.accessibilityValue ?? "none" },
+      "names": buttons.map { $0.accessibilityLabel ?? "" },
+    ])
+    guard step < 4 else { return finish() }
+    waitingFor = snapshot.header.revision
+    step += 1
+    (buttons[step < 3 ? 0 : 2] as? UIControl)?.sendActions(for: .touchUpInside)
+    poll()
+  }
   /// Where a touch of VoiceOver starts: a percentage of the width, and points from the top.
   private func checkPoints(_ host: SessionView, _ snapshot: Snapshot) {
     func view(_ name: String) -> UIView? {
@@ -188,7 +260,7 @@ final class AccessibilityChecks {
     }
     guard let page = view("page") as? UIScrollView, let wave = view("wave"),
       let marker = view("marker"), let take = view("take"), let back = view("back"),
-      let narrow = view("narrow"),
+      let narrow = view("narrow"), let route = view("route"),
       let screen = host.window?.screen,
       let presses = snapshot.order.first(where: { snapshot.text($0).contains(" presses") })
     else {
@@ -210,8 +282,12 @@ final class AccessibilityChecks {
     if points() != before || abs(wave.accessibilityActivationPoint.y - top + 20) > 0.1 {
       failures.append("a scroll at step \(step) leaves the point behind")
     }
+    // The control starts after a word, and its second line at the edge of the paragraph.
+    let start = route.accessibilityActivationPoint
+    let link = route.convert(route.bounds, to: screen.coordinateSpace)
     records.append([
       "points": before, "width": Double(wave.bounds.width), "text": snapshot.text(presses),
+      "route": [start.x - link.minX > 20, abs(start.y - link.minY - 4) < 1],
     ])
     guard step < 3 else { return finish() }
     let control = [wave, back, narrow][step]
@@ -754,3 +830,5 @@ final class AccessibilityChecks {
     } catch { NSLog("accessibility report refused: %@", String(describing: error)) }
   }
 }
+
+private func watchAccessFocus(_: some UIView) {}

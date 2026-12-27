@@ -11,10 +11,8 @@ use exact_engine_api::{Answered, CapabilityInfo, Event, Question, Reply, Ticket,
 use exact_op::{Outcome, Request};
 use exact_session_host::{Answered as Hosted, Record, StyleChange, Through};
 use serde_json::{json, Value};
-use std::io::{BufRead, Read, Write};
-use std::os::unix::process::CommandExt;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Instant;
 
 #[path = "lookup.rs"]
@@ -485,9 +483,21 @@ pub fn open(request: &Request) -> Outcome {
     })
 }
 
+#[cfg(not(unix))]
+fn start(_: &Path, _: Option<&str>) -> Result<Client, Diagnostic> {
+    Err(explained(
+        ids::CLI_HOST_UNSUPPORTED,
+        "A resident session needs macOS or Linux.",
+    ))
+}
+
 /// Attach to the app's session, or start this executable in session mode.
 /// It prints one line once it answers.
+#[cfg(unix)]
 fn start(app: &Path, deferred: Option<&str>) -> Result<Client, Diagnostic> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
     let dir = crate::default_dir(app).map_err(|e| internal(&e.to_string()))?;
     if let Ok(client) = Client::connect(&dir) {
         return Ok(client);
@@ -510,7 +520,9 @@ fn start(app: &Path, deferred: Option<&str>) -> Result<Client, Diagnostic> {
 }
 
 /// What a session prints once it answers, or why it does not start.
-pub(crate) fn started(out: impl Read) -> Result<(), String> {
+#[cfg(unix)]
+pub(crate) fn started(out: impl std::io::Read) -> Result<(), String> {
+    use std::io::{BufRead, Read};
     let mut out = std::io::BufReader::new(out);
     let mut line = String::new();
     let _ = out.read_line(&mut line);

@@ -424,6 +424,59 @@ fn repeated_control_edits_record_only_the_handlers_that_ran() {
 }
 
 #[test]
+fn a_test_presses_a_command_that_only_the_menu_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("app.contract");
+    let check = |source: &str, presses: &[(&str, Verdict)]| {
+        std::fs::write(&entry, source).unwrap();
+        let compiled = contract::compile_path_ported_for_target(&entry, "macos");
+        let Ok(contract::PortCompiled::Ordinary(plan, map)) = compiled else {
+            panic!("the app is not compiled");
+        };
+        let app = Compiled::mapped(plan, &map, dir.path()).unwrap();
+        let mut engine = CoreEngine::compiled_for_test(&app, 1, false).unwrap();
+        engine.open("/").unwrap();
+        for (name, verdict) in presses {
+            let node = find(&mut engine, name);
+            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+            assert_eq!(&engine.run(), verdict, "{name}");
+        }
+        assert_eq!(engine.state(&["size".into()]).unwrap(), ["2"]);
+    };
+    check(
+        r#"component App:
+  state size = 1
+  action grow:
+    size = size + 1
+  view:
+    button "Larger" -exact-menu="view only" press=grow testId="grow"
+"#,
+        &[("grow", Verdict::Accepted)],
+    );
+    // A hidden part of the page takes its commands away.
+    check(
+        r#"component App:
+  state size = 1
+  state open = true
+  action grow:
+    size = size + 1
+  action fold:
+    open = false
+  view:
+    column:
+      column display=(open ? "flex" : "none"):
+        button "Larger" -exact-menu="view only" press=grow testId="grow"
+      button "Fold" press=fold testId="fold"
+"#,
+        &[
+            ("grow", Verdict::Accepted),
+            ("fold", Verdict::Accepted),
+            ("grow", Verdict::Dropped),
+        ],
+    );
+}
+
+#[test]
 fn change_only_switch_press_toggles_and_records_handler_detail() {
     let dir = tempfile::tempdir().unwrap();
     let compiled = compile(&dir, SWITCH);
@@ -777,6 +830,11 @@ component Boats(catches: Catch[]):
         );
         let refusal = engine.detail(turn).unwrap().refusal.clone().unwrap();
         assert!(refusal.ends_with("app.contract:8:3)"), "{refusal}");
+        let shown = engine.turn_error(Verdict::CommitRefused);
+        assert!(
+            shown.starts_with("turn CommitRefused. derive `twins` refused because "),
+            "{shown}"
+        );
         logged.extend(std::iter::from_fn(|| engine.next_limit()).take(2));
         let node = find(&mut engine, "again");
         engine.post(Event::Press { node });

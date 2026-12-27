@@ -12,6 +12,7 @@ import { extname, resolve } from 'node:path';
 import { cdpBrowser, suiteBrowser } from '../../tools/browser/launch.mjs';
 import { policyOf } from './route-loading/publication-host.mjs';
 import { fixtureReady } from './support/browser.mjs';
+import { GALLERY, PICTURE, ROUTED, STORIES } from './support/media-apps.mjs';
 
 const root = resolve(import.meta.dir, '../..');
 const MIME = {
@@ -25,7 +26,7 @@ const MIME = {
   '.json': 'application/json',
 };
 
-let temp, browser, session, server, mediaSite, nativeSite, metroSite, placesSite, pipSite, routedSite, storySite;
+let temp, browser, session, server, mediaSite, nativeSite, metroSite, placesSite, pointsSite, positionSite, pipSite, routedSite, storySite;
 
 const send = (method, params = {}) => browser.cdp.send(method, params, session);
 const evaluate = async (expression, userGesture = false) => {
@@ -70,128 +71,17 @@ beforeAll(async () => {
     resolve(mediaApp, 'assets/poster.svg'),
     '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="#2468c0"/></svg>',
   );
-  writeFileSync(
-    resolve(mediaApp, 'app.contract'),
-    `component App
-  state slide = 0
-  state paused = true
-  state events = ""
-  state errors = ""
-  state level = 1.0
-  state whole = 1.0
-  state start = 0.0
-  state backup = false
-  action tooLoud
-    level = 3.0
-  action unknown
-    level = 0.0
-    whole = 0.0
-  action nextSlide
-    slide = (slide + 1) % 3
-  action togglePlay
-    paused = !paused
-    start = start * -1.0
-  action onPlay
-    events = events + "play;"
-  action onPause
-    events = events + "pause;"
-  action onErr(code: string)
-    errors = errors + code + ";"
-    backup = !backup
-  view
-    column
-      row
-        button press=togglePlay testId="toggle"
-          text (paused ? "Play" : "Pause")
-        button press=nextSlide testId="next"
-          text "Next"
-        button press=tooLoud testId="loud"
-          text "Louder"
-        button press=unknown testId="unknown"
-          text "Unknown"
-      text \`slide:\${slide}|paused:\${paused}|events:\${events}|errors:\${errors}\` testId="status"
-      if slide == 0
-        video src=(backup ? "/clip.webm?backup" : "/clip.webm") poster="assets/poster.svg" muted=true volume=(level / whole) playbackRate=(level / whole) currentTime=(start / whole) playsinline=true loop=true paused=paused play=onPlay pause=onPause error=onErr testId="v0" width=160 height=90
-      if slide == 1
-        box inert=true testId="inert-wrap"
-          video src="/clip.webm" muted=true playsinline=true paused=false testId="v1-inert" width=160 height=90
-      if slide == 2
-        text "photo-slide" testId="photo"
-`,
-  );
+  writeFileSync(resolve(mediaApp, 'app.contract'), GALLERY);
   mediaSite = resolve(temp, 'media-site');
   buildWeb(mediaApp, mediaSite);
 
   const pipApp = resolve(temp, 'pip-app');
   mkdirSync(pipApp);
   writeFileSync(resolve(pipApp, 'app.json'), readFileSync(resolve(mediaApp, 'app.json')));
-  writeFileSync(resolve(pipApp, 'app.contract'), `type Page = { pictureInPictureEnabled: bool }
-component App:
-  resource page = exactPage() as shape Page
-  state log = ""
-  state shown = true
-  action start:
-    requestPictureInPicture("clip")
-  action stop:
-    exitPictureInPicture()
-  action replaceClip:
-    shown = false
-    requestPictureInPicture("other")
-  action cyclePip:
-    requestPictureInPicture("clip")
-    exitPictureInPicture()
-    requestPictureInPicture("other")
-  action toggle:
-    shown = !shown
-  action entered:
-    log = log + "in "
-  action left:
-    log = log + "out "
-  action refused(reason: string):
-    log = log + reason + " "
-  view:
-    column:
-      if shown:
-        video "/clip.webm" id="clip" width=160 height=90 muted=true playsinline=true controls=true loop=true paused=false enterpictureinpicture=entered leavepictureinpicture=left pictureinpictureerror=refused
-      video "/clip.webm" id="other" width=160 height=90 disablepictureinpicture=true pictureinpictureerror=refused
-      text \`\${page.pictureInPictureEnabled}\` id="enabled"
-      text log id="log"
-      button "Start" press=start id="start"
-      button "Stop" press=stop id="stop"
-      button "Next" press=replaceClip id="next"
-      button "Switch" press=cyclePip id="switch"
-      button "Toggle" press=toggle id="toggle"
-`);
+  writeFileSync(resolve(pipApp, 'app.contract'), PICTURE);
   pipSite = resolve(temp, 'pip-site');
   buildWeb(pipApp, pipSite, true);
-  writeFileSync(resolve(pipApp, 'app.contract'), `routes nav:
-  home "/" render=build
-  other "/other" render=build
-  notfound render=build
-
-component App:
-  state shown = true
-  state log = ""
-  action start:
-    requestPictureInPicture("clip")
-  action refused(reason: string):
-    log = log + reason + " "
-  action next:
-    nav = go(nav, "/other")
-  action remove:
-    shown = false
-  action left:
-    log = log + "out "
-  view:
-    column:
-      if top(nav).name == "home":
-        if shown:
-          video "/clip.webm" id="clip" leavepictureinpicture=left pictureinpictureerror=refused
-        button "Start" press=start id="start"
-        button "Remove" press=remove id="remove"
-        button "Next" press=next id="next"
-      text log id="log"
-`);
+  writeFileSync(resolve(pipApp, 'app.contract'), ROUTED);
   routedSite = resolve(temp, 'routed-site');
   buildWeb(pipApp, routedSite);
 
@@ -199,36 +89,7 @@ component App:
     resolve(mediaApp, 'app.json'),
     JSON.stringify({ name: 'Stories', app: { id: 'dev.exact.stories', name: 'Stories' }, audio_session: 'playback' }),
   );
-  writeFileSync(resolve(mediaApp, 'app.contract'), `component App:
-  state title = "One"
-  state cover = ""
-  state silent = true
-  state still = true
-  state stays = true
-  state shown = true
-  action listen:
-    silent = !silent
-  action watch:
-    still = !still
-  action rename:
-    title = (title == "One" ? "Two" : "Three")
-    cover = "https://["
-  action leave:
-    stays = !stays
-  action drop:
-    shown = false
-  view:
-    column:
-      audio "/clip.webm" loop=true paused=silent testId="sound" metadata=MediaMetadata(title=title, artist="Reader", album="Stories", artwork=cover)
-      if shown:
-        video "/clip.webm" loop=true paused=still testId="clip" audiovisualBackgroundPlaybackPolicy=(stays ? "continuesIfPossible" : "pauses") metadata=MediaMetadata(title="Film", artist="", album="", artwork="assets/poster.svg")
-      video "/clip.webm" loop=true muted=true paused=still testId="muted" audiovisualBackgroundPlaybackPolicy="continuesIfPossible"
-      button "Listen" press=listen testId="listen"
-      button "Watch" press=watch testId="watch"
-      button "Rename" press=rename testId="rename"
-      button "Leave" press=leave testId="leave"
-      button "Drop" press=drop testId="drop"
-`);
+  writeFileSync(resolve(mediaApp, 'app.contract'), STORIES);
   storySite = resolve(temp, 'story-site');
   buildWeb(mediaApp, storySite);
 
@@ -348,60 +209,7 @@ component App
     writeFileSync(resolve(metro, file), readFileSync(resolve(source, input)));
   }
   writeFileSync(resolve(sdk, 'dist/maplibre-gl.css'), '');
-  writeFileSync(resolve(sdk, 'index.js'), `
-export default {
-  Map: class {
-    layers = []
-    sources = new Map()
-    constructor({container}) {
-      this.container = container
-      window.metro = this
-      container.style.position = 'relative'
-      this.corners = ['left', 'right'].map(side => {
-        const corner = document.createElement('div')
-        corner.className = 'maplibregl-ctrl-bottom-' + side
-        corner.style.position = 'absolute'
-        container.append(corner)
-        return corner
-      })
-    }
-    on(event, handler) { this[event] = handler }
-    setStyle(url) {
-      if (url === '/style.json') queueMicrotask(this['style.load'])
-    }
-    jumpTo({padding, ...camera}) {
-      if (padding) this.padding = padding.bottom
-      if (Object.keys(camera).length) this.camera = {...this.camera, ...camera}
-    }
-    getCenter() {
-      const [lng, lat] = this.camera?.center ?? [0, 0]
-      return {wrap: () => ({lat, lng, toArray: () => [lng, lat]})}
-    }
-    getZoom() { return this.camera?.zoom ?? 0 }
-    isMoving() { return !!this.dragging }
-    getBounds() { return {getWest: () => -122.5, getEast: () => -122.3, getNorth: () => 38, getSouth: () => 37} }
-    addSource(id, {data}) {
-      this.sources.set(id, {geometry: data.geometry, setData(next) { this.geometry = next.geometry }})
-    }
-    getSource(id) { return this.sources.get(id) }
-    removeSource(id) { this.sources.delete(id) }
-    addLayer(layer) { this.layers.push(layer) }
-    removeLayer(id) { this.layers = this.layers.filter(layer => layer.id !== id) }
-    moveLayer(id) { this.layers.push(...this.layers.splice(this.layers.findIndex(l => l.id === id), 1)) }
-    setPaintProperty(id, key, value) { this.layers.find(l => l.id === id).paint[key] = value }
-    remove() { this.container.remove() }
-  },
-  Marker: class {
-    constructor({element}) { this.button = element }
-    getElement() { return this.button }
-    getLngLat() { return {toArray: () => this.point} }
-    setLngLat(point) { this.point = point; return this }
-    setOffset([x, y]) { this.button.style.cssText += ';position:absolute;left:' + x + 'px;top:' + y + 'px' }
-    addTo(map) { map.container.append(this.button); map.pin = this.button; return this }
-    remove() { this.button.remove() }
-  },
-}
-`);
+  cpSync(resolve(import.meta.dir, 'support/maplibre.js'), resolve(sdk, 'index.js'));
   buildWeb(metro, metroSite);
   placesSite = resolve(temp, 'places-site');
   for (const file of ['app.contract', 'app.json', 'assets']) {
@@ -410,6 +218,15 @@ export default {
   buildWeb(metro, placesSite);
   writeFileSync(resolve(metro, 'app.contract'), readFileSync(resolve(root, 'modules/packages/maps/tests/places/camera.contract')));
   buildWeb(metro, resolve(temp, 'camera-site'));
+  pointsSite = resolve(temp, 'points-site');
+  writeFileSync(resolve(metro, 'app.contract'), readFileSync(resolve(root, 'modules/packages/maps/tests/places/points.contract')));
+  buildWeb(metro, pointsSite);
+  const position = readFileSync(resolve(root, 'modules/packages/maps/tests/places/position.contract'), 'utf8');
+  writeFileSync(resolve(metro, 'app.contract'), position);
+  positionSite = resolve(temp, 'position-site');
+  buildWeb(metro, positionSite);
+  writeFileSync(resolve(metro, 'app.contract'), position.replace(/^ +map-points .*$/m, '').replace(' pointpress=say', ''));
+  buildWeb(metro, resolve(temp, 'user-site'));
 
   // Serve the routed app at its declared path and share the WebM clip across fixtures.
   let webmBytes = new Uint8Array(0);
@@ -423,13 +240,13 @@ export default {
           headers: { 'Content-Type': 'video/webm', 'Accept-Ranges': 'bytes' },
         });
       }
-      const prefix = ['/native/', '/changed/', '/metro/', '/places/', '/pip/', '/story/'].find(dir => url.pathname.startsWith(dir));
-      const siteRoot = prefix === '/places/' ? placesSite : prefix === '/metro/' ? metroSite : prefix === '/pip/' ? pipSite : prefix === '/story/' ? storySite : prefix ? nativeSite
+      const prefix = ['/native/', '/changed/', '/metro/', '/places/', '/points/', '/position/', '/pip/', '/story/'].find(dir => url.pathname.startsWith(dir));
+      const siteRoot = prefix === '/position/' ? positionSite : prefix === '/points/' ? pointsSite : prefix === '/places/' ? placesSite : prefix === '/metro/' ? metroSite : prefix === '/pip/' ? pipSite : prefix === '/story/' ? storySite : prefix ? nativeSite
         : url.pathname === '/' && !url.search ? routedSite : mediaSite;
       const rel = prefix ? url.pathname.slice(prefix.length - 1) : url.pathname;
       const clean = rel === '/' ? 'index.html' : rel.replace(/^\/+/, '');
       // A page names its pictures from the root of its site.
-      const full = [siteRoot, placesSite].map(dir => resolve(dir, clean)).find(file => existsSync(file)) ?? clean;
+      const full = [siteRoot, placesSite, pointsSite].map(dir => resolve(dir, clean)).find(file => existsSync(file)) ?? clean;
       try {
         if (prefix === '/changed/' && rel.startsWith('/exact-pkg/local/hardware/')) {
           return new Response('globalThis.replaced = true;\n' + readFileSync(full, 'utf8'), {
@@ -1079,11 +896,24 @@ test('an unused preview adds no layers to the published camera', () => {
   };
   const camera = asset(resolve(temp, 'camera-site'));
   const full = asset(placesSite);
+  const points = asset(pointsSite);
+  const user = asset(resolve(temp, 'user-site'));
+  const both = asset(positionSite);
   expect(camera).toContain('MapRegion');
   expect(camera + full).not.toContain('mapType');
   for (const token of ['MapPolyline', 'MapMarker', 'markerpress', 'Give each overlay', 'collisionPriority', 'assets/']) {
     expect(full).toContain(token);
     expect(camera.includes(token)).toBe(false);
+  }
+  for (const token of ['MapPoints', 'pointpress', 'point_count', 'light-dark']) {
+    expect(points).toContain(token);
+    expect(both).toContain(token);
+    expect(camera + full + user).not.toContain(token);
+  }
+  for (const token of ['MapUser', 'exact-people', 'exact-heading']) {
+    expect(user).toContain(token);
+    expect(both).toContain(token);
+    expect(camera + full + points).not.toContain(token);
   }
 });
 
@@ -1274,6 +1104,219 @@ test('standard map hides a covered marker until there is room', async () => {
   expect(result.looks).toEqual([[1, '', '0px -50%', '1'], [1, '', '0px -50%', '0.5'], [0, 'Central Station', '', '']]);
   expect(result.kept).toBe(true);
   expect(result.emitted).toEqual(['unavailable: Use a collisionPriority fr', 'unavailable: Add assets/none.png to the']);
+});
+
+test('the points of a file follow the filter and the scheme and take presses', async () => {
+  const id = 'exact-points-assets/places.geojson';
+  await openUrl(`http://127.0.0.1:${server.port}/points/`, `window.metro?.getSource('${id}')`);
+  const ids = `metro.getSource('${id}').data.features.map(f => f.properties.id).join()`;
+  expect(await evaluate(ids)).toBe('ferry,pier,park,7');
+  expect(await evaluate(`metro.getSource('${id}').cluster`)).toBe(true);
+  expect(await evaluate('metro.layers[0].paint["circle-color"]')).toBe('rgba(169,45,33,1)');
+  await evaluate('window.camera = metro.camera; [...document.querySelectorAll("button")].find(b => b.innerText === "Cafés").click()');
+  await fixtureReady({ evaluate }, 'filter', `${ids} === 'ferry,park'`);
+  expect(await evaluate(`metro.camera === camera && metro.getSource('${id}').writes`)).toBe(1);
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  try {
+    await fixtureReady({ evaluate }, 'dark points', `metro.layers[0].paint['circle-color'] === 'rgba(255,155,144,1)'`);
+    expect(await evaluate('metro.layers[1].layout["icon-image"][1]')).toBe('exact-count-black-');
+  } finally {
+    await send('Emulation.setEmulatedMedia', { features: [] });
+  }
+  await evaluate(`metro.styleimagemissing({id: 'exact-count-white-1.2k'}); metro.styleimagemissing({id: 'cafe-15'});
+    window.at = (lng, properties) => ({source: '${id}', geometry: {coordinates: [lng, 1]}, properties});
+    metro.rendered = [at(1, {id: 'pier'}), at(1.05, {id: 'ferry'}), at(5, {cluster: true, cluster_id: 15})];
+    window.press = (x, target = metro.getCanvas()) => metro.click({point: {x, y: 100}, originalEvent: {target}});
+    press(300); press(100, document.body); press(104)`);
+  expect(await evaluate('metro.images')).toEqual({ 'exact-count-white-1.2k': 48 });
+  await fixtureReady({ evaluate }, 'nearest point', "document.body.innerText.includes('ferry')");
+  await evaluate('press(500)');
+  await fixtureReady({ evaluate }, 'open cluster', 'metro.camera.zoom === 15 && metro.camera.center[0] === 5');
+});
+
+test('every map reads a file of points as the shared table says', async () => {
+  const table = JSON.parse(readFileSync(resolve(root, 'modules/packages/maps/tests/points.json'), 'utf8'));
+  await openUrl(`http://127.0.0.1:${server.port}/points/?table`, 'window.metro?.layers.length === 2');
+  const read = await evaluate(`(async () => {
+    const asset = performance.getEntriesByType('resource').find(r => r.name.includes('/exact-pkg/local/maps/'));
+    const { readPoints, roster } = await import(asset.name);
+    const read = ${JSON.stringify(table)}.map(({text}) => {
+      try { return readPoints(text).map(({shown}) => shown.properties.id) } catch (error) { return error.message }
+    });
+    const emitted = [];
+    const props = points => ({center: {latitude: 0, longitude: 0}, zoom: 1, points});
+    const view = new roster.Map.view({element: document.body, props: props([]), implementation: {styleUrl: '/style.json', images: {'assets/a.geojson': '/style.json'}},
+      events: {emit: (...args) => emitted.push(args)}});
+    const tell = async points => { view.setProps(props(points)); for (let i = 0; !emitted.length && i < 200; i++) await new Promise(r => setTimeout(r, 10)); return emitted.splice(0).join() };
+    const told = [];
+    for (const points of [[{src: 'assets/a.geojson'}], [{src: 'assets/none.geojson'}], [{src: 'https://127.0.0.1:1/a.geojson'}],
+      [{src: 'assets/a.geojson', color: 'red'}], [{src: 'assets/a.geojson'}, {src: 'assets/a.geojson'}]]) told.push(await tell(points));
+    view.destroy();
+    return {read, told};
+  })()`);
+  for (const [index, { name, ids, says }] of table.entries()) {
+    if (ids) expect([name, read.read[index]]).toEqual([name, ids]);
+    else expect(read.read[index]).toContain(says);
+  }
+  const said = [/^unavailable,assets\/a\.geojson: /, /no file of the app/, /^unavailable,https:/, /light-dark/, /its own src/];
+  for (const [index, pattern] of said.entries()) expect(read.told[index]).toMatch(pattern);
+});
+
+test('the places of a file and a position lie above the routes in that order', async () => {
+  await openUrl(`http://127.0.0.1:${server.port}/position/`, 'window.metro?.layers.length === 3');
+  const layers = () => evaluate("metro.layers.map(l => l.source.split('-')[1] + ' ' + l.type)");
+  const press = name => evaluate(`[...document.querySelectorAll('button')].find(b => b.innerText === '${name}').click()`);
+  const places = ['LineString line', 'points circle', 'points symbol'];
+  expect(await layers()).toEqual(places);
+  await press('Locate');
+  await fixtureReady({ evaluate }, 'position', 'metro.layers.length === 6');
+  expect(await layers()).toEqual([...places, 'people fill', 'people symbol', 'people circle']);
+  // Each point of the circle is 400 m away by the haversine formula, and the marker of the other arm is gone.
+  const [area, dot] = await evaluate("metro.sources.get('exact-people').data.features");
+  expect(dot).toEqual({ type: 'Feature', properties: { heading: 90 }, geometry: { type: 'Point', coordinates: [-122.42, 37.78] } });
+  const rad = Math.PI / 180;
+  for (const [lng, lat] of area.geometry.coordinates[0]) {
+    const h = Math.sin((lat - 37.78) * rad / 2) ** 2
+      + Math.cos(lat * rad) * Math.cos(37.78 * rad) * Math.sin((lng + 122.42) * rad / 2) ** 2;
+    expect(2 * 6371008.8 * Math.asin(Math.sqrt(h))).toBeCloseTo(400, 3);
+  }
+  expect(await evaluate("metro.container.querySelectorAll('button').length")).toBe(0);
+  await press('Turn');
+  await fixtureReady({ evaluate }, 'moved position', "metro.sources.get('exact-people').data.features.length === 1");
+  expect(await evaluate("metro.sources.get('exact-people').data.features[0].properties")).toEqual({});
+  await press('Leave');
+  await fixtureReady({ evaluate }, 'no position', 'metro.layers.length === 3');
+
+  expect(await layers()).toEqual(places);
+}, 60000);
+
+test('accuracy stays finite at a pole and crosses the date line by the short arc', async () => {
+  await openUrl(`http://127.0.0.1:${server.port}/position/?poles`, 'window.metro?.layers.length === 3');
+  const [tangent, north, south, east, west, whole, errors] = await evaluate(`(async () => {
+    const asset = performance.getEntriesByType('resource').find(r => r.name.includes('/exact-pkg/local/maps/'));
+    const View = (await import(asset.name)).roster.Map.view;
+    const props = {center: {latitude: 0, longitude: 0}, zoom: 3};
+    const view = new View({element: document.body, implementation: {styleUrl: '/style.json'}, props, events: {emit() {}}});
+    await Promise.resolve();
+    const ring = (latitude, longitude, accuracy) => {
+      view.setProps({...props, users: [{center: {latitude, longitude}, accuracy}]});
+      return view.map.sources.get('exact-people').data.features[0].geometry.coordinates[0];
+    };
+    const rings = [ring(89.9926, 0, 822.8435937285961), ring(84, 0, 900000), ring(-84, 0, 900000),
+      ring(0, 179.999, 400), ring(0, -179.999, 400), ring(0, 0, 22000000)];
+    const errors = [];
+    view.events.emit = (...args) => errors.push(args);
+    for (const wrong of [{accuracy: -1}, {heading: 361}]) {
+      view.setProps({...props, users: [{center: props.center, ...wrong}]});
+    }
+    rings.push(errors);
+    view.destroy();
+    return rings;
+  })()`);
+  expect(errors).toEqual([
+    ['unavailable', 'Set accuracy to a nonnegative distance in meters'],
+    ['unavailable', 'Set heading between 0 and 360 degrees'],
+  ]);
+  expect(whole).toEqual([[-180, -90], [180, -90], [180, 90], [-180, 90], [-180, -90]]);
+  for (const ring of [tangent, north, south, east, west]) {
+    expect(ring.flat().every(Number.isFinite)).toBe(true);
+    expect(ring.at(-1)).toEqual(ring[0]);
+  }
+  for (const [ring, pole] of [[north, 90], [south, -90]]) {
+    expect(ring).toContainEqual([-180, pole]);
+    expect(ring).toContainEqual([180, pole]);
+  }
+  for (const ring of [east, west]) {
+    const xs = ring.map(([x]) => x);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeLessThan(0.01);
+  }
+}, 60000);
+
+test('the last file wins over a slower one and invalid points leave the last good file in place', async () => {
+  await openUrl(`http://127.0.0.1:${server.port}/points/?replace`, 'window.metro?.layers.length === 2');
+  const result = await evaluate(`(async () => {
+    const asset = performance.getEntriesByType('resource').find(r => r.name.includes('/exact-pkg/local/maps/'));
+    const View = (await import(asset.name)).roster.Map.view;
+    const waiting = new Map(), reads = [], errors = [];
+    const saved = window.fetch;
+    window.fetch = url => new Promise(done => {
+      reads.push(url);
+      waiting.set(url, features => done({ok: true, text: async () => JSON.stringify({type: 'FeatureCollection', features})}));
+    });
+    const point = id => ({type: 'Feature', id, geometry: {type: 'Point', coordinates: [0, 0]}});
+    const file = src => ({center: {latitude: 1, longitude: 2}, zoom: 3, points: [{src: 'https://example.com/' + src}]});
+    const view = new View({element: document.body, implementation: {styleUrl: '/style.json'}, props: file('slow'),
+      events: {emit: (name, why) => errors.push([name, why])}});
+    const finish = async (src, features) => {
+      waiting.get('https://example.com/' + src)(features);
+      await scheduler.yield();
+    };
+    const shown = () => [...view.map.sources.values()].flatMap(s => s.data.features.map(f => f.properties.id));
+    try {
+      view.setProps(file('fast'));
+      await finish('fast', [point('fast')]);
+      await finish('slow', [point('slow')]);
+      const first = shown();
+      view.setProps(file('bad'));
+      await finish('bad', [point('')]);
+      const kept = shown();
+      view.setProps(file('fast'));
+      const back = shown();
+      view.setProps(file('bad'));
+      await finish('bad', [point('fixed')]);
+      return {first, kept, back, last: shown(), reads, errors};
+    } finally {
+      view.destroy();
+      window.fetch = saved;
+    }
+  })()`);
+  expect(result.first).toEqual(['fast']);
+  expect(result.kept).toEqual(['fast']);
+  expect(result.back).toEqual(['fast']);
+  expect(result.last).toEqual(['fixed']);
+  expect(result.reads).toEqual(['slow', 'fast', 'bad', 'bad'].map(name => 'https://example.com/' + name));
+  expect(result.errors).toEqual([['unavailable', expect.stringContaining('Feature 1 needs an id')]]);
+});
+
+test('points stay through a refused update and a new grouping', async () => {
+  const src = 'assets/places.geojson';
+  const id = 'exact-points-' + src;
+  await openUrl(`http://127.0.0.1:${server.port}/points/?kept`, `window.metro?.getSource('${id}')`);
+  const result = await evaluate(`(async () => {
+    const loaded = part => performance.getEntriesByType('resource').find(r => r.name.includes(part)).name;
+    const { roster } = await import(loaded('/exact-pkg/local/maps/'));
+    const images = {'${src}': loaded('.geojson')};
+    const emitted = [];
+    const make = props => new roster.Map.view({element: document.body, props, implementation: {styleUrl: '/style.json', images},
+      events: {emit: (...args) => emitted.push(args)}});
+    const props = (more, latitude = 0) => ({center: {latitude, longitude: 0}, zoom: 1,
+      points: more && [{src: '${src}', cluster: true, color: '#a92d21', ...more}]});
+    const view = make(props({}));
+    const until = async done => { for (let i = 0; !done() && i < 200; i++) await new Promise(r => setTimeout(r, 10)) };
+    await until(() => view.map.getSource('${id}'));
+    const source = view.map.getSource('${id}');
+    const color = () => view.map.getLayer('${id}')?.paint['circle-color'];
+    for (const wrong of [props(undefined, 91), props({cluster: false, color: '#000000'}, 91)]) view.setProps(wrong);
+    view.draw();
+    const refused = [emitted.length, view.map.getSource('${id}') === source, color()];
+    const filter = values => props({filter: {property: 'kind', values}});
+    for (const values of [['cafe', 'pier'], ['pier', 'cafe', 'cafe']]) view.setProps(filter(values));
+    const writes = source.writes;
+    let reads = 0;
+    const { fetch } = window;
+    window.fetch = (...args) => { reads++; return fetch(...args) };
+    view.setProps(props({cluster: false}));
+    const grouped = [view.map.getSource('${id}')?.cluster, view.map.getSource('${id}')?.data.features.length, reads];
+    window.fetch = fetch;
+    view.destroy();
+    let first;
+    try { make(props({}, 91)) } catch (error) { first = error.message }
+    return {refused, writes, grouped, first};
+  })()`);
+  expect(result).toEqual({
+    refused: [2, true, 'rgba(169,45,33,1)'], writes: 1, grouped: [false, 4, 0],
+    first: 'MapCoordinate needs latitude in [-90,90] and longitude in [-180,180]',
+  });
 });
 
 test('standard map children retain the panned camera and price', async () => {

@@ -64,7 +64,7 @@ pub fn native_tabs(p: &Plan, photos: bool) -> NativeTabs {
 }
 
 /// Follows the engine's projection. A bound value counts for every word it can take.
-fn select_tab_bars(p: &Plan, photos: bool, include: impl Fn(NodesId) -> bool) -> NativeTabs {
+pub fn select_tab_bars(p: &Plan, photos: bool, include: impl Fn(NodesId) -> bool) -> NativeTabs {
     use exact_core_plan::native_tables::{bundled_tab_icon, remote_tab_icon};
     let mut found = NativeTabs::default();
     if p.routes.iter().filter(|r| r.tab).nth(1).is_none() {
@@ -201,6 +201,11 @@ pub fn plan_uses_button_face(p: &Plan) -> bool {
             exact_kernel_style::generated::button_style(name).is_some()
         })
     })
+}
+
+/// Whether the app needs the device's time or place while it runs.
+pub fn plan_uses_android_wall_clock(p: &Plan) -> bool {
+    exact_origin_state::time::reads_wall_clock(p) || exact_core_plan::shows_time(p)
 }
 
 pub fn plan_uses_android_progress(p: &Plan) -> bool {
@@ -371,6 +376,10 @@ pub(crate) fn follows_accent(p: &Plan) -> bool {
 
 pub fn plan_uses_head(p: &Plan) -> bool {
     p.nodes.iter().any(|n| n.node_type == NodeType::Head as u8)
+}
+
+pub fn plan_uses_status_bar_style(p: &Plan) -> bool {
+    p.bindings.iter().any(|b| b.is_prop(PropId::StatusBarStyle))
 }
 
 pub fn plan_uses_hit_slop(p: &Plan) -> bool {
@@ -589,9 +598,8 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                 return false;
             }
             #[cfg(exact_theme_modes)]
-            if modes::follows(&row) {
-                let mut tuples = 0..row.slices.len as usize;
-                return tuples.any(|t| !crate::style::own_colour(modes::slice(p, &row, t)));
+            if modes::follows(p, &row) {
+                return modes::slices(p, &row).any(|text| !crate::style::own_colour(text));
             }
             let fixed = if row.kind == 0 {
                 crate::style::theme_colour_value(p, trimmed)
@@ -833,6 +841,13 @@ pub fn plan_uses_composition(p: &Plan) -> bool {
     plan_uses_composition_start(p) || plan_uses_composition_end(p) || p.reads_composing()
 }
 
+/// Whether an action of `p` takes the `FocusEvent`, which names the other element of the move.
+pub fn plan_uses_focus_pairs(p: &Plan) -> bool {
+    use exact_plan::EventKind::{Blur, Focus, Focusin, Focusout};
+    let focus = |h: &&exact_plan::HandlersRow| matches!(h.event, Focus | Blur | Focusin | Focusout);
+    p.takes_record(p.handlers.iter().filter(focus), 0, |_| true)
+}
+
 /// Whether `p` declares any editor with literal `field-sizing="content"` (`LLP 1245.001`, `P9`).
 pub fn plan_uses_growing_textarea(p: &Plan) -> bool {
     p.nodes
@@ -917,8 +932,11 @@ pub fn plan_uses_standalone_translate(p: &Plan) -> bool {
 }
 
 /// Select the Android transform table when a painted node reads a translation or planar angle.
+/// A box with a gesture needs it only if its translation can have a percentage.
 pub fn plan_uses_android_transforms(plan: &Plan) -> bool {
+    let mut bindings = plan.bindings.iter().enumerate();
     plan_uses_standalone_translate(plan)
+        || bindings.any(|(i, b)| crate::style::moves_by_percent(plan, i, &b, true))
         || exact_core_plan::presentation::uses_planar_rotation(plan)
 }
 

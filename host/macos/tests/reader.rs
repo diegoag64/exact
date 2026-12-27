@@ -313,7 +313,7 @@ fn seeded_commands_to_a_document_link_only_where_an_action_has_one() {
                 exact_macos::build::preview_recipe_args(&plan, &config, release).unwrap();
             let (_, swift) = emit_links(&selected);
             assert_eq!(selected.host_commands, used, "{command}");
-            let flag = args.iter().any(|a| a.contains("exact_mac_frames"));
+            let flag = args.iter().any(|a| a.contains("exact_document_commands"));
             assert_eq!(flag, used, "{command}");
             let linked = swift.contains("as? ExactWebViewReader)?.reload()");
             assert_eq!(linked, used, "{command}");
@@ -413,7 +413,7 @@ fn run_reader(program: &str, others: &[&str], (from, to): (&str, &str)) -> bool 
 #[test]
 #[ignore = "compiles and runs the WebKit navigation delegates"]
 fn seeded_local_policy_is_single_use_and_drops_stale_decisions() {
-    let others = ["swift/ReaderLinkGate.swift"];
+    let others = ["../../apple/reader/ReaderLinkGate.swift"];
     assert!(run_reader("tests/ReaderPolicy.swift", &others, ("", "")));
 }
 
@@ -478,7 +478,7 @@ fn seeded_find_in_a_document_goes_through_its_matches_and_stays() {
 #[ignore = "compiles and runs documents that open at a place"]
 fn seeded_a_document_opens_at_its_place_and_reports_the_next() {
     let program = "tests/reader/Place.swift";
-    let others = ["swift/ReaderPlace.swift"];
+    let others = ["../../apple/reader/ReaderPlace.swift"];
     assert!(run_reader(program, &others, ("", "")));
     for fault in [
         // The start moves a person who has scrolled, glides, or comes back as a report.

@@ -137,9 +137,23 @@ pub(crate) fn value_row(
                 span: at,
                 children,
                 ..
-            } if tag == "row" && at == span => {
-                Some(children.iter().filter(|c| !hidden(c)).cloned().collect())
-            }
+            } if tag == "row" && at == span => Some(
+                children
+                    .iter()
+                    .filter(|c| !hidden(c))
+                    .map(|c| match c {
+                        Node::Element {
+                            tag,
+                            span: at,
+                            children,
+                            ..
+                        } if tag == "row" && at == span && children.len() == 2 => {
+                            children[1].clone()
+                        }
+                        _ => c.clone(),
+                    })
+                    .collect(),
+            ),
             _ => None,
         }
     };

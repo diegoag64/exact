@@ -24,6 +24,15 @@ private func placeAtList(
 // Apps with `inert` link InertTabs.swift.
 @inline(__always) private func hideInertTabs(_: some NSObject) {}
 
+// Apps with a menu on a tab link TabMenus.swift.
+@inline(__always) private func bindTabMenus(_: some NSObject) {}
+
+// Apps with a `contextmenu` action link ContextClick.swift.
+@inline(__always) private func ranContext(_: some UIView, _: UInt32) -> Bool { false }
+
+// Apps with a tab that takes a drop link TabDrops.swift.
+@inline(__always) private func dragRests(_: some NSObject) -> Bool { false }
+
 private final class TabBarHostAssocKey {
   static let token = TabBarHostAssocKey()
 }
@@ -243,6 +252,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
       tabController = tbc
       ensureTabController(tbc: tbc, outlet: bar.outlet, on: session)
     }
+    bindTabMenus(self)
     // A description can change while every field of the tab item stays the same.
     withTabHints(session, snapshot) { hint in
       let visible = authoredItems(in: tbc)
@@ -593,6 +603,9 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
   }
 
   private func dispatchTabPress(at index: Int, in controller: UITabBarController) -> Bool {
+    let node = currentItems[index].node
+    if index == selectedTabIndex, dragRests(self) { return false }
+    if let sessionView, ranContext(sessionView, node) { return false }
     guard sendTabPress(at: index) else { return false }
     // A realized tab keeps its navigation stack mounted and selects directly in the touch turn.
     // Lazy, inert, multi-column, retired-controller, or unacknowledged turns defer UIKit selection.
@@ -812,7 +825,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
   }
 
   // The last visible item can be UIKit’s More control.
-  private func authoredItems(in tbc: UITabBarController) -> ArraySlice<UITabBarItem>? {
+  func authoredItems(in tbc: UITabBarController) -> ArraySlice<UITabBarItem>? {
     guard let items = tbc.tabBar.items else { return nil }
     return items.count < slotControllers.count ? items.dropLast() : items[...]
   }

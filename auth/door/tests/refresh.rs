@@ -737,6 +737,27 @@ fn a_door_that_joined_another_flight_sends_once_it_lands() {
 }
 
 #[test]
+fn a_request_released_after_the_host_took_its_work_wakes_the_host() {
+    let world = World::new();
+    let (mut host, work, reply) = refused_once(&world);
+    let beside = other(&world);
+    let Ok(Prepared::Send(request)) = beside.begin_refresh() else {
+        panic!("a refresh to send");
+    };
+    let completion = request.send(&LoopbackHttpTransport);
+    assert_eq!(host.door.deliver(work.capability(), reply), Verdict::Queued);
+    assert!(host.door.take_work().is_empty());
+
+    let committed = completion.commit(&world.beside).result();
+    assert_eq!(committed, Ok(Refreshed::Committed));
+    let wakes = host.wakes();
+    assert!(host.door.take_calls().is_empty());
+    assert!(host.door.settled());
+    assert_eq!(host.wakes(), wakes + 1);
+    assert_eq!(host.door.take_work().len(), 1);
+}
+
+#[test]
 fn an_answer_the_store_refused_outlives_its_door_and_is_committed_next() {
     let world = World::new();
     let (host, step) = refresh_step(&world);

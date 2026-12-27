@@ -109,6 +109,7 @@ final class SceneVectorView: UIView {
 #if IMAGES
   extension VectorCatalogue {
     @MainActor func templateImage(_ key: String, points: CGFloat, scale: CGFloat) -> UIImage? {
+      let key = plainSymbol(key)
       guard let record = templates[key], let bounds = record.viewBox else { return nil }
       let pixels = max(1, min(2048, ceil(points * scale)))
       let cacheKey = "\(pixels)/\(scale)/\(key)" as NSString

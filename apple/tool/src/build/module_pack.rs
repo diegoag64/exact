@@ -43,20 +43,20 @@ impl Index {
     }
 }
 
-pub(super) fn pack(out: &Path, manifest: &HostPackManifest, simulator: bool) -> Result<()> {
+pub(super) fn pack(out: &Path, host: &HostPackManifest, sim: bool, quick: bool) -> Result<()> {
     let dir = out.join("apple/modules");
     // Exercise both directions of the registration ABI. The sample's providers,
     // registration, resources and plan are never part of the published kit.
     build_at(
-        Options::release(simulator),
+        Options::release(sim),
         ("module-host", &root().join("apps/frame/app.contract")),
         true,
         false,
         None,
-        BuildAction::ModuleHost(&dir),
+        BuildAction::ModuleHost(&dir, quick),
         None,
     )?;
-    let index = Index::read(&dir, manifest)?;
+    let index = Index::read(&dir, host)?;
     fs::write(dir.join("index.json"), serde_json::to_vec_pretty(&index)?)?;
     Ok(())
 }
@@ -485,7 +485,7 @@ pub(super) fn compile_icon(
     Ok(())
 }
 
-fn icon_args(sdk_name: &str, minimum_os: &str, families: &[u8]) -> Vec<String> {
+pub(super) fn icon_args(sdk_name: &str, minimum_os: &str, families: &[u8]) -> Vec<String> {
     let mut args = strings(&[
         "actool",
         "--compress-pngs",

@@ -278,23 +278,16 @@ fn seeded_pointer_events_need_the_standard_program() {
 }
 
 #[test]
-fn seeded_a_part_of_a_paragraph_that_does_something_is_refused() {
+fn seeded_hover_press_and_links_work_inside_a_paragraph() {
     for part in [
         "hover=over",
         "press=go role=\"button\"",
         "href=\"https://example.com\"",
     ] {
-        let page = |outer: &str, inner: &str| {
-            plan(&format!(
-                "component App:\n  state on = false\n  action over(now: bool):\n    on = now\n  action go:\n    on = true\n  view:\n    text {outer}:\n      text \"Outer \"\n      text \"inner\" {inner}\n"
-            ))
-        };
-        admit(&page("hover=over", ""), &App::default()).unwrap();
-        let why = refused(&page("hover=over", part));
-        assert!(
-            why.contains("inside another `text`, and opens no link"),
-            "{why}"
-        );
+        let page = plan(&format!(
+            "component App:\n  state on = false\n  action over(now: bool):\n    on = now\n  action go:\n    on = true\n  view:\n    text hover=over:\n      text \"Outer \"\n      text \"inner\" {part}\n"
+        ));
+        admit(&page, &App::default()).unwrap();
     }
 }
 
@@ -318,6 +311,17 @@ fn a_snap_change_is_refused_with_what_windows_has() {
     ));
     assert!(
         why.contains("`scrollsnapchange`") && why.contains("button"),
+        "{why}"
+    );
+}
+
+#[test]
+fn the_rows_that_show_are_refused_with_what_windows_has() {
+    let why = refused(&plan(
+        "type Port = { visibleKeys: string[] }\ntype Seen = { scroll: Port? }\ncomponent App:\n  state words = [\"A\", \"B\"]\n  resource seen = exactGeometry(\"words\") as shape Seen\n  view:\n    list id=\"words\" virtualized=true height=80 estimated-item-height=40:\n      for word in words key=word:\n        text word\n",
+    ));
+    assert!(
+        why.contains("`visibleKeys`") && why.contains("`reachend`"),
         "{why}"
     );
 }
@@ -631,7 +635,7 @@ fn seeded_keydown_needs_the_standard_program() {
     };
     for element in [
         "text \"A\" keydown=hear",
-        "text \"A\" href=\"https://example.com\" keydown=hear",
+        "text keydown=hear:\n        text \"Link\" href=\"/link\"",
         "image \"https://example.com/a.png\" alt=\"A\" keydown=hear",
     ] {
         let message = on(element);
@@ -639,6 +643,8 @@ fn seeded_keydown_needs_the_standard_program() {
     }
     for element in [
         "input aria-label=\"A\" keydown=hear",
+        "text \"A\" href=\"\" keydown=hear",
+        "text \"A\" href=\"https://example.com\" keydown=hear",
         "button \"A\" keydown=hear",
     ] {
         assert_eq!(on(element), "");
@@ -649,8 +655,14 @@ fn seeded_keydown_needs_the_standard_program() {
     ] {
         assert_eq!(on(&format!("{element} tabindex=0 keydown=hear")), "");
     }
+    for action in ["href=\"/\"", "press=hear(\"\") role=\"button\""] {
+        assert_eq!(
+            on(&format!("text:\n        text \"A\" {action} tabindex=-1")),
+            ""
+        );
+    }
     let message = on("text:\n        text \"A\" tabindex=0");
-    assert!(message.contains("no focus to a `text` inside"), "{message}");
+    assert!(message.contains("only if it has a `press`"), "{message}");
     // A screen reader reads what is in these as one element.
     for around in [
         "button press=hear(\"\")",
@@ -733,24 +745,18 @@ fn changing_options_name_the_select_once_and_offer_fixed_options() {
 }
 
 #[test]
-fn a_heading_and_a_second_line_in_a_select_are_refused_by_name() {
-    for (option, key) in [
-        (
-            "optgroup label=\"Paid\":\n          option \"Team\"",
-            "select.optgroup",
-        ),
-        (
-            "option value=\"team\":\n          text \"Team\"\n          text \"Ten people\"",
-            "select.option.subtitle",
-        ),
-    ] {
-        let select = format!("select aria-label=\"Plan\":\n        {option}");
-        let refusals = admit(&view(&select), &App::default()).unwrap_err();
-        assert!(
-            refusals.iter().any(|r| r.message.contains(key)),
-            "{refusals:?}"
-        );
-    }
+fn a_select_takes_headings_and_second_lines() {
+    let select = "select aria-label=\"Plan\":
+        optgroup label=\"Paid\":
+          option value=\"team\":
+            text \"Team\"
+            text \"Ten people\"";
+    let mut plan = view(select);
+    assert_eq!(refused(&plan), "");
+    // Any other text with rows is no plan of the compiler's.
+    let tag = plan.strings.iter().position(|s| s == "option").unwrap();
+    plan.strings.set(tag, "p");
+    assert!(refused(&plan).contains("Rows"), "{}", refused(&plan));
 }
 
 #[test]

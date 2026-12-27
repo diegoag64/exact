@@ -79,10 +79,23 @@ extension Snapshot {
     return base
   }
 
-  // Return the subtrees whose surviving views may inherit different accessibility.
+  // Return the subtrees whose descendants may inherit different visibility.
   func apply(_ revision: Revision) throws -> [UInt32] {
+    // A menu-only button has no box, so hiding its parent need not change the button's frame.
+    var displayChanges: [UInt32] = []
+    if macosHasMenuOnly && revision.header.whole == 0 {
+      for row in revision.roles
+      where (row.state & macDisplayNoneMask != 0) != displayNone(row.node) {
+        displayChanges.append(row.node)
+      }
+      for row in revision.removals where row.table == SceneTable.authored.rawValue {
+        let id = UInt32(truncatingIfNeeded: row.key)
+        if displayNone(id) { displayChanges.append(id) }
+      }
+    }
     try applyRows(revision)
-    return sceneApplyHiddenRoots(
+    let hidden = sceneApplyHiddenRoots(
       revision, exact_revision_header(revision.raw)!, into: &hiddenRoots)
+    return displayChanges.isEmpty ? hidden : hidden + displayChanges
   }
 }

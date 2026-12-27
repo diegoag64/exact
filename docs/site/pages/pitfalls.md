@@ -138,7 +138,7 @@ component App:
     column:
       button "Go to row 80" press=jump
       button "Back to top" press=top
-      list id="rows" virtualized=true height=300 estimated-item-height=48:
+      list id="rows" virtualized=true height=300:
         for r in rows key=r:
           row height=48:
             text `Row ${r}`
@@ -232,11 +232,11 @@ component App:
 
 ### A press changes nothing
 
-When an action fails partway, Exact undoes every write it made and keeps the state from before the press. Two causes compile without an error. One is a number that isn't finite, such as the result of `0 / 0`. The other is more than 65,536 list steps in one action. Check a divisor before you divide, and give a list a maximum length, as in `state items: Item[256] = []`. [Evaluation limits](contract.md#evaluation-limits) explains the count.
+When an action fails partway, Exact undoes every write it made and keeps the state from before the press. Two causes compile without an error. One is a number that isn't finite, such as the result of `0 / 0`. The other is more than 65,536 list steps in one action, or in a derive that its writes change. Check a divisor before you divide, and give a list a maximum length, as in `state items: Item[256] = []`. [Evaluation limits](contract.md#evaluation-limits) explains the count.
 
 ### A list updates on the web and not on a phone or a Mac
 
-With many rows, a page that works on the web can keep its old rows on iOS, macOS, Android, Linux or Windows, or show the message meant for a failed request. One evaluation there may take at most 65,536 list steps, and a refused update also makes `failed(x)` true for the resource whose reply caused it. `exact check` names the place in a `lower-termination-bound` warning, and a development page on the web prints `IterationLimit` in the browser console. When a reply passes the limit, `exact test` warns once for each value, with its line. The iOS development host and Android log it with `IterationLimit` in the message: press `l` in `exact dev ios`, or run `adb logcat -s Exact:W`. [Evaluation limits](contract.md#evaluation-limits) shows how to write it with fewer steps.
+With many rows, a page that works on the web can keep its old rows on iOS, macOS, Android, Linux or Windows, or show the message meant for a failed request. One evaluation there may take at most 65,536 list steps, and a refused update also makes `failed(x)` true for the resource whose reply caused it. `exact check` names the place in a `lower-termination-bound` warning, and a development page on the web prints `IterationLimit` in the browser console. When a reply passes the limit, `exact test` warns once for each value, with its line. The iOS development host and Android log it with `IterationLimit` in the message: press `l` in `exact dev ios`, or run `adb logcat -s Exact:W`. `exact dev macos` prints it in the terminal. A released app says nothing to the person or to you. [Evaluation limits](contract.md#evaluation-limits) shows how to write it with fewer steps.
 
 ### A child component starts again when it comes back
 
@@ -280,7 +280,7 @@ Enter in a text field runs the field's `submit` action. It doesn't press the Sav
 
 ### A key or a hold does nothing on a phone
 
-Android sends no `keyup`, and it sends `keydown` only from a focused `canvas` or `view` with `tabindex`, not from a field. Neither phone host accepts `pointerdown`. Give every action a button and treat keys as shortcuts. For a hold, use `longpress`. [Interactions across hosts](interactions.md#gestures-and-pointer-events) lists the events that each host sends.
+Android sends no `keyup`, and it sends `keydown` only from a focused `canvas` or `view` with `tabindex`, not from a field. iOS does not accept `pointerdown`. Give every action a button and treat keys as shortcuts. For a hold, use `longpress`, or [`pointerdown` on Android](interactions.md#track-one-hold). [Interactions across hosts](interactions.md#gestures-and-pointer-events) lists the events that each host sends.
 
 ## Drag handles
 

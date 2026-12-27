@@ -45,6 +45,7 @@ final class SessionView: SessionViewBase {
   var identifierCursor: OpaquePointer?
   var keyViewLoopDirty = true
   var nativeKeyViews = MacNativeKeyViews()
+  var keyGroups = MacKeyGroups()
   weak var firstContentStop: NSView?
   weak var lastContentStop: NSView?
   var fieldFocus: (node: UInt32, generation: UInt32, ending: Bool)?
@@ -1283,6 +1284,10 @@ final class SessionView: SessionViewBase {
           let mid = NSPoint(x: v.bounds.midX, y: v.bounds.midY)
           updatePointerTarget(windowPoint: v.convert(mid, to: nil))
         case "key":
+          if parts.count >= 2, parts[1].count > 1, parts[1].contains("+") {
+            miss("A key step sends one key without modifiers. Write shortcut:\(parts[1]).")
+            continue
+          }
           guard parts.count >= 2,
             let event = NSEvent.keyEvent(
               with: .keyDown, location: .zero, modifierFlags: [],
@@ -1298,7 +1303,17 @@ final class SessionView: SessionViewBase {
             _ = dispatchMacKeyEvent(event)
             return true
           }
-        case "tab": window?.selectNextKeyView(nil)
+        case "tab":
+          let (owner, back) = (macInputWindow(self), parts.last == "back")
+          // A field's editor leaves the field only by its own command. The window finds no next stop.
+          if let editor = owner?.firstResponder as? NSTextView, editor.isFieldEditor {
+            editor.doCommand(
+              by: back ? #selector(insertBacktab(_:)) : #selector(insertTab(_:)))
+          } else if back {
+            owner?.selectPreviousKeyView(nil)
+          } else {
+            owner?.selectNextKeyView(nil)
+          }
         case "back":
           guard routeRoots.showBack || routeSheets.front != nil, performNavigationBack() else {
             miss("The page has nothing to go back to.")

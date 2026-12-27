@@ -150,6 +150,11 @@ impl Host {
 
     /// What the plan needs from this host, and what its presenters need from each other.
     fn needs(&self, plan: &Plan) -> Result<(impl IntoIterator<Item = Need>, Commands, SwiftFlags)> {
+        if selection::accessibility_focus(plan) {
+            return Err(Failure::check(
+                "accessibilityfocuschange requires the iOS product builder to link the observer and receiver",
+            ));
+        }
         let own = Selected::default();
         let host = &self.hooks;
         let mut sources = Vec::new();
@@ -250,6 +255,7 @@ impl Host {
         flags.prompt_fields = need.alerts && need.field && selection::prompt_fields(plan);
         flags.image_control_hit = need.images && selection::image_control_hit(plan);
         let drains = commands.field_drain
+            || commands.documents
             || commands.share
             || commands.open_url
             || commands.player
@@ -328,11 +334,14 @@ impl Host {
         hooks.select_typing(plan, false);
         hooks.middle_ellipsis = selection::middle_ellipsis(plan);
         hooks.line_room = selection::line_room(plan);
+        hooks.face_options = selection::face_options(plan);
+        hooks.symbol_variants = selection::symbol_variants(plan);
         hooks.scrolls_left = exact_core_plan::lists::scrolls_left(plan);
         hooks.key_releases = hooks.field_keys && selection::listens(plan, Keyup);
         let carrier = CapturedInputs::CLOCK_SHOWN;
         hooks.captured_shown = carrier.shown;
         hooks.captured_clock = hooks.clock;
+        hooks.frame_timers = selection::frame_timers(plan);
         let mut bindings = Bindings {
             header: String::new(),
             swift: String::from("import UIKit\n"),

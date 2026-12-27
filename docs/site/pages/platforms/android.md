@@ -38,7 +38,7 @@ The APK is in `.exact/build/android/` in the app's directory. Pass `--out` to wr
 adb shell am start -n com.example.myapp/exact.android.ExactActivity
 ```
 
-The first build from a source checkout compiles the build tools and the Android host, which can take 20 minutes. It prints each step as it starts. After an edit, build and install again: a rebuild reuses the host and takes seconds. This development build carries most host features, used or not, so an edit that starts to use one rarely compiles the host again. For an APK to give to someone, or to measure its size, run `exact build android --profile app-drop`. Its host has only what the app uses, and compiles once more when that changes. So does the host of an app with text that needs the full text engine, such as `overflow-wrap="anywhere"`.
+The first build from a source checkout compiles the Android host, which can take 20 minutes. It prints each step as it starts. After an edit, build and install again: a rebuild reuses the host and takes seconds. This development build carries most host features, used or not, so an edit that starts to use one rarely compiles the host again. For an APK to give to someone, or to measure its size, run `exact build android --profile app-drop`. Its host has only what the app uses, and compiles once more when that changes. So does the host of an app with text that needs the full text engine, such as `overflow-wrap="anywhere"`.
 
 ## Diagnose a style refusal
 
@@ -55,8 +55,8 @@ Check and build flag invalid width and stacking literals, including those in a c
 ## App settings
 
 - Set `host.android.applicationId` to use an existing package name. The default is `app.id` with each hyphen replaced by an underscore. `app.name` is the label under the icon.
-- The minimum defaults to Android 10 (API 29). To require Android 11, set `host.android.minSdkVersion` to `30` in `app.json`. Choose an integer from 29 through 36 supported by your NDK. Apps with a game world require API 33. The target stays at API 36.
-- Every app can use the network. Other permissions come from the packages the app uses, and `android.permissions` in `app.json` approves them, as [Ask for access](../../../@main/modules/AUTHORING.md#ask-for-access) describes.
+- Set `host.android.minSdkVersion` in `app.json` to an integer from 29 through 36 supported by your NDK. The default is Android 10 (API 29). Apps with a game under `worlds` default to API 33 and [require at least Android 11 (API 30)](../../../@main/game/GUIDE.md#android-below-api-33), ARM64 and Vulkan 1.1. The standalone `game.apk` still requires API 33. The target stays at API 36.
+- Every app can use the network. Other permissions come from the packages the app uses, and `app.json` names them in two places. For a standard package such as `@exact/location`, write each permission with its usage text in the top-level `permissions`. For a module of the app's own, list the names in `android.permissions`, as [Ask for access](../../../@main/modules/AUTHORING.md#ask-for-access) describes.
 - A local build shows the largest PNG in `icons` of `app.json` as its app icon, taking one with the `maskable` purpose first. Without a PNG, Android shows its default icon.
 - `app.version` is the version name and `host.android.buildNumber` the version code. When you [export a mobile package](../../../@main/toolchain/guides/store.md), `--version`, `--build-number` and `--icon` set them and the icon instead.
 
@@ -66,7 +66,7 @@ Exact draws most of an Android app itself, on one canvas: boxes, text, buttons, 
 
 - Text fields
 - Alerts and action sheets, and the window that holds a sheet or popover
-- The menu that a `select` opens (`PopupMenu`)
+- The menu that a `select` opens (`PopupMenu`, or `ListPopupWindow` when an option has a second line)
 - The calendar of a date input (`DatePickerDialog`)
 - The clock of a time input (`TimePickerDialog`), in 12 or 24 hours as the phone is set. A date with a time opens the calendar and then the clock
 - Pickers that a package opens, such as the photo picker
@@ -88,7 +88,7 @@ Give a `role="menu"` popover an `aria-label`. Android exposes the menu as a list
 
 ## Known limits
 
-A native view, such as a module's widget or a map, erases text, images and borders that come before it and lie inside its box, even where the view is transparent. `exact check android` accepts this. Put the native view first and give what goes above it `position="relative"`.
+A native view, such as a module's widget or a map, erases text, images and borders that come before it and lie inside its box, even where the view is transparent. `exact check android` accepts this. Put the native view first and give what goes above it `position="relative"`. For a transparent view that belongs above the whole page, such as confetti, [draw it above the canvas](../../../@main/modules/AUTHORING.md#cover-the-page-with-a-transparent-android-view).
 
 `exact check android` refuses these, which other platforms accept:
 
@@ -97,8 +97,8 @@ A native view, such as a module's widget or a map, erases text, images and borde
 - A `rotate` that turns outside the display plane or moves an element with children. On a painted leaf (`view`, `text`, `image` or `button` with no children), use a number of degrees such as `rotate=(distance * 5)` or choose between literal angles with `rotate=(picked ? "90deg" : "0deg")`.
 - `-exact-layout-transition` on a `scroll`, a box with `overflow="auto"` or `"scroll"`, a field, a video, a native view or a `button` with children. Put it on a `view` around the element. A `dialog` or a popover cannot play one either.
 - `copyText` unless clipboard write access is granted in `app.json`.
-- `user-select="text"` on a container, in a `button` or on a `text` with a `contextmenu`. Put it on each `text`, which can hold links and styled runs. A long press then selects a word, and the reader can drag the handles, choose **Copy** or **Select all**, and scroll meanwhile. A tap still opens a link. With TalkBack, the reader selects by character or word and copies. A paragraph with a run that is hidden from TalkBack offers it no selection.
-- An SVG shape with a `transition`. A new outline or dash shows at once. Bind a changing `stroke-width`, `stroke-opacity`, `stroke-dasharray` or `stroke-dashoffset` on each shape, not on its `g`.
+- `user-select="text"` inside a `button`. Put selectable text outside the button. A paragraph with a run hidden from TalkBack offers TalkBack no selection.
+- An SVG shape with a `transition` of another value than `stroke-dashoffset`, or with a spring. A new outline, color or dash list shows at once. Bind a changing `stroke-width`, `stroke-opacity`, `stroke-dasharray` or `stroke-dashoffset` on each shape, not on its `g`.
 - A `for` loop inside an `svg`. Draw the items as one `path` whose `d` a `fn` computes, or put the loop around the `svg`.
 
 An `image` decodes raster files only: name a PNG, or draw the picture with an inline `svg`.

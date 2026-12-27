@@ -511,6 +511,12 @@ impl Lowerer<'_> {
                 if let (true, Some(Some(Expr::List(files, _)))) = (shares, args.get(3)) {
                     share_pictures(&root.view, files)?;
                 }
+                let activity_state = match (source.as_str(), args.first()) {
+                    ("startActivity", Some(Some(Expr::Str(kind, _)))) => {
+                        self.cx.activity_states.get(kind).cloned()
+                    }
+                    _ => None,
+                };
                 let mut types = Vec::new();
                 for (i, arg) in args.iter().enumerate() {
                     let ty = expr::compile_or_none(self, asm, *arg, scope, locals)?;
@@ -521,6 +527,14 @@ impl Lowerer<'_> {
                         crate::tagged_enums::coerce_id(asm, &ty, want);
                     }
                     if activity {
+                        if let (1, Some(want), Ty::Record(got), Some(state)) =
+                            (i, &activity_state, &ty, arg)
+                        {
+                            if want != got {
+                                return crate::error::err("type-activity-send",
+                                    format!("startActivity received {got}. Pass the {want} record declared for this activity in app.json."), state.span());
+                            }
+                        }
                         let ty = contract_types::activity_option_type(source, i).unwrap_or(ty);
                         types.push(self.ty_id(&ty)?.0.to_string());
                     }

@@ -470,6 +470,71 @@ component App:
         );
     }
 
+    #[cfg(all(exact_canvas_images, exact_video_poster))]
+    #[test]
+    fn a_poster_is_an_image_of_its_video() {
+        let plan = compile_plan(
+            r##"
+component App
+  state cover = "assets/one.png"
+  action next
+    cover = "https://example.org/two.png"
+  action drop
+    cover = ""
+  view
+    column
+      video "assets/a.mp4" poster=cover color="#ff0000" width=320 height=180
+      video "assets/b.mp4" poster="assets/b.png" object-fit="cover" width=320 height=180
+      video "assets/c.mp4" color="#ff0000" width=320 height=180
+      button press=next
+        text "Next"
+      button press=drop
+        text "Drop"
+"##,
+        );
+        assert!(exact_core_plan::native_tables::video_poster(
+            &exact_plan::Plan::decode(&plan).unwrap()
+        ));
+        let mut session = Session::boot(
+            &plan,
+            1,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .unwrap();
+        let mut mirror = crate::wire::Mirror::default();
+        let first = session.take_and_acknowledge_delta().unwrap();
+        let videos = mirror.apply(&first).video.unwrap().upserts;
+        let seen = |mirror: &crate::wire::Mirror| {
+            videos
+                .iter()
+                .map(|video| {
+                    let node = &mirror.nodes[&video.node];
+                    (node.image_url.clone(), node.object_fit, node.has_text_color)
+                })
+                .collect::<Vec<_>>()
+        };
+        // Fit 1 is contain and 2 is cover, as on an image. The colour does not tint the poster.
+        let rest = [("assets/b.png".into(), 2, false), (String::new(), 0, false)];
+        let with = |source: &str, fit| {
+            let mut all = vec![(source.to_owned(), fit, false)];
+            all.extend(rest.clone());
+            all
+        };
+        assert_eq!(seen(&mirror), with("assets/one.png", 1));
+        for (label, source, fit) in [("Next", "https://example.org/two.png", 1), ("Drop", "", 0)] {
+            let (id, generation) = find_button(&session, label);
+            assert!(session.press(session.snapshot().header.revision, id, generation, 10));
+            let frame = session.take_and_acknowledge_delta().unwrap();
+            assert!(
+                mirror.apply(&frame).video.is_none(),
+                "{label}: the player stays"
+            );
+            assert_eq!(seen(&mirror), with(source, fit), "{label}");
+        }
+    }
+
     #[cfg(exact_android_canvas)]
     #[test]
     fn video_controls_projects_bit5_and_toggles_dynamically_in_exvd() {
@@ -754,7 +819,6 @@ fn non_video_plan_has_plan_uses_video_false_and_source_contracts_hold() {
     assert!(canvas_kt.contains("videoPreLayerPunch"));
     assert!(canvas_kt.contains("node.isCovered"));
     assert!(real.contains("punchVideoDescendants"));
-    assert!(real.contains("MAX_SCENE_DEPTH"));
     assert!(real.contains("projectVideoGeometry"));
     assert!(real.contains("planPreparedPlayback"));
     assert!(real.contains("collectVideoPaintOrder"));
@@ -813,6 +877,10 @@ fn non_video_plan_has_plan_uses_video_false_and_source_contracts_hold() {
         root.join("app/src/main/java/exact/android/video/VideoGeometry.kt"),
     )
     .unwrap();
+    let (_, traversal) = video_geom
+        .split_once("fun collectVideoPaintOrder(")
+        .unwrap();
+    assert!(traversal.contains("MAX_SCENE_DEPTH"));
     for (name, text) in [
         ("ExactCanvasView.kt", &canvas_kt),
         ("CanvasPrimitives.kt", &primitives_kt),
@@ -1086,4 +1154,117 @@ fn unlinked_video_plan_fails_closed_without_exact_video_cfg() {
         .expect("plan with <video> must fail closed without --cfg exact_video");
         assert!(err.contains("exact_video"), "{props}: {err}");
     }
+}
+
+#[cfg(exact_video)]
+const FLOATING: &str = r#"
+type Page = { pictureInPictureEnabled: bool }
+
+component App
+  resource page = exactPage() as shape Page
+  state stays = false
+  state heard = "none"
+  action float
+    requestPictureInPicture("film")
+  action close
+    requestPictureInPicture("film")
+    exitPictureInPicture()
+  action keep
+    stays = true
+  action entered
+    heard = "enter"
+  action refused(reason: string)
+    heard = reason
+  view
+    column width="100%" height="100%"
+      video "assets/film.mp4" id="film" testId="film" disablepictureinpicture=stays width=320 height=180 enterpictureinpicture=entered pictureinpictureerror=refused
+      if page.pictureInPictureEnabled
+        button "Float" press=float testId="float"
+      button "Close" press=close testId="close"
+      button "Keep" press=keep testId="keep"
+      text heard testId="heard"
+"#;
+
+#[cfg(exact_video)]
+fn boot_floating() -> Result<exact_android::Session, String> {
+    exact_android::Session::boot(
+        &contract::compile(FLOATING).unwrap().encode(),
+        1,
+        exact_engine_api::Viewport {
+            width: 390.0,
+            height: 844.0,
+            font: 16.0,
+        },
+        exact_engine_api::SafeAreaInsets::default(),
+        exact_android::FixedMeasure,
+    )
+}
+
+#[cfg(all(exact_native, exact_video, exact_video_picture))]
+#[test]
+fn a_video_floats_for_its_command_and_the_app_hears_of_it() {
+    use exact_scene::NativeEvent;
+    const STAYS: u32 = 1 << 8;
+    let mut session = boot_floating().unwrap();
+    let mut mirror = wire::Mirror::default();
+    let first = mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(first.picture, None);
+    let film = first.video.unwrap().upserts.remove(0);
+    let tap = |session: &mut exact_android::Session, mirror: &mut wire::Mirror, id: &str| {
+        let button = mirror.by_test_id(id).unwrap();
+        let generation = mirror.nodes[&button].generation;
+        assert!(session.press(mirror.revision, button, generation, 10));
+        let applied = mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        assert!(session.take_and_acknowledge_delta().is_none(), "one frame");
+        applied
+    };
+    for _ in 0..2 {
+        let floats = tap(&mut session, &mut mirror, "float");
+        assert_eq!(floats.picture, Some(film.node));
+    }
+    // One action can end with the window open or closed, not both.
+    let closes = tap(&mut session, &mut mirror, "close");
+    assert_eq!(closes.picture, Some(0));
+    let keeps = tap(&mut session, &mut mirror, "keep");
+    assert_eq!(film.flags & STAYS, 0);
+    assert_eq!(keeps.video.unwrap().upserts[0].flags & STAYS, STAYS);
+    assert_eq!(exact_android::player::PLAYER_TICKS & STAYS, 0);
+
+    let mut hears = |event: NativeEvent, value: &str, expected: &str| {
+        let generation = mirror.nodes[&film.node].generation;
+        let revision = mirror.revision;
+        assert!(session.native_event(
+            revision,
+            film.node,
+            generation,
+            event as u32,
+            value.into(),
+            20
+        ));
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        let text = mirror.by_test_id("heard").unwrap();
+        assert_eq!(mirror.nodes[&text].text, expected);
+    };
+    hears(NativeEvent::PictureEnter, "", "enter");
+    hears(
+        NativeEvent::PictureError,
+        "NotAllowedError",
+        "NotAllowedError",
+    );
+
+    session.picture_unavailable();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert!(
+        mirror.by_test_id("float").is_none(),
+        "the page still offers a window"
+    );
+}
+
+#[cfg(all(exact_native, exact_video, not(exact_video_picture)))]
+#[test]
+fn a_library_without_the_small_window_refuses_an_app_that_opens_one() {
+    let error = boot_floating()
+        .err()
+        .expect("the app needs --cfg exact_video_picture");
+    assert!(error.contains("exact_video_picture"), "{error}");
 }

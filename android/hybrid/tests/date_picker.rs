@@ -46,6 +46,38 @@ fn boot() -> Result<Session, String> {
     )
 }
 
+#[test]
+fn a_date_step_the_calendar_cannot_keep_is_refused_by_name() {
+    for (attrs, refused) in [
+        (r#"type="date" min="2026-12-07" step="7""#, true),
+        (r#"type="date" min="2026-12-07" step=gap"#, true),
+        (r#"type="date" step=(gap == "1" ? "1" : "7")"#, true),
+        (r#"type="date" min="2026-12-07" max="2027-12-31""#, false),
+        (r#"type="date" step="1""#, false),
+        (r#"type="time" min="09:00" step="900""#, false),
+        (r#"type="time" step=gap"#, false),
+        (r#"type="datetime-local" step="900""#, false),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  state gap = \"1\"\n  action widen:\n    gap = \"7\"\n  view:\n    column:\n      input {attrs} aria-label=\"At\"\n      button \"Widen\" press=widen\n"
+        ))
+        .unwrap();
+        let found: Vec<_> = exact_core_link::android_presenter_refusals(&plan)
+            .map(|r| (r.key, r.message, r.repair))
+            .collect();
+        let expected = refused.then(|| {
+            (
+                "host.android.date-step".to_owned(),
+                "Android date inputs offer every day, so they cannot keep a step of days."
+                    .to_owned(),
+                "Remove `step`. Check the chosen day in the action, or offer the days in a `select`."
+                    .to_owned(),
+            )
+        });
+        assert_eq!(found, Vec::from_iter(expected), "{attrs}");
+    }
+}
+
 #[cfg(not(all(exact_native, exact_date_input)))]
 #[test]
 fn an_unlinked_picker_is_refused_before_mount() {

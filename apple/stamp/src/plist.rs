@@ -6,7 +6,8 @@ mod groups;
 use crate::host_manifest::{RequiredPrivacyApi, SdkMetadata};
 use crate::{SdkTarget, StampError};
 use exact_module_schema::local::ios_entitlements;
-pub use exact_module_schema::{local::info_keys, Target};
+pub use exact_module_schema::local::{check_mac_containers, info_keys};
+pub use exact_module_schema::Target;
 use exact_plan::Plan;
 pub use groups::share_group;
 use groups::{app_groups, declared_app_groups, widgets_group};
@@ -14,6 +15,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+
+mod keys;
+
+pub use keys::{language_keys, languages, write_info_keys};
 
 const PLIST_HEADER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -45,6 +50,11 @@ fn valid_labels(id: &str) -> bool {
 
 pub fn bundle_id_override(manifest: &contract::Manifest) -> Option<&str> {
     manifest.json["host"]["ios"]["bundleId"].as_str()
+}
+
+/// The identifier that `app.json` gives the iOS app, without the one that a build makes up.
+pub fn declared_bundle_id(manifest: &contract::Manifest) -> Option<&str> {
+    bundle_id_override(manifest).or(manifest.json["app"]["id"].as_str())
 }
 
 pub fn validate_bundle_id(id: &str) -> Result<(), StampError> {
@@ -138,6 +148,7 @@ const RESERVED_BUNDLE_ENTRIES: &[&str] = &[
     "embedded.mobileprovision",
     "PlugIns",
     "Watch",
+    "WebViews",
     "AppClips",
     "SC_Info",
 ];
@@ -249,6 +260,7 @@ const RESERVED_SWIFT_MODULES: &[&str] = &[
     "UniformTypeIdentifiers",
     "WatchConnectivity",
     "WatchKit",
+    "WebKit",
     "WidgetKit",
     "XCTest",
     "_Concurrency",
@@ -418,6 +430,8 @@ pub struct PlistOptions {
     pub info_keys: BTreeMap<String, Value>,
     pub background_modes: Vec<String>,
     pub background_task_identifiers: Vec<String>,
+    /// The app's languages, the one it falls back to first.
+    pub languages: Vec<String>,
     pub sdk: Option<SdkMetadata>,
     pub usage_descriptions: BTreeMap<String, String>,
 }
@@ -649,38 +663,6 @@ pub fn write_transport_security(xml: &mut String, local: bool, arbitrary: bool) 
     );
 }
 
-/// Append the literal keys of app.json to a property list dictionary.
-pub fn write_info_keys(xml: &mut String, keys: &BTreeMap<String, Value>) {
-    fn write_value(xml: &mut String, value: &Value) {
-        let _ = match value {
-            // `info_keys` refuses null.
-            Value::Null => Ok(()),
-            Value::Bool(on) => write!(xml, "<{on}/>"),
-            Value::Number(n) if n.is_f64() => write!(xml, "<real>{n}</real>"),
-            Value::Number(n) => write!(xml, "<integer>{n}</integer>"),
-            Value::String(text) => write!(xml, "<string>{}</string>", xml_escape(text)),
-            Value::Array(items) => {
-                xml.push_str("<array>");
-                items.iter().for_each(|item| write_value(xml, item));
-                xml.write_str("</array>")
-            }
-            Value::Object(entries) => {
-                xml.push_str("<dict>");
-                for (key, value) in entries {
-                    let _ = write!(xml, "<key>{}</key>", xml_escape(key));
-                    write_value(xml, value);
-                }
-                xml.write_str("</dict>")
-            }
-        };
-    }
-    for (key, value) in keys {
-        let _ = write!(xml, "<key>{}</key>", xml_escape(key));
-        write_value(xml, value);
-        xml.push('\n');
-    }
-}
-
 pub fn render_info_plist(opts: &PlistOptions) -> String {
     let mut w = XmlPlist(String::new());
     w.str_line("CFBundleIdentifier", &opts.bundle_id);
@@ -841,6 +823,7 @@ pub fn render_info_plist(opts: &PlistOptions) -> String {
     if opts.game_mode {
         w.bool_entry("LSSupportsGameMode", true);
     }
+    write_info_keys(&mut w.0, &language_keys(&opts.languages));
     write_info_keys(&mut w.0, &opts.info_keys);
     format!("{PLIST_HEADER}<dict>\n{}</dict></plist>\n", w.0)
 }
@@ -871,6 +854,13 @@ pub struct Entitlements {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub application_groups: Vec<String>,
+    /// Lets a person choose the app as their mail app. Only the app itself may carry it.
+    #[serde(
+        rename = "com.apple.developer.mail-client",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub mail_client: bool,
     /// What the app's device grants sign.
     #[serde(flatten)]
     pub devices: BTreeMap<String, Value>,
@@ -922,6 +912,7 @@ impl Entitlements {
             team: "$(TeamIdentifier)".into(),
             get_task_allow: device && development,
             apple_sign_in: Vec::new(),
+            mail_client: ios["mailClient"] == true,
             devices: BTreeMap::new(),
             aps_environment: None,
             associated_domains: strings(&ios["associatedDomains"])
@@ -975,6 +966,7 @@ impl Entitlements {
             application_groups,
             associated_domains: Vec::new(),
             apple_sign_in: Vec::new(),
+            mail_client: false,
             devices: BTreeMap::new(),
             aps_environment: None,
         }
@@ -1047,6 +1039,9 @@ impl Entitlements {
             "com.apple.security.application-groups",
             &self.application_groups,
         );
+        if self.mail_client {
+            w.bool_entry("com.apple.developer.mail-client", true);
+        }
         write_info_keys(&mut w.0, &self.devices);
         format!("{PLIST_HEADER}\n<dict>\n{}</dict>\n</plist>\n", w.0)
     }
@@ -1293,194 +1288,11 @@ fn apple_category(raw: &str) -> Option<String> {
     Some(format!("public.app-category.{suffix}"))
 }
 
-/// One validated logical background task declaration derived from `app.json` (`LLP 1266.003`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BackgroundTaskSpec {
-    pub id: String,
-    pub handler: String,
-    /// None for a task of kind `module`, which the app's own module runs.
-    pub slot_identifier: Option<String>,
-    pub processing: bool,
-    pub requires_network: bool,
-    pub requires_external_power: bool,
-}
-
-/// One deduplicated physical iOS `BGTaskScheduler` slot derived from `background_tasks`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IosBackgroundSlot {
-    pub identifier: String,
-    pub processing: bool,
-    pub requires_network: bool,
-    pub requires_external_power: bool,
-}
-
-/// Deduplicate physical iOS `BGTaskScheduler` slots in deterministic sorted identifier order.
-pub fn ios_background_slots(tasks: &[BackgroundTaskSpec]) -> Vec<IosBackgroundSlot> {
-    let mut slots = BTreeMap::new();
-    for task in tasks {
-        let Some(identifier) = &task.slot_identifier else {
-            continue;
-        };
-        slots
-            .entry(identifier.clone())
-            .or_insert_with(|| IosBackgroundSlot {
-                identifier: identifier.clone(),
-                processing: task.processing,
-                requires_network: task.requires_network,
-                requires_external_power: task.requires_external_power,
-            });
-    }
-    slots.into_values().collect()
-}
-
-fn valid_task_id(raw: &str) -> bool {
-    raw.len() <= 128 && valid_labels(raw)
-}
-
-fn valid_handler_name(raw: &str) -> bool {
-    let mut bytes = raw.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || matches!(first, b'_' | b'$'))
-        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
-}
-
-pub fn physical_slot_suffix(
-    processing: bool,
-    requires_network: bool,
-    requires_external_power: bool,
-) -> &'static str {
-    if !processing {
-        "refresh"
-    } else {
-        match (requires_network, requires_external_power) {
-            (false, false) => "processing",
-            (true, false) => "processing.network",
-            (false, true) => "processing.power",
-            (true, true) => "processing.network-power",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum RawBackgroundKind {
-    Refresh,
-    Processing,
-    Module,
-}
-
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum RawNetworkConstraint {
-    Any,
-    #[default]
-    Connected,
-    Unmetered,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawIosConstraints {
-    #[serde(default, rename = "requiresExternalPower")]
-    requires_external_power: bool,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[allow(dead_code)]
-struct RawAndroidConstraints {
-    #[serde(default)]
-    charging: bool,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawBackgroundConstraints {
-    #[serde(default)]
-    network: RawNetworkConstraint,
-    #[serde(default)]
-    ios: RawIosConstraints,
-    #[serde(default)]
-    #[allow(dead_code)]
-    android: RawAndroidConstraints,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawBackgroundTask {
-    id: String,
-    kind: RawBackgroundKind,
-    handler: String,
-    #[serde(default)]
-    constraints: RawBackgroundConstraints,
-}
-
-/// Validate `background_tasks` in `manifest` and return sorted logical task specifications
-/// mapped to deduplicated physical iOS `BGTaskScheduler` slots (`LLP 1266.003`).
-pub fn background_tasks_from_manifest(
-    bundle_id: &str,
-    manifest: &contract::Manifest,
-) -> Result<Vec<BackgroundTaskSpec>, StampError> {
-    let invalid = |msg: String| StampError::new("stamp.invalid-background-tasks", msg);
-    let Some(raw) = manifest.json.get("background_tasks") else {
-        return Ok(Vec::new());
-    };
-    let entries = raw
-        .as_array()
-        .ok_or_else(|| invalid("background_tasks must be an array of task declarations".into()))?;
-    if entries.is_empty() {
-        return Ok(Vec::new());
-    }
-    validate_bundle_id(bundle_id)?;
-    let mut specs = BTreeMap::new();
-    for (idx, entry) in entries.iter().enumerate() {
-        let task = RawBackgroundTask::deserialize(entry)
-            .map_err(|err| invalid(format!("background_tasks[{idx}]: {err}")))?;
-        if !valid_task_id(&task.id) {
-            return Err(invalid(format!(
-                "background_tasks[{idx}].id must be dot-separated ASCII labels"
-            )));
-        }
-        if !valid_handler_name(&task.handler) {
-            return Err(invalid(format!(
-                "background_tasks[{idx}].handler must be a valid exported identifier"
-            )));
-        }
-        let processing = task.kind == RawBackgroundKind::Processing;
-        let requires_network = task.constraints.network != RawNetworkConstraint::Any;
-        let requires_external_power = task.constraints.ios.requires_external_power;
-        if requires_external_power && !processing {
-            return Err(invalid(format!(
-                "background_tasks[{idx}] sets requiresExternalPower on a refresh task; use kind \"processing\""
-            )));
-        }
-        let module = task.kind == RawBackgroundKind::Module;
-        if module && entry.get("constraints").is_some() {
-            return Err(invalid(format!(
-                "background_tasks[{idx}].constraints: remove them. A module runs a task of kind \"module\", not the system"
-            )));
-        }
-        let suffix = physical_slot_suffix(processing, requires_network, requires_external_power);
-        let slot_identifier = (!module).then(|| format!("{bundle_id}.{suffix}"));
-        let spec = BackgroundTaskSpec {
-            id: task.id,
-            handler: task.handler,
-            slot_identifier,
-            processing,
-            requires_network,
-            requires_external_power,
-        };
-        if let Some(prev) = specs.insert(spec.id.clone(), spec) {
-            return Err(StampError::new(
-                "stamp.duplicate-background-task",
-                format!("duplicate background task id {:?}", prev.id),
-            ));
-        }
-    }
-    Ok(specs.into_values().collect())
-}
+mod background;
+pub use background::{
+    background_tasks_from_manifest, ios_background_slots, physical_slot_suffix, BackgroundTaskSpec,
+    IosBackgroundSlot,
+};
 
 #[cfg(test)]
 #[path = "plist_product_tests.rs"]

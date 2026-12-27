@@ -314,6 +314,22 @@ pub fn app_sources(plan: &Plan) -> Vec<String> {
     app_source_names(plan).map(String::from).collect()
 }
 
+/// Every name a `{secret:name}` header of the plan's requests uses. The account door keeps
+/// these, so `exact:secrets` cannot take them.
+pub fn secret_header_names(plan: &Plan) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for row in &plan.fetches {
+        for (_, value) in plan.fetch_parts(row.headers) {
+            for rest in value.split("{secret:").skip(1) {
+                if let Some((name, _)) = rest.split_once('}') {
+                    names.insert(name.into());
+                }
+            }
+        }
+    }
+    names
+}
+
 /// Whether `plan` declares any app source rows needing a call carrier.
 pub fn has_app_sources(plan: &Plan) -> bool {
     app_source_names(plan).next().is_some()
@@ -331,16 +347,35 @@ fn uses_midi(plan: &Plan) -> bool {
         })
 }
 
+pub(crate) fn sends_activity(name: &str) -> bool {
+    matches!(name, "startActivity" | "updateActivity" | "endActivity")
+}
+
+/// Whether the plan reads `exactActivities()`, or starts, updates or ends a Live Activity.
+pub fn uses_activities(plan: &Plan) -> bool {
+    let mut sources = plan.resources.iter().map(|row| plan.str(row.source));
+    sources.any(|source| source == "exactActivities")
+        || any_instruction(plan, |ins| {
+            ins.op == Opcode::Send && sends_activity(plan.str(StrId(ins.args[1] as u32)))
+        })
+}
+
+/// Whether an element shows the host's time: a `time`, or a `progress` between two instants.
+pub fn shows_time(plan: &Plan) -> bool {
+    plan.bindings.iter().any(|b| {
+        b.kind == BindingKind::Prop
+            && matches!(
+                PropId::from_wire(b.id),
+                Some(PropId::Datetime | PropId::Start | PropId::End)
+            )
+    })
+}
+
 /// True only when no input, reply or frame can ever make this plan report a due
 /// time: a host may link it with no clock receiver.
 pub fn never_wakes(plan: &Plan) -> bool {
     let fetched = |name| plan.fetch_named(name).is_some();
-    let activity = |name| {
-        matches!(
-            name,
-            "startActivity" | "updateActivity" | "endActivity" | exact_plan::COMMIT_TEXT_RANGE
-        )
-    };
+    let activity = |name| sends_activity(name) || name == exact_plan::COMMIT_TEXT_RANGE;
     let quiet_read =
         |name| fetched(name) || (exact_plan::runner_owned_source(name) && !activity(name));
     let actions_quiet = plan.actions.iter().all(|row| {

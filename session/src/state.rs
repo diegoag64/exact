@@ -564,11 +564,13 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 return self.hold_replies(op);
             }
             Op::TestPointerMount(node) => {
-                return Ok(self
-                    .engine
-                    .read_engine()
-                    .pointer_mount(node)
-                    .map_or_else(Answer::Verdict, Answer::TestPointerMount));
+                return Ok(match self.engine.read_engine().pointer_mount(node) {
+                    Ok(None) => self
+                        .scroll_drag(node)
+                        .unwrap_or(Answer::TestPointerMount(None)),
+                    Ok(mount) => Answer::TestPointerMount(mount),
+                    Err(verdict) => Answer::Verdict(verdict),
+                });
             }
             Op::TestViewMount { node, event } => {
                 return Ok(Answer::TestViewMount(self.require_test().and_then(|()| {

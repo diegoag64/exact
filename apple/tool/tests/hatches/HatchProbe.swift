@@ -162,7 +162,9 @@ func stringBytes(_ body: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -
 }
 
 final class DialogHost {
+  func exposesLiveText(_: UInt32) -> Bool { false }
   var controllers: [UInt32: UIViewController] = [:]
+  func banners(over _: UInt32?) -> [UInt32] { [] }
   var moving = false
   func setTestIdentifier(_ node: UInt32, _ identifier: String?) {}
   func activate(_ node: UInt32, value: String) -> Bool { false }
@@ -176,6 +178,7 @@ func openKeyboardMinY(in host: UIView) -> CGFloat? { nil }
 func groupedPaint(_: SessionView, _: UInt32) -> Bool { false }
 func presentsTransforms(_: SessionView) -> Bool { true }
 func setViewportAck(_: SessionView, _: ((CFRunLoopObserver?, CFRunLoopActivity) -> Void)?) {}
+func settleLeavingField(_: SessionView, through: UInt64, next: Bool) {}
 
 func loadBundledPlan() throws -> Data { Data() }
 func exact_session_plan_flags(_ bytes: UnsafePointer<UInt8>?, _ count: Int) -> UInt32 { 16 }

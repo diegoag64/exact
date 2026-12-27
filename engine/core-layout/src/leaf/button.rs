@@ -1,24 +1,6 @@
 use super::*;
 use exact_core::layout_seam::{point_units, ButtonMetrics, ButtonRequest};
 
-pub(crate) fn has_custom_caption_style(style: &ComputedStyle) -> bool {
-    use exact_core::style_ir::StylePropId as P;
-    [
-        P::FONT_SIZE,
-        P::WEIGHT,
-        P::LINE_HEIGHT,
-        P::FONT_STYLE,
-        P::FONT_VARIANT_NUMERIC,
-        P::FONT_FAMILY,
-        P::LETTER_SPACING,
-        P::WHITE_SPACE,
-        P::LINE_CLAMP,
-        P::TEXT_ALIGN,
-    ]
-    .iter()
-    .any(|&p| style.written(p))
-}
-
 pub(crate) fn configured(
     style: &ComputedStyle,
     source: &TextSource,

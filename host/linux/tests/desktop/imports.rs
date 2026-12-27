@@ -285,6 +285,73 @@ fn seeded_a_failed_import_sends_one_error_and_keeps_the_draft() {
 }
 
 #[test]
+fn seeded_a_stopped_import_sends_one_cancel_unless_the_app_has_the_files() {
+    let source = RETRY
+        .replace("error=failedImport", "error=failedImport cancel=stopped")
+        .replace(
+            "  view:",
+            "  action stopped:\n    problem = problem + \"stopped\"\n  view:",
+        );
+    let plan = contract::compile(&source).unwrap();
+    let links = api::desktop_links();
+    let mut host = crate::Host::boot_product(plan, "/", (), (), (300, 300), links).unwrap();
+    host.frame().unwrap();
+    let node = host.find("attach").unwrap();
+    let field = Arc::new(host.engine.picker(node).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let [one, two] = ["one.txt", "two.txt"].map(|name| dir.path().join(name));
+    std::fs::write(&one, "1").unwrap();
+    std::fs::write(&two, "2").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut store = Store::default();
+    let mut handle = |host: &mut crate::Host, cancel: &gio::Cancellable, step| {
+        let (reply, answer) = futures_channel::oneshot::channel();
+        let request = Request {
+            target: Target {
+                visit: 0,
+                node,
+                generation: 0,
+            },
+            field: field.clone(),
+            cancel: cancel.clone(),
+            step,
+            reply,
+        };
+        let changed = store.handle(request, &tx, None, host).unwrap();
+        host.frame().unwrap();
+        (changed, answer)
+    };
+    let copied = || {
+        let limit = std::time::Duration::from_secs(5);
+        let Action::Files(done) = rx.recv_timeout(limit).unwrap() else {
+            panic!("missing selection")
+        };
+        done.step
+    };
+    let log = |host: &crate::Host| host.text("log").unwrap();
+
+    // Stopped after the app got the files.
+    let first = gio::Cancellable::new();
+    handle(&mut host, &first, Step::Read(Ok(vec![one])));
+    let done = copied();
+    assert!(handle(&mut host, &first, done).0);
+    let (changed, mut answer) = handle(&mut host, &first, Step::Stopped);
+    assert!(!changed && answer.try_recv().is_err());
+    assert_eq!(log(&host), "one.txt||0");
+
+    // Stopped twice while the finished copy waits.
+    let second = gio::Cancellable::new();
+    handle(&mut host, &second, Step::Read(Ok(vec![two])));
+    let done = copied();
+    let (changed, mut answer) = handle(&mut host, &second, Step::Stopped);
+    assert!(changed);
+    assert_eq!(answer.try_recv(), Ok(Some(Ok(None))));
+    assert!(!handle(&mut host, &second, Step::Stopped).0);
+    assert!(!handle(&mut host, &second, done).0);
+    assert_eq!(log(&host), "one.txt|stopped|0");
+}
+
+#[test]
 fn seeded_an_import_that_must_wait_reaches_no_error_action() {
     let plan = contract::compile(RETRY).unwrap();
     let links = api::desktop_links();
@@ -428,6 +495,23 @@ export {{ put }};"#
     for name in decoding.keys() {
         assert!(files.open(name).is_err());
     }
+}
+
+pub(in crate::desktop) fn cancel_on_another_thread(request: Request) {
+    let cancel = request.cancel.clone();
+    thread::spawn(move || cancel.cancel()).join().unwrap();
+}
+
+#[cfg(feature = "origin")]
+pub(in crate::desktop) fn dismiss(input: &Sender<Action>, control: &Control) {
+    let job = Request {
+        target: control.target,
+        field: control.picker.clone().unwrap(),
+        cancel: gio::Cancellable::new(),
+        step: Step::Dismissed,
+        reply: futures_channel::oneshot::channel().0,
+    };
+    input.send(Action::Files(Box::new(job))).unwrap();
 }
 
 #[cfg(feature = "origin")]

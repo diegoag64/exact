@@ -810,6 +810,7 @@ fn refresh_checks_distinguish_pending_sources_and_result_mismatches() {
         "next-trains".into(),
         Entry {
             admission: None,
+            public: [false; 8],
             declaration: Declaration::Widget(widget()),
             plan,
         },
@@ -873,6 +874,21 @@ fn snapshot_v1_refusals_have_the_driver_edit() {
             r#"text title visibility="hidden""#,
             "snapshot-row",
             "use display: none or a condition",
+        ),
+        (
+            r#"text title font-variant-caps="small-caps""#,
+            "snapshot-row",
+            "font-variant-caps",
+        ),
+        (
+            r#"text title -exact-allows-tightening=true"#,
+            "snapshot-row",
+            "-exact-allows-tightening",
+        ),
+        (
+            r#"view -exact-symbol-variant="fill""#,
+            "snapshot-row",
+            "-exact-symbol-variant",
         ),
         (r#"text title z-index=2"#, "snapshot-row", "document order"),
         (

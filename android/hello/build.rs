@@ -1,5 +1,5 @@
 use exact_core_plan::vocab::NodeType;
-use exact_plan::Plan;
+use exact_plan::{Plan, PlanError};
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::PathBuf};
 
@@ -20,7 +20,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The tool signs the plan it staged only if it is the one this script admitted.
     let digest = Sha256::digest(&bytes);
     println!("cargo::rustc-env=EXACT_ANDROID_PLAN_SHA256={digest:x}");
-    let plan = Plan::decode(&bytes).map_err(|e| format!("decode the compiled Hello plan: {e}"))?;
+    // The packages of the engine read this variable, and only this script can read the plan.
+    println!("cargo::rerun-if-env-changed=EXACT_ORIGIN_CODE");
+    let given = env::var_os("EXACT_ORIGIN_CODE");
+    let plan = Plan::decode(&bytes).map_err(|e| {
+        let fix = match (&e, &given) {
+            // This script's own decoder has only the parts that the variable names.
+            (PlanError::UnadmittedTable { .. }, Some(_)) => {
+                ". Unset EXACT_ORIGIN_CODE, and this script names the value for the plan"
+            }
+            _ => "",
+        };
+        format!("decode the compiled Hello plan: {e}{fix}")
+    })?;
+    let mut code = exact_core_link::archive_code(&plan);
+    code.paged = true;
+    let code = code.to_string();
+    if given.is_none_or(|given| given != *code) {
+        return Err(format!("Set EXACT_ORIGIN_CODE to `{code}` for the plan in EXACT_ANDROID_PLAN, or build Hello with exact-android-tool").into());
+    }
     let mut missing = Vec::new();
     if !plan.resources.is_empty() || !plan.fetches.is_empty() || !plan.mutations.is_empty() {
         missing.push("requests");

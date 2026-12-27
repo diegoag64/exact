@@ -143,6 +143,69 @@ fn an_account_collection_needs_a_standalone_ios_link() {
 }
 
 #[test]
+fn a_websocket_source_needs_its_grant_and_a_filled_header() {
+    let app = TempDir::new().unwrap();
+    let dir = app.path();
+    let check = |url: &str, header: &str, grant: &str| {
+        let source = format!(
+            r#"source updates() -> string:
+  url "{url}/updates"
+{header}component App:
+  resource value = updates() as shape string else empty()
+  state count = 0
+  action record:
+    count = count + 1
+  view:
+    text `${{count}} ${{value}}`
+"#
+        );
+        fs::write(dir.join("app.contract"), source).unwrap();
+        let manifest = serde_json::json!({
+            "app": {"id": "dev.exact.live", "name": "Live"},
+            "grants": [grant],
+            "event_streams": {"value": {"on_event": "record"}}
+        });
+        fs::write(dir.join("app.json"), manifest.to_string()).unwrap();
+        ["check ios", "check macos"].map(|command| mobile(dir, command, false))
+    };
+    let (feed, grant) = ("wss://feed.example", "net.websocket wss://feed.example");
+    let token = "  header \"Authorization\" \"Bearer key\"\n";
+    // `exact check` admits what a development build opens.
+    let (local, local_grant) = ("ws://127.0.0.1", "net.websocket ws://127.0.0.1");
+    for (url, grant) in [(feed, grant), (local, local_grant)] {
+        for run in check(url, token, grant) {
+            assert_eq!(run["exit_code"], 0, "{run}");
+        }
+    }
+    let secret = "  header \"Authorization\" \"Bearer {secret:feed.key}\"\n";
+    for (url, header, grant, why) in [
+        (
+            feed,
+            "",
+            "net.fetch https://feed.example",
+            "Add `net.websocket wss://feed.example`",
+        ),
+        (
+            "ws://feed.example",
+            "",
+            "net.websocket ws://feed.example",
+            "needs wss://",
+        ),
+        (
+            feed,
+            secret,
+            grant,
+            "cannot fill the kept secret `feed.key`",
+        ),
+    ] {
+        for run in check(url, header, grant) {
+            assert_eq!(run["exit_code"], 1, "{run}");
+            assert!(run["findings"].to_string().contains(why), "{run}");
+        }
+    }
+}
+
+#[test]
 fn an_event_stream_needs_a_standalone_app_without_a_sign_in_or_a_world() {
     let app = TempDir::new().unwrap();
     let dir = app.path();
@@ -231,6 +294,26 @@ fn a_module_that_runs_at_launch_needs_a_standalone_ios_link() {
     assert_eq!(packed["exit_code"], 1, "{packed}");
     let message = packed["findings"][0]["message"].as_str().unwrap();
     let expected = "app.launch needs a standalone iOS";
+    assert!(message.contains(expected), "{message}");
+}
+
+#[test]
+fn an_app_with_its_own_widget_bundle_needs_a_standalone_ios_link() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apple/tool/tests/fixtures");
+    let shelf = fixtures.join("widget-bundle");
+    for sdk in ["simulator", "device --unsigned"] {
+        let build = mobile(&shelf, &format!("build ios --plan --sdk {sdk}"), false);
+        assert_eq!(build["result"]["state"], "prepared", "{build}");
+    }
+    let pack = TempDir::new().unwrap();
+    make_host_pack(pack.path(), SdkTarget::Simulator);
+    let args = format!(
+        "build ios --host-pack {} --sdk simulator",
+        pack.path().display()
+    );
+    let packed = mobile(&shelf, &args, false);
+    let message = packed["findings"][0]["message"].as_str().unwrap();
+    let expected = "host.ios.widgetBundle needs a standalone iOS";
     assert!(message.contains(expected), "{message}");
 }
 
@@ -347,4 +430,186 @@ component App:
         serde_json::json!({"action": "/box/missing", "params": {"text": "score"}});
     fs::write(dir.join("app.json"), manifest.to_string()).unwrap();
     refuses("check ios", "action");
+}
+
+#[test]
+fn an_app_that_keeps_secrets_needs_a_standalone_ios_link() {
+    let app = TempDir::new().unwrap();
+    let dir = app.path();
+    fs::write(
+        dir.join("app.contract"),
+        "component App:\n  resource kept = load() as shape string else empty()\n  view:\n    text kept\n",
+    )
+    .unwrap();
+    let module = |import: &str| {
+        let text =
+            format!("{import}\nexport async function load(): Promise<string> {{ return \"\" }}\n");
+        fs::write(dir.join("app.ts"), text).unwrap();
+    };
+    let keep = r#"import { read } from "exact:secrets"
+export const grants = "secret.keep totp.entries"
+void read"#;
+    make_host_pack(&dir.join("pack"), SdkTarget::Simulator);
+    module(keep);
+    // Two apps without an identity would share one Keychain service.
+    for command in [
+        "check ios",
+        "build ios --sdk simulator --plan",
+        "build ios --sdk simulator",
+        "build ios --release --unsigned --plan",
+    ] {
+        let refused = mobile(dir, command, false);
+        assert_eq!(refused["exit_code"], 1, "{command}: {refused}");
+        let message = refused["findings"][0]["message"].as_str().unwrap();
+        let line = r#"`{ "app": { "id": "com.example.app""#;
+        assert!(message.contains(line), "{command}: {message}");
+    }
+    let manifest = r#"{"app": {"id": "org.example.vault", "name": "Vault"}}"#;
+    fs::write(dir.join("app.json"), manifest).unwrap();
+    for sdk in ["simulator", "device --unsigned"] {
+        let checked = mobile(dir, &format!("check ios --sdk {sdk}"), false);
+        assert_eq!(checked["exit_code"], 0, "{checked}");
+        let build = mobile(dir, &format!("build ios --plan --sdk {sdk}"), false);
+        assert_eq!(build["exit_code"], 0, "{build}");
+        assert_eq!(build["result"]["build_mode"], "local-xcode");
+    }
+    let expected = "exact:secrets needs a standalone iOS";
+    for command in [
+        "check ios --host-pack pack --sdk simulator",
+        "check ios --profile app-drop",
+        "check ios --profile app-store",
+        "build ios --host-pack pack --sdk simulator",
+        "build ios --host-pack pack --sdk simulator --plan",
+        "build ios --allow-unpinned-host-pack --sdk simulator",
+        "build ios --profile app-drop --sdk device --unsigned",
+        #[cfg(not(windows))]
+        "build ios --sdk device --sign-identity test --provisioning-profile test.mobileprovision",
+    ] {
+        let refused = mobile(dir, command, false);
+        assert_eq!(refused["exit_code"], 1, "{command}: {refused}");
+        let message = refused["findings"][0]["message"].as_str().unwrap();
+        assert!(message.contains(expected), "{command}: {message}");
+    }
+    let installed = Command::new(exact_bin())
+        .current_dir(dir)
+        .env("EXACT_TOOLCHAIN_ROOT", dir)
+        .args(["check", "ios", "--json"])
+        .output()
+        .unwrap();
+    let refused: serde_json::Value = serde_json::from_slice(&installed.stdout).unwrap();
+    let message = refused["findings"][0]["message"].as_str().unwrap();
+    assert!(message.contains(expected), "{refused}");
+    // A device build has to say who signs it, and the check says so too.
+    for verb in ["check", "build"] {
+        let refused = mobile(dir, &format!("{verb} ios --sdk device"), false);
+        let message = refused["findings"][0]["message"].as_str().unwrap();
+        assert!(message.contains("--unsigned"), "{verb}: {refused}");
+    }
+    let group = |release: &serde_json::Value| {
+        let signed = release["result"]["entitlements"].as_str().unwrap();
+        signed.contains("<key>keychain-access-groups</key>")
+            && signed.contains("$(AppIdentifierPrefix)org.example.vault")
+    };
+    let plan = "build ios --release --unsigned --plan";
+    let release = mobile(dir, plan, false);
+    assert!(group(&release), "{release}");
+    module("");
+    let release = mobile(dir, plan, false);
+    let signed = release["result"]["entitlements"].as_str().unwrap();
+    assert!(!signed.contains("keychain-access-groups"), "{release}");
+}
+
+#[test]
+fn a_precompiled_module_is_held_to_its_grants_before_the_link() {
+    let app = TempDir::new().unwrap();
+    let dir = app.path();
+    let manifest = serde_json::json!({
+        "app": {"id": "org.example.vault", "name": "Vault"},
+        "auth": {
+            "kind": "oauth2-pkce", "issuer": "https://id.example.test",
+            "authorizationEndpoint": "https://id.example.test/authorize",
+            "tokenEndpoint": "https://id.example.test/token", "clientId": "vault",
+            "scopes": ["openid"], "callback": "org.example.vault:/oauth", "secret": "auth.session"
+        }
+    });
+    let source = "component App:\n  resource kept = load() as shape string else empty()\n  view:\n    text kept\n";
+    fs::write(dir.join("app.contract"), source).unwrap();
+    let commands = [
+        "check ios",
+        "build ios --sdk simulator --plan",
+        "build ios --release --unsigned --plan",
+    ];
+    for (grant, reason) in [
+        ("secret.keep totp.entries", None),
+        (
+            "secret.keep auth.session",
+            Some("reserved by app.json auth.secret"),
+        ),
+        (
+            "secret.keep totp.entries user-presence",
+            Some("`user-presence` policy of `totp.entries`"),
+        ),
+        ("secret.hold totp.entries", Some("held for one launch")),
+    ] {
+        let mut app = manifest.clone();
+        if !grant.ends_with("auth.session") {
+            app.as_object_mut().unwrap().remove("auth");
+        }
+        fs::write(dir.join("app.json"), app.to_string()).unwrap();
+        let code = "export function load() { return ''; }";
+        let module = exact_js_ibex_compile::compile_module("app.bundle.mjs", code).unwrap();
+        let bytes = module.with_secret_grants(&[grant.to_owned()]).bytes;
+        fs::write(dir.join("app.ibc"), bytes).unwrap();
+        for command in commands {
+            let out = mobile(dir, command, false);
+            let message = out["findings"][0]["message"].as_str().unwrap_or_default();
+            match reason {
+                None => assert_eq!(out["exit_code"], 0, "{command}: {out}"),
+                Some(reason) => assert!(
+                    out["exit_code"] == 1 && message.contains(reason),
+                    "{command}, {grant}: {out}"
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_host_pack_that_cannot_hold_an_app_names_the_whole_build() {
+    let app = TempDir::new().unwrap();
+    let dir = app.path();
+    make_app(dir);
+    make_host_pack(&dir.join("pack"), SdkTarget::Device);
+    make_host_pack(&dir.join("sim"), SdkTarget::Simulator);
+    let held = mobile(dir, "check ios --host-pack pack", false);
+    assert_eq!(held["findings"], serde_json::json!([]), "{held}");
+
+    fs::create_dir_all(dir.join("assets")).unwrap();
+    fs::write(dir.join("assets/a.m4a"), "sound").unwrap();
+    let source = "component App:\n  view:\n    column:\n      text \"Tape\"\n      audio \"assets/a.m4a\" paused=true\n";
+    fs::write(dir.join("app.contract"), source).unwrap();
+    // An app that uses no host pack is not told of one.
+    let alone = mobile(dir, "check ios", false);
+    assert_eq!(alone["findings"], serde_json::json!([]), "{alone}");
+    let missing = mobile(dir, "check ios --host-pack missing", false);
+    assert_eq!(missing["findings"][0]["id"], "check.finding", "{missing}");
+    let device = ["python3", "-B", "toolchain/mobile_worker.py", "ios-payload"];
+    let simulator = ["cargo", "run", "--locked", "-p"];
+    for (command, whole) in [
+        ("check ios --host-pack pack", device),
+        ("check ios --host-pack sim --sdk simulator", simulator),
+        #[cfg(not(windows))]
+        (
+            "build ios --profile app-drop --unsigned --host-pack pack",
+            device,
+        ),
+    ] {
+        let refused = mobile(dir, command, false);
+        assert_eq!(refused["exit_code"], 1, "{command}: {refused}");
+        let finding = &refused["findings"][0];
+        let message = finding["message"].as_str().unwrap();
+        assert!(message.contains("audio"), "{command}: {message}");
+        let argv = finding["fixes"][0]["action"]["argv"].as_array().unwrap();
+        assert_eq!(argv[..4], whole, "{command}");
+    }
 }

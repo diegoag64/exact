@@ -540,7 +540,7 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::PressScale | S::PressOpacity | S::PressOpacityTo | S::PressBackgroundColor | S::PressColor | S::PressCursor => Behaviour(PRESS),
         S::PressHaptic => Print(Keyword),
         S::HoverEffect | S::ScrollEdgeEffect | S::ScrollEdgeEffectHidden | S::SmartInvert | S::ContentTransition | S::GlassTint | S::TintAdjustment
-        | S::ControlSize | S::ControlCornerStyle | S::SymbolRendering | S::SymbolPalette | S::SymbolValue
+        | S::ControlSize | S::ControlCornerStyle | S::SymbolRendering | S::SymbolPalette | S::SymbolVariant | S::AllowsTightening | S::SymbolValue
         | S::SymbolEffect | S::Mode | S::SafeArea => Behaviour(NATIVE),
         S::HitSlopTop | S::HitSlopRight | S::HitSlopBottom | S::HitSlopLeft => Behaviour("a button's symmetric hit target extends through its ::before box"),
         S::Fill | S::Stroke | S::StopColor | S::FloodColor | S::LightingColor
@@ -570,7 +570,7 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         | S::TextTransform | S::BackgroundClip | S::BackfaceVisibility | S::BackgroundAttachment
         | S::Cursor | S::Resize | S::UserSelect | S::ColumnFill | S::ColumnRuleStyle | S::BreakBefore
         | S::BreakAfter | S::BreakInside | S::DynamicRangeLimit | S::TextBoxTrim | S::TextBoxEdge
-        | S::OutlineStyle | S::WritingMode | S::TextWrapStyle | S::FontOpticalSizing
+        | S::OutlineStyle | S::WritingMode | S::FontVariantCaps | S::TextWrapStyle | S::FontOpticalSizing
         | S::ScrollTimelineAxis | S::ViewTimelineAxis | S::ScrollSnapStop | S::ImageRendering => Print(Keyword),
         S::WrapFlow => Behaviour("absolute exclusions need layout integration; Chrome does not implement wrap-flow"),
         S::Fit => Print(Text),
@@ -658,6 +658,13 @@ pub(crate) const STYLES: [(StyleId, &str, Printer); printed()] = {
 };
 
 pub(crate) fn unsupported(id: StyleId) -> String {
+    if matches!(id, StyleId::AllowsTightening | StyleId::SymbolVariant) {
+        for (name, _, target) in STYLE_NAMES {
+            if matches!(target, AttrTarget::Styles([row]) if *row == id) {
+                return format!("Remove {name} on the web. Only iOS and macOS support it.");
+            }
+        }
+    }
     format!("The web publisher cannot emit the {} style", id.name())
 }
 

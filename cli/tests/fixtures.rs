@@ -20,7 +20,14 @@ use support::{validate, Scratch};
 fn run(line: &str, files: &[(&str, &[u8])]) -> Envelope {
     let scratch = Scratch::new(files);
     let args: Vec<String> = line.split_whitespace().skip(1).map(String::from).collect();
-    exact_cli::run(&args, &scratch.0)
+    let mut envelope = exact_cli::run(&args, &scratch.0);
+    // A fix can name the app's folder, which differs in each run.
+    let folder = scratch.0.to_string_lossy();
+    for finding in &mut envelope.findings {
+        let record = serde_json::to_string(finding).unwrap();
+        *finding = serde_json::from_str(&record.replace(&*folder, "/app")).unwrap();
+    }
+    envelope
 }
 
 fn files(entry: &[exact_diag::catalog::FixtureFile]) -> Vec<(&'static str, &'static [u8])> {

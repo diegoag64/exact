@@ -74,7 +74,7 @@ import AppKit
     if let label = view.label, let container = text.textContainer {
       let links = ParagraphLinks(snapshot, id, matching: label.text)
       // VoiceOver reads this text, and AppKit redraws a covered window later.
-      if macosHasLanguages || links != text.links
+      if (label.ellipsis && view.needsDisplay) || macosHasLanguages || links != text.links
         || !text.string.utf8.elementsEqual(label.text.utf8)
       {
         text.links = links

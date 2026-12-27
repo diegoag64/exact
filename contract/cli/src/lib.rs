@@ -16,6 +16,8 @@ mod cx;
 mod session;
 pub use session::CompileSession;
 mod build_advice;
+#[cfg(feature = "ts-imports")]
+pub mod build_command;
 mod collection;
 pub use build_advice::{
     compile_path_advised, compile_path_for_build, resource_clock_warnings, surface_findings,
@@ -174,6 +176,7 @@ pub use rust::{
 pub use sources::{
     code_beside, design_path, environment_settings, GraphBase, Package, Source, SourceGraph,
 };
+pub use strings::languages;
 pub use symbols::{editor_symbols_json, symbols_json, PartialSymbols};
 pub use typescript::{design_exports, typescript, typescript_exporting};
 pub use vnext::{previews_json, why_json, why_path_json};

@@ -50,11 +50,4 @@ struct ExactActivityAttributes: Codable, Hashable, Sendable {
   var kind: String
   var generation: String
   var shape: String
-
-  /// The state that this app can read, or nil when the activity was started for another state
-  /// shape. `entries` are the app's own.
-  func state(_ content: ContentState, entries: [ExactActivityAttributes]) -> ActivityJSON? {
-    let known = entries.contains { $0.kind == kind && $0.shape == shape }
-    return known && content.shape == shape ? content.state : nil
-  }
 }

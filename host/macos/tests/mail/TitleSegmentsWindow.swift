@@ -135,6 +135,15 @@ extension ExactMacAppDelegate {
 
     press("open")
     until("card") { text("front") != nil && item() == nil }
+    // A menu written in the header opens from its toolbar item and takes a press.
+    guard let more = window.toolbar!.items.first(where: { $0.label == "More" }) else {
+      fatalError("no item for the menu")
+    }
+    check(NSApp.sendAction(more.action!, to: more.target, from: more))
+    until("the menu") { appOpenDialogsCount(host) == 1 }
+    check(find("count").flatMap { host.views[$0] }?.isHiddenOrHasHiddenAncestor == false)
+    press("count")
+    until("the choice") { text("panel") == "cards 1" && appOpenDialogsCount(host) == 0 }
     check(host.performNavigationBack())
     until("Back to Cards") { text("front") == nil && strip()?.selectedSegment == 2 }
     check(window.toolbar!.items.last?.label == "Edit")

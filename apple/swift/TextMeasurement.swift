@@ -57,7 +57,7 @@ struct MeasurementFont: Hashable {
       let custom = resolveCustomMeasureFontHook(
         StyledTextMeasurer.shared, family, points, self.weight, slant)
     {
-      return applyMeasurementTypography(typographyFont(custom, 0, numeric), self, points)
+      return applyMeasurementTypography(custom, self, points, 0)
     }
     let base: UIFont
     switch family {
@@ -69,7 +69,7 @@ struct MeasurementFont: Hashable {
         .map { UIFont(descriptor: $0, size: points) } ?? sys
     default: base = UIFont.systemFont(ofSize: points, weight: weight)
     }
-    return applyMeasurementTypography(typographyFont(base, slant, numeric), self, points)
+    return applyMeasurementTypography(base, self, points, slant)
   }
 }
 
@@ -83,10 +83,11 @@ private func measurementSlice(
 }
 
 private func applyMeasurementTypography(
-  _ base: UIFont, _ key: MeasurementFont, _ points: CGFloat
+  _ base: UIFont, _ key: MeasurementFont, _ points: CGFloat, _ slant: UInt32
 ) -> UIFont {
-  guard !key.usesPlainSystemFont else { return base }
-  var font = base
+  let combined = key.ligatures != 0 || !key.features.isEmpty
+  var font = typographyFont(base, slant, combined ? 0 : key.numeric)
+  guard !key.usesPlainSystemFont else { return font }
   let (stretch, ownOptical) = (CGFloat(Float(bitPattern: key.stretch)), key.optical != 0)
   let hasStretch = stretch > 0 && stretch != 100
   let parsedVars = parseFontTagEntries(key.variations).compactMap { tag, rest -> (UInt32, Float)? in
@@ -131,14 +132,16 @@ private func applyMeasurementTypography(
     otFeatures.removeAll { $0.0 == tag }
     otFeatures.append((tag, val))
   }
+  if combined && otFeatures.isEmpty { return typographyFont(font, 0, key.numeric) }
   if !otFeatures.isEmpty {
-    if key.numeric == 1 && !otFeatures.contains(where: { $0.0 == "tnum" }) {
-      otFeatures.insert(("tnum", 1), at: 0)
+    var settings: [[CFString: Any]] = []
+    if key.numeric & 7 != 0 {
+      settings = fontFeatures(key.numeric)
     }
-    let settings =
-      otFeatures.map {
-        [kCTFontOpenTypeFeatureTag: $0.0, kCTFontOpenTypeFeatureValue: $0.1]
-      } as CFArray
+    // Explicit OpenType settings come last so they can override the face defaults.
+    settings += otFeatures.map {
+      [kCTFontOpenTypeFeatureTag: $0.0, kCTFontOpenTypeFeatureValue: $0.1]
+    }
     let desc = CTFontDescriptorCreateWithAttributes(
       [kCTFontFeatureSettingsAttribute: settings] as CFDictionary)
     font = CTFontCreateCopyWithAttributes(font as CTFont, points, nil, desc) as UIFont

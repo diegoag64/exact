@@ -16,7 +16,7 @@ use exact_auth_door::{
 };
 use exact_auth_oauth::AuthError;
 use exact_engine_api::{Engine, Reply};
-use exact_origin_state::time::{launching_with, WallPoll};
+use exact_origin_state::time::{launching_with, Launch, WallPoll};
 use exact_secrets::LeasedBackend;
 use gtk4::gio::{prelude::CancellableExt, Cancellable};
 pub use product::run as run_product;
@@ -26,6 +26,11 @@ use std::sync::{mpsc::Receiver, Arc};
 use std::time::Duration;
 
 pub(super) use super::opening::Screen;
+
+/// What a partition opens with: the clock, the zone and the person's languages.
+fn launch(wall: &WallPoll) -> Launch {
+    wall.posix_launch(true, |key| std::env::var(key).ok())
+}
 
 pub(super) fn wait(
     events: &Receiver<Action>,
@@ -335,7 +340,7 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
     fn settle(&mut self) -> Result<(), String> {
         let now = self.wall.origin.elapsed().as_secs_f64() * 1000.;
         wall::refresh_collection(&mut self.wall, now, self.door.engine())?;
-        launching_with(self.wall.launch(), || self.pump())
+        launching_with(launch(&self.wall), || self.pump())
     }
 
     fn take_change(&mut self, target: Target, serial: u64) -> Option<String> {
@@ -343,12 +348,12 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
     }
 
     #[cfg(feature = "commands")]
-    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+    fn pick_files(&mut self, target: Target, wire: Option<&str>) -> Result<bool, String> {
         let screen = self.screen();
         let Some(engine) = self.door.engine() else {
             return Ok(false);
         };
-        let accepted = launching_with(self.wall.launch(), || {
+        let accepted = launching_with(launch(&self.wall), || {
             self.view.pick_files(engine, target, wire)
         })?;
         self.settle()?;
@@ -359,7 +364,8 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         if let Action::Retry(id) = action {
             if id == self.prompt {
                 if let Some(generation) = self.retry_generation.take() {
-                    self.door.retry_start(generation);
+                    // The door may open the page outside before it returns.
+                    launching_with(launch(&self.wall), || self.door.retry_start(generation));
                     return self.settle();
                 }
             }
@@ -516,7 +522,7 @@ fn run<B: LeasedBackend + 'static>(
     let wake = Arc::new(move || {
         let _ = tx.send(Action::Wake);
     });
-    let door = launching_with(wall.launch(), || {
+    let door = launching_with(launch(&wall), || {
         AccountDoor::open(config, store, opener, wake)
     })?;
     let (send, answers) = mpsc::channel();

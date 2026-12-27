@@ -23,6 +23,15 @@ pub(super) fn install(engine: &mut crate::CoreEngine) {
 
 /// The app's preferences, or the directory that a macOS probe names. None without a bundle.
 pub fn store() -> Option<Arc<dyn RootSettings>> {
+    let preferences = preferences()?;
+    #[cfg(all(exact_host_appkit, exact_root_settings))]
+    if let Some(directory) = probe::directory() {
+        return Some(Arc::new(probe::Probe(preferences, directory)));
+    }
+    Some(Arc::new(preferences))
+}
+
+fn preferences() -> Option<Preferences> {
     // SAFETY: Get returns a borrowed reference. Retain it only for conversion.
     let bundle = unsafe {
         let main = CFBundleGetMainBundle();
@@ -35,12 +44,7 @@ pub fn store() -> Option<Arc<dyn RootSettings>> {
         }
         CFString::wrap_under_get_rule(id).to_string()
     };
-    let preferences = Preferences { bundle };
-    #[cfg(all(exact_host_appkit, exact_root_settings))]
-    if let Some(directory) = probe::directory() {
-        return Some(Arc::new(probe::Probe(preferences, directory)));
-    }
-    Some(Arc::new(preferences))
+    Some(Preferences { bundle })
 }
 
 struct Preferences {
@@ -48,25 +52,24 @@ struct Preferences {
 }
 
 impl Preferences {
+    fn key(&self, plan: &Plan, id: SlotsId) -> Option<CFString> {
+        self.named_key(&plan.app_id, plan.str(plan.slot(id).name))
+    }
+
     // Standalone installs retain existing keys. A shared host keeps each named
     // app in its own namespace within the host's preferences domain.
-    fn key(&self, plan: &Plan, id: SlotsId) -> Option<CFString> {
-        let name = plan.str(plan.slot(id).name);
-        let app = &plan.app_id;
+    fn named_key(&self, app: &str, name: &str) -> Option<CFString> {
         if app.is_empty() {
             return None;
         }
-        Some(CFString::new(&if app == &self.bundle {
+        Some(CFString::new(&if app == self.bundle {
             format!("exact.state.{name}")
         } else {
             format!("exact.app.{app}.state.{name}")
         }))
     }
-}
 
-impl RootSettings for Preferences {
-    fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value> {
-        let key = self.key(plan, id)?;
+    fn read(key: CFString) -> Option<String> {
         // SAFETY: The key is alive for the call. Copy transfers one owned
         // reference of an unknown property-list type, or null for an absent key.
         let value = unsafe {
@@ -80,10 +83,18 @@ impl RootSettings for Preferences {
             CFPropertyList::wrap_under_create_rule(raw)
         };
         // No state takes an empty text, so another type and a longer value read as one.
-        let text = value
-            .downcast_into::<CFString>()
-            .filter(|s| s.char_len() as usize <= PERSIST_LIMIT)
-            .map_or_else(String::new, |s| s.to_string());
+        Some(
+            value
+                .downcast_into::<CFString>()
+                .filter(|s| s.char_len() as usize <= PERSIST_LIMIT)
+                .map_or_else(String::new, |s| s.to_string()),
+        )
+    }
+}
+
+impl RootSettings for Preferences {
+    fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value> {
+        let text = Self::read(self.key(plan, id)?)?;
         restore_state(plan, id, text.as_bytes(), log)
     }
 

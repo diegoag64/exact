@@ -4,10 +4,7 @@ use exact_op::{Outcome, Request};
 use serde_json::Value;
 use std::path::Path;
 
-pub fn test(request: &Request) -> Outcome {
-    if request.host != Some("web") {
-        return exact_session::cli::test_with_builder(request, crate::APP_BUILDER);
-    }
+pub(super) fn web_test(request: &Request) -> Outcome {
     // A refused case must not need a browser or fetch its tools.
     let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let hook = match signal_hook::flag::register(signal_hook::consts::SIGINT, cancelled.clone()) {

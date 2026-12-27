@@ -46,3 +46,26 @@ fn an_edit_below_the_baseline_stops_at_the_item() {
         .map(|align_items| assert_fresh(entries(align_items), &edits));
     assert_eq!(baseline[0][2..], start[0][2..]);
 }
+
+/// A grid in lanes keeps the layout of a box with vertical text while the text beside it changes.
+/// Its lines run across those of the grid, which has none from it for the row to align.
+#[test]
+fn a_kept_box_of_vertical_text_gives_its_lanes_no_baseline() {
+    let mut vertical = flex(FlexDirection::Row);
+    vertical.writing.mode = WritingMode::VerticalRl;
+    let words = |n| text(style(Display::Block), n);
+    let lanes = BoxStyle {
+        size: [px(240.), LengthValue::Auto],
+        ..grid(Display::GridLanes, 2)
+    };
+    let on_a_line = BoxStyle {
+        align_items: AlignItems::Baseline,
+        ..flex(FlexDirection::Row)
+    };
+    let page = |shown: BoxStyle| {
+        let lanes = node(lanes.clone(), vec![words(3), node(shown, vec![words(-2)])]);
+        node(on_a_line.clone(), vec![lanes, words(-1)])
+    };
+    let shows = Edit::Style(3, vertical);
+    assert_fresh(page(style(Display::None)), &[shows, Edit::Text(2, 6)]);
+}

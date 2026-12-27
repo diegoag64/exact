@@ -158,6 +158,7 @@ css/css-flexbox/align-items-baseline-vert-rl-column-horz-flexbox-item.html	pass	
 css/css-flexbox/align-items-baseline-vert-rl-column-horz-grid-item.html	pass	2	1
 css/css-flexbox/align-items-baseline-vert-rl-column-horz-items.html	pass	2	1
 css/css-flexbox/align-items-baseline-vert-rl-column-horz-table-item.html	pass	1	1
+css/css-flexbox/align-self-014.html	pass	1	1
 css/css-flexbox/alignment/flex-align-baseline-001.html	pass	6	1
 css/css-flexbox/alignment/flex-align-baseline-002.html	pass	6	1
 css/css-flexbox/alignment/flex-align-baseline-003.html	pass	6	1
@@ -189,6 +190,7 @@ css/css-flexbox/flex-basis-013.html	pass	20	1
 css/css-flexbox/flex-basis-014.html	pass	9	1
 css/css-flexbox/flex-basis-min-content-dynamic-001.html	pass	1	1
 css/css-flexbox/flex-column-relayout-assert.html	pass	1	1
+css/css-flexbox/flex-direction-column-overlap-001.html	pass	1	1
 css/css-flexbox/flex-item-contains-strict.html	pass	8	1
 css/css-flexbox/flex-item-min-max-width-intrinsic-contribution-001.html	pass	2	1
 css/css-flexbox/flex-item-percentage-height-img-001.html	pass	2	1
@@ -553,6 +555,7 @@ css/css-grid/placement/grid-placement-unknown-named-area-001.html	pass	4	1
 css/css-grid/relative-grandchild-scrollable-overflow.html	pass	4	1
 css/css-grid/subgrid/align-self-baseline-with-subgrid-mbp.html	pass	2	1
 css/css-grid/subgrid/alignment-in-subgridded-axes-001.html	pass	16	1
+css/css-grid/subgrid/placement-invalidation-001.html	pass	1	1
 css/css-grid/subgrid/subgrid-baseline-005.html	pass	12	1
 css/css-grid/subgrid/subgrid-baseline-006.html	pass	12	1
 css/css-grid/subgrid/subgrid-baseline-007.html	pass	12	1

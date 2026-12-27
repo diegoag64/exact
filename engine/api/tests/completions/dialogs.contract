@@ -17,6 +17,9 @@ component App:
   action remove:
     mounted = false
     showModal("confirm")
+  action discard:
+    mounted = false
+    close("confirm")
   action wrong:
     showModal("ordinary")
   action alert:
@@ -36,6 +39,8 @@ component App:
         text "Missing"
       button press=remove testId="remove":
         text "Remove"
+      button press=discard testId="discard":
+        text "Discard"
       button press=wrong testId="wrong":
         text "Wrong"
       button press=alert testId="alert":

@@ -287,7 +287,9 @@ impl Server {
         let deadline = Instant::now() + self.io_timeout;
         let _ = stream.set_read_timeout(Some(self.io_timeout));
         let _ = stream.set_write_timeout(Some(self.io_timeout));
-        let (status, kind, body) = match self.read(&mut stream, deadline) {
+        let request = self.read(&mut stream, deadline);
+        let refused = request.is_err();
+        let (status, kind, body) = match request {
             Ok((method, path, body)) => self.route(&method, &path, &body),
             Err(answer) => answer,
         };
@@ -308,6 +310,9 @@ impl Server {
             let _ = write_all_with_deadline(&mut stream, &body, write_deadline);
         }
         let _ = stream.shutdown(std::net::Shutdown::Write);
+        if refused {
+            drain(&mut stream, Instant::now() + Duration::from_millis(250));
+        }
     }
 
     fn allowed_host(&self, host: &str) -> bool {
@@ -861,6 +866,24 @@ fn write_all_with_deadline(
     Ok(())
 }
 
+/// Reads the rest of a refused request until the client closes or `deadline` passes. Closing a
+/// socket with unread bytes resets the connection, and the client can then lose its answer.
+fn drain(stream: &mut TcpStream, deadline: Instant) {
+    let mut rest = [0u8; 16 * 1024];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            return;
+        }
+        match stream.read(&mut rest) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
+}
+
 fn read_bounded_line(
     reader: &mut BufReader<TcpStream>,
     max_bytes: usize,
@@ -1407,6 +1430,31 @@ mod tests {
             ok.starts_with("HTTP/1.1 200 OK\r\n"),
             "server must remain healthy after rejecting oversized requests: {ok:?}"
         );
+    }
+
+    #[test]
+    fn a_client_reads_the_refusal_of_a_request_that_was_not_read_to_its_end() {
+        let fixture = Fixture::new("unread");
+        let mut client = TcpStream::connect(fixture.addr).unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\nbad\r\n").unwrap();
+        client.write_all(&[b'x'; 64 * 1024]).unwrap();
+        // The first byte arrives before the server is done with the connection, the rest after.
+        let mut reply = vec![0];
+        client.read_exact(&mut reply).unwrap();
+        let bound = Instant::now() + Duration::from_secs(30);
+        while fixture.server.connections.load(Ordering::Acquire) != 0 {
+            assert!(Instant::now() < bound, "the server kept the connection");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Linux reports a reset after the end of the answer here and not from a read.
+        assert!(client.take_error().unwrap().is_none());
+        client.read_to_end(&mut reply).unwrap();
+        let reply = String::from_utf8(reply).unwrap();
+        assert!(
+            reply.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "{reply:?}"
+        );
+        assert!(reply.ends_with("malformed header"), "{reply:?}");
     }
 
     #[test]

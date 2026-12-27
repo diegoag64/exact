@@ -13,6 +13,13 @@ pub(super) fn focus_events(entering: bool) -> (EventKind, EventKind) {
     }
 }
 
+/// The other element of a native focus event, as `node generation`.
+#[cfg(exact_native)]
+pub(super) fn focus_wire(value: &str) -> Option<(u32, u32)> {
+    let (node, generation) = value.split_once(' ').filter(|_| FOCUS_PAIRS)?;
+    Some((node.parse().ok()?, generation.parse().ok()?))
+}
+
 /// Classification of a shown press target against live session state for external `href` dispatch.
 #[cfg(exact_native)]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,9 +34,22 @@ pub enum ExternalHrefOutcome {
 
 type FocusListener = (exact_core::SlotId, EventKind, Option<Value>);
 
+/// Whether the host names the other element of a focus move. A host that never does links no code for it.
+const FOCUS_PAIRS: bool = cfg!(any(
+    not(exact_core_product),
+    exact_host_appkit,
+    exact_focus_pairs
+));
+
+/// Whether an app can read `within`, which AppKit refuses.
+const FOCUS_WITHIN: bool = cfg!(any(not(exact_core_product), exact_focus_pairs));
+
 pub(super) struct Receiver {
     #[cfg(exact_mac_focus)]
     focus_out: Option<(exact_core::SlotId, Vec<FocusListener>)>,
+    /// The listeners around the element that VoiceOver reads, from the outermost.
+    #[cfg(all(exact_native, exact_access_focus))]
+    pub access_focus: Box<[exact_core::SlotId]>,
     #[cfg(exact_geometry_observers)]
     pub readings: input::observations::Readings,
     pub(super) epoch: reply_authority::ReplyEpoch,
@@ -59,6 +79,8 @@ impl Receiver {
             captured: false,
             #[cfg(exact_mac_focus)]
             focus_out: None,
+            #[cfg(all(exact_native, exact_access_focus))]
+            access_focus: Box::default(),
             #[cfg(exact_dispatch_receipt)]
             dispatched: Verdict::Idle,
             #[cfg(all(exact_native, exact_canvas_pans))]
@@ -555,6 +577,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         verdict
     }
 
+    /// The other element of a focus move, or none if it is gone. A loss names no element that
+    /// is now disabled or inert, because its gain would be dropped.
+    pub(super) fn focus_other(&self, other: Option<(u32, u32)>, entering: bool) -> Option<SlotId> {
+        let (node, generation) = other.filter(|_| FOCUS_PAIRS)?;
+        let (session, id) = self.shown_node(node, generation)?;
+        let reader = session.reader();
+        let takes =
+            entering || !(self.view.slot_disabled(&reader, id) || self.slot_inert(&reader, id));
+        takes.then_some(id)
+    }
+
     pub(super) fn focus_listener_live(&self, slot: exact_core::SlotId) -> bool {
         self.session
             .as_ref()
@@ -567,6 +600,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         entering: bool,
         related: Option<exact_core::SlotId>,
     ) -> Result<impl Iterator<Item = FocusListener>, Verdict> {
+        // The action of a loss can remove either element before the gain.
+        let related =
+            related.filter(|&other| FOCUS_PAIRS && other != id && self.focus_listener_live(other));
         let (direct, bubble) = focus_events(entering);
         let session = self.session.as_ref().expect("mounted focus target");
         let listener = |slot, kind| {
@@ -583,7 +619,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 false
             });
         }
-        let mut record = None;
+        let mut names = None;
+        let mut around = Vec::new();
         if first.iter().chain(&route).any(|(_, _, wants)| *wants) {
             let name = |slot| {
                 session
@@ -601,13 +638,21 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 .flatten()
                 .filter(|id| !id.is_empty())
                 .map_or(Value::NONE, |id| Value::some(Value::str(&id)));
-            record = Some(Value::record(vec![target, other, Value::Bool(false)]));
+            names = Some((target, other));
+            if let Some(other) = related.filter(|_| FOCUS_WITHIN) {
+                session.reader().ancestor(other, |slot| {
+                    around.push(slot);
+                    false
+                });
+            }
         }
         Ok(first
             .into_iter()
             .chain(route)
             .map(move |(slot, kind, wants)| {
-                let payload = if wants { record.clone() } else { None };
+                let payload = names.clone().filter(|_| wants).map(|(target, other)| {
+                    Value::record(vec![target, other, Value::Bool(around.contains(&slot))])
+                });
                 (slot, kind, payload)
             }))
     }
@@ -745,6 +790,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         if kind == NativeEvent::MarkedInput && request > 1 {
             return Some(Verdict::AppRefused);
         }
+        if kind == NativeEvent::AccessibilityFocus
+            && (!cfg!(exact_access_focus) || request != 0 || !matches!(value, "" | "none"))
+        {
+            return Some(Verdict::AppRefused);
+        }
         if kind == NativeEvent::Key && value.len() > MAX_NATIVE_KEY_BYTES {
             return Some(Verdict::AppRefused);
         }
@@ -791,6 +841,15 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                         && s.handler(id, EventKind::Scrolldragend).is_some())
         });
         if !accepts {
+            return Verdict::Dropped;
+        }
+        // The app can have become busy after the revision that was pulled.
+        if event == EventKind::Refresh
+            && self.session.as_ref().is_some_and(|s| {
+                let row = s.reader().get(id);
+                row.is_some_and(|r| r.properties.flag(PropId::Refreshing as u16) == Some(true))
+            })
+        {
             return Verdict::Dropped;
         }
         #[cfg(exact_scroll_drags)]
@@ -925,6 +984,40 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         )
     }
 
+    /// Whether the event reports that a person left or closed a control that takes input now.
+    /// The app hears it even if earlier work then disables or covers the control.
+    #[cfg(exact_native)]
+    pub(super) fn finishes_live_control(&self, event: &Event) -> bool {
+        let Event::Shown {
+            revision,
+            generation,
+            input,
+        } = event
+        else {
+            return false;
+        };
+        let Event::Native { target, kind, .. } = **input else {
+            return false;
+        };
+        let field = |scene: &exact_scene::Snapshot| {
+            let item = scene.item(target.node);
+            item.is_some_and(|item| item.node.kind == Kind::Field as u32)
+        };
+        (*revision, *generation) == (target.revision, target.generation)
+            && (matches!(kind, NativeEvent::Blur | NativeEvent::Close)
+                || kind == NativeEvent::RequestClose && field(&self.view.scene.snapshot()))
+            && self
+                .displayed(target, |scene, t| self.reachable(scene, t, kind))
+                .is_some()
+    }
+
+    /// Whether an event that `finishes_live_control` accepted still names a shown control.
+    #[cfg(exact_native)]
+    pub(super) fn finishes_use(&self, input: &Event) -> bool {
+        matches!(*input, Event::Native { target, kind, .. }
+            if self.admitted(target, kind, true).is_some())
+    }
+
     pub(super) fn admit_shown_input(
         &mut self,
         event: Event,
@@ -1006,11 +1099,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 }
                 // Only handler events require an interactive target. Intrinsic size
                 // validates the displayed native view at delivery. A ticket names the
-                // reveal that ended or the text range that was committed.
+                // reveal that ended or the text range that was committed. VoiceOver also reads a
+                // disabled control.
                 if matches!(
                     *kind,
                     NativeEvent::IntrinsicSize | NativeEvent::RevealEnd | NativeEvent::RangeCommit
-                ) {
+                ) || (cfg!(exact_access_focus) && *kind == NativeEvent::AccessibilityFocus)
+                {
                     return Ok(*input);
                 }
                 #[cfg(any(exact_host_appkit, exact_key_routes))]

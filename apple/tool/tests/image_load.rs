@@ -715,8 +715,10 @@ struct ImageLoadMain {
       check(v1.image?.size == expected.size, "standalone symbol ignored its font")
       check(v1.image?.configuration == expected.configuration, "symbol weight or size was stale")
       let report = host.sizeReports.last!.first!
-      check(report.1 == Float(expected.size.width) && report.2 == Float(expected.size.height),
-        "natural dimensions disagree with UIKit")
+      let line = (font ?? .systemFont(ofSize: UIFont.labelFontSize)).lineHeight
+      let height = max(expected.size.height, ceil(line * expected.scale) / expected.scale)
+      check(report.1 == Float(expected.size.width) && report.2 == Float(height),
+        "natural dimensions must fit both the symbol and its font line")
       let reports = host.sizeReports.count
       host.imageFace(1)
       pump()
@@ -1128,6 +1130,7 @@ fn image_load_host_dispatches_once_with_stale_fences_and_zero_bytes_when_unused(
     let stubs_path = tmp.path().join("Stubs.swift");
     let unused = exact_apple_tool::build::image_loader_swift(false, false);
     let raster = include_str!("../../row-raster/RowRasterImages.swift");
+    let variants = include_str!("../../image-pipeline/SymbolVariantStub.swift");
     // Keep the scroll callback reachable when the product only uses ordinary images.
     let scroll = r#"
 @_cdecl("scrollBundledImage")
@@ -1139,7 +1142,7 @@ func scrollBundledImage(_ raw: UnsafeRawPointer, _ key: UnsafeRawPointer) {
 "#;
     fs::write(
         &stubs_path,
-        format!("{COMMON_STUBS_SWIFT}\n{unused}\n{raster}\n{scroll}"),
+        format!("{COMMON_STUBS_SWIFT}\n{unused}\n{raster}\n{scroll}\n{variants}"),
     )
     .unwrap();
 
@@ -1210,7 +1213,7 @@ func scrollBundledImage(_ raw: UnsafeRawPointer, _ key: UnsafeRawPointer) {
     let enabled = exact_apple_tool::build::image_loader_swift(false, true);
     fs::write(
         &stubs_path,
-        format!("{COMMON_STUBS_SWIFT}\n{enabled}\n{raster}"),
+        format!("{COMMON_STUBS_SWIFT}\n{enabled}\n{raster}\n{variants}"),
     )
     .unwrap();
     let runtime_view = tmp.path().join("ImageView.swift");

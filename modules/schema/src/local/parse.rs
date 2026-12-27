@@ -286,7 +286,9 @@ fn member(schema: &mut ModuleSchema, line: &str) -> Result<Option<String>, Strin
             if text == apple::PUSH {
                 return Err(apple::NO_PUSH.into());
             }
-            if text.is_empty() || !text.split('.').all(|s| is_slug(s) || is_ident(s)) {
+            if install::group_id(text).is_none()
+                && (text.is_empty() || !text.split('.').all(|s| is_slug(s) || is_ident(s)))
+            {
                 return Err("expected a capability name".into());
             }
             schema.slices[0]

@@ -1195,7 +1195,6 @@ fn dispatch(
                 let alone = jobs[i].quiet
                     || jobs[i].exclusive.iter().any(|r| r == "checkout")
                     || workers == 1;
-                let comparable = plan.as_ref().is_none_or(|p| p.cacheable());
                 let mut fallback = command.clone();
                 fallback.start_offset_seconds = start.elapsed().as_secs_f64();
                 scope.spawn(move || {
@@ -1280,6 +1279,8 @@ fn dispatch(
                                     command.build_seconds = begun.elapsed().as_secs_f64();
                                     prepared = unit.prepare.is_none();
                                 }
+                                // Preparation may have run doctests whose output cannot be sampled again.
+                                let comparable = plan.as_ref().is_none_or(|p| p.cacheable());
                                 let run_begun = Instant::now();
                                 command.start_offset_seconds =
                                     run_begun.duration_since(start).as_secs_f64();

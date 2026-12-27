@@ -577,7 +577,8 @@ fn run_case<T>(
     };
     let mut warnings = Vec::new();
     let mut close = |handle: crate::Handle| -> Result<(), String> {
-        let ended = crate::close(dir.path()).map_err(|refusal| refusal.message)?;
+        let ended =
+            crate::close_client(&Client::local(&handle)).map_err(|refusal| refusal.message)?;
         handle.join();
         warnings.extend(crate::after_close(Ok(()), Ok(ended))?.1);
         Ok(())
@@ -597,16 +598,9 @@ fn run_case<T>(
         let Started::New(session) = started else {
             return Err("a session already answered at a fresh test directory".into());
         };
-        match Client::connect(dir.path()) {
-            Ok(client) => {
-                handle = Some(session);
-                Ok(client)
-            }
-            Err(error) => {
-                close(session)?;
-                Err(error.to_string())
-            }
-        }
+        let client = Client::local(&session);
+        handle = Some(session);
+        Ok(client)
     };
     let mut client = launch(initial, 0.)?;
     let mut result = TestResult::default();
@@ -626,7 +620,10 @@ fn run_case<T>(
             );
             result.unknown = Some((table.active_step, reason));
         } else {
-            result.failures = table.unmet();
+            // A rule can be unused only because the test stopped before the step that uses it.
+            if result.unknown.is_none() {
+                result.failures = table.unmet();
+            }
             if let Err(why) = steps {
                 table.error(why);
             }
@@ -892,7 +889,13 @@ fn run_lines(
                     Step::Scroll { .. } => Op::Input(Event::Reveal { node }),
                     _ => Op::TestPointerMount(node),
                 };
-                let refusal = match call(client, op)? {
+                let answer = match call(client, op)? {
+                    Answer::TestScrollPort { horizontal } => {
+                        drag::scroll(client, step, node, horizontal)?
+                    }
+                    answer => answer,
+                };
+                let refusal = match answer {
                     Answer::Verdict(Verdict::Accepted) => {
                         settle(client)?;
                         continue;
@@ -908,10 +911,19 @@ fn run_lines(
                             None => None,
                         }
                     }
-                    Answer::TestPointerMount(None) => {
+                    answer
+                    @ (Answer::TestPointerMount(None) | Answer::TestScrollBlocked { .. }) => {
+                        let why = match (answer, step) {
+                            // The blocking node was found at the center, where only a drag without `from` starts.
+                            (
+                                Answer::TestScrollBlocked { node, role },
+                                Step::Drag { from: None, .. },
+                            ) => format!(" because {role} node {node} receives the touch at the center of the scroll box"),
+                            _ => ", explicit pointer handlers or a local view drag in views.test.json".into(),
+                        };
                         let reason =
-                            format!("drag on {target:?} needs a host, explicit pointer handlers or a local view drag in views.test.json");
-                        result.unknown = Some((*span, format!("line {}: {reason}", span.line)));
+                            format!("line {}: drag on {target:?} needs a host{why}", span.line);
+                        result.unknown = Some((*span, reason));
                         break;
                     }
                     Answer::Verdict(Verdict::Dropped) => {

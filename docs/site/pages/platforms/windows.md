@@ -18,6 +18,18 @@ Windows does not draw the style `box-shadow` yet.
 
 The build and the window apply the same check, so an app that passes opens.
 
+## Run tests for Windows
+
+Run the hostless tests alongside the Windows check on Windows, macOS or Linux.
+
+```sh
+exact check windows --strict
+exact test --strict
+exact test --target windows --strict
+```
+
+The first test run uses your shared files. The [Windows target](../testing.md#run-the-tests-as-another-platform) loads the Windows versions of your files and sets `exactPage().platform` to `"windows"`. Neither run opens a window.
+
 ## Install the tools
 
 On Windows x64, install [Git](https://git-scm.com), [rustup](https://rustup.rs/), [Bun](https://bun.com/) and the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/). Follow [Install Exact](../start.md#install-exact). The `exact` command looks beside itself for five programs, one of which it copies into each app. Install them from the clone.
@@ -390,7 +402,7 @@ $to.Dispose(); $copy.Dispose()
 
 | Area | Runs | Refused by the check |
 | --- | --- | --- |
-| Text | Headings, paragraphs with mixed styles, links, lists, `sans-serif`, `serif` and `monospace`, spacing, underline and line limits | `text-transform`, named fonts, and `href`, `press` or `hover` on a `text` inside another `text` |
+| Text | Headings, paragraphs with mixed styles, inline links, `press` and `hover`, lists, `sans-serif`, `serif` and `monospace`, spacing, underline and line limits | `text-transform`, named fonts |
 | Layout | Columns, rows, grids, `scroll`, long lists, sticky headers and scroll snapping | A scrolling `overflow` that changes with state |
 | Fields | Text, search, email, telephone, URL, number and password fields and `textarea` with optional `rows`, any number of them | `markup` and `field-sizing="content"` in a `textarea`, and date, time, file and color inputs |
 | Controls | Buttons, checkboxes, switches, sliders, `select`, progress bars, and `details` with a `summary`, `open` and `toggle` | Radio buttons, and `details` missing `open` or `toggle` |

@@ -333,6 +333,29 @@ fn seeded_gone_box_plays_its_exit_out_of_the_layout() {
 
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
+fn seeded_exit_plays_in_a_fading_box_that_it_leaves_empty() {
+    for style in [
+        "opacity=0.5",
+        "opacity=(step < 9 ? 1 : 0.5)",
+        "opacity=0.5 background-color=\"#ffffff\"",
+    ] {
+        let source = EXIT.replace("transition=\"opacity 1s\"", style);
+        let mut stage = Stage::open(&source, "card", 1, true);
+        let card = stage.widget();
+        let around = card.parent().unwrap();
+        stage.next();
+        stage.at(10.);
+        assert!(card.root().is_some(), "{style}: the exit was dropped");
+        assert_eq!(card.parent(), Some(around.clone()), "{style}");
+        stage.at(10.5);
+        assert!((card.opacity() - 0.4).abs() < 0.01, "{style}");
+        assert_eq!(stage.player.step(11.), None);
+        assert!(card.root().is_none() && around.root().is_some(), "{style}");
+    }
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
 fn seeded_departing_composer_shrinks_with_its_text_and_button() {
     // "Shrink a departing box" in the guide.
     let source = r##"keyframes shrink:

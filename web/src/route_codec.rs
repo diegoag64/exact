@@ -269,10 +269,13 @@ fn takes_next(plan: &Plan, guard: &exact_plan::RouteGuardsRow) -> bool {
         || plan.query_params.iter().any(|q| next(q.name))
 }
 
+pub(crate) fn guards_take_next(plan: &Plan) -> bool {
+    plan.route_guards.iter().any(|g| takes_next(plan, g))
+}
+
 /// Whether `routePart` keeps the fragment of the opening address for a guard that decides later.
 pub(crate) fn keeps_part(plan: &Plan) -> bool {
-    crate::resource::sources::guards_wait(plan)
-        && plan.route_guards.iter().any(|g| takes_next(plan, g))
+    crate::resource::sources::guards_wait(plan) && guards_take_next(plan)
 }
 
 /// Emit standalone guard admission (`routeGuards`, `routeAdmit`, `routeGuardEnforce`)
@@ -317,12 +320,8 @@ pub(crate) fn emit_guards(plan: &Plan, reached: &[u32]) -> Result<String, String
     let source = select(
         include_str!("route-guards.js"),
         &[
-            // A refused first page of another tab resets the router, unless the page that its guard
-            // names is open and every other tab stands on its first page. One such page is enough:
-            // guards that name two pages would otherwise take turns. The refusal signals the other
-            // windows. After a signal sent or heard (`routeRefused`) they know, so a page that is
-            // still refused sends no other.
-            //
+            // Only the first refused root decides the reset. An identical destination keeps
+            // its visits. After a signal sent or heard (`routeRefused`) the other windows know.
             // A refused tab that is known to be clean moves nobody. `routeClean` names those tabs
             // and the first visit since which each is clean. A launch and a reset make every visit
             // new. A tab stays clean while every turn refuses it and it holds only its own address.
@@ -340,10 +339,7 @@ pub(crate) fn emit_guards(plan: &Plan, reached: &[u32]) -> Result<String, String
             // `next` names the page that the visitor asked for, also where a page below it or
             // another tab is the refused one. The page that a guard names can have a guard that
             // reads the router, so `routeGuardEnforce` asks again once that page is open.
-            (
-                "next",
-                plan.route_guards.iter().any(|g| takes_next(plan, g)),
-            ),
+            ("next", guards_take_next(plan)),
             ("tabs", plan.routes.iter().any(|row| row.tab)),
             // The compact router has one tab and does not name it.
             ("expanded", super::expanded(plan)),

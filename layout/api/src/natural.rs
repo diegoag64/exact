@@ -628,8 +628,9 @@ pub fn breaks_at_content_height(
 
 /// Whether the height of `node`, once definite, can widen a box with a ratio in it, or give a grid
 /// more rows and so fewer columns. Rows, grids and columns pass their height on, a column only to
-/// its rows and grids. A block passes on none. With `laid_out`, in the layout of `node`, where a
-/// grid's width can be given. `arena` keeps the answers.
+/// its rows and grids and to an item whose own height reads it. A block passes on none. With
+/// `laid_out`, in the layout of `node`, where a grid's width can be given. `arena` keeps the
+/// answers.
 pub fn stretches_a_ratio(
     tree: &dyn LayoutTree,
     arena: &FragmentArena,
@@ -676,10 +677,11 @@ pub fn stretches_a_ratio(
     let widens = |&child: &NodeKey| {
         let cs = tree.style(child);
         let ratio = || cs.aspect_ratio.is_some() || cs.leaf_sizing.is_replaced();
+        let reads = || own_reads_block_basis(cs, column, tree.calc_table());
         in_flow(cs)
             && cs.display != Display::None
-            && (cs.size[1].is_auto() || own_reads_block_basis(cs, column, tree.calc_table()))
-            && (!column && ratio() && !keeps_width(cs)
+            && (cs.size[1].is_auto() || reads())
+            && (ratio() && !keeps_width(cs) && (!column || reads())
                 || stretches_a_ratio(tree, arena, child, false))
     };
     let find = || info.children.iter().any(widens);

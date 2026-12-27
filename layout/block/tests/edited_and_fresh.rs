@@ -28,6 +28,8 @@ mod least_sizes;
 mod long_lists;
 #[path = "edited_and_fresh/order.rs"]
 mod order;
+#[path = "edited_and_fresh/percent_of_vertical_text.rs"]
+mod percent_of_vertical_text;
 #[path = "edited_and_fresh/random.rs"]
 mod random;
 #[path = "edited_and_fresh/records.rs"]

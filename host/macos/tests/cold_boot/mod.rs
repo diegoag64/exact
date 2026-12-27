@@ -200,6 +200,7 @@ fn appkit_draws_before_showing_and_starts_early_without_links_or_documents() {
         .arg(host.join("SystemScheme.swift"))
         .arg(host.join("Text.swift"))
         .arg(host.join("../../../apple/swift/FittingWidth.swift"))
+        .arg(host.join("../../../apple/fonts/FaceOptionsStub.swift"))
         .arg(&harness)
         .arg("-o")
         .arg(&executable)

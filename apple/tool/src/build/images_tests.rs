@@ -72,7 +72,11 @@ fn stamp_templates_link_empty_vectors_image_events_and_taps_inside_buttons() {
         (BuildAction::LinkOwn(Own::DynamicCore), false, true),
         (BuildAction::Compile, true, true),
         (BuildAction::LinkOwn(Own::Core), false, false),
-        (BuildAction::ModuleHost(Path::new("kit")), false, true),
+        (
+            BuildAction::ModuleHost(Path::new("kit"), false),
+            false,
+            true,
+        ),
     ] {
         let host = Selected::of(&action);
         let (images, hit, events) = host.image_readers(&plan, resident, None);

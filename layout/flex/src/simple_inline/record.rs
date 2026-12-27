@@ -54,10 +54,13 @@ pub(super) fn record_flex_child_obs(
             || it.is_leaf() && !c_definite[1] && {
                 let natural = it.nat_h + it.edges[1];
                 // The line weighed the height without a limit, which counts where other items
-                // grow too.
-                let weighed =
-                    !it.obs_content_main() || grow > 0. && (grow < 1. || grow < line.grow_total);
-                it.target + it.edges[1] == it.clamp(1, natural) && !(natural < it.min[1] && weighed)
+                // grow too, or where it shrinks: at its minimum an item takes part in that, and
+                // under it does not (CSS Flexbox 1 §9.7 step 2).
+                let weighed = !it.obs_content_main()
+                    || grow > 0. && (grow < 1. || grow < line.grow_total)
+                    || room < 0 && it.shrink > 0.;
+                let held = natural <= it.min[1] && it.min[1] > it.edges[1];
+                it.target + it.edges[1] == it.clamp(1, natural) && !(held && weighed)
             };
         main_ok = content_height;
     }
@@ -180,7 +183,7 @@ pub(super) fn record_flex_child_obs(
         // that of a container than the base size. `U::MAX` stands for the item's own maximum,
         // which is then its target.
         let fits = (it.tried.get())
-            .or(it.is_container().then_some(it.base))
+            .or((it.is_container() && it.min_content_main <= it.base).then_some(it.base))
             .filter(|_| !it.obs_content_main() && !it.has_ratio());
         debug_assert!(fits.is_none() || it.basis_definite());
         // Where the item's own size or maximum is no more than that, its content can be over it.

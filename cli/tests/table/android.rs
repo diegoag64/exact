@@ -109,6 +109,39 @@ component App:
 }
 
 #[test]
+fn android_check_admits_a_declared_stream_but_not_beside_a_sign_in() {
+    let contract = br#"source prices() -> string:
+  url "https://example.test/prices"
+component App:
+  state log = ""
+  resource event = prices() as shape string else empty()
+  action record:
+    log = log + event
+  view:
+    text log
+"#;
+    let check = |more: &str| {
+        let manifest = format!(
+            r#"{{"app":{{"id":"dev.exact.feed","name":"Feed"}}{more},"event_streams":{{"event":{{"on_event":"record"}}}}}}"#
+        );
+        let files: [(&str, &[u8]); 2] = [
+            ("app.contract", contract),
+            ("app.json", manifest.as_bytes()),
+        ];
+        run("exact check android", &files).0
+    };
+    let plain = check("");
+    assert_eq!(plain.exit_code, 0, "{:?}", plain.findings);
+    let account = check(r#","auth":{"scope":"signed-in"}"#);
+    assert_eq!(account.exit_code, 1);
+    let named = format!("{:?}", account.findings);
+    assert!(
+        named.contains("event_streams needs a standalone app"),
+        "{named}"
+    );
+}
+
+#[test]
 fn android_check_admits_dialog_detents_and_refuses_non_dialog_targets() {
     let valid = br#"component App:
   state compact = false
@@ -264,6 +297,33 @@ fn android_locates_each_input_type_it_cannot_draw() {
 }
 
 #[test]
+fn android_locates_each_date_step_its_calendar_cannot_keep() {
+    let source = r#"component App:
+  state gap = "1"
+  action widen:
+    gap = "7"
+  view:
+    column:
+      input type="date" min="2026-12-07" step="7" aria-label="Week starting"
+      input type="date" step=gap aria-label="Day"
+      input type="date" min="2026-12-07" aria-label="Any day"
+      input type="time" min="09:00" step="900" aria-label="Time"
+      button "Widen" press=widen
+"#;
+    for command in [
+        "exact check android --strict",
+        "exact build android --profile app-drop --plan",
+    ] {
+        let out = run_app(command, source);
+        assert_eq!(out.exit_code, 1, "{command}: {:?}", out.findings);
+        assert_eq!(
+            finding_sites(&out, "host.android.date-step"),
+            [("app.contract", 7), ("app.contract", 8)]
+        );
+    }
+}
+
+#[test]
 fn android_takes_both_refresh_attributes() {
     let source = r#"component App:
   state loading = false
@@ -342,6 +402,10 @@ fn check_and_build_locate_unplayed_transitions() {
   state on = false
   action flip:
     on = !on
+  action fit(cw: number, ch: number, w: number, h: number):
+    on = false
+  action place(x: number, y: number, s: number, vx: number, vy: number, vs: number):
+    on = false
   view:
     column:
       button "Flip" press=flip
@@ -352,6 +416,12 @@ fn check_and_build_locate_unplayed_transitions() {
       view gesture="pan" rotate=(on ? "180deg" : "0deg") transition="rotate 200ms ease"
       view transform-origin="top left" scale=(on ? 1.2 : 1) transition="translate 300ms"
       view transform-origin="left top" scale=1.25 transition="scale 200ms, translate 300ms"
+      view:
+        view id="photo" transition="translate 1s, scale 1s, rotate 1s, opacity 1s":
+          view transformDragFor="photo" transformgeometry=fit transformrelease=place
+      view:
+        view id="shifted" translate=(on ? "50% 0px" : "0px 0px") transition="translate 1s":
+          view transformDragFor="shifted" transformgeometry=fit transformrelease=place
 "##;
     let files = [("app.contract", source.as_bytes())];
     for command in [
@@ -374,25 +444,48 @@ fn check_and_build_locate_unplayed_transitions() {
         };
         check(
             "host.android.transition.translate",
-            &[8, 13, 14],
+            &[17, 18, 23],
             "transition",
-            "translate",
+            "in px, not as a percentage",
         );
         check(
             "host.android.transition.opacity",
-            &[9, 11],
+            &[13, 15, 20],
             "transition",
             "opacity",
         );
         check(
             "host.android.transition.rotate",
-            &[12],
+            &[20],
             "transition",
             "rotate",
         );
     }
     let (ios, _) = run("exact check ios", &files);
     assert_eq!(ios.exit_code, 0, "{:?}", ios.findings);
+}
+
+#[test]
+fn an_easing_that_android_lacks_is_named_for_scale() {
+    let source = r#"component App:
+  state on = false
+  view:
+    column:
+      view scale=(on ? 2 : 1) transition="scale 1s steps(2)"
+      view gesture="pan" scale=(on ? 2 : 1) transition="scale 1s steps(2)"
+      view gesture="pan" scale=(on ? 2 : 1) transition="translate 1s linear, scale 1s steps(2)"
+      view gesture="pan" scale=(on ? 2 : 1) transition="translate 1s linear, scale 1s linear"
+"#;
+    let (out, _) = run(
+        "exact check android",
+        &[("app.contract", source.as_bytes())],
+    );
+    assert_eq!(out.exit_code, 1);
+    let key = "host.android.transition.scale";
+    let lines: Vec<_> = finding_sites(&out, key).iter().map(|s| s.1).collect();
+    assert_eq!(lines, [5, 6, 7]);
+    let fix = finding(&out, key).unwrap().expected.as_deref().unwrap();
+    assert!(fix.contains("a keyword such as `linear`"), "{fix}");
 }
 
 #[test]
@@ -405,6 +498,10 @@ fn immediate_changes_and_played_timings_pass() {
       view translate=(on ? "50% 0px" : "0px 0px") opacity=(on ? 0.1 : 1) transition="opacity 1s, translate -exact-spring()"
       view scale=1.25 transition="scale 150ms ease" -exact-layout-transition="200ms linear"
       view transition="opacity 1s, opacity 0s, translate 0s"
+      view gesture="pan" translate=(on ? "9px 0px" : "0px 0px") scale=(on ? 2 : 1) rotate=(on ? "9deg" : "0deg") transition="translate 1s, scale 1s, rotate 1s, opacity 0s"
+      view gesture="pan" translate=(on ? "50% 3px" : "0px 0px") transition="translate 1s linear"
+      view scale=(on ? 2 : 1) transition="scale 1s linear"
+      view gesture="pan" scale=(on ? 2 : 1) transition="scale 1s linear"
       text "Turn" rotate=(on ? "180deg" : "0deg") transition="rotate 200ms ease"
       text "Spin" rotate=(on ? "360deg" : "0deg") scale=(on ? 1.2 : 1) transition="scale 1s, rotate -exact-spring()"
       view transition="none" border-style=(on ? "solid" : "none") border-color="#ffffff"
@@ -718,43 +815,20 @@ fn native_checks_explain_how_to_float_a_video_or_omit_it() {
     assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
     let error = finding(&out, "host.ios.backgroundModes").unwrap();
     assert!(error.message.contains(r#""backgroundModes": ["audio"]"#));
-    let (out, _) = run("exact check macos", &[app]);
-    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
-    for host in ["android", "linux"] {
-        let check = |src: &str| {
-            run(
-                &format!("exact check {host}"),
-                &[("app.contract", src.as_bytes())],
-            )
-            .0
-        };
-        let out = check(source);
-        if host == "linux" {
-            assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
-            let error = finding(&out, "node.video").unwrap();
-            assert!(error.range.is_some() && error.expected.as_deref().unwrap().contains("Omit"));
-            assert!(error.message.contains("requestPictureInPicture"));
-            assert!(!error.message.contains('{'));
-            let fixed = check("component App:\n  view:\n    text \"Film\"\n");
-            assert_eq!(fixed.exit_code, 0, "{host}: {:?}", fixed.findings);
-            continue;
-        }
-        for key in [
-            "command.requestPictureInPicture",
-            "command.exitPictureInPicture",
-            "handlers.event.enterpictureinpicture",
-            "handlers.event.leavepictureinpicture",
-            "handlers.event.pictureinpictureerror",
-        ] {
-            let error = finding(&out, key).unwrap();
-            assert!(
-                error.range.is_some() && error.message.contains("inline"),
-                "{host}: {error:?}"
-            );
-        }
-        let fixed = check("component App:\n  view:\n    video \"/clip.mp4\" playsinline=true\n");
-        assert_eq!(fixed.exit_code, 0, "{host}: {:?}", fixed.findings);
+    for host in ["macos", "android"] {
+        let (out, _) = run(&format!("exact check {host}"), &[app]);
+        assert_eq!(out.exit_code, 0, "{host}: {:?}", out.findings);
     }
+    let lone = source.replace("video \"/clip.mp4\" id=\"clip\" playsinline=true enterpictureinpicture=entered leavepictureinpicture=left pictureinpictureerror=refused", "text \"No film\"");
+    let (out, _) = run("exact check android", &[("app.contract", lone.as_bytes())]);
+    let error = finding(&out, "command.requestPictureInPicture").unwrap();
+    assert!(error.message.contains("needs a `video`"), "{error:?}");
+    let (out, _) = run("exact check linux", &[app]);
+    assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+    let error = finding(&out, "node.video").unwrap();
+    assert!(error.range.is_some() && error.expected.as_deref().unwrap().contains("Omit"));
+    assert!(error.message.contains("requestPictureInPicture"));
+    assert!(!error.message.contains('{'));
 }
 
 #[test]
@@ -1181,6 +1255,58 @@ fn the_web_and_android_hear_a_snap_change_and_the_other_hosts_name_it() {
 }
 
 #[test]
+fn the_web_and_android_report_the_rows_that_show_and_the_other_hosts_name_what_they_have() {
+    let source = br#"type Port = { visibleKeys: string[] }
+type Seen = { scroll: Port? }
+component App:
+  state words = ["A", "B"]
+  resource seen = exactGeometry("words", threshold=0.5) as shape Seen
+  view:
+    column:
+      text (seen.scroll == none ? "none" : "rows") testId="seen"
+      list id="words" virtualized=true height=120 estimated-item-height=40:
+        for word in words key=word:
+          text word
+"#;
+    let check = |host: &str| {
+        let app = br#"{"app":{"id":"example.words","name":"Words"}}"#;
+        run(
+            &format!("exact check {host}"),
+            &[("app.json", app), ("app.contract", source)],
+        )
+        .0
+    };
+    for host in ["web", "android"] {
+        let out = check(host);
+        assert!(out.findings.is_empty(), "{host}: {:?}", out.findings);
+    }
+    for host in ["ios", "macos", "linux"] {
+        let out = check(host);
+        let key = "resource.exactGeometry.visibleKeys";
+        assert_eq!(finding_sites(&out, key), [("app.contract", 5)], "{host}");
+        let hint = finding(&out, key).unwrap().expected.as_deref().unwrap();
+        assert!(
+            hint.contains("web and Android")
+                && hint.contains("`intersect`")
+                && hint.contains("`firstVisibleKey`"),
+            "{hint}"
+        );
+    }
+    let out = run(
+        "exact test app.test.contract",
+        &[
+            ("app.contract", source),
+            (
+                "app.test.contract",
+                b"test \"No layout\":\n  expect text \"seen\" == \"none\"\n",
+            ),
+        ],
+    )
+    .0;
+    assert!(out.findings.is_empty(), "{:?}", out.findings);
+}
+
+#[test]
 fn only_android_wraps_an_input() {
     let app = br#"component App:
   state address = ""
@@ -1293,5 +1419,54 @@ fn linux_check_accepts_a_stopped_key_and_no_stopped_press() {
         };
         let out = run_app("exact check linux", &source);
         assert_eq!(out.exit_code, code, "{handler}: {:?}", out.findings);
+    }
+}
+
+/// Android records with the options and cannot silence the sound. iOS records without them.
+#[test]
+fn each_host_refuses_the_video_calls_and_options_that_it_lacks() {
+    let clip = include_str!("../../../modules/packages/media/tests/clip/app.contract");
+    let config = include_str!("../../../modules/packages/media/tests/clip/app.json").replace(
+        r#""grants""#,
+        r#""apple": {"permissions": {"NSCameraUsageDescription": "Records you.", "NSMicrophoneUsageDescription": "Hears you."}}, "grants""#,
+    );
+    let config = config.as_bytes();
+    let check = |host: &str, entry: &str, found: &[&[&str]]| {
+        super::clipboard::refuses(&format!("exact check {host}"), config, entry, found);
+    };
+    check("android", clip, &[]);
+    let options = ["facingMode", "frameRate", "height", "maxDuration", "width"].map(|option| {
+        format!("Remove `{option}` from `startVideoRecording` on `ios`: it works on Android")
+    });
+    let options: Vec<_> = options.iter().map(|text| [text.as_str()]).collect();
+    let options: Vec<_> = options.iter().map(|text| &text[..]).collect();
+    check("ios", clip, &options);
+    let (before, after) = clip.split_once("facingMode").unwrap();
+    let plain = format!("{before}{}", &after[after.find(')').unwrap()..]);
+    for host in ["android", "ios"] {
+        check(host, &plain, &[]);
+    }
+    let muted = plain
+        .replace("use start", "use setVideoRecordingMuted, start")
+        .replace(
+            "    startVideoRecording()",
+            "    startVideoRecording()\n    setVideoRecordingMuted(muted=true)",
+        );
+    check("ios", &muted, &[]);
+    check(
+        "android",
+        &muted,
+        &[&[
+            "`setVideoRecordingMuted`",
+            "not available on `android` yet",
+            "works on iOS",
+        ]],
+    );
+    for host in ["web", "macos"] {
+        check(
+            host,
+            clip,
+            &[&["startVideoRecording and stopVideoRecording only in an iOS or Android app"]],
+        );
     }
 }

@@ -72,8 +72,8 @@ pub use carried::{
     built as built_carrier, AppCarriers, CarrierChannel, CarrierStarts, Carrying, Issued,
     ModuleWorker, Starts,
 };
-use connection::{accept, refused, Closing, CLOSED};
-use directories::{canonical_destination, ignore_session_root, socket_at, under_session_root};
+use connection::{refused, Closing, CLOSED};
+use directories::{canonical_destination, ignore_session_root, under_session_root};
 pub use directories::{default_dir, id, socket};
 pub use hosts::Hosts;
 use serve::serve;
@@ -92,21 +92,30 @@ pub type Launch = Box<dyn Fn(&Path) -> Result<Box<dyn exact_session_host::Host>,
 
 pub use exact_session_api as api;
 
-use api::{send, Code, Op, Refused, Reply, Request};
+#[cfg(unix)]
+use api::{send, Request};
+use api::{Code, Op, Refused, Reply};
 use exact_core_engine::{Compiled, CoreEngine, StreamTurn};
 use exact_engine_api::{Arrival, Call, Engine, Event, TestClock, Verdict, ViewportSample};
 use exact_scene::{Side, Tables, TextColour};
 use exact_style::StyleRead;
-use std::collections::BTreeMap;
-use std::io::{self, BufRead, BufReader};
-use std::os::unix::fs::MetadataExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, RecvTimeoutError as Woke};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
+#[cfg(unix)]
+use std::{
+    collections::BTreeMap,
+    io::{BufRead, BufReader},
+    os::unix::{
+        fs::MetadataExt,
+        net::{UnixListener, UnixStream},
+    },
+    sync::atomic::Ordering,
+};
 
 /// A copy of the app directory `from` at `to`, without any session's state under `.exact`,
 /// for a host whose edits must change its own copy and not the session's files.
@@ -493,7 +502,8 @@ struct Begun {
     hosts: Hosts,
     inbox: mpsc::Receiver<Msg>,
     tell: mpsc::Sender<Msg>,
-    ending: Ending,
+    #[cfg(unix)]
+    ending: Option<Ending>,
 }
 
 impl Begun {
@@ -684,6 +694,19 @@ fn begin_prepared<F>(
 where
     F: FnOnce(Begun, Ready) + Send + 'static,
 {
+    begin_session(app, dir, hosts, false, prepare)
+}
+
+fn begin_session<F>(
+    app: Option<&Path>,
+    dir: &Path,
+    hosts: Hosts,
+    private: bool,
+    prepare: impl FnOnce(Option<&Path>) -> Result<F, String>,
+) -> Result<Started, String>
+where
+    F: FnOnce(Begun, Ready) + Send + 'static,
+{
     let at = |e| format!("{}: {e}", dir.display());
     let dir = canonical_destination(dir).map_err(at)?;
     match dir.metadata() {
@@ -693,8 +716,17 @@ where
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(at(e)),
         _ => {}
     }
-    let path = socket_at(&dir);
-    if UnixStream::connect(&path).is_ok() {
+    #[cfg(not(unix))]
+    if !private {
+        return Err("A resident session needs macOS or Linux.".into());
+    }
+    #[cfg(unix)]
+    let path = (!private).then(|| directories::socket_at(&dir));
+    #[cfg(unix)]
+    if path
+        .as_ref()
+        .is_some_and(|path| UnixStream::connect(path).is_ok())
+    {
         return Ok(Started::Attached);
     }
     let app = app
@@ -708,15 +740,23 @@ where
         })
         .transpose()?;
     let body = prepare(app.as_deref())?;
-    let Some(listener) = claim(&path).map_err(|e| format!("{}: {e}", path.display()))? else {
-        return Ok(Started::Attached);
+    #[cfg(unix)]
+    let (ending, listener) = if let Some(path) = path {
+        let Some(listener) = claim(&path).map_err(|e| format!("{}: {e}", path.display()))? else {
+            return Ok(Started::Attached);
+        };
+        let paint = hosts
+            .carries_in_place_style("web")
+            .then(|| Arc::new(paint_requests::Ingress::new(app.as_deref())));
+        let closed = Arc::new(AtomicBool::new(false));
+        let ending = Ending(closed.clone(), path);
+        let listen = move |calls| connection::accept(listener, calls, closed, paint);
+        (Some(ending), Some(listen))
+    } else {
+        (None, None)
     };
     let (calls, inbox) = mpsc::channel::<Msg>();
     let (ready, built) = mpsc::channel();
-    let closed = Arc::new(AtomicBool::new(false));
-    let paint = hosts
-        .carries_in_place_style("web")
-        .then(|| Arc::new(paint_requests::Ingress::new(app.as_deref())));
     let begun = Begun {
         app,
         verifier: None,
@@ -726,23 +766,31 @@ where
         hosts,
         inbox,
         tell: calls.clone(),
-        ending: Ending(closed.clone(), path.clone()),
+        #[cfg(unix)]
+        ending,
     };
     let actor = std::thread::spawn(move || body(begun, ready));
     built
         .recv()
         .map_err(|_| "the engine panicked".to_string())??;
-    let handle_inbox = calls.clone();
-    let accept = std::thread::spawn(move || accept(listener, calls, closed, paint));
-    Ok(Started::New(Handle {
-        threads: vec![actor, accept],
-        inbox: handle_inbox,
-    }))
+    let mut threads = Vec::new();
+    threads.push(actor);
+    #[cfg(unix)]
+    if let Some(listen) = listener {
+        let inbox = calls.clone();
+        threads.push(std::thread::spawn(move || listen(inbox)));
+    }
+    let handle = Handle {
+        threads,
+        inbox: calls,
+    };
+    Ok(Started::New(handle))
 }
 
 /// Bind under a name of this call's own, then link the socket's name to it. A link fails
 /// when the name exists, so of two starts one serves and the other attaches. A name no
 /// session answers is removed, if it is still the file that did not answer, and tried again.
+#[cfg(unix)]
 fn claim(path: &Path) -> io::Result<Option<UnixListener>> {
     let nanos = (SystemTime::UNIX_EPOCH.elapsed()).map_or(0, |d| d.subsec_nanos());
     let own = path.with_extension(format!("{}.{nanos}", std::process::id()));
@@ -767,8 +815,10 @@ fn claim(path: &Path) -> io::Result<Option<UnixListener>> {
 
 /// The actor's end, however it ends: the socket goes, so the next start begins a session
 /// instead of attaching to a dead one, and the accept loop is woken to see it closed.
+#[cfg(unix)]
 struct Ending(Arc<AtomicBool>, PathBuf);
 
+#[cfg(unix)]
 impl Drop for Ending {
     fn drop(&mut self) {
         self.0.store(true, Ordering::SeqCst);
@@ -790,7 +840,9 @@ enum Msg {
         Arc<paint_requests::Permit>,
     ),
     Close(Closing),
+    #[cfg(unix)]
     Attach(usize, UnixStream),
+    #[cfg(unix)]
     Detach(usize),
     /// What the carrier of this generation said.
     Carried,
@@ -831,7 +883,11 @@ fn carry(starts: Result<Starts, String>, tell: mpsc::Sender<Msg>) -> carried::Ho
 pub fn close(dir: &Path) -> Result<api::Ended, Refused> {
     let client =
         client::Client::connect(dir).map_err(|e| Refused::new(Code::Closed, e.to_string()));
-    client?.call(Op::Close).map(|answer| match answer {
+    close_client(&client?)
+}
+
+fn close_client(client: &client::Client) -> Result<api::Ended, Refused> {
+    client.call(Op::Close).map(|answer| match answer {
         api::Answer::Unsaved { ended, .. } => ended,
         _ => api::Ended::default(),
     })

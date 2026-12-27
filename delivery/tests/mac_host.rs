@@ -156,16 +156,22 @@ fn an_android_update_brings_the_files_its_features_need() {
 fn an_ios_update_with_another_widget_is_refused_by_its_name() {
     let both = &["card#1", "pot#1"][..];
     let refused = Some("widget pot, which only a new binary can change");
+    let activity = Some("live activity tea, which only a new binary can change");
     for (installed, listed, refused) in [
         (both, both, None),
         (both, &["card#1", "pot#2"], refused),
         (both, &["card#1"], refused),
         (&["card#1"], both, refused),
         (&[], &["pot#1"], refused),
+        (&["tea"], &["tea"], None),
+        (&["tea"], &[], activity),
     ] {
         let mut fixture = Fixture::new();
         let named = |rows: &[&str]| {
-            let rows = rows.iter().map(|row| format!("{IOS_WIDGET}{row}"));
+            let rows = rows.iter().map(|row| match *row {
+                "tea" => format!("{IOS_ACTIVITY}tea#1"),
+                _ => format!("{IOS_WIDGET}{row}"),
+            });
             rows.collect::<Vec<_>>()
         };
         let mut manifest = plain(&fixture, &FEATURE_HOSTS[0]);

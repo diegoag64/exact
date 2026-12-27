@@ -65,7 +65,7 @@ private final class PendingPick: @unchecked Sendable {
   let requestId: UInt64
   var completion: (@Sendable (Result<[ExactPickedPhoto], Error>) -> Void)?
   var progress: [Progress] = []
-  var delegate: PickerDelegate?
+  var delegate: ExactPhotosPickerDelegate?
   weak var controller: PHPickerViewController?
 
   init(
@@ -116,22 +116,35 @@ private final class PhotosSessionState: @unchecked Sendable {
   }
 }
 
+/// Only the system can create a `PHPickerResult`. The adapter needs just these two fields.
+struct ExactPhotosSelection {
+  let provider: NSItemProvider
+  let assetIdentifier: String?
+}
+
 /// Routes one controller's callbacks to the pick it was presented for, so a controller whose
 /// pick was retired can never settle a later pick.
 @MainActor
-private final class PickerDelegate: NSObject, PHPickerViewControllerDelegate {
-  weak var pick: PendingPick?
-  weak var session: ExactPhotosSession?
+final class ExactPhotosPickerDelegate: NSObject, PHPickerViewControllerDelegate {
+  private weak var pick: PendingPick?
+  private weak var session: ExactPhotosSession?
 
-  init(pick: PendingPick, session: ExactPhotosSession) {
+  fileprivate init(pick: PendingPick, session: ExactPhotosSession) {
     self.pick = pick
     self.session = session
   }
 
   func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
     picker.dismiss(animated: true)
+    finish(
+      results.map {
+        ExactPhotosSelection(provider: $0.itemProvider, assetIdentifier: $0.assetIdentifier)
+      })
+  }
+
+  func finish(_ selection: [ExactPhotosSelection]) {
     guard let pick, let session else { return }
-    session.finishPicking(pick, results: results)
+    session.finishPicking(pick, selection: selection)
   }
 }
 
@@ -245,6 +258,9 @@ public final class ExactPhotosSession: NSObject, ExactPhotosPickerSlice, @unchec
   public func makeConfiguration() -> PHPickerConfiguration {
     var config = PHPickerConfiguration()
     config.selectionLimit = policy.maxCount
+    if policy.maxCount > 1 {
+      config.selection = .ordered
+    }
     if policy.allowImages && policy.allowVideos {
       config.filter = .any(of: [.images, .videos])
     } else if policy.allowVideos {
@@ -273,7 +289,7 @@ public final class ExactPhotosSession: NSObject, ExactPhotosPickerSlice, @unchec
     }
     let pick = PendingPick(requestId: context.requestId, completion: completion)
     let picker = PHPickerViewController(configuration: makeConfiguration())
-    let delegate = PickerDelegate(pick: pick, session: self)
+    let delegate = ExactPhotosPickerDelegate(pick: pick, session: self)
     picker.delegate = delegate
     try state.lock.withLock {
       if state.destroyed {
@@ -289,16 +305,16 @@ public final class ExactPhotosSession: NSObject, ExactPhotosPickerSlice, @unchec
     return picker
   }
 
-  /// Loads and stages `pick`'s selection. The pick stays active until its loads finish, so
-  /// cancellation and `destroy()` can still win it; a lost claim unstages what was loaded.
+  /// Each load fills its slot in picker order. Cancellation and `destroy()` can still claim
+  /// the pick while files load. A failed batch or a lost claim removes every staged file.
   @MainActor
-  fileprivate func finishPicking(_ pick: PendingPick, results: [PHPickerResult]) {
+  fileprivate func finishPicking(_ pick: PendingPick, selection: [ExactPhotosSelection]) {
     guard state.lock.withLock({ state.active === pick }) else { return }
-    if results.isEmpty {
+    if selection.isEmpty {
       _ = settle(pick, .failure(ModuleCallError.cancelled(requestId: pick.requestId)))
       return
     }
-    guard results.count <= policy.maxCount else {
+    guard selection.count <= policy.maxCount else {
       let error = ModuleCallError.invalidArgument(
         field: "results",
         detail: "selection exceeds limit \(policy.maxCount)"
@@ -310,13 +326,17 @@ public final class ExactPhotosSession: NSObject, ExactPhotosPickerSlice, @unchec
     let group = DispatchGroup()
     let resultsLock = NSLock()
     final class CollectBox: @unchecked Sendable {
-      var picked: [ExactPickedPhoto] = []
+      var picked: [ExactPickedPhoto?]
       var firstError: Error?
-    }
-    let collected = CollectBox()
 
-    for result in results {
-      let provider = result.itemProvider
+      init(count: Int) {
+        picked = Array(repeating: nil, count: count)
+      }
+    }
+    let collected = CollectBox(count: selection.count)
+
+    for (index, item) in selection.enumerated() {
+      let provider = item.provider
       let typeId: String
       if policy.allowImages && provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
         typeId = UTType.image.identifier
@@ -338,17 +358,19 @@ public final class ExactPhotosSession: NSObject, ExactPhotosPickerSlice, @unchec
 
       group.enter()
       let fileName = state.allocatePickName()
-      let assetId = result.assetIdentifier ?? fileName
+      let assetId = item.assetIdentifier ?? fileName
       let progress = provider.loadFileRepresentation(forTypeIdentifier: typeId) {
         [weak self] url, error in
         defer { group.leave() }
         guard let self else { return }
-        if let error {
-          resultsLock.withLock { collected.firstError = collected.firstError ?? error }
-          return
-        }
-        guard let sourceUrl = url else { return }
         do {
+          if let error { throw error }
+          guard let sourceUrl = url else {
+            throw ModuleCallError.custom(
+              code: "MissingFile",
+              message: "The picker returned no file for item \(index + 1). Select it again."
+            )
+          }
           let staged = try self.stageFile(
             for: pick,
             sourceUrl: sourceUrl,
@@ -356,7 +378,7 @@ public final class ExactPhotosSession: NSObject, ExactPhotosPickerSlice, @unchec
             fileName: fileName,
             typeId: typeId
           )
-          resultsLock.withLock { collected.picked.append(staged) }
+          resultsLock.withLock { collected.picked[index] = staged }
         } catch {
           resultsLock.withLock { collected.firstError = collected.firstError ?? error }
         }
@@ -370,8 +392,10 @@ public final class ExactPhotosSession: NSObject, ExactPhotosPickerSlice, @unchec
       }
     }
 
-    group.notify(queue: .global(qos: .userInitiated)) {
-      let (items, err) = resultsLock.withLock { (collected.picked, collected.firstError) }
+    // Without `@Sendable` this closure inherits the main actor and traps on the global queue.
+    group.notify(queue: .global(qos: .userInitiated)) { @Sendable in
+      let (picked, err) = resultsLock.withLock { (collected.picked, collected.firstError) }
+      let items = picked.compactMap { $0 }
       if let err {
         self.unstage(items.map(\.stagedFileUrl))
         _ = self.settle(pick, .failure(err))

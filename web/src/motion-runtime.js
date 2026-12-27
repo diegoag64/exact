@@ -1032,6 +1032,8 @@ export async function mountMotion(root, options = {}) {
 // The window slot owns the row's identity and position. ReorderSession owns
 // activation, insertion gaps, keyboard stepping, displacement and edge scrolling.
 function bindReorder(w, root) {
+  // The page adds a list's site and its visit or row to a fixed `id`, as in `order@7:%5B...%5D`.
+  const named = list => list.id.replace(/@\d+:%5B\S*%5D$/,'');
   const abort = new AbortController();
   const on = (target, name, fn) => target.addEventListener(name, fn, {capture:true, signal:abort.signal});
   const ids = new Map(), values = [null], preview = new Map();
@@ -1190,7 +1192,7 @@ function bindReorder(w, root) {
       /*tiles{*/if (drag.grid) return drag.grid.measure(n, [...n.children]/*exits{*/.filter(el=>!('exactLeaving' in el.dataset))/*}else{*//*}exits*/);
       /*}else{*//*}tiles*/const rail = [...n.children].find(el=>el._windowRail);
       if (!n.getClientRects().length) continue;
-      const box = n.getBoundingClientRect(), rows = /*sections{*/drag.card ? [...drag.card.children].filter(row=>row.firstElementChild?.dataset.reorderfor===n.id) : /*}else{*//*}sections*/[...(rail || n).children];
+      const box = n.getBoundingClientRect(), rows = /*sections{*/drag.card ? [...drag.card.children].filter(row=>row.firstElementChild?.dataset.reorderfor===named(n)) : /*}else{*//*}sections*/[...(rail || n).children];
       const top = box.y + n.clientTop;
       w.m_order_list(intern(n), group ? 1 : 0, rail ? /*widgets{*/rail._windowSize ?? /*}else{*//*}widgets*/rows[0]?.getAttribute('aria-setsize') ?? 0 : rows.length,
         /*sections{*/drag.card ? origin.getBoundingClientRect().left : /*}else{*//*}sections*/box.x+n.clientLeft, top, n.clientWidth, n.clientHeight, n.scrollTop, n.scrollHeight);
@@ -1262,7 +1264,7 @@ function bindReorder(w, root) {
     }
     /*sections{*/if (drag.card && (!grip.getClientRects().length || grip.parentElement!==row || row.parentElement!==drag.card ||
         drag.card.parentElement!==drag.section || drag.section.parentElement!==from)) return stop();
-    /*}else{*//*}sections*/if (!root.contains(grip) || key(row)!==item || grip.dataset.reorderfor!==from.id ||
+    /*}else{*//*}sections*/if (!root.contains(grip) || key(row)!==item || grip.dataset.reorderfor!==named(from) ||
         (from.dataset.reordergroup||'')!==group || grip.closest('[inert],:disabled:not(fieldset),[aria-disabled="true"]')) return stop();
     /*tiles{*/if (drag.grid && kind===0 && drag.pointer!=null) edgeScroll(from,performance.now()/1000-last);
     /*}else{*//*}tiles*/if ((dirty || kind===3 || kind===9) && !measure()) return stop();
@@ -1275,9 +1277,9 @@ function bindReorder(w, root) {
     const to = values[target];
     if (count<0) {
       const neighbor = values[before];
-      /*sections{*/if (drag.card && new TextEncoder().encode(JSON.stringify([item,neighbor,from.id,to.id])).length > REORDER_DROP_MAX_PAYLOAD_BYTES) return stop();
+      /*sections{*/if (drag.card && new TextEncoder().encode(JSON.stringify([item,neighbor,named(from),named(to)])).length > REORDER_DROP_MAX_PAYLOAD_BYTES) return stop();
       /*}else{*//*}sections*/stop();
-      if (root.contains(to)) to.$reorderdrop(item,neighbor,{from:from.id,to:to.id});
+      if (root.contains(to)) to.$reorderdrop(item,neighbor,{from:named(from),to:named(to)});
       return;
     }
     if (drag.pressed === undefined) {
@@ -1305,7 +1307,7 @@ function bindReorder(w, root) {
     let row=grip, from;
     while (row.parentElement && row!==root) {
       from=row.parentElement._windowRail ? row.parentElement.parentElement : row.parentElement;
-      if (from.id===grip.dataset.reorderfor) break;
+      if (named(from)===grip.dataset.reorderfor) break;
       row=from;
     }
     if (row===root) return;
@@ -1316,7 +1318,7 @@ function bindReorder(w, root) {
       card=row.parentElement;
       if (card?.parentElement!==section || from.dataset.reordergroup) return;
     }
-    /*}else{*//*}sections*/if (!from?.$reorderdrop || grip.dataset.reorderfor!==from.id || key(row)===undefined) return;
+    /*}else{*//*}sections*/if (!from?.$reorderdrop || grip.dataset.reorderfor!==named(from) || key(row)===undefined) return;
     e.stopPropagation();
     e.preventDefault();
     w.m_order_reset(matchMedia('(prefers-reduced-motion:reduce)').matches);

@@ -111,6 +111,9 @@ pub struct HostFacts {
     #[cfg(any(exact_host_appkit, not(exact_core_product)))]
     pub window_name: Option<String>,
     pub activities_json: Option<String>,
+    /// Whether this device can show a video above other apps.
+    #[cfg(exact_video_picture)]
+    pub floats_video: bool,
     pub surfaces: BTreeMap<String, String>,
 }
 
@@ -132,6 +135,8 @@ impl Default for HostFacts {
             #[cfg(any(exact_host_appkit, not(exact_core_product)))]
             window_name: None,
             activities_json: None,
+            #[cfg(exact_video_picture)]
+            floats_video: true,
             surfaces: BTreeMap::new(),
         }
     }
@@ -152,9 +157,13 @@ pub use literal_target as surface_name;
 
 /// The sole string-literal argument of a host reader.
 pub fn literal_target<'a>(plan: &'a Plan, row: &ResourcesRow) -> Option<&'a str> {
-    if row.args.len != 1 {
-        return None;
-    }
+    (row.args.len == 1)
+        .then(|| first_string(plan, row))
+        .flatten()
+}
+
+/// The first argument of a host reader, if it is a string literal.
+pub fn first_string<'a>(plan: &'a Plan, row: &ResourcesRow) -> Option<&'a str> {
     let code = plan.code_at(plan.arg(row.args.iter().next()?).expr);
     if code.len() != 6 || code[0] != Opcode::Str as u8 || code[5] != Opcode::Return as u8 {
         return None;
@@ -263,7 +272,8 @@ pub fn project_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Optio
             "name" => Value::str(window_name),
             "canShare" if NATIVE_SHARE => Value::Bool(true),
             "canSharePictures" if NATIVE_SHARE && !cfg!(exact_android_share) => Value::Bool(true),
-            "pictureInPictureEnabled" if cfg!(exact_video_picture) => Value::Bool(true),
+            #[cfg(exact_video_picture)]
+            "pictureInPictureEnabled" => Value::Bool(facts.floats_video),
             "platform" => Value::str(
                 plan.page_platform()
                     .unwrap_or(exact_plan::page::HOST_PLATFORM),
@@ -297,15 +307,6 @@ fn project_delivery(plan: &Plan, ty: TypesId, d: &DeliveryFacts) -> Option<Value
 
 /// The answer of a host that keeps no activity. The host tells `linked` apart from it.
 const NO_ACTIVITIES: &str = r#"{"activities":[],"frequentPushesEnabled":false,"pushToStartActivities":[],"pushToStartToken":null}"#;
-
-/// Whether the plan reads what a server needs to start an activity by push.
-pub fn reads_push_start(plan: &Plan) -> bool {
-    plan.resources.iter().any(|row| {
-        plan.str(row.source) == "exactActivities"
-            && (plan.type_(row.ty).fields.iter())
-                .any(|id| plan.str(plan.field(id).name).starts_with("pushToStart"))
-    })
-}
 
 /// Whether the JSON gives every field of `exactActivities()` that the plan declares.
 pub fn admits_activities(plan: &Plan, json: &str) -> bool {

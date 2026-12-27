@@ -225,6 +225,7 @@ pub fn assemble(
             manifest: &verified.manifest,
             part_pin: req.part_pin,
         }),
+        keeps_secrets: false,
     })?;
     let signer = tools
         .prepare_signer
@@ -513,55 +514,101 @@ pub fn assemble(
     })
 }
 
+/// The literal image sources under `assets/` that name an SVG file.
+fn svg_images(map: &contract::SourceMap) -> impl Iterator<Item = &Path> {
+    map.bundled_svg_images().filter(|p| p.starts_with("assets"))
+}
+
+struct Drawing {
+    tree: resvg::usvg::Tree,
+    size: resvg::tiny_skia::IntSize,
+    scale: u32,
+    suffix: &'static str,
+}
+
+fn svg_failure(path: &Path, reason: impl std::fmt::Display) -> StampError {
+    let file = path.display();
+    StampError::new(
+        "stamp.svg-bake-failed",
+        format!("Cannot draw {file} ({reason}). Use static SVG shapes or a PNG."),
+    )
+}
+
+/// The drawing to bake for an image source, or nothing where the app loads the file itself.
+fn svg_drawing(path: &Path, data: &[u8], direct: bool) -> Result<Option<Drawing>, StampError> {
+    use resvg::usvg;
+    // The compiler also accepts raster files with an SVG extension.
+    let xml = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+    if !xml.trim_ascii_start().starts_with(b"<") {
+        return Ok(None);
+    }
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+    };
+    let tree = match usvg::Tree::from_data(xml, &usvg::Options::default(), &resolvers) {
+        Ok(tree) => tree,
+        Err(_) if !direct => return Ok(None),
+        Err(e) => return Err(svg_failure(path, e)),
+    };
+    let size = tree.size().to_int_size();
+    // Larger drawings already cover the loader's largest thumbnail.
+    let (scale, suffix) = match size.width().max(size.height()) {
+        0..768 => (3, "3x.png"),
+        768..=4096 => (1, "png"),
+        _ if !direct => return Ok(None),
+        _ => {
+            let reason = "reduce the longest edge to 4096 pixels";
+            return Err(svg_failure(path, reason));
+        }
+    };
+    Ok(Some(Drawing {
+        tree,
+        size,
+        scale,
+        suffix,
+    }))
+}
+
+/// Why an Apple build cannot draw a picture of the app, read from the author's files.
+pub fn picture_refusals(
+    app: &Path,
+    plan: &exact_plan::Plan,
+    map: &contract::SourceMap,
+) -> Vec<String> {
+    let images = svg_images(map).filter_map(|path| {
+        // A missing or linked file is left to the build, whose copy decides what the app gets.
+        let data = read_no_follow(&join_confined(app, path).ok()?).ok()?;
+        svg_drawing(path, &data, map.is_direct_svg_image(path)).err()
+    });
+    let mut refusals: Vec<_> = images.map(|error| error.message).collect();
+    refusals.extend(crate::vectors::check_templates(plan).err());
+    refusals
+}
+
 /// Use only staged files so every builder observes its own asset copy policy.
 pub fn bake_svg_images(bundle: &Path, map: &contract::SourceMap) -> Result<(), StampError> {
-    use resvg::{tiny_skia, usvg};
-    for path in map.bundled_svg_images().filter(|p| p.starts_with("assets")) {
+    use resvg::tiny_skia;
+    for path in svg_images(map) {
         let source = join_confined(bundle, path)?;
         if !source.is_file() {
             continue;
         }
         let data = read_no_follow(&source)?;
-        // The compiler also accepts raster files with an SVG extension.
-        let xml = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);
-        if !xml.trim_ascii_start().starts_with(b"<") {
+        let Some(drawing) = svg_drawing(path, &data, map.is_direct_svg_image(path))? else {
             continue;
-        }
-        let fail = |reason: String| {
-            let file = path.display();
-            StampError::new(
-                "stamp.svg-bake-failed",
-                format!("Cannot draw {file} ({reason}). Use static SVG shapes or a PNG."),
-            )
         };
-        let resolvers = usvg::Resolvers {
-            image_href: usvg::ImageHrefResolver {
-                resolve_data: Box::new(|_, _, _, _| None),
-                resolve_string: Box::new(|_, _, _| None),
-            },
-        };
-        let direct = map.is_direct_svg_image(path);
-        let tree = match usvg::Tree::from_data(xml, &usvg::Options::default(), &resolvers) {
-            Ok(tree) => tree,
-            Err(_) if !direct => continue,
-            Err(e) => return Err(fail(e.to_string())),
-        };
-        let size = tree.size().to_int_size();
-        // Larger drawings already cover the loader's largest thumbnail.
-        let (scale, suffix) = match size.width().max(size.height()) {
-            0..768 => (3, "3x.png"),
-            768..=4096 => (1, "png"),
-            _ if !direct => continue,
-            _ => return Err(fail("reduce the longest edge to 4096 pixels".into())),
-        };
+        let Drawing { size, scale, .. } = drawing;
         let mut pixels = tiny_skia::Pixmap::new(size.width() * scale, size.height() * scale)
-            .ok_or_else(|| fail("invalid image size".into()))?;
+            .ok_or_else(|| svg_failure(path, "invalid image size"))?;
         let transform = tiny_skia::Transform::from_scale(scale as f32, scale as f32);
-        resvg::render(&tree, transform, &mut pixels.as_mut());
-        let png = pixels.encode_png().map_err(|e| fail(e.to_string()))?;
+        resvg::render(&drawing.tree, transform, &mut pixels.as_mut());
+        let png = pixels.encode_png().map_err(|e| svg_failure(path, e))?;
         let output = Path::new("ExactImages")
             .join(path)
-            .with_added_extension(suffix);
+            .with_added_extension(drawing.suffix);
         write_file_mode(&join_confined(bundle, &output)?, &png, false)?;
     }
     Ok(())

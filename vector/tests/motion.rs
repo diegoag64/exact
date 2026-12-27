@@ -1,6 +1,6 @@
 use exact_svg_parse::{NodeType, StyleId};
 use exact_vector::{
-    bake_uikit,
+    bake_android, bake_uikit,
     lower::{lower_catalogue, lower_plan, shape_wire, Lowered},
     record::{decode_runtime, Dynamic, Moving},
     uikit_moves, Catalogue,
@@ -153,6 +153,44 @@ fn a_transition_that_no_layer_plays_is_refused_by_its_name_and_element() {
 }
 
 #[test]
+fn android_moves_the_offset_of_dashes_alone() {
+    let ring = |list: &str| app("", &format!("{RING} stroke-dashoffset=n transition=\"{list}\""));
+    let lowered = |plan: &exact_plan::Plan| lower_catalogue(plan, None, Catalogue::Android);
+    for list in ["stroke-dashoffset 1s", "0.5s Stroke-DashOffset cubic-bezier(0.2, 0, 0, 1) 1s", "none"] {
+        let plan = ring(list);
+        let (drawings, issues) = lowered(&plan);
+        assert!(issues.is_empty(), "{list}");
+        assert_eq!(drawings[0].motions, lower(&plan).motions);
+        assert_eq!(drawings[0].motions.len(), usize::from(list != "none"));
+        assert_eq!(bake_android(&plan).unwrap(), bake_uikit(&plan).unwrap());
+    }
+    // The reader takes no other motion, so a colour of the `svg` changes at once.
+    let moving =
+        format!("{RING} stroke-dashoffset=n transition=\"stroke-dashoffset 1s\"").replace(" stroke=\"red\"", "");
+    for shape in ["circle r=4", &moving] {
+        let still = app(&format!("fill={RED} stroke={RED}"), shape);
+        for list in ["fill 1s", "stroke 1s", "all 1s"] {
+            let plan = app(&format!("fill={RED} stroke={RED} transition=\"{list}\""), shape);
+            assert_eq!(bake_android(&plan).unwrap(), bake_android(&still).unwrap(), "{list}: {shape}");
+        }
+    }
+    for (list, what, fix) in [
+        ("stroke-dashoffset 1s, stroke 1s", "a transition of stroke on <circle>", "target iOS"),
+        ("all 1s", "a transition of all on <circle>", "target iOS"),
+        (
+            "stroke-dashoffset -exact-spring()",
+            "the easing in the transition of stroke-dashoffset on <circle>",
+            "ease-out",
+        ),
+        ("stroke-dashoffset 1s steps(3)", "the easing in the transition of stroke-dashoffset on <circle>", "ease-out"),
+    ] {
+        let (_, issues) = lowered(&ring(list));
+        assert_eq!(issues.iter().map(|i| &*i.what).collect::<Vec<_>>(), [what]);
+        assert!(issues[0].fix.contains(fix), "{}", issues[0].fix);
+    }
+}
+
+#[test]
 fn a_shape_that_can_open_sends_its_closed_outline() {
     let wire = |shape: &str| {
         let plan = app("", shape);
@@ -167,10 +205,13 @@ fn a_shape_that_can_open_sends_its_closed_outline() {
     };
     let still = "rect width=9 height=n";
     assert_eq!(wire(still), (None, false));
-    for none in ["none", " NONE ", ""] {
+    // Dashes that move alone leave the outline to the next value.
+    let twice = "stroke-dashoffset 1s cubic-bezier(0, 0, 1, 1), 2s stroke-dashoffset";
+    for none in ["none", " NONE ", "", "stroke-dashoffset 1s cubic-bezier(0, 0, 1, 1)", twice] {
         assert_eq!(wire(&format!("{still} transition=\"{none}\"")), (None, false), "{none:?}");
     }
     assert_eq!(wire(&format!("{still} transition=\"height 1s\"")), (Some(4), true));
+    assert_eq!(wire(&format!("{still} transition=\"stroke-dashoffset 1s, height 1s\"")), (Some(4), true));
     // The outline waits for the host even when only a colour moves.
     assert_eq!(wire(&format!("{still} transition=\"fill 1s\"")), (Some(4), true));
     assert_eq!(wire("ellipse rx=n ry=3 transition=\"rx 1s\""), (Some(2), true));

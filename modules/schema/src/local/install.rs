@@ -102,6 +102,16 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
                 include_str!("install/maps/index.mjs").into(),
             ),
         ],
+        "process" => vec![
+            (
+                "module.contract".into(),
+                include_str!("install/process/module.contract").into(),
+            ),
+            (
+                "rust/lib.rs".into(),
+                include_str!("install/process/lib.rs").into(),
+            ),
+        ],
         "reading-text" => vec![
             (
                 "module.contract".into(),
@@ -146,10 +156,22 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
             ("module.contract".into(), include_str!("install/window-capture/module.contract").into()),
             ("macos/Provider.swift".into(), include_str!("install/window-capture/Provider.swift").into()),
             ("macos/Frame.swift".into(), include_str!("install/window-capture/Frame.swift").into()),
+            ("macos/Encoder.swift.in".into(), include_str!("install/window-capture/Encoder.swift").into()),
+            ("rust/Cargo.toml".into(), include_str!("install/window-capture/Cargo.toml.in").into()),
+            ("rust/Cargo.lock".into(), include_str!("install/window-capture/Cargo.lock").into()),
+            ("rust/lib.rs".into(), include_str!("install/window-capture/lib.rs").into()),
+            ("rust/session.rs".into(), include_str!("install/window-capture/session.rs").into()),
+            ("rust/picker.rs".into(), include_str!("install/window-capture/picker.rs").into()),
+            ("rust/frame.rs".into(), include_str!("install/window-capture/frame.rs").into()),
+            ("rust/encoder.rs".into(), include_str!("install/window-capture/encoder.rs").into()),
+            ("rust/encoding.rs".into(), include_str!("install/window-capture/encoding.rs").into()),
+            ("rust/nv12.rs".into(), include_str!("install/window-capture/nv12.rs").into()),
+            ("rust/queue.rs".into(), include_str!("install/window-capture/queue.rs").into()),
+            ("rust/source.rs".into(), include_str!("install/window-capture/source.rs").into()),
         ],
         _ => {
             return Err(
-                "Choose audio, camera, contacts, desktop-window, documents, global-shortcuts, maps, microphone, midi, reading-text, reminders, scanner, screen-capture, speech, speech-synthesis, storage or window-capture."
+                "Choose audio, camera, contacts, desktop-window, documents, global-shortcuts, group-storage, maps, microphone, midi, process, reading-text, reminders, scanner, screen-capture, speech, speech-synthesis, storage or window-capture."
                     .into(),
             )
         }
@@ -195,4 +217,42 @@ suspend fun read(context: ExactModuleContext): String = "ready"
         (format!("macos/{class}.swift"), swift),
         (format!("android/{class}.kt"), kotlin),
     ]
+}
+
+pub(super) fn group_id(grant: &str) -> Option<&str> {
+    let id = grant.strip_prefix("group:")?.strip_suffix('/')?;
+    let mut parts = id.strip_prefix("group.")?.split('.');
+    parts
+        .all(|part| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        .then_some(id)
+}
+
+pub fn group_files(manifest: &serde_json::Value) -> Result<Vec<(String, String)>, String> {
+    let mut grants = super::grant_lines(manifest).filter(|s| s.starts_with("group:"));
+    let Some(id) = grants
+        .next()
+        .and_then(group_id)
+        .filter(|_| grants.next().is_none())
+    else {
+        return Err("Add one App Group root to app.json grants, for example \"group:group.org.example.shared/\".".into());
+    };
+    Ok([
+        (
+            "module.contract",
+            include_str!("install/group-storage/module.contract"),
+        ),
+        (
+            "ios/Provider.swift",
+            include_str!("install/group-storage/Provider.swift"),
+        ),
+        (
+            "ios/Files.swift",
+            include_str!("install/group-storage/Files.swift"),
+        ),
+    ]
+    .into_iter()
+    .map(|(path, source)| (path.into(), source.replace("GROUP_ID", id)))
+    .collect())
 }

@@ -284,3 +284,36 @@ fn only_a_standalone_app_that_hears_its_video_links_the_reports() {
     let refusals = admit_plan(&stray, dir.path(), false).unwrap_err();
     assert_eq!(refusals[0].key.as_deref(), Some("handlers.player-target"));
 }
+
+#[test]
+fn only_an_app_that_plays_a_part_of_a_video_links_it() {
+    let dir = tempfile::tempdir().unwrap();
+    for (attributes, part) in [
+        ("", false),
+        ("currentTime=2", false),
+        ("startTime=2", true),
+        ("endTime=(shown ? 2 : 3)", true),
+    ] {
+        let plan = app(&format!(
+            "    video \"https://media.example/clip.mp4\" {attributes}\n"
+        ));
+        admit_plan(&plan, dir.path(), false).unwrap_or_else(|r| panic!("{attributes}: {r:?}"));
+        let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("Clips"), true);
+        assert_eq!(
+            [selected.video_part, selected.archive_plan.playback.part],
+            [part; 2],
+            "{attributes}"
+        );
+        let shared = admit_plan(&plan, dir.path(), true).err();
+        let refusal = shared
+            .iter()
+            .flatten()
+            .find(|r| r.message.contains("`startTime`"));
+        let expected = part.then(|| format!("prop.{}", attributes.split_once('=').unwrap().0));
+        assert_eq!(
+            refusal.and_then(|r| r.key.as_ref()),
+            expected.as_ref(),
+            "{attributes}: {shared:?}"
+        );
+    }
+}

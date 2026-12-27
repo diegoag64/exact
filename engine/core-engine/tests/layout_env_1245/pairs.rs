@@ -133,7 +133,7 @@ fn a_pair_puts_its_value_at_the_far_edge_or_below_the_title() {
                 assert!(title.2 >= 7. * font / 2., "the title keeps its words: {at}");
                 assert_eq!(title.3, font, "the title keeps one line: {at}");
                 if below {
-                    assert_eq!(value.0, title.0, "{at}");
+                    assert_eq!(value.0, 0., "{at}");
                     assert!(value.1 >= title.1 + title.3, "{at}");
                 } else {
                     assert!(value.0 >= title.0 + title.2, "{at}");
@@ -214,4 +214,107 @@ fn a_pair_takes_the_alignment_of_its_row() {
     let pair = "dl testId=\"led-pair\"";
     let own = started.replace(pair, &format!("{pair} align-items=\"center\""));
     assert_eq!(offset(&own), offset(&tall));
+}
+
+/// UIListContentConfiguration.valueCell(), iPhone 17 Pro, iOS 27.0. The text
+/// guides have these heights with and without the keyboard symbol. The grid
+/// host normally uses the point size as the height of a line.
+#[test]
+fn a_stacked_value_uses_the_whole_row_below_the_symbol_and_title() {
+    let plan = compile(
+        r#"component App:
+  view:
+    list listStyle="inset-grouped":
+      section:
+        link href="/detail" testId="auto" requires="value-row":
+          image "symbol:sf/keyboard" aria-hidden=true testId="symbol"
+          dl:
+            dt:
+              text "Setup" testId="title"
+            dd:
+              text "Added" testId="value"
+        link href="/detail" testId="direct" requires="value-row":
+          image "symbol:sf/keyboard" aria-hidden=true testId="icon"
+          text "Setup" testId="label"
+          text "Added" testId="detail"
+          image "symbol:forward-chevron" aria-hidden=true
+        dl testId="plain":
+          dt:
+            text "Setup"
+          dd:
+            text "Added" testId="plain-value"
+        link href="/detail" testId="long":
+          image "symbol:sf/keyboard" aria-hidden=true testId="long-symbol"
+          dl:
+            dt:
+              text "Setup for a long keyboard title" testId="long-title"
+            dd:
+              text "Added" testId="long-value"
+"#,
+    );
+    for (font, line, y, height) in [
+        (17., 20.33, 16., 52.),
+        (28., 33.67, 52.67, 101.33),
+        (53., 63.33, 82.33, 160.67),
+    ] {
+        let mut sample = sample_at(402., 900.);
+        sample.font = font;
+        let inputs = grid_host(sample.viewport(), Some(line));
+        let mut app = App(
+            grouped::with_row_inset(&plan, inputs, 16.),
+            Snapshot::default(),
+        );
+        app.0.open("/").unwrap();
+        sync_snapshot(&mut app.0, &mut app.1);
+        for (row, value, leading) in [
+            ("auto", "value", Some(("symbol", "title"))),
+            ("direct", "detail", Some(("icon", "label"))),
+            ("plain", "plain-value", None),
+            ("long", "long-value", Some(("long-symbol", "long-title"))),
+        ] {
+            let row_id = node_id(&mut app.0, row);
+            let mut origin = |id| {
+                let mut node = node_id(&mut app.0, id);
+                let (mut x, mut y) = (0., 0.);
+                while node != row_id {
+                    let frame = app.1.item(node).unwrap().node;
+                    x += frame.x;
+                    y += frame.y;
+                    node = app.1.parent(node).unwrap();
+                }
+                (x, y)
+            };
+            let (x, top) = origin(value);
+            if let Some((image, title)) = leading {
+                let icon = origin(image);
+                let label = origin(title);
+                assert!(label.0 > icon.0);
+                if font > 17. {
+                    assert!(
+                        (icon.1 - label.1).abs() < 1.,
+                        "{row} {font} {icon:?} {label:?}"
+                    );
+                    assert_eq!(x, icon.0);
+                    if row == "long" {
+                        assert!(top > y + line - 1.);
+                        continue;
+                    }
+                }
+            }
+            if row == "long" {
+                continue;
+            }
+            if font > 17. {
+                assert!((x - 16.).abs() < 0.1, "{row} {font} {x}");
+            } else {
+                assert!(x > 200.);
+            }
+            assert!(
+                (top - y).abs() < if font > 17. { 0.1 } else { 1. },
+                "{row} {font} {top}"
+            );
+            let h = app.frame(row).3;
+            assert!((h - height).abs() < 0.1, "{row} {font} {h}");
+        }
+    }
 }

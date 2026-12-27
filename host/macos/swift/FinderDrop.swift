@@ -59,7 +59,8 @@ final class MacFileDrops {
     guard !commit || flushAppScrollReports(host, beforeDrop: true),
       let window = sender.draggingDestinationWindow, let view = host.activePointerRoot(in: window),
       host.session != nil, let scene = host.snapshot, !item.ended,
-      let path = host.dropPath(point, view, scene, item), let receiver = path.receiver,
+      let path = host.dropPath(point, view, scene, item, commit: commit),
+      let receiver = path.receiver,
       offersFiles(sender)
     else {
       exit(sender)
@@ -81,7 +82,7 @@ final class MacFileDrops {
         host.activePointerRoot(in: window) === view,
         let scene = host.snapshot, scene.header.session == header.session,
         scene.header.generation == header.generation,
-        let path = host.dropPath(point, view, scene, item),
+        let path = host.dropPath(point, view, scene, item, commit: true),
         let visit = path.receiver, visit.matches(receiver)
       else { return nil }
       return (host, scene, path)

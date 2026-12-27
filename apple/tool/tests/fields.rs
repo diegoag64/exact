@@ -534,6 +534,13 @@ fn a_text_is_drawn_and_spoken_in_its_language() -> Result<()> {
 }
 
 #[test]
+#[ignore = "opens and closes the keyboard on the iOS simulator"]
+fn the_page_follows_the_keyboard_of_a_field_that_leaves() -> Result<()> {
+    let source = include_str!("fields/leaving.contract");
+    run_checks("leaving-field", "leaving", source, &[]).map(drop)
+}
+
+#[test]
 #[ignore = "touches a selectable paragraph without a command on the iOS simulator"]
 fn a_paragraph_of_elements_takes_the_touches_that_select_it() -> Result<()> {
     let source = include_str!("fields/selected-runs.contract");

@@ -43,6 +43,8 @@ build with a `lower-symbol-alias` warning naming the role.
   A `color` written on the symbol is its colour, as `currentcolor` paints an icon on the
   web; a row's `forward-chevron` is already grey.
   Emoji and characters (▦ ☏) aren't icons: they ignore the tint and differ by browser.
+- `-exact-symbol-variant="fill"` on a box fills the symbols inside it on Apple, where SF Symbols has
+  the filled form; a name that says `fill` stays. `"none"` inside opts out. The value may be bound.
 - A role or icon's `font` sets its natural size (`font="-exact-title1"`
   follows the reader's text size); a raster icon keeps its SVG aspect. A row or
   column that stretches its items leaves that size alone. On a page or in `button appearance="none"`,

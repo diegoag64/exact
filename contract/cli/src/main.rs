@@ -10,13 +10,14 @@
 //! `contract gallery <app> -o <dir>` — the design tool's variant gallery of the
 //! app's library components, written into `<dir>` (`contract::gallery`).
 
+use contract::build_command::{self as build, surface_warnings, warning};
 use std::{path::Path, process::ExitCode};
 
 // These macros cover stdout in this binary's modules. Internal pipes keep
 // Rust's ignored SIGPIPE so their callers can handle write errors.
 macro_rules! print {
     ($($arg:tt)*) => {
-        $crate::print_stdout(format_args!($($arg)*))
+        contract::build_command::print_stdout(format_args!($($arg)*))
     };
 }
 
@@ -25,23 +26,6 @@ macro_rules! println {
     ($($arg:tt)*) => { print!("{}\n", format_args!($($arg)*)) };
 }
 
-fn print_stdout(args: std::fmt::Arguments<'_>) {
-    use std::io::Write as _;
-
-    let result = {
-        let mut out = std::io::stdout().lock();
-        out.write_fmt(args).and_then(|()| out.flush())
-    };
-    if let Err(error) = result {
-        if error.kind() == std::io::ErrorKind::BrokenPipe {
-            std::process::exit(0);
-        }
-        eprintln!("contract: stdout: {error}");
-        std::process::exit(1);
-    }
-}
-
-mod build;
 mod diff;
 mod forma;
 mod forma_contract;
@@ -578,34 +562,6 @@ fn types(
             eprintln!("{error}");
             ExitCode::from(1)
         }
-    }
-}
-
-/// A game's surface-argument findings on stderr, as warnings: the
-/// declaration is the last GPU build's, which a bake rewrites and checks.
-fn surface_warnings(surfaces: &contract::SurfaceFindings) {
-    for finding in &surfaces.findings {
-        eprintln!("{}", warning(finding.clone()));
-    }
-    if let (false, Some(newer)) = (surfaces.findings.is_empty(), &surfaces.newer) {
-        let stale = contract::CompileError {
-            pass: "warning",
-            id: "surface-declaration-stale".into(),
-            message: ".shells/surfaces.json is older than this file: it names the arguments of the game's last GPU build; a web or native build rewrites it".into(),
-            span: contract_syntax::Span::at(1, 1, 1, 0),
-            file: Some(newer.as_path().into()),
-            related: Box::new([]),
-        };
-        eprintln!("{stale}");
-    }
-}
-
-/// `finding` as a warning, which prints as a lowering warning does
-/// (`file:line:col warning [id] message`).
-fn warning(finding: contract::CompileError) -> contract::CompileError {
-    contract::CompileError {
-        pass: "warning",
-        ..finding
     }
 }
 

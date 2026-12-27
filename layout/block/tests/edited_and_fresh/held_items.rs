@@ -137,3 +137,50 @@ fn an_edit_shows_in_the_shares_beside_an_item_that_reaches_its_maximum() {
         assert_fresh(block(vec![node(line, texts)]), &edits);
     }
 }
+
+/// At its minimum an item takes part in the shrinking of its line, and under it does not, while it
+/// has the minimum in both. Beside it an item that shrinks by a quarter then has another size
+/// (CSS Flexbox 1 §9.7 step 2). The same edits of a row, and at a maximum in a line that grows.
+#[test]
+fn a_text_that_comes_to_its_minimum_changes_a_column_that_shrinks() {
+    for (main, unit) in [(1, 16.), (0, 40.)] {
+        for grows in [false, true] {
+            let size = |n: f32| px(n * unit);
+            let flexes = |part: f32| {
+                let mut s = style(Display::Block);
+                *(if grows {
+                    &mut s.flex_grow
+                } else {
+                    &mut s.flex_shrink
+                }) = part;
+                s.min_size[main] = px(0.);
+                s
+            };
+            let [mut line, mut first, mut beside, mut last] = [
+                flex([FlexDirection::Row, FlexDirection::Column][main]),
+                flexes(0.25),
+                flexes(1.),
+                flexes(1.),
+            ];
+            if grows {
+                line.min_size[main] = size(20.);
+                (first.size[main], last.max_size[main]) = (size(1.), size(5.));
+            } else {
+                line.max_size[main] = size(5.);
+                (first.size[main], first.min_size[main]) = (size(7.), size(3.));
+                last.min_size[main] = size(5.);
+            }
+            beside.size[main] = size(2.);
+            let items = vec![node(first, vec![]), node(beside, vec![]), text(last, 3)];
+            let tree = node(sized(size([20., 2.5][main]), AUTO), vec![node(line, items)]);
+            let edits = [2, 5, 1, 5, 6, 5, 4].map(|words| Edit::Text(4, words));
+            assert_fresh(tree.clone(), &edits);
+            if main == 1 && !grows {
+                let space = ConstraintSpace::default();
+                let boxes = turns(&space, &tree, &edits, Lay::Edited).0;
+                let heights = boxes[1..].iter().map(|b| b[2].2.height);
+                assert!(heights.eq([48, 76, 48, 76, 72, 76, 48].map(units)));
+            }
+        }
+    }
+}

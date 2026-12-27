@@ -1,11 +1,13 @@
-//! One WidgetKit bundle: the app's declared widgets, or its recording button and Live Activity
-//! (LLP 1172.016 E10).
+//! One WidgetKit bundle: the app's declared widgets, its own extension, or its recording button
+//! and Live Activity (LLP 1172.016 E10).
 use super::*;
 use exact_module_schema::local::{self, media};
 use serde_json::{json, Value};
 use swift_link::SwiftLinkInputs;
 
+mod choices;
 pub(crate) mod declared;
+pub(crate) mod own;
 
 pub(super) const EXTENSION: &str = "PlugIns/ExactWidgets.appex";
 const NAME: &str = "ExactWidgets";
@@ -43,6 +45,9 @@ pub(crate) fn check(
 fn intent(ctx: &SwiftLinkInputs<'_>) -> PathBuf {
     ctx.out.join("RecordingIntent.swift")
 }
+
+/// What Xcode reads of App Intents in a Swift module.
+const INTENTS: &str = r#"["AnyResolverProviding", "AppEntity", "AppEnum", "AppIntent", "AppIntentsPackage", "AppShortcutProviding", "AppShortcutsProvider", "DynamicOptionsProvider", "EntityQuery", "IntentValueQuery", "Resolver", "TransientEntity"]"#;
 
 fn collect(ctx: &SwiftLinkInputs<'_>, args: &mut Vec<String>, target: &str) {
     args.extend(strings(&[
@@ -107,6 +112,27 @@ pub(super) fn records_in_background(data: &Value) -> bool {
 }
 
 fn metadata(ctx: &SwiftLinkInputs<'_>, bundle: &Path, module: &str, target: &str) -> Result<()> {
+    let system = (ctx.minimum_os, ctx.triple);
+    extract(ctx, system, bundle, module, target, &[intent(ctx)])?;
+    let data: Value = serde_json::from_slice(&fs::read(
+        bundle.join("Metadata.appintents/extract.actionsdata"),
+    )?)
+    .map_err(|e| e.to_string())?;
+    reject_if!(!records_in_background(&data) =>
+        "Missing background recording intent metadata in {module}. Check the Xcode toolchain.");
+    Ok(())
+}
+
+/// Write what the system reads of the App Intents in `files` into `bundle`, for the oldest system
+/// and the triple of its module.
+fn extract(
+    ctx: &SwiftLinkInputs<'_>,
+    (minimum_os, triple): (&str, &str),
+    bundle: &Path,
+    module: &str,
+    target: &str,
+    files: &[PathBuf],
+) -> Result<()> {
     let compiler = run("xcrun", &strings(&["--find", "swiftc"]))?;
     let toolchain = Path::new(&compiler)
         .ancestors()
@@ -115,7 +141,8 @@ fn metadata(ctx: &SwiftLinkInputs<'_>, bundle: &Path, module: &str, target: &str
     let version = run("xcodebuild", &strings(&["-version"]))?;
     let sources = ctx.out.join("intent-sources");
     let values = ctx.out.join("intent-values");
-    fs::write(&sources, format!("{}\n", intent(ctx).display()))?;
+    let files: String = files.iter().map(|f| format!("{}\n", f.display())).collect();
+    fs::write(&sources, files)?;
     fs::write(
         &values,
         format!(
@@ -144,21 +171,15 @@ fn metadata(ctx: &SwiftLinkInputs<'_>, bundle: &Path, module: &str, target: &str
             "--platform-family",
             "iOS",
             "--deployment-target",
-            ctx.minimum_os,
+            minimum_os,
             "--target-triple",
-            ctx.triple,
+            triple,
             "--source-file-list",
             &sources.display().to_string(),
             "--swift-const-vals-list",
             &values.display().to_string(),
         ]),
     )?;
-    let data: Value = serde_json::from_slice(&fs::read(
-        bundle.join("Metadata.appintents/extract.actionsdata"),
-    )?)
-    .map_err(|e| e.to_string())?;
-    reject_if!(!records_in_background(&data) =>
-        "Missing background recording intent metadata in {module}. Check the Xcode toolchain.");
     Ok(())
 }
 
@@ -167,6 +188,7 @@ pub(super) fn package(
     opts: &mut exact_apple_stamp::plist::PlistOptions,
     app: &exact_apple_stamp::plist::Entitlements,
 ) -> Result<()> {
+    return_if!(own::package(ctx, opts, app)? => Ok(()));
     return_if!(ctx.manifest.json.get("controls").is_none() => declared::package(ctx, opts, app));
     metadata(ctx, ctx.bundle, &opts.module_name, "app")?;
     opts.live_activities = true;

@@ -1169,6 +1169,7 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let has_id_queries = plan.route_params.iter().any(|p| p.is_query && p.identity);
     let source = select_template(&source, "id-queries", has_id_queries);
     let source = select_template(&source, "answers", sources::drops_answers(plan));
+    let source = select_template(&source, "guard-reset", refusable_tabs(plan));
     let source = select_template(&source, "refusable-tabs", ops.reset && refusable_tabs(plan));
     let source = select_template(&source, "fence-calls", fence_calls(plan));
     // A guard drops the refused visit before it opens the page that it names.

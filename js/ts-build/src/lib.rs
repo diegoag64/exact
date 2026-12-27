@@ -17,6 +17,9 @@ pub use admit::{admit_bundle_with_origins, BundleSource, ExportClause};
 pub use collected::check_collected;
 pub use define::{define_args, PublicEnv};
 use exact_js_admit::secrets;
+/// The names the account door keeps, which `exact:secrets` cannot take, and the refusal of a
+/// presence policy on a host that applies none.
+pub use exact_js_admit::secrets::{unapplied_policy, Reservations};
 pub use exact_js_admit::{app_grant_export, check_app_grants, GrantExport, GrantedCapabilities};
 pub use local::bundle_local_esm;
 pub use snapshot::watch_hoisted_inputs;
@@ -249,6 +252,12 @@ impl BuildError {
     }
 }
 
+impl From<BuildError> for String {
+    fn from(error: BuildError) -> Self {
+        error.message
+    }
+}
+
 impl From<std::io::Error> for BuildError {
     fn from(e: std::io::Error) -> Self {
         Self::new("contract-ts-io", e.to_string())
@@ -328,6 +337,7 @@ pub fn app_bytecode(
         None,
     )
     .map(|(bytes, _)| bytes)
+    .map_err(String::from)
 }
 
 /// Return the manifest alongside the bytecode for hosts that check its exports. With
@@ -341,8 +351,8 @@ fn app_bytecode_with_env(
     env: &PublicEnv,
     publication: native::Publication,
     kept: Option<&secrets::Reservations>,
-) -> Result<(Vec<u8>, String), String> {
-    let app = app.canonicalize().map_err(|e| e.to_string())?;
+) -> Result<(Vec<u8>, String), BuildError> {
+    let app = app.canonicalize()?;
     let request = BuildRequest {
         app_dir: &app,
         entry_file: "app.ts",
@@ -354,7 +364,16 @@ fn app_bytecode_with_env(
     };
     native::product(&request, env, publication, None, kept)
         .map(|(_, manifest, bytes)| (bytes, manifest))
-        .map_err(|e| format!("app.ts [{}]: {e}", e.code()))
+        .map_err(|mut e| {
+            e.message = format!("app.ts [{}]: {}", e.code, e.message);
+            // The bundler's map gives a path in the app and a UTF-16 column. The admission has
+            // already changed both for a file of `typescript.sources`.
+            if let Some(at) = e.location.as_mut().filter(|at| at.file.is_relative()) {
+                at.file = app.join(&at.file);
+                check::column_in_bytes(at);
+            }
+            e
+        })
 }
 
 /// Opt in to one application-level installation per package, searching the
@@ -438,6 +457,22 @@ fn build_staged(
             skip_typecheck: true,
         });
     let mut types = public_env.declarations(&snapshot.work.env_reads, req.contract_dts)?;
+    if snapshot.work.reader {
+        if publication != native::Publication::Actor {
+            return Err(BuildError::new(
+                "contract-ts-admission",
+                "Use `exact:fetch` inside a dataActor source in a standalone Apple development app. For a complete response in a mutation, import `exact:http`.",
+            ));
+        }
+        fs::write(
+            stage.join("__exact_fetch.mjs"),
+            include_str!("exact-fetch.mjs"),
+        )?;
+        fs::write(
+            stage.join("__exact_decoder.mjs"),
+            include_str!("stream-decoder.mjs"),
+        )?;
+    }
     let http = if publication == native::Publication::Actor {
         concat!(
             include_str!("exact-http-types.d.ts"),
@@ -744,6 +779,17 @@ fn run_bundler(
                     .package_condition
                     .get()
                     .map(|c| format!("--conditions={c}")),
+            )
+            .args(
+                snapshot
+                    .work
+                    .reader
+                    .then_some([
+                        "--alias:exact:fetch=./__exact_fetch.mjs",
+                        "--inject:./__exact_decoder.mjs",
+                    ])
+                    .into_iter()
+                    .flatten(),
             )
             .args(define_args(req.mode, public_env))
             .arg(format!("--target={TARGET_ECMASCRIPT_EDITION}"))

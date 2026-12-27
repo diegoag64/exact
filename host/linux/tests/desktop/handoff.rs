@@ -22,8 +22,15 @@ component App:
 "#;
 
 pub(in super::super) fn package(source: &str, slots: &[(&str, &str)]) -> Result<Vec<u8>, String> {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+    package_in(tempfile::tempdir().unwrap().path(), source, slots)
+}
+
+/// Package an app from a folder that may hold its tables.
+pub(in super::super) fn package_in(
+    root: &std::path::Path,
+    source: &str,
+    slots: &[(&str, &str)],
+) -> Result<Vec<u8>, String> {
     std::fs::write(
         root.join("app.json"),
         r#"{"app":{"id":"test.app","name":"Board"}}"#,

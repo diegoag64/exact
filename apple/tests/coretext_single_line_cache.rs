@@ -46,6 +46,7 @@ fn worker_single_line_cache_matches_uncached_coretext_bit_for_bit() {
     fs::write(dir.join("TextMeasure.swift"), &txt[..cut3]).expect("write TextMeasure.swift");
     for file in [
         "swift/FittingWidth.swift",
+        "fonts/FaceOptionsStub.swift",
         "tests/swift/NarrowestWidths.swift",
         "tests/swift/MixedLines.swift",
         "fonts/NormalBox.swift",
@@ -445,6 +446,7 @@ print("Verified \(checked) CoreText width-toggle parity cases + cache hit invari
             .args(
                 [
                     "CoreTextMeasure",
+                    "FaceOptionsStub",
                     "TextMeasure",
                     "TextBox",
                     "FittingWidth",

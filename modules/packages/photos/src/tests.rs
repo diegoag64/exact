@@ -373,7 +373,8 @@ fn swift_picks_are_bound_to_their_request(src: &str) -> Result<(), &'static str>
     if src.contains("pendingCompletion") || src.contains("picker.delegate = self") {
         return Err("controllers report to a session-wide completion");
     }
-    if !src.contains("final class PickerDelegate: NSObject, PHPickerViewControllerDelegate")
+    if !src
+        .contains("final class ExactPhotosPickerDelegate: NSObject, PHPickerViewControllerDelegate")
         || !src.contains("picker.delegate = delegate")
     {
         return Err("controllers have no per-pick delegate");

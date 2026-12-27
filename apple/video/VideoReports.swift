@@ -93,7 +93,7 @@ private final class PlayerObservers {
         })
     }
     observe(AVPlayerItem.didPlayToEndTimeNotification) { reports, item in
-      if item === reports.player?.currentItem { reports.reachedEnd() }
+      if item === reports.player?.currentItem, !reports.hasPart { reports.reachedEnd() }
     }
     observe(AVPlayerItem.failedToPlayToEndTimeNotification) { reports, item in
       if item === reports.player?.currentItem { reports.fail() }
@@ -129,6 +129,11 @@ private final class PlayerObservers {
       send(.play)
     case .paused where running && isStopped && !pausedByLeaving(player):
       if isAtEnd { return reachedEnd() }
+      // The part's end notification decides whether to repeat, continue or stop.
+      if hasPart, let item = player?.currentItem {
+        let limit = item.forwardPlaybackEndTime
+        if item.currentTime() >= (limit.isNumeric ? limit : item.duration) { return }
+      }
       running = false
       reportTime()
       send(.pause)
@@ -141,15 +146,19 @@ private final class PlayerObservers {
     player?.rate == 0 && player?.currentItem?.status == .readyToPlay
   }
 
+  private var hasPart: Bool { view.flatMap(partRests) != nil }
+
   private var isAtEnd: Bool {
+    if let rests = view.flatMap(partRests) { return rests }
     guard looper == nil, let item = player?.currentItem else { return false }
     return item.duration.isNumeric && item.currentTime() >= item.duration
   }
 
-  private func reachedEnd() {
+  fileprivate func reachedEnd(goesOn: Bool = false) {
     guard looper == nil, !ended else { return }
-    (running, ended) = (false, true)
-    reportTime()
+    if !goesOn { (running, ended) = (false, true) }
+    // The decoder stops just short of the exclusive end. Report the boundary before a seek.
+    reportTime(atEnd: true)
     send(.ended)
   }
 
@@ -177,11 +186,14 @@ private final class PlayerObservers {
     return item.currentTime() != (end.isNumeric ? min(goal, end) : goal)
   }
 
-  private func reportTime() {
-    guard MediaPlayback.videoTicks, !isMoving, let seconds = player?.currentTime().seconds,
-      seconds.isFinite, max(0, seconds) != time
-    else { return }
-    time = max(0, seconds)
+  private func reportTime(atEnd: Bool = false) {
+    guard MediaPlayback.videoTicks, !isMoving, let item = player?.currentItem else { return }
+    let seconds =
+      atEnd && item.duration.isNumeric ? item.duration.seconds : item.currentTime().seconds
+    guard seconds.isFinite else { return }
+    let position = max(0, partTime(view, seconds))
+    guard position != time else { return }
+    time = position
     send(.timeupdate, time)
   }
 
@@ -202,6 +214,14 @@ func watchVideo(
 ) { VideoReports.of(view)?.watch(player, source, looper) }
 
 @MainActor func unwatchVideo(_ view: SceneVideoView) { VideoReports.detach(view) }
+
+@MainActor func reportEnd(_ view: SceneVideoView, goesOn: Bool) {
+  VideoReports.of(view)?.reachedEnd(goesOn: goesOn)
+}
+
+// VideoPart.swift replaces this in an app that plays a part of a video.
+@MainActor private func partRests<T>(_: T) -> Bool? { nil }
+@MainActor private func partTime<T>(_: T?, _ seconds: Double) -> Double { seconds }
 
 @MainActor func videoMoves(_ view: SceneVideoView, arrived: Bool) {
   VideoReports.of(view)?.moves(arrived: arrived)

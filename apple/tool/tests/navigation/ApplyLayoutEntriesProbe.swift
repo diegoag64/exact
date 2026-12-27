@@ -230,6 +230,10 @@ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
 @MainActor func bindButtonMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}
 @MainActor func refreshButtonMenus(_ host: SessionView) {}
 @MainActor func detachGestureBridge(_ id: UInt32) {}
+@MainActor func holdLeavingField(_ host: SessionView, _: Bool, _ replaced: [UInt32], _: [UInt32]) {
+  host.replacements = replaced
+}
+@MainActor func keepsLeavingField(_: SessionView, _: UIView) -> Bool { false }
 @MainActor func settleFoldDisplay(_: SessionView) {}
 
 struct ScrollPositionWrites {
@@ -256,6 +260,7 @@ final class SessionView: UIView {
   var orderIndex: [ObjectIdentifier: [ObjectIdentifier: Int]]?
   var orderKeeps: [ObjectIdentifier: Set<ObjectIdentifier>] = [:]
   var applyingRevision = false, joinsLayout = false, publishingLayout = false
+  var replacements: [UInt32] = []
   var layoutEntriesJoins: [Bool] = []
   var contentRect = CGRect(x: 0, y: 0, width: 390, height: 844)
   var viewportOutlet: UInt32? { navigation.keys.first }
@@ -389,6 +394,11 @@ struct ApplyLayoutEntriesProbeMain {
         makeRev(4, whole: 0, width: 669, navEntry: ExactSceneEntry(visit: 1, node: 2, outlet: 1)))
     }
     check(host.layoutEntriesJoins == [false], "navigation change joined layoutEntries")
+
+    let swap = makeRev(5, whole: 0, width: 669)
+    swap.nodes[0].flags |= SceneFlag.fieldMultiline
+    try! host.apply(swap)
+    check(host.replacements == [1], "same-generation field swap missed the keyboard hold")
 
     print("APPLY_LAYOUT_ENTRIES_PASSED")
     exit(0)

@@ -645,6 +645,17 @@ struct AccessObsMain {
     applyToken("Invisible", generation: 7)
     check(host.postedStatuses.last == "Load failed", "hidden alert interrupted")
 
+    s.roles[2] = .status
+    s.roles[4] = .status
+    s.all = [6, 1, 4, 2, 5]
+    host.postedStatuses = []
+    announceBanner(host, 1)
+    check(host.postedStatuses.isEmpty, "a hidden banner spoke")
+    s.authoredRows[1]?.state = 0
+    s.roles[1] = SceneRole.none
+    announceBanner(host, 1)
+    check(host.postedStatuses == ["Retry", "Load failed"], "banner announcements out of order")
+
     print("OBSERVATION_AND_LIVE_REGION_PASSED")
     exit(0)
   }

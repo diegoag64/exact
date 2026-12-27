@@ -10,7 +10,7 @@ extension SessionView {
       : macVideoKeyView(view) ?? macNativeKeyView(view) ?? macListKeyView(view) ?? view
   }
 
-  private func eligibleKeyView(_ id: UInt32, in snapshot: Snapshot, owner: NSWindow) -> NSView? {
+  func keyView(_ id: UInt32, in snapshot: Snapshot, owner: NSWindow) -> NSView? {
     guard let node = snapshot.node(id), node.flags & SceneFlag.disabled == 0,
       let view = sequentialKeyView(id, kind: node.kind), view.acceptsFirstResponder,
       view.window === owner, !view.isHiddenOrHasHiddenAncestor,
@@ -47,7 +47,7 @@ extension SessionView {
       guard macHasTabRanks, let active = activeFocusedMacNodeId(),
         (macTabRank(snapshot, active) ?? 0) < 0,
         view === owner.firstResponder
-          || view === eligibleKeyView(active, in: snapshot, owner: owner)
+          || view === keyView(active, in: snapshot, owner: owner)
       else { return false }
       id = active
     }
@@ -64,8 +64,9 @@ extension SessionView {
     guard let current = order.firstIndex(of: id) else { return nil }
     for step in 1..<order.count {
       let other = order[(current + (forward ? step : order.count - step)) % order.count]
-      guard let target = eligibleKeyView(other, in: snapshot, owner: owner),
-        (macTabRank(snapshot, other) ?? 0) >= 0, target.canBecomeKeyView
+      guard let target = keyView(other, in: snapshot, owner: owner),
+        (keyGroups.rank(other, snapshot) ?? macTabRank(snapshot, other) ?? 0) >= 0,
+        target.canBecomeKeyView
       else { continue }
       return target
     }
@@ -75,8 +76,10 @@ extension SessionView {
   // Only sequential traversal rebuilds the key loop. Ordinary keys never walk it.
   func rebuildKeyViewLoopIfNeeded() {
     guard let snapshot, let owner = macInputWindow(self) else { return }
-    func target(_ id: UInt32) -> NSView? { eligibleKeyView(id, in: snapshot, owner: owner) }
-    guard keyViewLoopDirty || nativeKeyViews.changed(target) else { return }
+    func target(_ id: UInt32) -> NSView? { keyView(id, in: snapshot, owner: owner) }
+    guard keyViewLoopDirty || nativeKeyViews.changed(target) || keyGroups.moved(self, snapshot)
+    else { return }
+    keyGroups.read(self, snapshot, target)
     nativeKeyViews.reset()
     keyViewLoopDirty = false
     keyLoopRebuildCount += 1
@@ -88,7 +91,7 @@ extension SessionView {
       nativeKeyViews.record(id, in: self, target: candidate)
       appendAtoms(views[id], &focusables)
       guard let view = candidate else { continue }
-      let rank = macTabRank(snapshot, id) ?? 0
+      let rank = keyGroups.rank(id, snapshot) ?? macTabRank(snapshot, id) ?? 0
       if rank > 0 {
         ranked.append((rank, view))
       } else if rank == 0 {
@@ -383,6 +386,8 @@ extension SessionView {
     }
     guard ready else { return shortcut }
     guard stillEligible() else { return false }
+    // A checkbox or a switch has a new value to send, and no press.
+    if let view = views[id], scriptMacToggleControl(view) { return true }
     func done() -> Bool {
       postMacDoubleClick(self, id, node.generation, mouse)
       return true
@@ -537,6 +542,7 @@ extension NSWindow {
   }
 
   func handleContentTab(_ event: NSEvent, _ host: SessionView, from root: NSView) -> Bool {
+    if MacKeyGroups.move(event, host, in: self) { return true }
     guard event.type == .keyDown, event.keyCode == 48,
       event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
       macInputWindow(host) === self

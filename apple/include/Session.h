@@ -10,6 +10,7 @@ bool exact_session_open(void *, const uint8_t *, size_t);
 bool exact_session_receive_state(void *, const uint8_t *, size_t);
 int32_t exact_session_widget_values(void *, const uint8_t *, size_t, const uint8_t **, size_t *);
 bool exact_widget_settle(void *, const uint8_t *, size_t);
+bool exact_widget_choose(void *, const uint8_t *, size_t);
 bool exact_watch_clock(void *, double (*)(void));
 bool exact_watch_time(void *, double unix_ms, double utc_offset);
 bool exact_watch_wake(void *);

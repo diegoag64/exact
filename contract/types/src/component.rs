@@ -536,6 +536,8 @@ pub(crate) fn check_component_expanded(
                 .enumerate()
                 .map(|(j, (arg, before))| match before {
                     Ty::Unknown => Ty::Unknown,
+                    // A `threshold` is a literal.
+                    before if j > 0 && r.source == "exactGeometry" => before.clone(),
                     _ => {
                         // A write since may have given its branches two types.
                         let t = sink.keep(infer(arg, arguments, shapes));
@@ -1019,7 +1021,7 @@ fn refine_element_handlers(
                     | "error"
                     | "pictureinpictureerror" => vec![Ty::String],
                     "timeupdate" | "durationchange" => vec![Ty::Number],
-                    "hover" | "fullscreenchange" => vec![Ty::Bool],
+                    "hover" | "fullscreenchange" | "accessibilityfocuschange" => vec![Ty::Bool],
                     "select" if field => vec![Ty::Record("InputEvent".into())],
                     "select" => vec![Ty::Record("MarkdownSelection".into())],
                     "scroll" | "pan" | "panrelease" | "detentrelease" | "heightrelease"
@@ -1244,7 +1246,7 @@ pub(crate) fn state_type(s: &Binding, scope: &Scope, shapes: &Shapes) -> Result<
     if let Some(input) = shapes.defaulted_inputs.get(&declared.span()) {
         return Ok(without_inferred_maxima(input.clone()));
     }
-    let declared = shapes.resolve_value_with(declared, || format!("state `{}`", s.name))?;
+    let declared = shapes.resolve_value_with(declared, || format!("state `{}`", shown(&s.name)))?;
     let t = infer(value, scope, shapes)?;
     super::fits(&declared, &t, value, scope, shapes).ok_or_else(|| {
         TypeError::new(

@@ -332,3 +332,9 @@ fn typechecks(host: &SelectedPlan) {
     args.extend(super::path_args(super::host_sources(host, work, true)));
     super::run_swift(&args, work).unwrap();
 }
+
+#[test]
+fn the_shared_host_of_this_mac_skips_whole_program_optimization() {
+    let host = dynamic_dev_selection(crate::DEFAULT_MIN_OS);
+    assert!(host.archive_plan.development && host.archive_plan.quick);
+}

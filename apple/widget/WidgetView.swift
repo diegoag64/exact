@@ -27,16 +27,12 @@ struct WidgetContent: View {
     ![.systemMedium, .systemLarge, .systemExtraLarge].contains(family)
   }
 
-  private var bodySize: CGFloat {
-    let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(textSize))
-    return UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize
-  }
-
   @ViewBuilder private func content(_ size: CGSize) -> some View {
     let drawn = entry.plan.flatMap { plan in
       do {
         return try widgetFrame(
-          plan: plan, props: entry.props, size: size, body: bodySize, date: entry.date)
+          plan: plan, props: entry.props, choices: entry.choices, size: size, body: textSize.body,
+          date: entry.date)
       } catch {
         NSLog("widget %@: %@", entry.kind, String(describing: error))
         return nil
@@ -63,10 +59,8 @@ struct WidgetContent: View {
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .widgetURL(small ? items.lazy.compactMap(\.link).first : nil)
         .containerBackground(for: .widget) {
-          if let ground = items.first?.paint,
-            (ground.background_light | ground.background_dark) & 255 != 0
-          {
-            colour(ground.background_light, ground.background_dark, scheme)
+          if let ground = ground(items, scheme) {
+            ground
           } else {
             Rectangle().fill(.background)
           }
@@ -79,6 +73,22 @@ struct WidgetContent: View {
   }
 }
 
+extension DynamicTypeSize {
+  /// The size of a text without one.
+  var body: CGFloat {
+    let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(self))
+    return UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).pointSize
+  }
+}
+
+/// The background of the first box, which the system draws to the edge.
+func ground(_ items: [WidgetItem], _ scheme: ColorScheme) -> Color? {
+  guard let paint = items.first?.paint,
+    (paint.background_light | paint.background_dark) & 255 != 0
+  else { return nil }
+  return colour(paint.background_light, paint.background_dark, scheme)
+}
+
 private func colour(_ light: UInt32, _ dark: UInt32, _ scheme: ColorScheme) -> Color {
   let rgba = scheme == .dark ? dark : light
   return Color(
@@ -86,7 +96,7 @@ private func colour(_ light: UInt32, _ dark: UInt32, _ scheme: ColorScheme) -> C
     blue: Double(rgba >> 8 & 255) / 255, opacity: Double(rgba & 255) / 255)
 }
 
-private struct WidgetItemView: View {
+struct WidgetItemView: View {
   let item: WidgetItem
   let date: Date
   @Environment(\.colorScheme) private var scheme

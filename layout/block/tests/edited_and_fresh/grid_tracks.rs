@@ -608,3 +608,34 @@ fn rows_share_what_a_small_flex_factor_leaves_after_an_edit() {
         assert!(grids.eq(heights));
     }
 }
+
+/// An item wider than its lane widens it only where the lane's minimum is automatic.
+#[test]
+fn a_lane_gets_or_loses_its_automatic_minimum() {
+    let lanes = |automatic: [bool; 2]| {
+        let mut lanes = grid(Display::GridLanes, 2);
+        lanes.size[0] = px(25.);
+        lanes.gap = [px(5.); 2];
+        for (column, automatic) in lanes.grid.columns.iter_mut().zip(automatic) {
+            if automatic {
+                *column = GridTrackSize::Fr(1.);
+            }
+        }
+        lanes
+    };
+    let ratio = BoxStyle {
+        aspect_ratio: Some(AspectRatio::new(2., 1.)),
+        ..style(Display::Block)
+    };
+    let all = [[false; 2], [true, false], [false, true], [true; 2]];
+    for second in [ratio, sized(LengthValue::Auto, px(5.))] {
+        for (first, then) in all.iter().flat_map(|a| all.iter().map(move |b| (*a, *b))) {
+            let items = vec![
+                node(sized(px(15.), LengthValue::Auto), vec![]),
+                node(second.clone(), vec![]),
+            ];
+            let page = node(style(Display::Block), vec![node(lanes(first), items)]);
+            assert_fresh(page, &[then, first].map(|to| Edit::Style(1, lanes(to))));
+        }
+    }
+}

@@ -70,6 +70,7 @@ fn read_value(tag: u8, input: &mut &[u8]) -> Result<StyleValue, CoreFault> {
     Ok(match tag {
         1 => V::Length(i32_le(input)?),
         30 => V::ControllerMargin(i32_le(input)?),
+        40 => V::ReadableInset(i32_le(input)?),
         33 => V::ControllerPadding(i32_le(input)?, i32_le(input)?),
         2 => V::Percent(i32_le(input)?),
         3 => V::Auto,
@@ -178,6 +179,7 @@ fn write_value(out: &mut Vec<u8>, value: StyleValue) {
     match value {
         V::Length(x) => word(out, 1, x as u32),
         V::ControllerMargin(x) => word(out, 30, x as u32),
+        V::ReadableInset(x) => word(out, 40, x as u32),
         V::ControllerPadding(a, b) => pair(out, 33, a as u32, b as u32),
         V::Percent(x) => word(out, 2, x as u32),
         V::Auto => out.push(3),
@@ -430,7 +432,7 @@ fn a_changed_bit_is_refused_or_reads_back_as_written() {
 }
 
 #[test]
-fn linked_lengths_round_trip_only_on_sizes_positions_and_padding_with_a_finite_term() {
+fn linked_lengths_round_trip_only_where_a_calculation_applies_with_a_finite_term() {
     let size = |id, px: f64| StyleValue::MathPx(id, px.to_le_bytes());
     let value = size(7, -17.375);
     let mut encoded = Vec::new();
@@ -441,13 +443,14 @@ fn linked_lengths_round_trip_only_on_sizes_positions_and_padding_with_a_finite_t
     let offsets = P::TOP.0..=P::LEFT.0;
     let limits = P::MIN_WIDTH.0..=P::MAX_HEIGHT.0;
     let padding = P::PAD_TOP.0..=P::PAD_LEFT.0;
-    for property in [P::HEIGHT, P::WIDTH, P::FONT_SIZE]
+    let margins = P::MARGIN_TOP.0..=P::MARGIN_LEFT.0;
+    for property in [P::HEIGHT, P::WIDTH, P::FONT_SIZE, P::FLEX_BASIS]
         .into_iter()
-        .chain(offsets.chain(limits).chain(padding).map(P))
+        .chain(offsets.chain(limits).chain(padding).chain(margins).map(P))
     {
         assert!(property.accepts(value));
     }
-    assert!(!StylePropId::MARGIN_TOP.accepts(value));
+    assert!(!StylePropId::ROW_GAP.accepts(value));
     assert!(!StylePropId::WIDTH.accepts(size(0, 1.)));
     assert!(!StylePropId::WIDTH.accepts(size(1, f64::INFINITY)));
     assert!(core::mem::size_of::<StyleValue>() <= 12);
@@ -467,4 +470,23 @@ fn controller_padding_requires_two_distances_and_a_side() {
     }
     assert!(!StylePropId::PAD_TOP.accepts(value));
     assert!(!StylePropId::MARGIN_LEFT.accepts(value));
+}
+
+#[test]
+fn a_readable_inset_is_a_distance_at_the_start_or_the_end() {
+    let value = StyleValue::ReadableInset(1024);
+    let mut encoded = Vec::new();
+    write_value(&mut encoded, value);
+    assert_eq!(read_value(encoded[0], &mut &encoded[1..]), Ok(value));
+    assert!(read_value(encoded[0], &mut &encoded[1..4]).is_err());
+    for side in [
+        StylePropId::PAD_LEFT,
+        StylePropId::PAD_RIGHT,
+        StylePropId::MARGIN_LEFT,
+        StylePropId::MARGIN_RIGHT,
+    ] {
+        assert!(side.accepts(value));
+        assert!(!side.accepts(StyleValue::ReadableInset(-1)));
+    }
+    assert!(!StylePropId::PAD_TOP.accepts(value));
 }

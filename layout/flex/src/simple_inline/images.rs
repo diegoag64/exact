@@ -56,22 +56,6 @@ fn open_sizes_are_simple(
         && has_ratio()
 }
 
-/// The answer for an image with an automatic size. The general solver has to find what the natural
-/// size of an image with two sizes decides.
-#[cold]
-#[inline(never)]
-pub(super) fn measure_item_image(
-    s: &BoxStyle,
-    src: &dyn MeasureLeaf,
-    known: [Option<U>; 2],
-) -> Option<(U, U, U, Option<U>)> {
-    if !s.leaf_sizing.is_replaced() || !s.size.contains(&LengthValue::Auto) {
-        return None;
-    }
-    let [w, h] = measure_image(src, known)?;
-    Some((w, w, h, None))
-}
-
 /// Gives the images among the items of a resolved line what a text's box does not need: a width
 /// from their height, in a column. Returns whether a height that the row gets later leaves their
 /// widths, or `None` for an image that the general solver has to size.

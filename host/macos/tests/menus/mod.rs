@@ -1,4 +1,4 @@
-use super::{exercise_window, workspace_root};
+use super::{build_window_fixture, exercise_window, run_window, workspace_root, WindowMode};
 
 #[test]
 #[ignore = "builds a macOS app and checks the live AppKit menu bar offscreen"]
@@ -257,6 +257,29 @@ fn a_key_reaches_only_the_page_in_front() {
 }
 
 #[test]
+#[ignore = "presses the commands of the AppKit menu bar offscreen"]
+fn option_reveals_a_second_command_in_the_menu_bar() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        include_str!("placement.contract"),
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Placement","id":"org.example.placement"}}"#,
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-placement-window"),
+        "Placement",
+        include_str!("PlacementWindow.swift"),
+        false,
+    );
+}
+
+#[test]
 fn menu_names_and_sections_keep_the_existing_placement_rules() {
     let source = include_str!("app.contract");
     contract::compile(source).expect("named menu with sections and a Dock command");
@@ -301,6 +324,8 @@ fn dock_callback_follows_the_placement_token() {
         ("menu(Move To…) dock", true),
         ("menu(Move dock here)", false),
         ("menu(dock)", false),
+        ("menu(My alternate command)", false),
+        ("menu(Read only here)", false),
         ("status", false),
         ("menu(status)", false),
         ("menu(Show status)", false),
@@ -320,6 +345,10 @@ fn dock_callback_follows_the_placement_token() {
         .unwrap();
         let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("Menu"), true);
         let (_, links) = emit_links(&selected);
+        assert!(
+            !selected.menu_only && !selected.menu_alternates,
+            "{placement}"
+        );
         assert_eq!(links.contains("applicationDockMenu"), dock, "{placement}");
         assert_eq!(
             links.contains("NSStatusBar.system"),
@@ -582,8 +611,87 @@ fn only_a_japanese_app_or_the_shared_host_links_menu_titles() {
         assert_eq!(plist.contains("<string>編集</string>"), linked, "{lang}");
         assert!(plist.contains(&format!("<string>{lang}</string>")));
     }
+    // Several strings tables bring the titles of each, whatever the first one is.
+    let app = tempfile::tempdir().unwrap();
+    let strings = app.path().join("strings");
+    std::fs::create_dir(&strings).unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        "component App:\n  state count = 0 persist\n  view:\n    text t(\"hi\")\n",
+    )
+    .unwrap();
+    config.lang = "en".to_owned();
+    for (table, linked) in [("en", false), ("fr", false), ("ja", true)] {
+        std::fs::write(strings.join(format!("{table}.json")), r#"{"hi":"Hi"}"#).unwrap();
+        let (plan, _) = exact_macos::build::compile_app_plan(app.path()).unwrap();
+        let (_, links) = emit_links(&select_for_plan(&plan, &config, true));
+        assert_eq!(links.contains("ExactMenuTables"), linked, "{table}");
+        assert!(!links.contains("ExactLanguageChoice"));
+    }
     let shared = dynamic_dev_selection(DEFAULT_MIN_OS);
-    assert!(emit_links(&shared).1.contains("ExactMenuTitles"));
+    let (_, links) = emit_links(&shared);
+    assert!(links.contains("ExactMenuTitles") && links.contains("ExactLanguageChoice"));
+}
+
+#[test]
+#[ignore = "launches one app in several languages and reads its AppKit menu bar"]
+fn the_standard_menus_speak_the_language_of_the_app() {
+    let app = tempfile::tempdir().unwrap();
+    let strings = app.path().join("strings");
+    std::fs::create_dir(&strings).unwrap();
+    std::fs::write(strings.join("en.json"), r#"{"mark":"Mark"}"#).unwrap();
+    std::fs::write(strings.join("ja.json"), r#"{"mark":"既読"}"#).unwrap();
+    std::fs::write(
+        app.path().join("app.contract"),
+        r#"component App:
+  state marked = 0
+  action mark:
+    marked = marked + 1
+  action english:
+    setLocale("en")
+  view:
+    column width=400 height=300:
+      text t("mark") testId="shown"
+      button t("mark") -exact-menu="edit" press=mark
+      button "English" press=english testId="english"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Languages","id":"org.example.languages"}}"#,
+    )
+    .unwrap();
+    let home = build_window_fixture(
+        app.path(),
+        &workspace_root().join("target/macos-language-window"),
+        "Languages",
+        include_str!("LanguagesWindow.swift"),
+        WindowMode::Offscreen,
+    );
+    let launch = |languages, shown, step, extra: &[&str]| {
+        let args = ["-AppleLanguages", languages, "-Shown", shown, "-Step", step];
+        let args = std::iter::once("--exact-background")
+            .chain(args)
+            .chain(extra.iter().copied());
+        run_window(&home, "Languages", args);
+    };
+    // Finnish and French have no table. The probe keeps its choice apart from the app's.
+    launch("(ja-JP)", "ja", "", &[]);
+    launch("(en-GB, ja-JP)", "en", "", &[]);
+    launch("(fr-FR, ja-JP)", "ja", "", &[]);
+    launch("(fi-FI)", "en", "", &[]);
+    let probe = [
+        "--exact-probe",
+        "report.json",
+        "--exact-settings-dir",
+        "settings",
+    ];
+    launch("(ja-JP)", "ja", "english", &probe);
+    launch("(ja-JP)", "en", "", &probe);
+    launch("(ja-JP)", "ja", "english", &[]);
+    launch("(ja-JP)", "en", "malformed", &[]);
+    launch("(ja-JP)", "ja", "", &[]);
 }
 
 #[test]

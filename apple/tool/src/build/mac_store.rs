@@ -168,14 +168,6 @@ impl Package {
                 .iter()
                 .map(|path| import_path(&directory, &imports, path))
                 .collect::<Result<_>>()?;
-            recipe.extend(strings(&[
-                "--config",
-                "profile.release.lto=\"off\"",
-                "--config",
-                "profile.release.package.exact-apple-session.codegen-units=16",
-                "--config",
-                "profile.release.package.exact-apple-inputs.codegen-units=16",
-            ]));
         }
         let mut flags = vec![
             "--extern".to_string(),

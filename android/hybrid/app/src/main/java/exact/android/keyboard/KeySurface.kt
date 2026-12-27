@@ -31,7 +31,7 @@ internal val SceneNode.takesKeys: Boolean
     get() = flags and (TAKES_KEYS or FLAG_DISABLED) == TAKES_KEYS &&
         (kind == KIND_BOX || kind == KIND_PRESSABLE || kind == KIND_SCROLL)
 
-internal open class KeyHit : CanvasHitState() {
+internal open class KeyHit : PointerHit() {
     /** The innermost element under the touch that takes keys, unless a control inside it has the touch. */
     var keysId = 0
 }
@@ -43,7 +43,7 @@ internal fun CanvasHitResult.meetKeys(node: SceneNode) {
 }
 
 /** The view that has Android's focus for whichever element of the scene takes the keys. */
-abstract class KeyCanvas(context: Context) : ControlCanvas(context) {
+abstract class KeyCanvas(context: Context) : PointerCanvas(context) {
     internal val keys = KeyFocus(this)
 
     override fun dispatchKeyEvent(event: KeyEvent) = keys.hears(event) || super.dispatchKeyEvent(event)
@@ -71,6 +71,9 @@ internal fun ExactCanvasView.commandKeys(id: Int, blur: Boolean) {
     if (!blur) keys.focus(id) else if (keys.has(id)) keys.release()
 }
 
+/** The element that takes the keys, or that took them until the canvas [left] the focus. */
+internal fun ExactCanvasView.keysNode(left: Boolean): Int? = if (left) keys.left else keys.id
+
 internal fun ExactCanvasView.syncKeys() = keys.sync()
 
 /** Tab waits for the app's answer and moves the focus only if the app let it. */
@@ -91,7 +94,11 @@ internal class KeyFocus(private val view: KeyCanvas) {
     private val canvas get() = view as ExactCanvasView
     private val scene get() = canvas.scene
     private val input get() = view.context.getSystemService(InputMethodManager::class.java)
-    private var id = 0
+    var id = 0
+        private set
+    /** The element that had the keys when another view took the focus. */
+    var left = 0
+        private set
     private var generation = 0
     private var awaitsWindow = false
     /** The accent of a dead key, for the next character. */
@@ -134,6 +141,7 @@ internal class KeyFocus(private val view: KeyCanvas) {
         if (typing) view.post {
             if (!typing && view.rootView.findFocus()?.onCheckIsTextEditor() != true) hide()
         }
+        left = id
         forget()
     }
 

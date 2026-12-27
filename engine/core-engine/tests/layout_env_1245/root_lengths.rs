@@ -318,6 +318,7 @@ fn dialog_sheet_uses_its_own_safe_rectangle_and_preserves_authored_sizes() {
         column width="100%" height=40 testId="row"
         column height="var(--exact-safe-area-inset-top, 0px)" testId="local"
         column height="env(safe-area-inset-top)" testId="window"
+        column id="saved" popover="manual" position="absolute" left=20 bottom=60 width=100 height=40 background-color="white" testId="banner"
 "#;
         let plan = compile(&if fixed {
             source.replace("width=\"100%\" height=\"100%\"", "width=230 height=160")
@@ -374,6 +375,10 @@ fn dialog_sheet_uses_its_own_safe_rectangle_and_preserves_authored_sizes() {
             assert_eq!(node_frame(&mut engine, &scene, "local").3, 0.);
             assert_eq!(node_frame(&mut engine, &scene, "window").3, 47.);
             assert_eq!(
+                node_frame(&mut engine, &scene, "banner"),
+                (20., 900., 100., 40.)
+            );
+            assert_eq!(
                 engine.update_controller(owner, sample, None, [16., 16.]),
                 Verdict::Idle
             );
@@ -397,6 +402,10 @@ fn dialog_sheet_uses_its_own_safe_rectangle_and_preserves_authored_sizes() {
         engine.resize_with_sample(resized);
         sync_snapshot(&mut engine, &mut scene);
         assert_eq!(node_frame(&mut engine, &scene, "sheet"), frame);
+        assert_eq!(
+            node_frame(&mut engine, &scene, "banner"),
+            (20., 700., 100., 40.)
+        );
         assert_eq!(engine.update_owner(owner, None), Verdict::Accepted);
         sync_snapshot(&mut engine, &mut scene);
         let original = node_frame(&mut engine, &scene, "sheet");

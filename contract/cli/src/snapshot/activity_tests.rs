@@ -114,6 +114,7 @@ fn one_activity_plan_has_all_placements_and_no_refresh() {
         "train".into(),
         Entry {
             admission: None,
+            public: [false; 8],
             declaration: Declaration::Activity(activity()),
             plan: p,
         },

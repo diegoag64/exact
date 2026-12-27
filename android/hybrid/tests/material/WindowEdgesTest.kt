@@ -1,4 +1,4 @@
-@file:Suppress("DEPRECATION")
+@file:Suppress("DEPRECATION", "UNCHECKED_CAST")
 package exact.android
 
 import android.app.Activity
@@ -17,6 +17,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -45,7 +46,7 @@ class WindowEdgesTest {
     }
 
     /** Report insets as the window manager does, through the view root. */
-    private fun deliver(bottom: Int) {
+    private fun deliver(bottom: Int, width: Int = 400, height: Int = 800) {
         val info = View::class.java.getDeclaredField("mAttachInfo").apply { isAccessible = true }.get(decor)!!
         for ((name, edge) in listOf("mContentInsets" to bottom, "mStableInsets" to 48)) {
             (info.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(info) as Rect).set(0, 24, 0, edge)
@@ -53,8 +54,8 @@ class WindowEdgesTest {
         val root = decor.parent
         root.javaClass.getDeclaredMethod("dispatchApplyInsets", View::class.java).apply { isAccessible = true }.invoke(root, decor)
         fun fixed(n: Int) = View.MeasureSpec.makeMeasureSpec(n, View.MeasureSpec.EXACTLY)
-        decor.measure(fixed(400), fixed(800))
-        decor.layout(0, 0, 400, 800)
+        decor.measure(fixed(width), fixed(height))
+        decor.layout(0, 0, width, height)
     }
 
     @Test fun thePageFillsTheWindowAndKnowsTheBarsFromTheKeyboard() {
@@ -87,6 +88,41 @@ class WindowEdgesTest {
         }
     }
 
+    @Test fun thePageHearsOfNoSizeUntilASmallWindowHasGrownBack() {
+        show(page)
+        val heard = mutableListOf<WindowSample>()
+        val insets = measureWindow(activity, 1f) { heard += it }
+        insets.attach(page)
+        deliver(48)
+        heard.clear()
+        fun shrinkAndLeave() {
+            insets.hold(page, true)
+            page.visibility = View.GONE
+            deliver(0, 160, 90)
+            // Android can say that the small window is gone before the window has its next size.
+            page.visibility = View.VISIBLE
+            insets.hold(page, false)
+            deliver(0, 160, 90)
+            assertEquals(emptyList<WindowSample>(), heard)
+        }
+        shrinkAndLeave()
+        repeat(2) { deliver(48) }
+        assertEquals(emptyList<WindowSample>(), heard)
+        // The keyboard shows that the page listens again.
+        deliver(300)
+        assertEquals(300f, heard.single().keyboard, 0f)
+        deliver(48)
+        heard.clear()
+        shrinkAndLeave()
+        // The person turned the device in the meantime.
+        activity.resources.configuration.apply {
+            screenWidthDp = 800
+            screenHeightDp = 400
+        }
+        repeat(2) { deliver(48, 800, 400) }
+        assertEquals(listOf(WindowSample(800f, 400f, insets.current.font, 24f, 0f, 48f, 0f, 0f)), heard)
+    }
+
     @Test fun thePageChoosesTheStatusIconsAndTheThemeTheButtons() {
         val scene = SceneState()
         val images = ImageStore(activity, activity.assets, HttpTransport({ error("No HTTP") }, false), { it }) {}
@@ -116,8 +152,61 @@ class WindowEdgesTest {
         assertEquals(NAVIGATION, icons())
         scene.readStatus(header, ByteBuffer.wrap(byteArrayOf(0x40)))
         assertEquals(STATUS, icons(dark = true))
+        // While it fades in or out, it has them from halfway.
+        val fade = GestureController.TransformState()
+        val gestures = canvas.gestures
+        val styles = GestureController::class.java.getDeclaredField("styles").apply { isAccessible = true }.get(gestures)
+            as MutableMap<Int, GestureController.StyleSlot>
+        val motion = CanvasMotion(0, 0, 0, 0f, 0f, 1f, null)
+        for ((ends, drawn, wins) in listOf(
+            Triple(0f to 1f, 0f, false), Triple(0f to 1f, 0.4f, false), Triple(0f to 1f, 0.6f, true), Triple(0f to 1f, Float.NaN, true),
+            Triple(1f to 0f, 1f, true), Triple(1f to 0f, 0.6f, true), Triple(1f to 0f, 0.4f, false), Triple(1f to 0f, Float.NaN, false),
+            Triple(0f to 0.4f, 0.1f, false), Triple(0f to 0.4f, 0.3f, true), Triple(0f to 0.4f, Float.NaN, true),
+            Triple(0.6f to 0f, 0.2f, false),
+            Triple(0.4f to 0f, 0.3f, true), Triple(0.4f to 0f, 0.1f, false),
+            // A header that is seen at both ends keeps them.
+            Triple(0.4f to 1f, 0.4f, true), Triple(1f to 0.4f, 0.5f, true),
+        )) {
+            val (from, to) = ends
+            styles[header.id] = GestureController.StyleSlot(0, motion, to, fade, from)
+            header.opacity = to
+            fade.opacityOverride = drawn
+            assertEquals("from $from to $to, drawn at $drawn", if (wins) STATUS else 0, icons(dark = true))
+        }
+        header.opacity = 1f
+        styles[header.id] = GestureController.StyleSlot(0, motion, 1f, fade, Float.NaN)
+        fade.opacityOverride = 0.2f
+        assertEquals("keyframe", 0, icons(dark = true))
+        fade.opacityOverride = Float.NaN
+        fade.opacity = 0.2f
+        assertEquals("gesture", 0, icons(dark = true))
+        fade.opacity = 0.6f
+        assertEquals(STATUS, icons(dark = true))
         // Below the bar it has no say.
         header.y = 100f
         assertEquals(0, icons(dark = true))
+    }
+
+    @Config(application = ExactApplication::class)
+    @Test fun aModeThatChangesInAPauseShowsAfterIt() {
+        val app = Robolectric.buildActivity(ExactActivity::class.java)
+        val shown = app.get().apply { setTheme(android.R.style.Theme_DeviceDefault_Light_NoActionBar) }
+        // This window has no native engine. Keep the owner from opening a plan or loading JNI.
+        shown.owner.close {}
+        app.create().start().resume()
+        assertEquals(false, shown.canvasView.isDarkMode)
+        app.pause()
+        // The resources change, and nothing calls onConfigurationChanged.
+        RuntimeEnvironment.setQualifiers("+night")
+        assertEquals(false, shown.canvasView.isDarkMode)
+        app.resume()
+        if (VIEWPORT_SCHEME) {
+            // The window has sampled the new mode but must wait for the scene that uses it.
+            shown.canvasView.primitives.themeState.sampleScheme(true, false) { error("Resume missed night mode") }
+            assertEquals(false, shown.canvasView.isDarkMode)
+        } else {
+            assertEquals(true, shown.canvasView.isDarkMode)
+        }
+        app.pause().stop().destroy()
     }
 }

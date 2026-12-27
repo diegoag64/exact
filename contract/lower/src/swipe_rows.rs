@@ -508,6 +508,23 @@ pub(crate) fn written(node: &Node, row: &dyn Fn(&Node) -> Node) -> Option<Node> 
     })
 }
 
+/// Whether the border `value` draws nothing in each case it can take: a zero width, the style
+/// `"none"`, or unset.
+fn borderless(value: &Expr) -> bool {
+    match value {
+        Expr::Number(n, _) => *n == 0.0,
+        Expr::Str(text, _) => {
+            let text = text.trim();
+            let number = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+            text == "none" || number.parse() == Ok(0.0)
+        }
+        Expr::None(_) => true,
+        Expr::Ternary(_, yes, no, _) => borderless(yes) && borderless(no),
+        Expr::Typed(inner, ..) => borderless(inner),
+        _ => false,
+    }
+}
+
 /// `content` styled as the grouped row it stands for, and the sheet rows
 /// its swipe's scroll takes: the row's box in the card, and the swipe's
 /// leading margin. The row's own leading inset gives way to the swipe's:
@@ -528,6 +545,13 @@ fn swiped(content: &Node, row: &dyn Fn(&Node) -> Node, span: Span) -> (Node, Vec
     let boxed = |a: &Attr| BOX.iter().any(|b| a.name == mark(b));
     let inset = mark("padding-left");
     let mut outer: Vec<Attr> = attrs.iter().filter(|a| boxed(a)).cloned().collect();
+    // An author's border of nothing hides the line under or over the row, which is now the
+    // scroll's. It draws nothing on the content.
+    let hides = |a: &Attr| {
+        let side = a.name.trim_end_matches("-width").trim_end_matches("-style");
+        matches!(side, "border" | "border-top" | "border-bottom") && borderless(&a.value)
+    };
+    outer.extend(attrs.iter().filter(|a| hides(a)).cloned());
     outer.push(s(&mark("margin-left"), &metric("swipe-margin"), span));
     // A scroll written as wide as its card still ends with it.
     outer.push(s(&mark("max-width"), &metric("swipe-max-width"), span));
@@ -852,6 +876,7 @@ impl At {
                             without_inherited: &|_| None,
                             inspect: false,
                             cx: None,
+                            follow: crate::grouped::Follow::Never,
                         },
                     )
                 }))

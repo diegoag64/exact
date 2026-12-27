@@ -35,17 +35,27 @@ fn static_publication_preserves_manifest_admission_issues() {
                 development,
                 fragment: None,
             });
-            for (id, pointer, remedy) in [
-                ("manifest-grant-missing", "/grants/-", "clipboard.read"),
-                ("manifest-package-unused", "/packages/1", device.as_str()),
+            for (id, file, pointer, remedy) in [
+                (
+                    "manifest-grant-missing",
+                    "app.contract",
+                    None,
+                    "clipboard.read",
+                ),
+                (
+                    "manifest-package-unused",
+                    "app.json",
+                    Some("/packages/1"),
+                    device.as_str(),
+                ),
             ] {
                 let error = envelope
                     .findings
                     .iter()
                     .find(|row| row.id == id)
                     .unwrap_or_else(|| panic!("{:#?}", envelope.findings));
-                assert_eq!(error.range.as_ref().unwrap().file, "app.json");
-                assert_eq!(error.actual.as_deref(), Some(pointer));
+                assert_eq!(error.range.as_ref().unwrap().file, file);
+                assert_eq!(error.actual.as_deref(), pointer);
                 assert!(
                     serde_json::to_string(&error.fixes[0])
                         .unwrap()

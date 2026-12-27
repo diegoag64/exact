@@ -498,7 +498,7 @@ fn a_host_that_lacks_a_list_look_refuses_it_by_name() {
     for (style, title, word, line, refused) in [
         ("inset-grouped", text, "", 0, &[][..]),
         ("inset-grouped compact", text, "`compact`", 5, &["ios"]),
-        ("plain readable", text, "`readable`", 5, &["ios"]),
+        ("plain readable", text, "", 0, &[]),
         ("grouped", strong, "`strong`", 8, &["ios", "macos"]),
         // The ordinary heading of a plain list needs nothing of its host.
         ("plain", strong, "", 0, &[]),
@@ -511,8 +511,7 @@ fn a_host_that_lacks_a_list_look_refuses_it_by_name() {
                 let plan = if map.is_some() { &plan } else { &saved };
                 let checked = contract::check_plan_target(plan, target, map, path);
                 let case = format!("{style}, {title} on {target}, mapped {}", map.is_some());
-                // Ordinary margins leave no trace in a plan without its sources.
-                if !refused.contains(&target) || map.is_none() && word == "`readable`" {
+                if !refused.contains(&target) {
                     checked.unwrap_or_else(|e| panic!("{case}: {e:?}"));
                     continue;
                 }

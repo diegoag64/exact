@@ -33,11 +33,9 @@ test "read":
 }
 
 #[test]
-fn only_the_web_publisher_takes_a_websocket_source() {
+fn only_the_web_and_apple_targets_open_a_websocket_source() {
     let app = App::new("socket-target");
-    app.write(
-        "app.contract",
-        r#"type Update = {
+    let source = r#"type Update = {
   message: string,
 }
 source updates() -> Update:
@@ -50,26 +48,56 @@ component App:
     count = count + 1
   view:
     text `${count} ${value.message}`
-"#,
-    );
+"#;
+    app.write("app.contract", source);
     app.write(
         "app.json",
         r#"{"app":{"id":"dev.exact.test","name":"Test"},
           "grants":["net.websocket wss://example.test"],
           "event_streams":{"value":{"on_event":"record","idle_ms":30000}}}"#,
     );
-    let mut args = PLAIN.to_vec();
-    args.extend(["--target", "ios"]);
-    let errors = diagnostics(&app.run(&args), 1);
-    assert_eq!(errors[0]["id"], "source-line", "{errors:?}");
-    assert_eq!(errors[0]["line"], 4);
+    let run = |target| {
+        let mut args = PLAIN.to_vec();
+        args.extend(["--target", target]);
+        app.run(&args)
+    };
+    let publish = || {
+        let path = app.0.join("app.contract");
+        contract::compile_path_mapped_with_omissions_and_warnings(&path, false, &mut Vec::new())
+    };
+    assert_eq!(publish().unwrap().0.fetches.len(), 1);
+    for target in ["ios", "macos"] {
+        assert!(run(target).status.success(), "{target}");
+    }
+    std::fs::remove_file(app.0.join("out.plan")).unwrap();
+    for target in ["android", "linux", "windows"] {
+        let errors = diagnostics(&run(target), 1);
+        assert_eq!(errors[0]["id"], "source-line", "{errors:?}");
+        assert_eq!(errors[0]["line"], 4);
+        let message = errors[0]["message"].as_str().unwrap();
+        assert!(message.contains("requires the web publisher or an iOS or macOS build"));
+        assert!(!app.0.join("out.plan").exists());
+    }
+    // A browser cannot set a request header.
+    let header = |line: &str| {
+        let line = format!("/updates\"\n  header {line}\n");
+        app.write("app.contract", &source.replace("/updates\"\n", &line));
+    };
+    header(r#""Authorization" "Bearer key""#);
+    for target in ["ios", "macos"] {
+        assert!(run(target).status.success(), "{target}");
+    }
+    let refused = publish().err().unwrap();
+    assert!((refused[0].message).contains("A browser cannot set `Authorization`"));
+    header(r#""Sec-WebSocket-Key" "key""#);
+    assert_eq!(diagnostics(&run("ios"), 1)[0]["id"], "source-line");
+    let protocol = r#""Sec-WebSocket-Protocol" "prices""#;
+    header(protocol);
+    assert!(run("ios").status.success());
+    header(&format!("{protocol}\n  header {protocol}"));
+    let errors = diagnostics(&run("ios"), 1);
     let message = errors[0]["message"].as_str().unwrap();
-    assert!(message.contains("`updates` requires the web publisher"));
-    assert!(!app.0.join("out.plan").exists());
-    let path = app.0.join("app.contract");
-    let web =
-        contract::compile_path_mapped_with_omissions_and_warnings(&path, false, &mut Vec::new());
-    assert_eq!(web.unwrap().0.fetches.len(), 1);
+    assert!(message.contains("is written twice"), "{message}");
 }
 
 #[test]
@@ -89,25 +117,16 @@ component App:
     let manifest = r#"{"app":{"id":"dev.exact.test","name":"Test"},
       "event_streams":{"value":{"on_event":"record"}}}"#;
     app.write("app.json", manifest);
-    for (target, read) in [
-        ("ios", true),
-        ("macos", true),
-        ("android", false),
-        ("linux", true),
-        ("windows", true),
-    ] {
+    for target in ["ios", "macos", "android", "linux", "windows"] {
         let mut args = PLAIN.to_vec();
         args.extend(["--target", target]);
         let run = app.run(&args);
-        if read {
-            assert!(run.status.success(), "{target}: {run:?}");
-            continue;
-        }
-        let errors = diagnostics(&run, 1);
-        assert_eq!(errors[0]["id"], "event-stream-target", "{target}");
-        let message = errors[0]["message"].as_str().unwrap();
-        assert!(message.contains("Android") && message.contains("answers once"));
+        assert!(run.status.success(), "{target}: {run:?}");
     }
+    let errors = diagnostics(&app.run(PLAIN), 1);
+    assert_eq!(errors[0]["id"], "event-stream-target");
+    let message = errors[0]["message"].as_str().unwrap();
+    assert!(message.contains("answers once"));
     // A name outside the root component is an error on a native target too.
     app.write("app.json", &manifest.replace("\"value\"", "\"other\""));
     let mut args = PLAIN.to_vec();
@@ -115,6 +134,62 @@ component App:
     let errors = diagnostics(&app.run(&args), 1);
     let message = errors[0]["message"].as_str().unwrap();
     assert!(message.contains("must select one declared root resource"));
+}
+
+/// Only a web page has a server to complete the path of `origin serving`.
+#[test]
+fn a_native_stream_needs_an_absolute_address() {
+    let app = App::new("event-stream-address");
+    app.write(
+        "app.json",
+        r#"{"app":{"id":"dev.exact.test","name":"Test"},
+          "event_streams":{"value":{"on_event":"record"}}}"#,
+    );
+    let write = |address: &str, gate: &str| {
+        let source = format!(
+            r#"type Page = {{ platform: string }}
+source updates() -> string:
+  {address}
+component App:
+  resource page = exactPage() as shape Page
+  derive web = page.platform == "web"
+  state open = true
+  resource value = updates(){gate} as shape string else empty()
+  state count = 0
+  action record:
+    count = count + 1
+  view:
+    text `${{count}} ${{value}}`
+"#
+        );
+        app.write("app.contract", &source);
+    };
+    let run = |address: &str, gate: &str, target: &str| {
+        write(address, gate);
+        app.run(&[PLAIN, &["--target", target]].concat())
+    };
+    let path = "origin serving\n  url \"/updates\"";
+    let full = "url \"https://example.test/updates\"";
+    for target in ["ios", "macos", "android", "linux", "windows"] {
+        assert!(run(full, "", target).status.success(), "{target}");
+        for gate in ["", " when open", " when open || web"] {
+            let errors = diagnostics(&run(path, gate, target), 1);
+            assert_eq!(errors[0]["id"], "source-line", "{target}{gate}: {errors:?}");
+            assert_eq!(errors[0]["line"], 3);
+            let message = errors[0]["message"].as_str().unwrap();
+            assert!(message.contains("write an absolute `url`"), "{message}");
+        }
+        // The gate never opens the stream here.
+        for gate in [" when web", " when open && page.platform == \"web\""] {
+            let run = run(path, gate, target);
+            assert!(run.status.success(), "{target}{gate}: {run:?}");
+        }
+    }
+    for address in [path, full] {
+        write(address, "");
+        let entry = app.0.join("app.contract");
+        contract::compile_path_mapped_with_omissions(&entry, false).unwrap();
+    }
 }
 
 #[test]
@@ -141,7 +216,7 @@ fn the_accept_header_of_a_stream_selects_ndjson_and_nothing_else() {
         let plan = contract::compile(&source).unwrap();
         contract::Manifest::read(&app.0)
             .unwrap()
-            .native_streams(&plan, true)
+            .native_streams(&plan, true, false)
     };
     assert_eq!(rows("").unwrap(), "value record - - 60000 0 0");
     let ndjson = rows("  header \"accept\" \"Application/X-NDJSON\"\n");
@@ -798,6 +873,11 @@ component App:
         contract::reached_module_slices(&plan),
         [("@exact/maps".into(), "core".into())]
     );
+    // An app without points carries none of their records.
+    assert!(plan
+        .strings
+        .iter()
+        .all(|s| !s.contains("MapPoints") && !s.contains("MapFilter")));
     contract::check_plan_target(&plan, "ios", None, &file).unwrap();
     for target in ["linux", "windows", "tvos"] {
         let saved = contract::check_plan_target(&plan, target, None, &file).unwrap_err();
@@ -953,6 +1033,243 @@ component App:
     for target in ["android", "web"] {
         assert!(refusal(&muted, target).contains("styleUrl"), "{target}");
     }
+}
+
+#[test]
+fn a_map_takes_points_from_a_file_on_android_and_the_web() {
+    use exact_module_schema::local::maps::Level;
+    let app = App::new("map-points");
+    app.write("app.json", r#"{"app":{"id":"example.shops","name":"Shops"},"packages":["@exact/maps"],"config":{"@exact/maps":{"styleUrl":"/style.json"}}}"#);
+    let point = |more: &str| {
+        format!(
+            r#"{{"type":"FeatureCollection","features":[{{"type":"Feature"{more},"geometry":{{"type":"Point","coordinates":[2,1]}},"properties":{{}}}}]}}"#
+        )
+    };
+    app.write("assets/shops.geojson", &point(r#","id":"a""#));
+    app.write("assets/unnamed.geojson", &point(""));
+    let source = r##"use Map, MapCenter, MapFilter from "@exact/maps"
+component App:
+  state chosen = ""
+  state kinds: string[] = []
+  action choose(id: string):
+    chosen = id
+  view:
+    map center=MapCenter(latitude=1, longitude=2) zoom=12 width=300 height=320 pointpress=choose:
+      map-points src="assets/shops.geojson" cluster color="AccentColor" filter=(kinds.length == 0 ? none : some(MapFilter(property="kind", values=kinds)))
+      if chosen == "":
+        map-points src="https://example.com/more.geojson" color="light-dark(#a92d21, #ff9b90)"
+      map-marker id="home" coordinate=MapCenter(latitude=1, longitude=2) label="Home"
+"##;
+    let path = app.0.join("app.contract");
+    let check = |source: &str, target: &str| {
+        app.write("app.contract", source);
+        let mut session = contract::CompileSession::default();
+        let checked = session.check_target(&path, Some(target), &mut Default::default());
+        let contract::PortCompiled::Ordinary(plan, map) = checked.map_err(|e| e[0].to_string())?
+        else {
+            unreachable!("the app has no port");
+        };
+        contract::check_plan_target(&plan, target, Some(&map), &path)
+            .map_err(|e| e[0].to_string())?;
+        Ok::<_, String>(Level::of(&plan))
+    };
+    for target in ["android", "web"] {
+        assert_eq!(check(source, target), Ok(Level::Points), "{target}");
+    }
+    for target in ["ios", "macos"] {
+        let refused = check(source, target).unwrap_err();
+        assert!(
+            refused.contains("`map-points` needs Android or the web"),
+            "{target}: {refused}"
+        );
+        let without: Vec<_> = source
+            .lines()
+            .filter(|l| !l.contains("map-points"))
+            .collect();
+        let without = without.join("\n").replace("if chosen == \"\":", "if chosen == \"\":\n        map-marker id=\"b\" coordinate=MapCenter(latitude=1, longitude=3) label=\"B\"");
+        assert_eq!(check(&without, target), Ok(Level::Layers), "{target}");
+    }
+    for (from, to, says) in [
+        ("shops.geojson", "none.geojson", "not a file of the app"),
+        (
+            "assets/shops.geojson",
+            "/assets/shops.geojson",
+            "not a file of the app",
+        ),
+        ("shops.geojson", "unnamed.geojson", "Feature 1 needs an id"),
+        ("https://example.com", "http://example.com", "https://"),
+        (r#""AccentColor""#, r#""red""#, "light-dark()"),
+        ("values=kinds", "values=chosen", "values"),
+        ("src=\"assets/shops.geojson\"", "", "src"),
+        (" cluster color", " cluster id=\"a\" color", "id"),
+    ] {
+        let wrong = source.replacen(from, to, 1);
+        assert_ne!(wrong, source, "{from}");
+        let message = check(&wrong, "web").unwrap_err();
+        assert!(message.contains(says), "{to}: {message}");
+    }
+}
+
+/// The level of the map of an app that shows no points, and whether its plan names their records.
+fn map_without_points(
+    name: &str,
+    child: &str,
+    target: &str,
+) -> (exact_module_schema::local::maps::Level, bool) {
+    let app = App::new(name);
+    app.write("app.json", r#"{"app":{"id":"example.shops","name":"Shops"},"packages":["@exact/maps"],"config":{"@exact/maps":{"styleUrl":"/style.json"}}}"#);
+    app.write(
+        "assets/shops.geojson",
+        r#"{"type":"FeatureCollection","features":[]}"#,
+    );
+    let source = r#"use Map, MapCenter from "@exact/maps"
+component App:
+  state points = 100
+  view:
+    column:
+      map center=MapCenter(latitude=1, longitude=2) zoom=12 width=300 height=320CHILD
+      text `Earn ${points} points`
+"#;
+    app.write("app.contract", &source.replace("CHILD", child));
+    let path = app.0.join("app.contract");
+    let mut session = contract::CompileSession::default();
+    let checked = session.check_target(&path, Some(target), &mut Default::default());
+    let contract::PortCompiled::Ordinary(plan, map) = checked.unwrap() else {
+        unreachable!("the app has no port");
+    };
+    contract::check_plan_target(&plan, target, Some(&map), &path).unwrap();
+    let named = plan
+        .strings
+        .iter()
+        .any(|s| s.contains("MapFilter") || s.contains("MapUser"));
+    (exact_module_schema::local::maps::Level::of(&plan), named)
+}
+
+#[test]
+fn points_in_a_branch_that_never_shows_link_no_code() {
+    let child = ":\n        if false:\n          map-points src=\"assets/shops.geojson\"";
+    for target in ["ios", "macos", "android", "web"] {
+        let (level, _) = map_without_points("map-points-hidden", child, target);
+        assert_eq!(
+            level,
+            exact_module_schema::local::maps::Level::Camera,
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn the_word_points_brings_no_records_of_points() {
+    let (_, named) = map_without_points("map-points-word", "", "web");
+    assert!(!named);
+}
+
+#[test]
+fn only_the_web_draws_a_supplied_position() {
+    use exact_module_schema::local::maps::Level;
+    let app = App::new("map-user");
+    app.write("app.json", r#"{"app":{"id":"example.position","name":"Position"},"packages":["@exact/maps"],"config":{"@exact/maps":{"styleUrl":"https://example.com/style.json"}}}"#);
+    let path = app.write(
+        "app.contract",
+        "use Places from \"./places.contract\"\ncomponent App:\n  view:\n    Places()\n",
+    );
+    let source = r#"use Map, MapCenter from "@exact/maps"
+type Page = { platform: string }
+component Places:
+  resource page = exactPage() as shape Page
+  derive center = MapCenter(latitude=1, longitude=2)
+  view:
+    map center=center zoom=12 width=300 height=320:
+      if page.platform == "web":
+        map-user center=center accuracy=400 heading=90
+      else:
+        map-marker id="me" coordinate=center label="Me"
+"#;
+    let check = |program: &str, target: &str| {
+        app.write("places.contract", program);
+        let mut session = contract::CompileSession::new();
+        let compiled = session.check_target(&path, Some(target), &mut Default::default())?;
+        let contract::PortCompiled::Ordinary(plan, map) = compiled else {
+            unreachable!()
+        };
+        contract::check_plan_target(&plan, target, Some(&map), &path)?;
+        Ok::<_, Vec<contract::CompileError>>(plan)
+    };
+    let web = check(source, "web").unwrap();
+    assert_eq!(Level::of(&web), Level::User);
+    assert!(!web.strings.iter().any(|s| s.contains("MapFilter")));
+    let unguarded = source
+        .replace("  resource page = exactPage() as shape Page\n", "")
+        .replace("page.platform == \"web\"", "true");
+    let portable = check(&unguarded, "web").unwrap();
+    for target in ["ios", "macos", "android"] {
+        assert_eq!(Level::of(&check(source, target).unwrap()), Level::Layers);
+        let errors = check(&unguarded, target).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e
+                .file
+                .as_deref()
+                .is_some_and(|f| f.ends_with("places.contract"))
+                && e.message.contains("`map-user`")
+                && e.message.contains("`map-marker`")),
+            "{target}: {errors:?}"
+        );
+        let saved = contract::check_plan_target(&portable, target, None, &path).unwrap_err();
+        assert!(saved[0].message.contains("`map-user`"), "{saved:?}");
+    }
+    let both = source.replace(
+        "        map-user",
+        "        map-points src=\"https://example.com/places.geojson\" cluster\n        map-user",
+    );
+    assert_eq!(
+        Level::of(&check(&both, "web").unwrap()),
+        Level::PointsAndUser
+    );
+    for (from, to, says) in [
+        ("center=center accuracy", "accuracy", "center"),
+        ("heading=90", "heading=\"north\"", "heading"),
+        ("coordinate=center", "coordinate=123", "coordinate"),
+    ] {
+        let errors = check(&unguarded.replace(from, to), "web").unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains(says)),
+            "{to}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn a_fallback_to_the_whole_program_links_its_map_layers() {
+    let app = App::new("map-fallback");
+    app.write(
+        "app.json",
+        r#"{"app":{"id":"example.fog","name":"Fog"},"packages":["@exact/maps","@exact/shader"],"config":{"@exact/maps":{"styleUrl":"/style.json"}}}"#,
+    );
+    // Only the selected program sees a literal zero for renderScale and refuses it.
+    app.write(
+        "app.contract",
+        r#"use shader from "@exact/shader"
+use Map, MapCenter from "@exact/maps"
+type Page = { platform: string }
+component App:
+  resource page = exactPage() as shape Page
+  view:
+    column:
+      map center=MapCenter(latitude=1, longitude=2) zoom=12 width=300 height=320:
+        if page.platform != "web":
+          map-user center=MapCenter(latitude=1, longitude=2)
+      canvas id="fog" surface=shader(src="assets/fog.wgsl", renderScale=(page.platform == "web" ? 0 : 1)) height=80
+"#,
+    );
+    diagnostics(
+        &app.run(&["app.contract", "--target", "web", "--json", "-o", "o.plan"]),
+        0,
+    );
+    let plan = exact_plan::Plan::decode(&fs::read(app.0.join("o.plan")).unwrap()).unwrap();
+    assert_eq!(
+        exact_module_schema::local::maps::Level::of(&plan),
+        exact_module_schema::local::maps::Level::User
+    );
 }
 
 fn conditional_markers(name: &str, declarations: &str, members: &str) {

@@ -1,9 +1,10 @@
 plugins { id 'com.android.library' version '9.4.1' }
 
 def repo = file('../../../..')
-// An app without `maxlength` links the stub, and its fields end a composition by themselves.
-def unlimited = project.hasProperty('unlimitedFields')
-layout.buildDirectory = new File(repo, unlimited ? 'target/android/unlimited-fields' : 'target/android/material-controls')
+// The fields of an app without `maxlength` end a composition by themselves. An app that reads and sets no
+// scheme takes the mode of the system by itself.
+def plain = project.hasProperty('plainHost')
+layout.buildDirectory = new File(repo, plain ? 'target/android/plain-host' : 'target/android/material-controls')
 
 // Select every optional provider, as the full JVM regression host does.
 def host = tasks.register('hostSources', Sync) {
@@ -12,11 +13,11 @@ def host = tasks.register('hostSources', Sync) {
         // tests/updates.rs compiles the host with updates. Ibex carries the app sources here.
         // tests/jvm_regressions.rs compiles FrameTabs, which needs androidx.webkit.
         exclude '**/*Stub.kt', '**/delivery/**', '**/RustSources.kt', '**/FrameTabs.kt'
-        if (unlimited) exclude '**/FieldLength.kt'
+        if (plain) exclude '**/FieldLength.kt', '**/WindowScheme.kt', '**/AppScheme.kt', '**/settings/**'
     }
     from("$repo/android/hybrid/app/src/main/java") {
         include '**/ExactProtocolStub.kt', '**/DeliveryStub.kt', '**/RustSourcesStub.kt', '**/FrameTabsStub.kt'
-        if (unlimited) include '**/FieldLengthStub.kt'
+        if (plain) include '**/FieldLengthStub.kt', '**/WindowSchemeStub.kt', '**/AppSchemeStub.kt', '**/SettingsStub.kt'
     }
     from("$repo/android/hybrid/app/src/material/controls") { into 'controls' }
     from("$repo/android/hybrid/tests/jvm/url/Grants.kt")
@@ -40,6 +41,8 @@ android {
     }
     // DocumentsTest declares the types that a build generates for the provider.
     sourceSets.test.kotlin.srcDirs = [projectDir, "$repo/modules/schema/src/local/install/documents"]
+    // It sets a `maxlength`.
+    if (plain) sourceSets.test.kotlin.exclude '**/VerticalInputTest.kt'
     testOptions.unitTests {
         includeAndroidResources = true
         all {

@@ -24,6 +24,8 @@ final class KeyframesTest {
     private final Context context = new Context();
     private final ExactCanvasView canvas;
     private final CanvasAccessibility heard;
+    /** How often the canvas asked its host for the images and other overlays. */
+    private int asked;
 
     private KeyframesTest() {
         context.getResources().getDisplayMetrics().density = 1f;
@@ -39,15 +41,21 @@ final class KeyframesTest {
         scene.getNodes().put(1, page);
         scene.getNodes().put(2, box);
         scene.setRoots(new int[]{1});
-        canvas = new ExactCanvasView(context, scene, new TextMeasurer(1, null, null),
-                new ImageStore(), new ExactVectorRenderer(new AssetManager()), new ExactThemeState(),
-                (revision, id, generation) -> Unit.INSTANCE, (id, y) -> Unit.INSTANCE,
-                (rev, id, gen, kind, value) -> Unit.INSTANCE, () -> Unit.INSTANCE);
-        canvas.setSizeForTest(400, 700);
+        scene.getImageNodesByUrl().put("https://images.example.test/slow.png", new java.util.HashSet<>(List.of(3)));
+        canvas = canvas();
         heard = (CanvasAccessibility) canvas.getAccessibilityNodeProvider();
         KeyframesNative.played.clear();
         Native.style = null;
         Native.active = true;
+    }
+
+    private ExactCanvasView canvas() {
+        var made = new ExactCanvasView(context, scene, new TextMeasurer(1, null, null),
+                new ImageStore(), new ExactVectorRenderer(new AssetManager()), new ExactThemeState(),
+                (revision, id, generation) -> Unit.INSTANCE, (id, y) -> Unit.INSTANCE,
+                (rev, id, gen, kind, value) -> Unit.INSTANCE, () -> { asked++; return Unit.INSTANCE; });
+        made.setSizeForTest(400, 700);
+        return made;
     }
 
     /** The row that Rust writes for a box at rest with keyframes, or without them. */
@@ -257,6 +265,114 @@ final class KeyframesTest {
         return canvas.contentChangesForTest;
     }
 
+    /** Images under a clear box load from the revision that starts its fade until the fade ends. */
+    private void countsAsShownOnlyWhileItFades() {
+        mountsAFade();
+        box.setOpacity(0);
+        check(counts(canvas), "a fade that starts now was not counted");
+        draws(0.5);
+        update();
+        check(counts(canvas), "a running fade was not counted");
+        check(asked == 0, "a running fade asked for images");
+        draws(0);
+        Native.active = false;
+        Choreographer.tick();
+        check(!counts(canvas), "an ended fade still counts");
+        check(asked == 1, "no revision follows, and the end of the fade asked " + asked + " times");
+        // Other motion of the hidden box shows nothing.
+        Native.active = true;
+        box.setMotion$main(timed(12));
+        check(!counts(canvas), "a hidden box that moves was counted");
+        update();
+        check(!counts(canvas), "a hidden box that is moving was counted");
+        check(asked == 1, "a hidden box that moves asked for images");
+    }
+
+    private void endsAFadeAtOnceWithAnimatorsOff() {
+        android.animation.ValueAnimator.enabled = false;
+        Native.active = false;
+        mountsAFade();
+        box.setOpacity(0);
+        draws(0);
+        update();
+        check(!counts(canvas) && asked == 1, "a fade without animation left its images loading");
+        android.animation.ValueAnimator.enabled = true;
+    }
+
+    /** The page plays the transitions of a dialog too, but only the dialog's canvas plays its keyframes. */
+    private void countsInsideADialog() {
+        box.setFlags(FLAG_PRESSABLE | FLAG_DIALOG_ROOT);
+        var sheet = canvas();
+        sheet.setRenderRootOverride(2);
+        draws(0.5);
+        row("leave");
+        sheet.onSceneUpdated();
+        check(counts(sheet), "keyframes in a dialog were not counted");
+        draws(0);
+        Native.active = false;
+        Choreographer.tick();
+        check(counts(canvas) && !counts(sheet), "the dialog's canvas knows when its keyframes end");
+        check(asked == 1, "the dialog's canvas asked " + asked + " times");
+    }
+
+    private void endsADialogFadeDuringPublication() {
+        box.setFlags(FLAG_PRESSABLE | FLAG_DIALOG_ROOT);
+        var sheet = canvas();
+        sheet.setRenderRootOverride(2);
+        mountsAFade();
+        sheet.onSceneUpdated();
+        box.setOpacity(0);
+        draws(0.5);
+        update();
+        sheet.onSceneUpdated();
+        check(counts(sheet), "the dialog lost a running fade");
+        draws(0);
+        Native.active = false;
+        kotlin.jvm.functions.Function0<Unit> skip = () -> Unit.INSTANCE;
+        OwnerGateKt.publishAppliedScene(false, false, false, false, skip, skip,
+                () -> {
+                    check(!counts(sheet), "images saw the previous frame of the dialog fade");
+                    return Unit.INSTANCE;
+                }, skip,
+                () -> {
+                    update();
+                    return Unit.INSTANCE;
+                },
+                () -> {
+                    sheet.onSceneUpdated();
+                    return Unit.INSTANCE;
+                },
+                skip, skip, skip, skip, skip);
+    }
+
+    private void countsABoxThatItsGestureFades() {
+        box.setGestureSpec("photo-transform()");
+        scene.getGestureNodeIds().add(2);
+        mountsAFade();
+        box.setOpacity(0);
+        check(counts(canvas), "a gesture's fade was not counted");
+        update();
+        check(counts(canvas), "a gesture's running fade was not counted");
+    }
+
+    private void mountsAFade() {
+        box.setOpacity(1);
+        box.setMotion$main(timed(0));
+        scene.getMotionIds$main().add(2);
+        draws(1);
+        update();
+        asked = 0;
+    }
+
+    private boolean counts(ExactCanvasView on) {
+        return on.getGestures$main().showsClear$main(box);
+    }
+
+    private static CanvasMotion timed(float x) {
+        var timing = new CanvasTiming(0, 1f, 0f, 0f, 0f, 0f, 0f);
+        return new CanvasMotion(0, 0, 0, x, 0f, 1f, null, timing, null, 0f, 0f, 0, null, 0f, 1f, null);
+    }
+
     private void draws(double opacity) {
         Native.style = new double[]{0, 0, 1, 0, opacity, Double.NaN, 0, 0, 1};
     }
@@ -281,6 +397,11 @@ final class KeyframesTest {
         new KeyframesTest().followsADrag();
         new KeyframesTest().followsADragWithAnimatorsOff();
         new KeyframesTest().offersOnlyADrawnButton();
+        new KeyframesTest().countsAsShownOnlyWhileItFades();
+        new KeyframesTest().endsAFadeAtOnceWithAnimatorsOff();
+        new KeyframesTest().endsADialogFadeDuringPublication();
+        new KeyframesTest().countsInsideADialog();
+        new KeyframesTest().countsABoxThatItsGestureFades();
         new KeyframesTest().isFoundOnlyWhileDrawn(0);
         new KeyframesTest().isFoundOnlyWhileDrawn(1);
         Native.style = null;

@@ -1047,6 +1047,7 @@ final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBor
 }
 
 @MainActor protocol MacTextDraft: MacDraftEditor {
+  var compositionOwner: SessionView? { get }
   var writingValue: Bool { get set }
   var isEditable: Bool { get }
   var pendingValue: String? { get set }
@@ -1057,6 +1058,11 @@ final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBor
 }
 
 extension MacTextDraft {
+  var compositionOwner: SessionView? {
+    guard let host, host.mounts(self) else { return nil }
+    return host
+  }
+
   // Unmarking can report a change inside a responder transition or while a scene is applied.
   // Hold that report back. The caller delivers the final value once, afterwards.
   @discardableResult

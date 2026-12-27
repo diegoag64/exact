@@ -60,6 +60,43 @@ fn fullscreen_commands_and_changes_name_their_supported_hosts() {
 }
 
 #[test]
+fn only_ios_says_which_element_voiceover_is_on() {
+    let app = br#"component App:
+  state held = false
+  action visit(within: bool):
+    held = within
+  view:
+    column:
+      row role="group" aria-label="Pages" accessibilityfocuschange=visit:
+        button "Previous" press=visit(false)
+      text (held ? "Shown" : "Hidden")
+"#;
+    let files: super::Files = &[
+        ("app.contract", app),
+        (
+            "app.json",
+            br#"{"app":{"id":"org.example.reader","name":"Reader"}}"#,
+        ),
+    ];
+    for host in ["ios", "android", "linux", "windows", "macos", "web"] {
+        let (out, _) = run(&format!("exact check {host}"), files);
+        assert_eq!(
+            out.exit_code == 0,
+            host == "ios",
+            "{host}: {:?}",
+            out.findings
+        );
+        let remedy = out.findings.iter().any(|f| {
+            let hint = f.expected.as_deref().unwrap_or_default();
+            let diagnostic = format!("{} {hint}", f.message).to_lowercase();
+            diagnostic.contains("accessibilityfocuschange")
+                && diagnostic.contains("keep the controls on screen")
+        });
+        assert_eq!(remedy, host != "ios", "{host}: {:?}", out.findings);
+    }
+}
+
+#[test]
 fn the_page_and_the_desktop_window_take_the_full_screen() {
     let app = br#"type Window = { fullscreen: bool }
 component App:
@@ -156,8 +193,10 @@ fn burst_needs_the_hostless_reply_schedule() {
             .iter()
             .find(|f| f.message.contains("`burst`"))
             .unwrap_or_else(|| panic!("{command}: {out:?}"));
-        assert!(refusal.message.contains("exact test"), "{refusal:?}");
-        assert!(refusal.message.contains("macOS or Linux"), "{refusal:?}");
+        assert!(
+            refusal.message.contains("run `exact test` without a host."),
+            "{refusal:?}"
+        );
         assert_eq!(refusal.range.as_ref().unwrap().line, 2);
     }
 }

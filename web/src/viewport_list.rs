@@ -277,7 +277,9 @@ pub(crate) fn region(
     };
     let compute = format!("const {children};return {{group:true,key:'viewport-list:{id}'+k,inert:children.every(row=>{inert}){top}{metadata},children}};");
     if scope.flat {
-        let name = census.view_functions.compute(plan, scope, &compute);
+        let name = census
+            .view_functions
+            .compute(plan, scope, &census.css_sheet, &compute);
         Ok(format!("viewportList({id},k,{inputs},{name})"))
     } else {
         Ok(format!("viewportList({id},k,{inputs},()=>{{{compute}}})"))

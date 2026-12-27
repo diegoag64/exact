@@ -268,12 +268,15 @@ impl<C: Send + 'static> HttpTransport for Sender<C> {
         }
         let (events, received) = sync_channel(4);
         let (data, len) = (req.body.as_ptr(), req.body.len());
-        let start = self.start;
         #[cfg(any(exact_app_download, test))]
-        let start = match &self.download {
-            Some(to) if req.saves => to.start,
-            _ => start,
-        };
+        let download = self
+            .download
+            .as_ref()
+            .filter(|_| req.streaming)
+            .map(|to| to.start);
+        #[cfg(not(any(exact_app_download, test)))]
+        let download: Option<Start> = None;
+        let start = download.unwrap_or(self.start);
         // The host reads through a descriptor of its own, which can outlive this call.
         #[cfg(any(exact_app_upload, test))]
         let upload = match (&req.file, self.upload) {
@@ -289,6 +292,10 @@ impl<C: Send + 'static> HttpTransport for Sender<C> {
                 if let Some((upload, part, file)) = upload {
                     let task = upload.start(&head, file, part, events);
                     return (Task(task, self.control), cancel);
+                }
+                #[cfg(feature = "data-actor")]
+                if req.streaming && download.is_none() {
+                    head.insert_str(0, "stream\n");
                 }
                 let out = Box::into_raw(Box::new(events)).cast::<c_void>();
                 let task = unsafe { start(head.as_ptr(), head.len(), data, len, out, event) };

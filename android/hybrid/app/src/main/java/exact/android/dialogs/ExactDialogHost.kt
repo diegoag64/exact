@@ -109,6 +109,10 @@ internal class ExactDialogHost(
     ) {
         // Outside the constructor, so that an app without anchors has no trace of it in `hashCode`.
         var place: PopoverPlace? = null
+        /** The height that a route asks for, counted from one as its `detents` list them, or zero for none. */
+        var stop = 0
+        /** A new number asks for the same height again. */
+        var request = 0
         /** One batch closed the dialog and opened it again, so it needs a new window. */
         var reopened = false
         val open get() = presentation != 0
@@ -381,6 +385,8 @@ internal class ExactDialogHost(
     }
 
     internal fun dispatchDismissDialog(dialogNode: Int, gen: Int, outsideTarget: Int = 0, light: Boolean = true) {
+        // The element that is held can leave with the dialog.
+        if (POINTER_EVENTS) presented[dialogNode]?.sheetCanvas?.pointers?.takeAway()
         owner.execute {
             val h = handleProvider()
             if (h != 0L) {
@@ -967,7 +973,7 @@ internal class ExactDialogHost(
         ).apply {
             isDarkMode = darkMode
             renderRootOverride = spec.node
-            if (PRESS_DETAIL || CONTEXT_MENUS) pressViewport = hostCanvas()
+            if (PRESS_DETAIL || CONTEXT_MENUS || POINTER_EVENTS) pressViewport = hostCanvas()
             if (recreatedSameSheet) {
                 importAccessibilityLiveState(preserved!!.ownLiveState)
             } else {
@@ -1100,6 +1106,8 @@ internal class ExactDialogHost(
             }
             if (recreatedSameSheet && detentState != null) {
                 spec.syncSheet(detentState)
+                // The person may have moved the sheet since the route asked.
+                if (ROUTE_SHEETS) detentState.follow(spec.stop, spec.request)
                 detentState.selectIndex(detentState.detents.indexOf(preserved!!.ownSelectedDetent))
             }
             presented[spec.node] = record
@@ -1178,6 +1186,12 @@ internal class ExactDialogHost(
             }
             val contentDp = contentHeightDp(record)
             if (ROUTE_SHEETS) detentState?.arrange(contentDp, availH, density)
+            val asked = ROUTE_SHEETS && detentState?.follow(spec.stop, spec.request) == true && record.lastCardH > 0
+            if (asked) {
+                card.cancelDetentAnimation()
+                card.animateToSelectedDetent()
+            }
+            val jumps = detentsChanged && !asked
             val wPx = if (node.width > 0f) ceil(node.width * density).toInt().coerceIn(1, availW) else availW
             val hPx = if (spec.kind == 1 && detentState != null) {
                 detentState.currentHeightPx(contentDp, availH, density)
@@ -1187,11 +1201,11 @@ internal class ExactDialogHost(
                 (availH * 0.5f).roundToInt().coerceAtLeast(1)
             }
             val gravity = if (spec.kind == 3) Gravity.CENTER else (Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-            val applyHeight = !card.isDraggingDetent || detentsChanged
-            if (applyHeight && card.shouldCancelAnimatorForTarget(hPx, detentsChanged)) {
+            val applyHeight = !card.isDraggingDetent || jumps
+            if (applyHeight && card.shouldCancelAnimatorForTarget(hPx, jumps)) {
                 card.cancelHeightAnimator()
             }
-            val keepRunningAnim = applyHeight && !detentsChanged && card.isAnimatingToHeight(hPx)
+            val keepRunningAnim = applyHeight && !jumps && card.isAnimatingToHeight(hPx)
             val targetH = if (applyHeight && !keepRunningAnim) hPx else record.lastCardH.coerceAtLeast(1)
             val lp = card.layoutParams as FrameLayout.LayoutParams
             if (wPx != record.lastCardW || targetH != record.lastCardH ||

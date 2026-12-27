@@ -549,3 +549,74 @@ fn the_action_of_an_event_stream_is_judged() {
     });
     assert!(refusals(&app, Some("ios")).contains(&missing));
 }
+
+/// Another platform's program is not the web's, also where nothing in it reads `exactPage()`.
+#[test]
+fn a_plan_saved_for_another_platform_is_refused_on_the_web() {
+    let arm = counted(
+        "    if page.platform == \"ios\":\n      setAppBadge(count=left)",
+        "",
+    );
+    let file = links();
+    // The file of Linux uses no package.
+    file.write("links.linux.contract", SHARED);
+    for (app, target) in [
+        (&arm, "android"),
+        (&arm, "ios"),
+        (&file, "linux"),
+        (&file, "ios"),
+    ] {
+        let path = app.0.join("app.plan");
+        let replay = |target: &str| {
+            app.run(&[BUILD, &["--target", target]].concat(), 0);
+            let bytes = std::fs::read(&path).unwrap();
+            let plan = exact_plan::Plan::decode(&bytes).unwrap();
+            contract::admit_saved_web_plan(&plan, &bytes, &path, &app.0, None, &[])
+        };
+        replay("web").unwrap();
+        let errors = replay(target).err().unwrap_or_default();
+        assert_eq!(errors[0].id, "page-platform-target", "{target}: {errors:?}");
+    }
+}
+
+/// Maps on Android and the web need the address of a style, and MapKit does not.
+#[test]
+fn a_map_in_the_arm_of_another_platform_needs_no_settings() {
+    let app = App::new();
+    let source = r#"use Map, MapCenter from "@exact/maps"
+type Page = { platform: string }
+component App:
+  resource page = exactPage() as shape Page
+  view:
+    column:
+      if page.platform != "android" && page.platform != "web":
+        map center=MapCenter(latitude=37.77, longitude=-122.42) zoom=12 width="100%" height=300
+      else:
+        text "Map"
+"#;
+    app.write("app.contract", source);
+    app.manifest(&listed(&["@exact/maps"]));
+    let missing = [("manifest-config-missing".to_owned(), "styleUrl".to_owned())];
+    for host in ["ios", "macos", "web", "android"] {
+        assert_eq!(refusals(&app, Some(host)), [], "{host}");
+        app.run(&[BUILD, &["--target", host]].concat(), 0);
+        let bytes = std::fs::read(app.0.join("app.plan")).unwrap();
+        let plan = exact_plan::Plan::decode(&bytes).unwrap();
+        let apple = ["ios", "macos"].contains(&host);
+        assert_eq!(plan.views.len(), usize::from(apple), "{host}");
+    }
+    app.write(
+        "app.contract",
+        &source.replace(" && page.platform != \"web\"", ""),
+    );
+    assert_eq!(refusals(&app, Some("android")), []);
+    assert_eq!(refusals(&app, Some("web")), missing);
+    // A host that cannot show the map refuses it where it is written.
+    let errors = contract::preflight(&app.0, Some("linux")).unwrap_err();
+    assert_eq!(errors[0].code, UNSUPPORTED);
+    app.write(
+        "app.contract",
+        &source.replace("!= \"android\"", "== \"ios\""),
+    );
+    assert_eq!(refusals(&app, Some("linux")), []);
+}

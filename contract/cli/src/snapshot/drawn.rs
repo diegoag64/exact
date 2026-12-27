@@ -184,16 +184,48 @@ fn component(file: &File, view: &[Node], out: &mut Vec<CompileError>) {
     }
 }
 
-/// Compile the app's widgets, and refuse at its place in the source what the extension does not draw.
+/// Which placements a locked phone shows: those whose view says `data-privacy="public"`.
+fn public(view: &[Node]) -> [bool; 8] {
+    let mut shown = [false; 8];
+    let regions = view.iter().flat_map(|node| match node {
+        Node::Element { children, .. } => std::slice::from_ref(node).iter().chain(children),
+        _ => std::slice::from_ref(node).iter().chain(&[]),
+    });
+    for node in regions {
+        let Node::Element { attrs, .. } = node else {
+            continue;
+        };
+        let word = |name: &str| {
+            attrs.iter().find_map(|a| match &a.value {
+                Expr::Str(value, _) if a.name == name => Some(value.as_str()),
+                _ => None,
+            })
+        };
+        let named = |name: &str| {
+            word("slot").is_some_and(|slot| name.strip_prefix("expanded.").unwrap_or(name) == slot)
+        };
+        if let Some(index) = exact_plan::ACTIVITY_PLACEMENTS
+            .iter()
+            .position(|p| named(p))
+        {
+            shown[index] = word("data-privacy") == Some("public");
+        }
+    }
+    shown
+}
+
+/// Compile the app's widgets and Live Activities, and refuse at its place in the source what the
+/// extension does not draw.
 pub fn compile_drawn(
     app: &Path,
     manifest: &Manifest,
 ) -> Result<BTreeMap<String, Entry>, Vec<CompileError>> {
-    if manifest.json["widgets"].get(0).is_none() {
+    let declared = |key: &str| manifest.json[key].get(0).is_some();
+    if !declared("widgets") && !declared("live_activities") {
         return Ok(BTreeMap::new());
     }
     let mut entries = compile_entries(app, manifest)?;
-    entries.retain(|_, entry| matches!(entry.declaration, Declaration::Widget(_)));
+    entries.retain(|_, entry| !matches!(entry.declaration, Declaration::Watch(_)));
     let located = |all: Vec<PreflightDiagnostic>| {
         all.into_iter()
             .map(PreflightDiagnostic::compile_error)
@@ -203,19 +235,23 @@ pub fn compile_drawn(
         sources::load_snapshot_entries(app, None, None, Some(manifest)).map_err(located)?;
     let (file, sources) = loaded?;
     let mut errors = Vec::new();
-    for entry in entries.values() {
-        let Declaration::Widget(widget) = &entry.declaration else {
-            continue;
+    for (kind, entry) in &mut entries {
+        let (families, component_name) = match &entry.declaration {
+            Declaration::Widget(widget) => (&widget.families[..], &widget.component),
+            Declaration::Activity(activity) => (&[][..], &activity.component),
+            Declaration::Watch(_) => continue,
         };
-        if widget.families.iter().any(|f| f == "accessoryCorner") {
+        if families.iter().any(|f| f == "accessoryCorner") {
             let message = format!(
-                "widget {}: `accessoryCorner` is a family of the watch; move it to `watchFamilies`",
-                widget.kind
+                "widget {kind}: `accessoryCorner` is a family of the watch; move it to `watchFamilies`"
             );
             errors.push(refusal("snapshot-family", message, Span::default()));
         }
-        let kind = contract_syntax::scope::Kind::Component;
-        let names = reached(&file, sources.entry_name(kind, &widget.component));
+        let root = sources.entry_name(contract_syntax::scope::Kind::Component, component_name);
+        let names = reached(&file, root);
+        if let Some(part) = file.components.iter().find(|c| c.name == root) {
+            entry.public = public(&part.view);
+        }
         for part in file.components.iter().filter(|c| names.contains(&c.name)) {
             component(&file, &part.view, &mut errors);
         }

@@ -85,8 +85,11 @@ component App:
     fs::write(&source, format!("{alarm}      audio \"assets/song.mp3\"\n")).unwrap();
     let mixed = contract::compile_path(&source).unwrap();
     let errors = crate::admit_ios_plan(&mixed, app, false).unwrap_err();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert_eq!(errors[0].key.as_deref(), Some("host.ios.backgroundModes"));
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    for (error, named) in errors.iter().zip(["voip", "audio_session"]) {
+        assert_eq!(error.key.as_deref(), Some("host.ios.backgroundModes"));
+        assert!(error.message.contains(named), "{error:?}");
+    }
 
     write(&["audio"]);
     fs::write(&source, "component App:\n  view:\n    text \"Silent\"\n").unwrap();
@@ -285,6 +288,11 @@ fn a_resident_host_refuses_to_move_or_float_a_video_or_report_its_playback() {
             "to receive playback events from a video",
         ),
         (
+            "paused = true",
+            "startTime=2",
+            "Remove `startTime` and `endTime` from the video",
+        ),
+        (
             "exitPictureInPicture()",
             "",
             "to float a video above other apps",
@@ -435,6 +443,7 @@ fn a_level_names_a_sound_of_the_app() {
 
 #[test]
 fn only_audio_products_link_the_audio_row_and_player() {
+    use exact_core_plan::BindingKey;
     let dir = tempfile::tempdir().unwrap();
     let hello = contract::compile_path(&root().join("apps/hello/app.contract")).unwrap();
     let audio =
@@ -451,6 +460,20 @@ fn only_audio_products_link_the_audio_row_and_player() {
         "\"note\"",
     );
     let sought = contract::compile("component App\n  action back\n    fastSeek(\"clip\", 3)\n  view\n    column\n      video \"assets/demo.mp4\" id=\"clip\"\n      button \"Back\" press=back\n").unwrap();
+    // Contract rejects startTime on audio. Seed it in the plan to check selection independently.
+    let mut timed_audio = placed.clone();
+    timed_audio
+        .bindings
+        .to_mut()
+        .iter_mut()
+        .find(|b| b.is_prop(exact_schema::PropId::CurrentTime))
+        .unwrap()
+        .id = exact_schema::PropId::StartTime as u16;
+    assert!(exact_apple_stamp::classify::unlinked_video_part(&timed_audio).is_none());
+    let part = contract::compile(
+        "component App\n  view\n    video \"assets/demo.mp4\" startTime=2 endTime=3.5\n",
+    )
+    .unwrap();
     let watched = contract::compile("component App\n  state off = true\n  action halted\n    off = true\n  view\n    video \"assets/demo.mp4\" paused=off pause=halted\n").unwrap();
     let mixed = contract::compile("component App\n  view\n    column\n      audio \"assets/song.mp3\"\n      video \"assets/demo.mp4\" controls=true\n").unwrap();
     for (plan, sound, picture, events) in [
@@ -461,6 +484,7 @@ fn only_audio_products_link_the_audio_row_and_player() {
         (&measured, true, false, false),
         (&video, false, true, false),
         (&sought, false, true, false),
+        (&part, false, true, false),
         (&watched, false, true, false),
         (&mixed, true, true, false),
     ] {
@@ -489,9 +513,11 @@ fn only_audio_products_link_the_audio_row_and_player() {
         let playback = own.config.playback;
         let drives = playback.video_seek || playback.video_reports;
         let unlinked = core_archive_recipe("out", &archive, None).is_err();
-        assert_eq!(unlinked, sound || drives);
+        let cut = std::ptr::eq(plan, &part);
+        assert_eq!(unlinked, sound || drives || cut);
         let args = core_archive_recipe("out", &archive, Some("links.rs")).unwrap();
         assert_eq!(args.iter().any(|a| a.contains("'exact_audio'")), sound);
+        assert_eq!(args.iter().any(|a| a.contains("'exact_video_part'")), cut);
         let reports = args.iter().any(|a| a.contains("exact_audio_reports"));
         assert_eq!(reports, events || drives);
         let level = std::ptr::eq(plan, &measured);
@@ -507,6 +533,7 @@ fn only_audio_products_link_the_audio_row_and_player() {
             ("AudioReports", events),
             ("AudioLevel", level),
             ("VideoSeek", playback.video_seek),
+            ("VideoPart", cut),
             ("VideoReports", playback.video_reports),
             ("VideoReportsUIKit", playback.video_reports),
         ] {

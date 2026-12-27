@@ -18,7 +18,7 @@ struct MacKeyChord: Hashable {
     return table
   }()
 
-  private init(key: String, modifiers: NSEvent.ModifierFlags) {
+  fileprivate init(key: String, modifiers: NSEvent.ModifierFlags) {
     let shifted = modifiers.contains(.shift)
     if shifted, key.utf8.count == 1, let b = key.utf8.first, (33...126).contains(b) {
       self.key = (97...122).contains(b) ? String(UnicodeScalar(b - 32)) : key
@@ -435,6 +435,9 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
         item.isEnabled = entry.enabled
         item.state = entry.checked ? .on : .off
         item.toolTip = entry.toolTip
+        if macMenuAlternates, let snapshot = host?.snapshot {
+          item.isAlternate = macMenuAlternate(snapshot, entry.nodeId)
+        }
         mounted[entry.nodeId] = item
         insert(item)
       }
@@ -476,23 +479,38 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   // document order may take the key, even when its binding is an alternate.
   @MainActor private func syncKey(_ chord: MacKeyChord) {
     guard let items = keyItems[chord] else { return }
-    let reserved =
-      (editorOwnsKeys && chord.belongsToEditor)
-      || (markdownOwnsKeys && chord.formatsMarkdown)
-      || (pageOwnsKeys && chord.typesCharacter)
+    let reserved = reserves(chord)
     let owner = shortcutIndex[chord]?.first
-    // Retain one disabled hint only when no native command needs the key.
     for item in items.commands {
-      let chosen =
-        owner.map { Int($0) == item.tag }
-        ?? (items.standard == nil && item === items.commands.first)
-      let key = !reserved && chosen ? chord.key : ""
+      var key = !reserved && chosen(item, items, owner) ? chord.key : ""
+      // AppKit unfolds the pair if just one command has a key equivalent.
+      if macMenuAlternates, let other = item.rowPartner {
+        let held = MacKeyChord(key: chord.key, modifiers: other.keyEquivalentModifierMask)
+        if let pair = keyItems[held],
+          reserves(held) || !chosen(other, pair, shortcutIndex[held]?.first)
+        {
+          key = ""
+        }
+        if other.keyEquivalent != key { other.keyEquivalent = key }
+      }
       if item.keyEquivalent != key { item.keyEquivalent = key }
     }
     if let standard = items.standard {
       let key = reserved || owner == nil ? chord.key : ""
       if standard.keyEquivalent != key { standard.keyEquivalent = key }
     }
+  }
+
+  private func reserves(_ chord: MacKeyChord) -> Bool {
+    (editorOwnsKeys && chord.belongsToEditor)
+      || (markdownOwnsKeys && chord.formatsMarkdown)
+      || (pageOwnsKeys && chord.typesCharacter)
+  }
+
+  // Retain one disabled hint only when no native command needs the key.
+  private func chosen(_ item: NSMenuItem, _ items: KeyItems, _ owner: UInt32?) -> Bool {
+    owner.map { Int($0) == item.tag }
+      ?? (items.standard == nil && item === items.commands.first)
   }
 
   // A module can host a web view without linking WebKit into the app host.
@@ -652,7 +670,9 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     if macContextEvents {
       let location = event?.locationInWindow ?? host.convert(point, to: nil)
       let client = host.pointerRoot.convert(location, from: nil)
-      let offset = host.views[target]?.convert(location, from: nil) ?? client
+      let offset =
+        macSidebarOffset(host, target, location)
+        ?? host.views[target]?.convert(location, from: nil) ?? client
       // As in a browser, a Control-click presses the first button. Neither click has a pressure.
       let buttons = event?.type == .leftMouseDown ? 1 : 2
       value =
@@ -914,5 +934,16 @@ final class MacPopoverHost: NSObject, NSPopoverDelegate {
       let id = active.first(where: { $0.value.popover === pop })?.key
     else { return }
     active.removeValue(forKey: id)?.onClose(id)
+  }
+}
+
+extension NSMenuItem {
+  fileprivate var rowPartner: NSMenuItem? {
+    guard let menu else { return nil }
+    let index = menu.index(of: self) + (isAlternate ? -1 : 1)
+    guard index >= 0, index < menu.numberOfItems, let other = menu.item(at: index),
+      other.action == action, other.isAlternate != isAlternate
+    else { return nil }
+    return other
   }
 }

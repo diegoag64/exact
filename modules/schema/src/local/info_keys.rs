@@ -10,6 +10,9 @@ pub fn info_keys(manifest: &Value, target: Target) -> Result<BTreeMap<String, Va
         Target::Macos => "macos",
         _ => return Ok(BTreeMap::new()),
     };
+    if target == Target::Macos && manifest["host"][host].get("entitlements").is_some() {
+        return Err("Remove host.macos.entitlements. Grant the capabilities required by the module in app.json grants.".into());
+    }
     let field = format!("host.{host}.infoPlist");
     let keys = match &manifest["host"][host]["infoPlist"] {
         Value::Null => return Ok(BTreeMap::new()),
@@ -26,11 +29,40 @@ pub fn info_keys(manifest: &Value, target: Target) -> Result<BTreeMap<String, Va
                  without null or control characters"
             ));
         }
-        if target == Target::Ios && root(key) == "NSUbiquitousContainers" {
-            apple::ubiquitous_containers(manifest, value)?;
+        if root(key) == LOCALIZATIONS && !is_language_list(value) {
+            return Err(format!(
+                "{field}.{key}: list BCP 47 language tags, as in [\"en\", \"pt-BR\"], \
+                 the one the app falls back to first"
+            ));
+        }
+        if root(key) == ICLOUD_FOLDERS {
+            apple::ubiquitous_containers(manifest, host, value, None)?;
         }
     }
     Ok(keys.clone().into_iter().collect())
+}
+
+const ICLOUD_FOLDERS: &str = "NSUbiquitousContainers";
+
+/// Refuse a container in `host.macos.infoPlist` that an unnamed grant does not give to
+/// `bundle_id`. [`info_keys`] leaves this open, because `--bundle-id` can replace `app.id`.
+pub fn check_mac_containers(manifest: &Value, bundle_id: &str) -> Result<(), String> {
+    let keys = manifest["host"]["macos"]["infoPlist"].as_object();
+    for (_, value) in (keys.into_iter().flatten()).filter(|(key, _)| root(key) == ICLOUD_FOLDERS) {
+        apple::ubiquitous_containers(manifest, "macos", value, Some(bundle_id))?;
+    }
+    Ok(())
+}
+
+/// The app's languages. A build derives them from the string tables or `lang`, and this list
+/// replaces them.
+pub const LOCALIZATIONS: &str = "CFBundleLocalizations";
+
+fn is_language_list(value: &Value) -> bool {
+    let tag = |v: &Value| v.as_str().is_some_and(exact_plan::strings::is_language_tag);
+    value
+        .as_array()
+        .is_some_and(|tags| !tags.is_empty() && tags.iter().all(tag))
 }
 
 /// The key without its variant. In place of `key`, the system reads
@@ -107,7 +139,7 @@ ATSApplicationFontsPath macos
 BGTaskSchedulerPermittedIdentifiers ios background_tasks
 BGTaskSchedulerPermittedIdentifiers macos -
 CADisableMinimumFrameDurationOnPhone ios host.ios.gameMode
-CFBundleDevelopmentRegion macos lang
+CFBundleDevelopmentRegion both strings.base or lang
 CFBundleDisplayName both app.name
 CFBundleDocumentTypes macos host.macos.workspace
 CFBundleExecutable both

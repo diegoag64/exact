@@ -187,6 +187,7 @@ fn compiler_attributes_answer_in_text_json_and_listings() {
         ("cardInset", "cardInset=8", "inset-grouped"),
         ("gesture", "gesture=\"tap(taps=2)\"", "swiperight"),
         ("-exact-row-look", "platform", "grouped list"),
+        ("-exact-menu-indicator", "visible", "chevron"),
     ] {
         let text = stdout(&vocab(&[name]));
         let one: Value = serde_json::from_str(&stdout(&vocab(&["--json", name]))).unwrap();

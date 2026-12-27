@@ -111,6 +111,7 @@ Put a `header` first in the route's component, after an optional `head`. Give it
 | The first other text after the heading | The subtitle, on macOS and on iOS 26 and later |
 | The first `input type="search"` | The search field |
 | The first `role="tablist"` | A segmented control, one segment for each tab: in place of the title on iOS, in the middle of the toolbar on macOS. Keep the heading. It still names the page for the Back button’s history and for screen readers. |
+| A menu or a `dialog`, and on macOS another `popover` | Nothing in the bar. It opens from its button, as it does elsewhere in the page. |
 
 The web, Android and Linux draw the header in the page as you wrote it. Before a [`scroll document`](#going-back), the web also keeps it at the top of the window. None of them adds a Back button, so write one in each pushed screen, as `Message` does above. Without it, a person on Android has only the system gesture. Beside the inbox in a wide window, the same control closes the message.
 
@@ -354,6 +355,14 @@ A screen under another one stays mounted and its values stay up to date. Nobody 
 
 On Android, Back on the first screen of any tab leaves the app.
 
+A screen that opens or closes on Android slides a short way in the reading direction while the old screen fades out and the new one fades in. On Android 14 and later, a Back gesture moves the screen with the finger instead, where the screen can follow it. The change shows at once in these cases:
+
+- The action replaces the screen, selects another tab or goes back more than one screen, or it sets `motion(transition="none")`.
+- One of the two screens is a sheet, a `modal` or a column of its own.
+- One of them has a text field, a video, a frame or another native view.
+- The screen that closes has a `translate`, a `rotate` or a `scale` of its own, or another place than the screen under it.
+- Animations are off in the settings of the device.
+
 On the web, Back and Forward put the page and each `scroll`, `list` or `overflow="auto"` box where the reader left it. Write `scroll-restoration="manual"` on a box that your app places itself, such as a carousel with a bound `scrollLeft`.
 
 Within the same web document, Back and Forward also return focus to the control that had it, such as the link that opened the next page. If that control is gone, hidden or disabled, focus moves to the page's first heading. An action that goes back can focus another control instead with `focus` or `selectText`, as [Sheets](#sheets) shows.
@@ -389,6 +398,7 @@ So the example has a native tab bar on iOS and a drawn row on the Mac. Without t
 - `appearance="none"` on the `tablist` keeps your own drawing on iOS.
 - iOS does not show a row between the pages and its tab bar, such as "No connection" or a player. The bar covers the row, and its space stays empty. Write `navigationTabAccessory=true` on the row, and iOS 26 and later show it in a capsule above the tabs. For an earlier iOS, put the row inside each page.
 - `toolbarPlacement="sidebar-adaptable"` on the `tablist` asks for a sidebar. On iOS 18 and later a person can turn the tab bar of a wide iPad window into one and back. iPadOS picks the one that shows first. The selected tab and the screens in it stay, also if other tabs come, go or change their names. A narrow window and an iPhone keep the ordinary bar.
+- A long press or a secondary click on a tab opens the menu that its [`contextPopover`](interactions.md#open-a-menu-from-a-tab) names, and a tab with `dropAccept` [takes what is dragged](interactions.md#drop-on-a-tab), in the bar and in the sidebar.
 - To hide a tab, set `display="none"` on it. An `if` around it changes which tabs exist.
 
 On macOS the same word moves a tab bar whose tabs each have a symbol or bundled PNG out of the page and into the sidebar of the window, with their images, badges and order. The page gets the rest of the width. The arrow keys choose a tab. The button in the toolbar, **View > Show Sidebar** and Control-Command-S hide the sidebar and show it again. The main window and each [named window](windows.md#three-ways-to-open-one) remember the width of their sidebar and whether it was hidden. A page that hides the `tablist` hides the sidebar with it, and the button too.
@@ -507,7 +517,15 @@ Otherwise it shows as a full page, so include a way back such as Cancel. For exa
 - An action uses `open` to show the modal route together with a parent page that was not on the screen.
 - A guard redirects to the modal route, and no page that was on the screen is left under it.
 
-On Android a modal route without `detents` covers the whole window, and so does one that shows a `video`. Keep `navigationDetent` for dialogs and popovers. On a route, iOS, macOS, Android, Linux and Windows refuse it.
+In a stack that you write with `for e in stack(nav)`, a sheet can change its height while it is open on iOS and Android. Bind `navigationSelectedDetent` on the page's outer element, the one with `navigationKey`, to one of the route's `detents`. The sheet moves when the value changes, and a person can still drag it elsewhere. To ask for the same height again, also bind `navigationDetentRequest` to a number and raise it. `navigationGrabber="visible"` or `"hidden"` shows or hides the handle:
+
+```text
+column navigationKey=`${e.id}` navigationSelectedDetent=(editing ? "large" : "medium") navigationGrabber="hidden":
+```
+
+On Android a sheet ends at the status bar and the navigation bar, also with `viewport-fit="cover"`, so `var(--exact-safe-area-inset-top)` is 0 on its pages.
+
+On Android a modal route without `detents` covers the whole window, and so does one that shows a `video`. With `viewport-fit="cover"` such a page starts under the status bar. Add `padding-top="var(--exact-safe-area-inset-top)"` to its outer element. Keep `navigationDetent` for dialogs and popovers. On a route, iOS, macOS, Android, Linux and Windows refuse it.
 
 Three other route options change the presentation.
 

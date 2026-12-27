@@ -476,13 +476,13 @@ fn prebuilt_hosts_link_the_live_hosts_readers_without_simulator_checks() {
         ),
         (
             "simulator SDK",
-            BuildAction::ModuleHost(&app),
+            BuildAction::ModuleHost(&app, false),
             Options::release(true),
             None,
         ),
         (
             "device SDK",
-            BuildAction::ModuleHost(&app),
+            BuildAction::ModuleHost(&app, false),
             Options::release(false),
             None,
         ),

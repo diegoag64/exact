@@ -15,6 +15,7 @@ const MASK_CHILDREN: u8 = 1 << 5;
 const MASK_TEXT_STR: u8 = 1 << 6;
 const MASK_META_STR: u8 = 1 << 7;
 const ENTRIES_MAGIC: u32 = 0x454E_5452;
+const KIND_SCROLL: u8 = 5;
 const AX_VALUE_TAIL_MAGIC: u32 = exact_android::AX_VALUE_TAIL_MAGIC;
 const GLYPH_TAIL_MAGIC: u32 = 0x4C47_5845;
 const VIDEO_TAIL_MAGIC: u32 = 0x4558_5644;
@@ -52,6 +53,7 @@ pub struct Node {
     pub clip: Option<[f32; 4]>,
     pub content_width: f32,
     pub content_height: f32,
+    pub max_zoom: Option<f32>,
     pub background: u32,
     pub light_icons: Option<bool>,
     /// Whether each layer is inset, its lengths and its ink. The first layer is on top.
@@ -62,6 +64,8 @@ pub struct Node {
     pub hit_slop: Option<[f32; 4]>,
     /// Whether a long press runs an action, and the menu it opens or zero.
     pub context: Option<(bool, u32)>,
+    /// Whether the pointer's moves are heard too, on a box that hears its presses.
+    pub pointer: Option<bool>,
     /// The buttons whose presses the element offers.
     pub actions: Vec<u32>,
     /// The position, the totals and the indexes in an app's own list, tree or grid, whether
@@ -101,6 +105,7 @@ pub struct Node {
     pub label: String,
     pub test_id: String,
     pub image_url: String,
+    pub object_fit: u8,
     pub placeholder: String,
     pub picker: Option<(u8, i32, i32)>,
     /// Whether a time has a date, its bounds and its step.
@@ -154,6 +159,8 @@ pub struct Applied {
     pub audio: Option<Vec<Audio>>,
     /// The players that `fastSeek` moved, with the milliseconds.
     pub seeks: Vec<(u32, u32)>,
+    /// The node of the video that floats, or 0 to close its window.
+    pub picture: Option<u32>,
     pub still: bool,
 }
 
@@ -306,6 +313,7 @@ impl Mirror {
                 #[cfg(all(exact_native, exact_audio))]
                 audio: None,
                 seeks: Vec::new(),
+                picture: None,
                 still: false,
             };
         }
@@ -399,7 +407,8 @@ impl Mirror {
                 node.has_text_color = (node.text_flags & 16) != 0;
                 node.pointer_none = (node.text_flags & 32) != 0;
                 node.opacity = Some(r.f32());
-                r.take(1 + 2);
+                node.object_fit = r.u8();
+                r.take(2);
                 node.max_lines = if node.text_flags & 0xc0 == 0x80 {
                     r.u32()
                 } else {
@@ -422,6 +431,9 @@ impl Mirror {
                 let (w, h, _lo, _hi) = (r.f32(), r.f32(), r.f32(), r.f32());
                 node.content_width = w;
                 node.content_height = h;
+                let zooms =
+                    node.kind == KIND_SCROLL && node.flags & exact_android::FLAG_SCROLL_ZOOM != 0;
+                node.max_zoom = zooms.then(|| r.f32());
             }
             if mask & MASK_CHILDREN != 0 {
                 let count = r.u32();
@@ -475,6 +487,11 @@ impl Mirror {
                     let context = (has_hints & 1 != 0, r.u32());
                     has_hints = r.u8();
                     context
+                });
+                node.pointer = (has_hints & 0xfe == 0x2a).then(|| {
+                    let moves = has_hints & 1 != 0;
+                    has_hints = r.u8();
+                    moves
                 });
                 let named = has_hints & 0xf0 == 0x30;
                 node.press_control = if named { r.u32() } else { 0 };
@@ -762,6 +779,10 @@ impl Mirror {
             assert!(count > 0, "the EXSK tail has a move");
             seeks.extend((0..count).map(|_| (r.u32(), r.u32())));
         }
+        let picture = bytes[r.at..].starts_with(b"PPXE").then(|| {
+            let _ = r.u32();
+            r.u32()
+        });
         if r.at + 4 <= bytes.len()
             && u32::from_le_bytes(bytes[r.at..r.at + 4].try_into().unwrap()) == VECTOR_TAIL_MAGIC
         {
@@ -898,6 +919,7 @@ impl Mirror {
             #[cfg(all(exact_native, exact_audio))]
             audio,
             seeks,
+            picture,
             still,
         }
     }

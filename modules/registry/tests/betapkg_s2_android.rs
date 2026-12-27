@@ -678,8 +678,8 @@ const SEEDS: &[Seed] = &[
         tag: "media-fragmented",
         dir: "media",
         edits: &[(
-            "fragmentedMp4 = false)",
-            "fragmentedMp4 = true)",
+            "durationMs = elapsed, fragmentedMp4 = false",
+            "durationMs = elapsed, fragmentedMp4 = true",
         )],
         test: "aRecordingDoesNotClaimFragmentedFraming",
         message: "an MPEG_4 recording claimed fragmented MP4 framing",

@@ -60,8 +60,11 @@ mod signing {
         if external {
             let mut packages = exact_apple_tool::build::native_views::local::Packages::default();
             packages.apple_sign_in = true;
-            fs::write(&inputs, crate::plist::module_entitlements(&packages))
-                .map_err(|e| e.to_string())?;
+            fs::write(
+                &inputs,
+                crate::plist::module_entitlements(&packages, "test.probe", true),
+            )
+            .map_err(|e| e.to_string())?;
             files.push((&inputs, out));
         }
         publish(stage, &files)

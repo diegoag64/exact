@@ -45,7 +45,8 @@ public class Paint {
     private Xfermode xfermode;
     private Shader shader;
 
-    public Paint() {}
+    // Android 16 enables antialiasing on the default paint.
+    public Paint() { this(ANTI_ALIAS_FLAG); }
 
     /** Every letter is 10 pixels wide. */
     public float measureText(String text) {

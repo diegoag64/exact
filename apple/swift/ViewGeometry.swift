@@ -12,6 +12,8 @@ import UIKit
     left: Float(max(0, frame.minX - bounds.minX)))
 }
 
+@inline(__always) private func refreshReadableLines<T: UIView>(_: T, _: UInt32) {}
+
 // Use the same settled revision as scroll geometry. Reading a view never
 // writes a margin, changes its constraints or requests a layout pass.
 @MainActor func sampleViewGeometry(_ host: SessionView) -> Bool {
@@ -38,6 +40,7 @@ import UIKit
     if fields & 2 != 0 {
       var guide = readableGuideInsets(view)
       result = exact_session_update_view_geometry(session, revision, id, &regions, &guide)
+      if result > 0 { refreshReadableLines(host, id.node) }
     } else {
       result = exact_session_update_view_geometry(session, revision, id, &regions, nil)
     }

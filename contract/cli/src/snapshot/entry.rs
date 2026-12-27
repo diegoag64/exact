@@ -24,6 +24,8 @@ pub struct Entry {
     pub plan: Plan,
     /// The private build record for these exact plan bytes.
     pub admission: Option<String>,
+    /// For each placement of an activity, whether a locked phone shows it.
+    pub public: [bool; 8],
 }
 
 /// The entry kind determines whether a timeline refresh exists.
@@ -245,6 +247,7 @@ fn loaded_widget(
             declaration: Declaration::Widget(widget),
             plan,
             admission: None,
+            public: [false; 8],
         },
         sites,
     ))
@@ -279,6 +282,7 @@ fn loaded_activity(
             declaration: Declaration::Activity(activity),
             plan,
             admission: None,
+            public: [false; 8],
         },
         sites,
     ))
@@ -428,6 +432,7 @@ pub(crate) fn inspect_entries<T>(
                     declaration: Declaration::Watch(watch),
                     plan,
                     admission: None,
+                    public: [false; 8],
                 };
                 entries.insert(
                     WATCH_KIND.to_owned(),

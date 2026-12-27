@@ -548,6 +548,18 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         DrawingCapability(Door::Ordinary(cap, self.incarnation.stamp().clone()))
     }
 
+    /// The sends of [`CoreEngine::take_activity_sends`], with the authority of this drawing.
+    #[cfg(any(not(exact_core_product), exact_activities))]
+    pub fn take_activity_sends(&mut self) -> Vec<ActivitySend<DrawingCapability>> {
+        let sends = self.core.take_activity_sends().into_iter();
+        sends
+            .map(|send| {
+                let name = send.name;
+                send.wrap(|cap| self.wrap_ordinary(cap, name))
+            })
+            .collect()
+    }
+
     /// An app call belongs to both its drawing instance and the underlying Core session.
     pub fn accepts_reply(&self, capability: &DrawingCapability) -> bool {
         matches!(&capability.0, Door::Ordinary(cap, stamp)
@@ -1287,6 +1299,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 {
     forward_methods! { CoreDrawing;
         fn live_clock(&mut self, now_ms: Box<dyn FnMut() -> f64>) -> Verdict;
+        fn present_frames(&mut self, interval_ms: f64) -> Verdict;
         fn deadline(&self) -> Option<Deadline>;
         fn armed_deadline(&mut self) -> Option<ArmedDeadline>;
         fn post_deadline(&mut self, arm: ArmedDeadline, now_ms: f64) -> Verdict;

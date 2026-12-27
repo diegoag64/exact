@@ -59,7 +59,7 @@ fn linux_and_windows_refuse_compositionstart() {
 }
 
 #[test]
-fn pointercancel_needs_the_web_windows_or_a_range_on_linux() {
+fn pointercancel_needs_the_web_android_windows_or_a_range_on_linux() {
     let app = |handles: &str, around: &str| {
         format!(
             r#"component App:
@@ -95,7 +95,7 @@ fn pointercancel_needs_the_web_windows_or_a_range_on_linux() {
         let (admitted, text) = check(host, &app(press, "gap=0"));
         assert_eq!(
             admitted,
-            matches!(host, "web" | "linux" | "windows"),
+            matches!(host, "web" | "linux" | "android" | "windows"),
             "{host} {text}"
         );
         for part in ["pointercancel", "the value from its last `change`"] {

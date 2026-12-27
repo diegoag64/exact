@@ -100,8 +100,8 @@ pub struct HttpRequest {
     pub body: Vec<u8>,
     /// Sent instead of `body`, which is then empty. Only a transport that opens files gets one.
     pub file: Option<Arc<FilePart>>,
-    /// The body of the reply can go to an app file, so it may be long.
-    pub saves: bool,
+    /// A file or a reader takes the body as it arrives. Use an idle timeout.
+    pub streaming: bool,
 }
 
 /// Raw HTTP response returned by [`HttpTransport`].
@@ -360,6 +360,43 @@ impl ExactHttpCarrier {
         vm_heap_headroom: usize,
         to: Option<Download>,
     ) -> Result<(HttpResponse, Option<Written>), CarrierError> {
+        let mut response = self.response(
+            principal,
+            url,
+            method_str,
+            headers,
+            body,
+            vm_heap_headroom,
+            Destination::Collect(to),
+        )?;
+        let mut head = response.head();
+        let written = match response.save {
+            Some(save) => Some(save(&response.lease, response.reply.body)?),
+            None => {
+                head.body = read_response(
+                    &self.session,
+                    &response.lease,
+                    response.reply.body,
+                    response.headroom,
+                )?;
+                None
+            }
+        };
+        Ok((head, written))
+    }
+
+    /// Hold the final hop's grant until the consumer has finished with its body.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn response(
+        &self,
+        principal: &str,
+        url: &str,
+        method_str: &str,
+        headers: Vec<(String, String)>,
+        body: RequestBody,
+        vm_heap_headroom: usize,
+        destination: Destination,
+    ) -> Result<AdmittedResponse<'_>, CarrierError> {
         if self
             .armed
             .as_ref()
@@ -392,9 +429,10 @@ impl ExactHttpCarrier {
                 (Vec::new(), (upload.open)(self, principal, upload, epoch)?)
             }
         };
-        let mut save = match to {
-            Some(to) => Some((to.stage)(self, principal, to.path, epoch)?),
-            None => None,
+        let streaming = !matches!(destination, Destination::Collect(None));
+        let mut save = match destination {
+            Destination::Collect(Some(to)) => Some((to.stage)(self, principal, to.path, epoch)?),
+            _ => None,
         };
         for hop in 0..=MAX_REDIRECT_HOPS {
             let (current_origin, url) = parse_http_origin(&current_url)?;
@@ -475,7 +513,7 @@ impl ExactHttpCarrier {
                 headers: current_headers,
                 body: current_body,
                 file: current_file,
-                saves: save.is_some(),
+                streaming,
             };
             self.session
                 .debit_response_bytes(&lease, 0)
@@ -500,28 +538,15 @@ impl ExactHttpCarrier {
             let resp = resp?;
             // Enforce the minimum even for in-memory transports with no delegate.
             reserve(header_bytes(&resp.headers).saturating_add(3))?;
-            let save = save.take_if(|_| (200..300).contains(&resp.status));
-            let (body, written) = match save {
-                Some(save) => (Vec::new(), Some(save(&lease, resp.body)?)),
-                None => {
-                    let headroom = vm_heap_headroom - reserved;
-                    let body = read_response(&self.session, &lease, resp.body, headroom)?;
-                    (body, None)
-                }
-            };
-            let resp = HttpResponse {
-                status: resp.status,
-                headers: resp.headers,
-                body,
-            };
-
-            if is_redirect_status(resp.status) {
+            let headroom = vm_heap_headroom - reserved;
+            let location =
+                find_header(&resp.headers, "location").filter(|_| is_redirect_status(resp.status));
+            if let Some(location) = location {
                 if hop == MAX_REDIRECT_HOPS {
                     return Err(CarrierError::Transport("too many HTTP redirects".into()));
                 }
-                let Some(location) = find_header(&resp.headers, "location") else {
-                    return Ok((resp, None));
-                };
+                // Charge intermediate bodies under their own leases.
+                read_response(&self.session, &lease, resp.body, headroom)?;
                 let next_url = resolve_redirect_url(&req.url, location)?;
                 current_headers = req.headers;
                 current_body = req.body;
@@ -543,7 +568,14 @@ impl ExactHttpCarrier {
                 current_url = next_url;
                 continue;
             }
-            return Ok((resp, written));
+            let save = save.take_if(|_| (200..300).contains(&resp.status));
+            return Ok(AdmittedResponse {
+                session: &self.session,
+                reply: resp,
+                lease,
+                headroom,
+                save,
+            });
         }
         Err(CarrierError::Transport("too many HTTP redirects".into()))
     }
@@ -851,6 +883,33 @@ fn is_globally_routable_v6(v6: Ipv6Addr) -> bool {
 /// Writes the body of a reply that was admitted under the lease.
 pub(crate) type Save<'a> =
     Box<dyn FnOnce(&BudgetLease, Box<dyn Read>) -> Result<Written, CarrierError> + 'a>;
+
+pub(crate) enum Destination {
+    Collect(Option<Download>),
+    Reader,
+}
+
+pub(crate) struct AdmittedResponse<'a> {
+    session: &'a CapSecSession,
+    reply: HttpResponse<Box<dyn Read>>,
+    lease: BudgetLease,
+    headroom: usize,
+    save: Option<Save<'a>>,
+}
+
+impl AdmittedResponse<'_> {
+    pub(crate) fn head(&mut self) -> HttpResponse {
+        HttpResponse {
+            status: self.reply.status,
+            headers: std::mem::take(&mut self.reply.headers),
+            body: Vec::new(),
+        }
+    }
+
+    pub(crate) fn read(&mut self, bytes: &mut [u8]) -> Result<usize, CarrierError> {
+        read_admitted(self.session, &self.lease, &mut *self.reply.body, bytes)
+    }
+}
 
 /// The next bytes under the initiating lease, or none at the end of the body.
 fn read_admitted(

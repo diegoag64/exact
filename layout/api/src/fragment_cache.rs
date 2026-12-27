@@ -290,6 +290,11 @@ impl NodeCache {
         self.retain_layouts(|e| e.fragment != id);
     }
 
+    /// Takes out the layouts made from `first` on.
+    pub(crate) fn forget_from(&mut self, first: FragmentId) {
+        self.retain_layouts(|e| e.fragment < first);
+    }
+
     /// Keeps the layouts and measurements that `keep` names.
     fn retain_layouts(&mut self, keep: impl Fn(&CacheEntry) -> bool) {
         let keep = |e: &CacheEntry| {

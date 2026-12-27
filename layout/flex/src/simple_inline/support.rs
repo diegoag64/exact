@@ -2,7 +2,7 @@
 //! CSS §9.7 distribution, read-only intrinsic probing, and simple `position: absolute`
 //! child placement.
 use super::abs::abs_child_is_simple;
-use super::images::{image_child_is_simple, measure_item_image};
+use super::images::image_child_is_simple;
 use crate::alignment::cross_offset;
 use crate::distribution::{factor, PhaseShares};
 use crate::geometry::*;
@@ -336,7 +336,7 @@ pub(super) fn measure_item_leaf(
     memos: &mut Pages<LeafMemo>,
 ) -> Option<(U, U, U, Option<U>)> {
     measure_leaf_cached(tree, node, src, env, known, memos)
-        .or_else(|| measure_item_image(tree.style(node), src, known))
+        .or_else(|| measure_open_image(tree.style(node), src, known))
 }
 
 /// The content-based minimum of an item whose min-content border box is `border`, without
@@ -788,36 +788,37 @@ impl SimpleItem {
 /// Whether a container laid out at its content size on `axis` is laid out the same once
 /// that size is given. The cold solvers' own layouts are, unless one holds a grid at its
 /// maximum height, whose rows then share that height, or it [`stretches_a_ratio`]. One that
-/// holds an answer of the general solver needs that solver's natural-size proof, or to be a
-/// wrapping column in a column of indefinite height: its own is then indefinite too, and it
-/// keeps its single line.
+/// holds an answer of the general solver needs that solver's natural-size proof, for a height
+/// [`any_answer_stands`] in its place, or to be a wrapping column in a column of indefinite
+/// height: its own is then indefinite too, and it keeps its single line. `id` is its layout.
 #[inline(always)]
 pub(super) fn stands_at_its_size(
     it: &SimpleItem,
+    id: Option<FragmentId>,
     axis: usize,
     m: &ContainerMetrics,
     ctx: &StepContext<'_>,
-    cold: &ColdContext<'_>,
+    cold: &mut ColdContext<'_>,
 ) -> bool {
     if axis == 1 {
         if it.prebuilt_proof == HeightProof::Unproved {
             return false;
         }
         if !cold.answers_generally() {
-            return stands_in_an_edit(it, ctx, cold);
+            return any_answer_stands(it, ctx, cold);
         }
         if m.reads_height && stretches_a_ratio(ctx.tree, ctx.arena, it.node, true) {
             return false;
         }
     }
-    !it.holds_taken_answer() || read_stands(it, axis, m, ctx, cold)
+    !it.holds_taken_answer() || read_stands(it, id, axis, m, ctx, cold)
 }
 
-/// [`stands_at_its_size`] for a height in an edit, which does not tell a general answer it finds
-/// again from the cold solvers' own. Out of line, as a first layout does not ask.
+/// [`stands_at_its_size`] for a height, whichever solver answered: an edit does not tell a general
+/// answer it finds again from the cold solvers' own. Out of line, as a first layout seldom asks.
 #[cold]
 #[inline(never)]
-fn stands_in_an_edit(it: &SimpleItem, ctx: &StepContext<'_>, cold: &ColdContext<'_>) -> bool {
+fn any_answer_stands(it: &SimpleItem, ctx: &StepContext<'_>, cold: &ColdContext<'_>) -> bool {
     let s = ctx.tree.style(it.node);
     stands_at_content_height(ctx.tree, ctx.arena, it.node)
         && !cold.may_change(ctx.tree, it.node)
@@ -828,10 +829,11 @@ fn stands_in_an_edit(it: &SimpleItem, ctx: &StepContext<'_>, cold: &ColdContext<
 #[inline(never)]
 fn read_stands(
     it: &SimpleItem,
+    id: Option<FragmentId>,
     axis: usize,
     m: &ContainerMetrics,
     ctx: &StepContext<'_>,
-    cold: &ColdContext<'_>,
+    cold: &mut ColdContext<'_>,
 ) -> bool {
     let node = it.node;
     let s = ctx.tree.style(node);
@@ -841,8 +843,20 @@ fn read_stands(
         !cold.answers_generally() && ctx.tree.hints(node).intrinsic_depends_on_block == 0
             || crate::item::natural_width_item(ctx.tree, ctx.arena, node, s)
     } else {
-        (m.a == 1 && !m.c_definite[1] && wraps_as_column(s))
+        // This proof looks at 64 boxes at most, and keeps what it finds for the larger items around
+        // this one. It is asked first, or a later resize has to do without it there.
+        if m.a == 1 && !m.c_definite[1] && wraps_as_column(s)
             || natural_height_item(ctx.tree, ctx.arena, node, s)
+        {
+            return true;
+        }
+        // Unlike it, this takes a minimum height inside and any number of boxes.
+        let stands = any_answer_stands(it, ctx, cold);
+        if let Some(id) = id.filter(|_| stands) {
+            // Boxes above that are laid out again ask for this layout again.
+            cold.keep_layout(node, it.child_display.child_solver(), id);
+        }
+        stands
     }
 }
 
@@ -1320,7 +1334,7 @@ pub(super) fn child_layout_space(
     if let Some(cb) = stretched_cross.or_else(|| it.cross_known.get()) {
         child_space.fixed[b] = Some((cb, Definite(true)));
         child_space.available[b] = Available::Definite(cb);
-    } else if let Some(v) = m.c_inner[b] {
+    } else if let Some(v) = m.c_inner[b].filter(|_| b == 0 || m.c_definite[1]) {
         child_space.ignore_own_size[b] = b == 0;
         child_space.available[b] = Available::Definite(unit(i64::from(v.raw()) - it.margin_sum(b)));
     } else if b == 0 {

@@ -554,3 +554,54 @@ fn seeded_android_rotation_checks_the_guard_and_selects_every_moving_arm() {
         assert!(check(&plan).contains_key("value.style.rotate"));
     }
 }
+
+#[test]
+fn android_links_transforms_for_the_percentages_of_a_gesture_box() {
+    for (place, moves) in [
+        (r#"translate="50% 3px""#, true),
+        (r#"translate=(on ? "9px 3px" : "0px 50%")"#, true),
+        ("class=(on ? Share : Plain)", true),
+        ("style=[on ? Place(typed) : none]", true),
+        ("translate=typed", true),
+        ("translate=`${n}% 3px`", true),
+        (r#"translate=(on ? "9px 3px" : "0px 0px")"#, false),
+        ("class=(on ? Pixels : Plain)", false),
+        ("translate=chosen", false),
+        ("translate=`${n}px ${n}px`", false),
+    ] {
+        let plan = contract::compile(&format!(
+            r##"style Share:
+  translate="50% 3px"
+style Pixels:
+  translate="9px 3px"
+style Plain:
+  color="#ffffff"
+style Place(at: string):
+  translate=at
+
+component App:
+  state on = true
+  state n = 5
+  state typed = "0px 0px"
+  state chosen = "0px 0px"
+  action write(text: string):
+    typed = text
+  action flip:
+    on = !on
+    n = n + 1
+    chosen = "9px 3px"
+  view:
+    column:
+      input value=typed input=write aria-label="Place"
+      button "Flip" press=flip
+      view gesture="pan" {place}
+"##
+        ))
+        .unwrap();
+        assert_eq!(
+            exact_core_link::plan_uses_android_transforms(&plan),
+            moves,
+            "{place}"
+        );
+    }
+}

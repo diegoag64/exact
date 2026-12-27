@@ -53,7 +53,7 @@ pub(super) fn action_cell(cx: Option<&crate::cx::LowerCx>, children: &[Node]) ->
 
 /// A symbol that is no accessory, or an `if` whose every branch shows one
 /// such at most.
-fn leading(cx: Option<&crate::cx::LowerCx>, node: &Node) -> bool {
+pub(super) fn leading(cx: Option<&crate::cx::LowerCx>, node: &Node) -> bool {
     match node {
         Node::When {
             then, otherwise, ..
@@ -138,6 +138,25 @@ pub(super) fn ends_in(node: &Node, chevron: &impl Fn(&Node) -> bool) -> bool {
             )
         }
         _ => chevron(node),
+    }
+}
+
+/// A generated disclosure shares the destination's span. An authored
+/// one has its own span even when a condition hides it.
+pub(crate) fn disclosure_source(
+    cx: &crate::cx::LowerCx,
+    children: &[Node],
+    row: contract_syntax::Span,
+) -> &'static str {
+    let Some(last) = children.iter().rfind(|n| !hidden(n)) else {
+        return "none";
+    };
+    if !ends_in(last, &chevron(Some(cx))) {
+        "none"
+    } else if last.span() == row {
+        "automatic"
+    } else {
+        "authored"
     }
 }
 

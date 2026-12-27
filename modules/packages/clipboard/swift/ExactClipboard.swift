@@ -224,10 +224,12 @@ public final class ExactClipboardSession: ExactClipboardCoreSlice {
       }
     #elseif canImport(AppKit)
       let name = pasteboardName
-      await MainActor.run {
+      try await MainActor.run {
         let pasteboard = Self.board(name)
         pasteboard.clearContents()
-        pasteboard.setData(clean, forType: .png)
+        guard pasteboard.setData(clean, forType: .png) else {
+          throw Self.writeFailed("the pasteboard refused the PNG")
+        }
       }
     #endif
   }

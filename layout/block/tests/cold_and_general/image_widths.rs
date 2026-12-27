@@ -122,6 +122,90 @@ fn a_container_is_as_wide_as_the_image_in_it() {
     }
 }
 
+/// An image in block flow whose width is given takes its height from its style, or else from that
+/// width after its limits. The fast path lays it out as an empty box of the size.
+#[test]
+fn an_image_in_flow_follows_the_width_of_its_style() {
+    let auto = LengthValue::Auto;
+    let none = [auto; 2];
+    let [all, half] = [1., 0.5].map(LengthValue::Percent);
+    // The sizes, minimums and maximums, then the size in a box that is 120 wide.
+    let shapes = [
+        ([px(80.), auto], none, none, [80., 40.]),
+        ([half, auto], none, none, [60., 30.]),
+        ([px(200.), auto], none, [all, auto], [120., 60.]),
+        ([px(10.), auto], [half, auto], none, [60., 30.]),
+        ([px(80.), auto], none, [auto, px(10.)], [80., 10.]),
+        ([half, auto], [auto, px(50.)], none, [60., 50.]),
+        ([px(80.), px(30.)], none, [half, auto], [60., 30.]),
+        ([all, px(30.)], [auto, px(40.)], [px(70.), auto], [70., 40.]),
+    ];
+    for (size, min_size, max_size, expected) in shapes {
+        let mut image = style(Display::Block);
+        (image.size, image.min_size, image.max_size) = (size, min_size, max_size);
+        let around = |child| {
+            let mut around = style(Display::Block);
+            around.size[0] = px(120.);
+            let mut beside = style(Display::Block);
+            beside.size = [px(50.), px(10.)];
+            node(around, vec![child, node(beside, vec![])])
+        };
+        let mut sized = style(Display::Block);
+        sized.size = expected.map(px);
+        let [image, empty] = [host_image(image), node(sized, vec![])].map(around);
+        for layout in LAYOUTS {
+            assert_eq!(boxes(&layout(&image))[1][2..], expected, "{size:?}");
+        }
+        let charges = |root| solve_and_charge(root, u32::MAX).1;
+        assert_eq!(charges(&image), charges(&empty), "declined {size:?}");
+    }
+}
+
+/// While the width of the box around it is not known, a percentage maximum of an image is none and
+/// a percentage minimum is nothing, though the least width it adds is then nothing too
+/// (CSS Sizing 3 §5.2.2).
+#[test]
+fn a_box_as_wide_as_an_image_leaves_out_the_percentages_that_limit_it() {
+    let half = LengthValue::Percent(0.5);
+    type Shape = (fn(&mut BoxStyle, LengthValue), [[f32; 3]; 2]);
+    // The width of the box, then the size of the image, in a column of no width and in one of 320.
+    let shapes: [Shape; 5] = [
+        (
+            |s, _| (s.size[0], s.max_size[0]) = (px(80.), px(50.)),
+            [[50., 50., 25.]; 2],
+        ),
+        (
+            |s, half| (s.size[0], s.max_size[0]) = (px(80.), half),
+            [[50., 25., 12.5], [80., 40., 20.]],
+        ),
+        (
+            |s, half| (s.size[0], s.min_size[0]) = (px(10.), half),
+            [[50., 25., 12.5]; 2],
+        ),
+        (
+            |s, half| (s.size, s.max_size[0]) = ([px(80.), px(30.)], half),
+            [[50., 25., 30.], [80., 40., 30.]],
+        ),
+        (
+            |s, half| (s.size, s.min_size[0]) = ([px(10.), px(30.)], half),
+            [[50., 25., 30.]; 2],
+        ),
+    ];
+    for (which, (edit, expected)) in shapes.into_iter().enumerate() {
+        for (width, expected) in [0., 320.].into_iter().zip(expected) {
+            let mut image = style(Display::Block);
+            edit(&mut image, half);
+            let mut root = fitted(width, FlexDirection::Column, &image);
+            root.2[0].0 = style(Display::Block);
+            for layout in LAYOUTS {
+                let boxes = boxes(&layout(&root));
+                let [_, _, w, h] = boxes[2];
+                assert_eq!([boxes[1][2], w, h], expected, "{which} in {width}");
+            }
+        }
+    }
+}
+
 /// A row of a definite height gives it to a column, whose content width still counts an image with
 /// its natural width, also where the height shrinks the image to nothing. The boxes are Chromium's
 /// and Firefox's.

@@ -122,7 +122,7 @@ final class WorkerCoreTextMeasurer {
   func resolveFont(_ style: ExactSceneResolvedStyle) -> CTFont {
     let key = FontKey(
       size: style.size.bitPattern, weight: style.weight, slant: style.slant,
-      family: style.family, numeric: style.numeric)
+      family: style.family, numeric: style.numeric & 7)
     if let hit = fonts[key] { return hit }
     let points = CGFloat(style.size)
     var resolved: CTFont
@@ -130,8 +130,12 @@ final class WorkerCoreTextMeasurer {
       self, style.family, points, style.weight, style.slant)
     {
       resolved =
-        style.numeric == 1
-        ? CTFontCreateCopyWithAttributes(custom, points, nil, Self.tabularDescriptor) : custom
+        style.numeric & 7 == 0
+        ? custom
+        : CTFontCreateCopyWithAttributes(
+          custom, points, nil,
+          CTFontDescriptorCreateWithAttributes(
+            [kCTFontFeatureSettingsAttribute: fontFeatures(style.numeric)] as CFDictionary))
     } else {
       let fixed = style.family == 5 || style.family == 6
       resolved =
@@ -143,7 +147,9 @@ final class WorkerCoreTextMeasurer {
         traits[kCTFontSymbolicTrait] = CTFontSymbolicTraits.traitItalic.rawValue
       }
       var attrs: [CFString: Any] = traits.isEmpty ? [:] : [kCTFontTraitsAttribute: traits]
-      if style.numeric == 1 { attrs[kCTFontFeatureSettingsAttribute] = Self.tabularFeature }
+      if style.numeric & 7 != 0 {
+        attrs[kCTFontFeatureSettingsAttribute] = fontFeatures(style.numeric)
+      }
       if !attrs.isEmpty {
         let descriptor = CTFontDescriptorCreateWithAttributes(attrs as CFDictionary)
         resolved = CTFontCreateCopyWithAttributes(resolved, points, nil, descriptor)
@@ -156,12 +162,6 @@ final class WorkerCoreTextMeasurer {
     fonts[key] = resolved
     return resolved
   }
-
-  private static let tabularFeature: [[CFString: Any]] = [
-    [kCTFontFeatureTypeIdentifierKey: 6, kCTFontFeatureSelectorIdentifierKey: 0]
-  ]
-  private static let tabularDescriptor: CTFontDescriptor = CTFontDescriptorCreateWithAttributes(
-    [kCTFontFeatureSettingsAttribute: tabularFeature] as CFDictionary)
 
   private static let weightStops: [CGFloat] = [-0.8, -0.6, -0.4, 0.0, 0.23, 0.3, 0.4, 0.56, 0.62]
 

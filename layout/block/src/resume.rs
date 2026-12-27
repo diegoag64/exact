@@ -508,7 +508,7 @@ impl Resuming for Resume {
         let block = if cs.display == Display::Block
             && space.needs_orthogonal_fallback(ctx.tree.deps(key))
         {
-            space.available[1]
+            space.orthogonal_fallback()
         } else {
             Available::MaxContent
         };

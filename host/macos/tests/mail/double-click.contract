@@ -14,6 +14,9 @@ component App:
     seen = seen + "e"
   action mark(name: string):
     seen = seen + name
+  action setKeep(value: bool):
+    keep = value
+    seen = seen + (value ? "+" : "-")
   action lock:
     locked = true
     seen = seen + "k"
@@ -38,8 +41,8 @@ component App:
       view width=100 height=20 pointerup=mark("u") dblclick=mark("U") testId="heard"
       view width=100 height=20 dblclick=mark("n") testId="under"
       label width=200 height=24 dblclick=mark("y") testId="label":
-        text "Keep"
-        input type="checkbox" bind=keep
+        text "Keep" testId="keepTitle"
+        input type="checkbox" checked=keep change=setKeep
       button "Off" press=mark("x") dblclick=mark("X") disabled=true testId="off"
       button "Lock" press=lock dblclick=mark("K") disabled=locked testId="lock"
       view width=200 height=20 dblclick=mark("a") testId="around":

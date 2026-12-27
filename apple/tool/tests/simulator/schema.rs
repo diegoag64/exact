@@ -150,6 +150,7 @@ pub fn operations() -> Vec<Operation> {
         text_languages: _,
         scroll_clips: _,
         hover_feedback: _,
+        scroll_zooms: _,
         runtime_vectors: _,
         vector_hit_targets: _,
     } = sparse.take();

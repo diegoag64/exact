@@ -993,6 +993,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     }
                 }
             }
+            #[cfg(exact_dials)]
+            if let Some(inks) = &state.dials {
+                crate::dials::stage(&self.plan, turn, inks, paint_rows, |id| {
+                    let slot = state.derives[id.0 as usize]?.slot.0 as usize;
+                    let settled = || &state.graph.slots[slot].value;
+                    let value = candidate.changes.get(&slot);
+                    value.unwrap_or_else(settled).as_number()
+                })?;
+            }
             if let Some(columns) = state.columns::<SELECT>() {
                 (columns.store.lines)(turn, &mut journal);
             }
@@ -1088,6 +1097,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                                 .names_search
                                 .zip(id.as_str())
                                 .is_some_and(|(names, id)| names(&self.plan, id)) =>
+                        {
+                            true
+                        }
+                        // A dialog that goes away in this turn has closed.
+                        ("close" | "hidePopover", [id, ..])
+                            if id.as_str().is_some_and(|id| turn.unmounts(id)) =>
                         {
                             true
                         }
@@ -1289,6 +1304,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         if turn_did_reset && !self.plan.route_guards.is_empty() {
             self.discard_launches();
         }
+        #[cfg(exact_dials)]
+        crate::dials::refill(&mut self.styles, &self.core);
         let written = self.rested(written);
         if DATA {
             self.ask_guards(turn_did_reset, &turn_asked);

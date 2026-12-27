@@ -69,5 +69,30 @@ pub(super) fn named(feature: &str) -> bool {
 
 /// A build that names its features keeps the sparse tables of these without the colour roles.
 pub(super) fn keeps(row: &Value) -> bool {
-    ["text_language", "scroll_clip", "hover_look"].iter().any(|f| row["feature"] == *f && named(f))
+    ["text_language", "scroll_clip", "hover_look", "scroll_zoom"]
+        .iter()
+        .any(|f| row["feature"] == *f && named(f))
+}
+
+#[cfg(test)]
+pub(crate) fn selected_android(mut source: Value, runtime: &Runtime) -> Value {
+    select_geometry(&mut source, cfg!(exact_geometry_observers));
+    let mut selected = runtime.catalogue(&source);
+    omit(&mut selected, &["tables"], "audio");
+    omit(&mut selected, &["tables", "records"], "field_decorations");
+    #[cfg(not(exact_access_sets))]
+    omit(&mut selected, &["tables"], "access_sets");
+    omit(&mut selected, &["tables"], "hatches");
+    runtime.filter(&mut selected);
+    #[cfg(all(target_os = "android", not(exact_sdui)))]
+    omit(&mut selected, &["tables"], "sdui");
+    #[cfg(all(target_os = "android", not(exact_text_language)))]
+    omit(&mut selected, &["tables"], "text_language");
+    #[cfg(all(target_os = "android", not(exact_scroll_clip)))]
+    omit(&mut selected, &["tables"], "scroll_clip");
+    #[cfg(all(target_os = "android", not(exact_hover_look)))]
+    omit(&mut selected, &["tables"], "hover_look");
+    #[cfg(all(target_os = "android", not(exact_scroll_zoom)))]
+    omit(&mut selected, &["tables"], "scroll_zoom");
+    runtime.reader_table(selected)
 }

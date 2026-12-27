@@ -843,6 +843,9 @@ fn style_value(
                     StyleValue::Text(s.as_str().into())
                 },
             ),
+            Expr::Bool(b, _) if rows == [StyleId::AllowsTightening] => {
+                Some(StyleValue::Text(b.to_string().into()))
+            }
             Expr::Bool(b, _) => {
                 return err(
                     "lower-attr-value",
@@ -912,6 +915,7 @@ fn style_value(
                     }
                 }
             }
+            None if rows == [StyleId::AllowsTightening] && matches!(ty, Ty::Bool) => {}
             None if std::ptr::eq(value, &a.value)
                 && !matches!(ty, Ty::Number | Ty::String | Ty::Enum(_) | Ty::Unknown) =>
             {

@@ -328,6 +328,8 @@ impl ObjectSubclass for GroupData {
 
 impl ObjectImpl for GroupData {}
 impl FixedImpl for GroupData {}
+// SAFETY: A group has no class structure of its own, so its subclass inherits only that of `Fixed`.
+unsafe impl IsSubclassable<fading::FadingData> for Group {}
 impl WidgetImpl for GroupData {
     #[cfg(feature = "glass-trial")]
     fn snapshot(&self, frame: &gtk4::Snapshot) {
@@ -491,6 +493,7 @@ pub(super) fn restack<'a>(
 }
 
 pub(super) mod content;
+mod fading;
 mod fields;
 mod hints;
 mod pressable;
@@ -549,6 +552,7 @@ impl Native {
             && self.role == c.role
             && (!canvas && standalone_image(c)) == self.widget.is::<DrawingArea>()
             && self.parent == c.parent
+            && (c.fades && c.port.is_none()) == self.widget.is::<fading::Fading>()
             && (c.multiline || c.port.is_some()) == self.widget.is::<ScrolledWindow>()
             && (c.kind != Kind::Progress
                 || self.widget.is::<ProgressBar>() == (c.state & state::VALUED != 0))
@@ -784,6 +788,7 @@ impl Native {
         if layers::asks_context(&c.meta) {
             layers::watch_context(&widget, target, c.kind == Kind::Field, &context);
         }
+        fields::name_node(&widget, target);
         if let Some(role) = role(c).filter(|_| fresh) {
             widget.set_accessible_role(role);
         }

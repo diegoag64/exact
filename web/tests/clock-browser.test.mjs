@@ -5,6 +5,10 @@ import {resolve} from 'node:path';
 import {cdpBrowser,suiteBrowser} from '../../tools/browser/launch.mjs';
 import {fixtureReady,webPublisher} from './support/browser.mjs';
 const root=resolve(import.meta.dir,'../..');
+// Compile before the tests, so that their limits time the browser alone.
+const exact=webPublisher(process.env.EXACT_BIN);
+const traces=['cargo','test','-q','-p','exact-static-web','--test','clock'];
+if(Bun.spawnSync([...traces,'--no-run'],{cwd:root,stdout:'inherit',stderr:'inherit'}).exitCode)throw Error('the clock traces did not build');
 
 async function command(args){const p=Bun.spawn(args,{cwd:root,stdout:'pipe',stderr:'inherit'}),out=await new Response(p.stdout).text();expect(await p.exited,out).toBe(0);return out;}
 const injected=`addEventListener('error', e => { self.clockError ??= e.error; });
@@ -15,7 +19,7 @@ for(const tabs of [false,true])test(`clock ${tabs?'tabs visit':'single root'} br
   try {
     let app='apps/web-fixture/clock';
     if(tabs){app=resolve(dir,'app');mkdirSync(app);writeFileSync(resolve(app,'app.contract'),readFileSync(resolve(root,'web/tests/clock-tabs.contract')));copyFileSync(resolve(root,'apps/web-fixture/clock/app.json'),resolve(app,'app.json'));}
-    await command(['cargo','run','-q','-p','exact-cli','--bin','exact','--','--static-web','build',app,'--out',resolve(dir,'site'),'--json']);
+    await command([exact,'--static-web','build',app,'--out',resolve(dir,'site'),'--json']);
     const original=readFileSync(resolve(dir,'site/index.html'),'utf8');let html=original,requests=[];
     server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(req){const path=new URL(req.url).pathname;if(path.startsWith('/record/')){requests.push({at:null,text:decodeURIComponent(path.slice(8))});return Response.json(tabs?{title:''}:[]);}return new Response(html,{headers:{'content-type':'text/html'}});}});
     browser=await cdpBrowser();
@@ -39,7 +43,7 @@ for(const tabs of [false,true])test(`clock ${tabs?'tabs visit':'single root'} br
     }
     const actual=await compare();
     await compare(s=>s,'page');await compare(s=>s,'mount');
-    const trace=await command(['cargo','test','-q','-p','exact-static-web','--test','clock',tabs?'clock_tabs_runner_trace':'clock_runner_trace','--','--nocapture']);
+    const trace=await command([...traces,tabs?'clock_tabs_runner_trace':'clock_runner_trace','--','--nocapture']);
     expect(actual).toEqual(JSON.parse(/CLOCK_TRACE=(.*)/.exec(trace)[1]));
     const seeds=[
       ['fires every keystroke',s=>s.replace('n+t.d','n')],
@@ -74,7 +78,7 @@ test('clock on real time: no turn throws, one request after its delay, a closed 
   try {
     const fixture=resolve(root,'apps/web-fixture/clock'),source=readFileSync(resolve(fixture,'app.contract'),'utf8');
     async function build(name,edit=s=>s){const app=resolve(dir,name);mkdirSync(app);writeFileSync(resolve(app,'app.json'),readFileSync(resolve(fixture,'app.json')));const text=edit(source);expect(text===source,name).toBe(name==='debounce');writeFileSync(resolve(app,'app.contract'),text);
-      await command(['cargo','run','-q','-p','exact-cli','--bin','exact','--','--static-web','build',app,'--out',resolve(app,'site'),'--json']);return readFileSync(resolve(app,'site/index.html'),'utf8');}
+      await command([exact,'--static-web','build',app,'--out',resolve(app,'site'),'--json']);return readFileSync(resolve(app,'site/index.html'),'utf8');}
     const pages={
       debounce:await build('debounce'),
       // The resource reads at mount and the timer's gate stays closed.
@@ -144,7 +148,7 @@ test('clock chunks delays around signed 32-bit timer max (2147483647 ms) on real
     const buildLong=async (name,delayMs)=>{
       const app=resolve(dir,name);mkdirSync(app);writeFileSync(resolve(app,'app.json'),appJson);
       writeFileSync(resolve(app,'app.contract'),`component App\n  state n = 0\n  action inc\n    n = n + 1\n  task later when n == 0\n    after(${delayMs}, inc)\n  view\n    text \`counter-\${n}\` testId="out"\n`);
-      await command(['cargo','run','-q','-p','exact-cli','--bin','exact','--','--static-web','build',app,'--out',resolve(app,'site'),'--json']);
+      await command([exact,'--static-web','build',app,'--out',resolve(app,'site'),'--json']);
       return readFileSync(resolve(app,'site/index.html'),'utf8');
     };
     const pages={
@@ -175,7 +179,7 @@ test('a frame task fires once per visible frame and releases its callback when r
   try {
     copyFileSync(resolve(root, 'apps/web-fixture/clock/app.json'), resolve(dir, 'app.json'));
     copyFileSync(resolve(root, 'web/tests/clock-frame.contract'), resolve(dir, 'app.contract'));
-    await command(['cargo', 'run', '-q', '-p', 'exact-cli', '--bin', 'exact', '--', '--static-web',
+    await command([exact, '--static-web',
       'build', dir, '--out', resolve(dir, 'site'), '--json']);
     const html = readFileSync(resolve(dir, 'site/index.html'), 'utf8');
     server = Bun.serve({ hostname: '127.0.0.1', port: 0,
@@ -231,7 +235,7 @@ async function withClockPage(fixture, options, check) {
     browser = await suiteBrowser();
     for (const development of [false, true]) {
       site = resolve(app, development ? 'development' : 'release');
-      await command([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app, '--out', site,
+      await command([exact, '--static-web', 'build', app, '--out', site,
         ...(development ? ['--dev'] : [])]);
       const context = await browser.newContext(options);
       try {

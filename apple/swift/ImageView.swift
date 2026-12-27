@@ -256,7 +256,9 @@ final class SceneImageView: UIImageView {
     if kind == 2, !source.isEmpty, changed || self.symbolFont != symbolFont {
       self.symbolFont = symbolFont
       let configuration = symbolFont.map { UIImage.SymbolConfiguration(font: $0) }
-      func symbol() -> UIImage? { UIImage(systemName: source, withConfiguration: configuration) }
+      func symbol() -> UIImage? {
+        symbolNamed(source) { UIImage(systemName: $0, withConfiguration: configuration) }
+      }
       #if VECTORS
         displayedImage = template(initialSize ?? bounds.size) ?? symbol()
       #else
@@ -265,7 +267,7 @@ final class SceneImageView: UIImageView {
       if displayedImage == nil {
         NSLog(
           "Exact refused image: unknown system symbol %@; choose an installed system symbol",
-          source)
+          plainSymbol(source))
       }
       var size = displayedImage?.size ?? .zero
       // Symbols of one font share its line height, so labels below a row of them line up.

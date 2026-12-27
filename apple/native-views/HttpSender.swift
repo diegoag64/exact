@@ -23,6 +23,10 @@ class HttpHop: NSObject, URLSessionDataDelegate, @unchecked Sendable {
 
   func start(head: [String], body: Data) -> URLSessionDataTask? {
     let config = URLSessionConfiguration.ephemeral
+    if ibexReadsBody(head) {
+      config.timeoutIntervalForRequest = 60
+      return start(head: Array(head.dropFirst()), body: body, config)
+    }
     config.timeoutIntervalForRequest = 30
     config.timeoutIntervalForResource = 35
     return start(head: head, body: body, config)

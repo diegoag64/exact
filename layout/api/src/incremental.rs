@@ -120,6 +120,7 @@ pub(crate) enum TxnUndo {
     PatchedChain(Box<(NodeKey, Vec<NodeKey>)>),
     AcceptedLegacy(Option<FragmentId>),
     Calculation(CalcId, Use),
+    Cached(NodeKey),
     /// A resize of an earlier turn, recorded in this one: it waits again.
     Recorded(Box<deferred::Resize>),
 }
@@ -270,6 +271,11 @@ pub(crate) struct TxnState {
     pub(crate) spent_alone: u32,
     /// A box got another parent in this turn, or lost its own.
     moved: bool,
+    /// The turn's fragments begin here: each gets the next id, and none is used again.
+    first_made: FragmentId,
+    /// The fragments of the last turn, if a rollback undid it.
+    #[cfg(debug_assertions)]
+    pub(crate) undone: Option<core::ops::Range<FragmentId>>,
     /// Frames of this turn recorded what they asked while the fast run around them waits.
     pub(crate) framed: bool,
     /// Transient partial multi-question prefix matches during one revalidation pass.
@@ -338,6 +344,14 @@ impl TxnState {
     }
     fn inserted(&self, key: NodeKey) -> bool {
         key.index as usize >= self.initial_slots || self.recycled.contains(&key)
+    }
+    /// The cache of `key` gets an answer that the turn may not record. A rollback has to empty the
+    /// cache: an edit that leaves a text's size changes no epoch above the text, so the answer
+    /// would still hold.
+    pub(crate) fn note_cached(&mut self, key: NodeKey) {
+        if self.active && !self.inserted(key) {
+            self.undo.push(TxnUndo::Cached(key));
+        }
     }
     /// Whether a rollback needs the earlier fields of `key`. Not for a box of this turn, unless
     /// its parent went: that parent comes back with the counts the box gave it then.
@@ -643,6 +657,8 @@ impl LayoutJob {
         finished!(self, "begin_txn", "layout");
         self.cancel();
         self.settle();
+        #[cfg(debug_assertions)]
+        self.assert_no_undone_layout();
         self.state.refused = None;
         self.state.txn.run_before = self.state.pass_serial;
         self.state.txn.active = true;
@@ -650,6 +666,7 @@ impl LayoutJob {
         self.state.txn.flushed_since_turn = false;
         self.state.txn.calculations = self.tree.calc.expressions.len();
         self.state.txn.initial_slots = self.tree.slot_count();
+        self.state.txn.first_made = self.state.arena.next_id();
     }
 
     /// Report every box of an accepted layout whose root is one no longer, reading

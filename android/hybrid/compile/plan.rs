@@ -3,11 +3,11 @@ use exact_core_plan::{
     node_bindings,
     paint::{PaintOp, PaintValue},
     presentation,
-    vocab::{PropId, StyleId},
+    vocab::{NodeType, PropId, StyleId},
     BindingKey, Declaration,
 };
-use exact_plan::Plan;
-use std::path::Path;
+use exact_plan::{BindingsId, Plan};
+use std::{collections::BTreeSet, path::Path};
 
 mod child_order;
 pub use child_order::needs_child_order;
@@ -46,6 +46,12 @@ pub fn needs_material_backdrop(plan: &Plan) -> bool {
 
 /// The scene supplies translation and rotation without a live controller.
 pub fn needs_gestures(plan: &Plan) -> bool {
+    // A drawing plays the transitions of its shapes.
+    let shapes = plan.nodes.iter().filter(|node| {
+        NodeType::from_wire(node.node_type)
+            .is_some_and(|ty| ty != NodeType::Svg && ty.svg_tag().is_some())
+    });
+    let drawn: BTreeSet<_> = shapes.flat_map(|node| node.bindings.iter()).collect();
     plan.nodes
         .iter()
         .any(|node| presentation::may_have_gesture(plan, &node))
@@ -53,12 +59,13 @@ pub fn needs_gestures(plan: &Plan) -> bool {
             .handlers
             .iter()
             .any(|h| h.event == exact_plan::EventKind::Reorderdrop)
-        || plan.bindings.iter().any(|b| {
+        || plan.bindings.iter().enumerate().any(|(i, b)| {
             b.is_prop(PropId::ReorderFor)
                 || b.is_prop(PropId::ReorderGroup)
                 || b.is_prop(PropId::TransformDragFor)
                 || b.is_prop(PropId::HeightDragFor)
-                || matches!(b.style_id(), Some(StyleId::Scale | StyleId::Transition))
+                || b.is_style(StyleId::Scale)
+                || b.is_style(StyleId::Transition) && !drawn.contains(&BindingsId(i as u32))
         })
         || exact_core_link::plan_uses_entry_keyframes(plan)
 }
@@ -113,7 +120,7 @@ pub(crate) fn check_scene_wire(
     if shapes != has("EXACT_BOUND_SHAPES") || shapes != dex.contains("exact.android.BoundShapes") {
         return Err("Android plan, library and DEX disagree on bound SVG shapes. Rebuild the host for this plan.".into());
     }
-    let dashes = exact_vector::has_live_dashes(plan);
+    let dashes = exact_vector::has_live_dashes(plan, exact_vector::Catalogue::Android);
     if dashes != has("EXACT_BOUND_DASHES") || dashes != dex.contains("exact.android.BoundDashes") {
         return Err("Android plan, library and DEX disagree on bound SVG dashes. Rebuild the host for this plan.".into());
     }
@@ -143,6 +150,13 @@ mod tests {
             );
             let plan = contract::compile(&src).unwrap();
             assert_eq!(needs_gestures(&plan), expected, "{binding}");
+        }
+        for (root, expected) in [("", false), (" transition=\"opacity 1s\"", true)] {
+            let src = format!(
+                "component App:\n  state n = 0\n  view:\n    svg width=9 height=9 stroke=\"red\"{root}:\n      circle r=4 stroke-dasharray=9 stroke-dashoffset=n transition=\"stroke-dashoffset 1s\"\n"
+            );
+            let plan = contract::compile(&src).unwrap();
+            assert_eq!(needs_gestures(&plan), expected, "{root}");
         }
     }
 

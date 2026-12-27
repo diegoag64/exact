@@ -8,6 +8,7 @@ paths = [
     "android/hybrid/src/core_engine.rs",
     "android/hybrid/src/flight.rs",
     "android/hybrid/src/lib.rs",
+    "android/hybrid/src/loader.rs",
     "android/hybrid/src/material.rs",
     "android/hybrid/src/delta.rs",
     "android/hybrid/src/delta/motion.rs",

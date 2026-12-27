@@ -9,6 +9,9 @@ internal const val MOTION_TRANSACTION = false
 internal typealias MotionOwner = ShortcutOwner
 
 internal inline val SceneState.still get() = false
+internal inline var SceneState.landed: (() -> Unit)?
+    get() = null
+    set(value) {}
 
 internal inline fun SceneState.readStill(buf: ByteBuffer) {}
 

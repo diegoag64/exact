@@ -28,7 +28,7 @@ fn rounded_clips_require_both_a_clip_and_corners_on_its_owner() {
     let selects = |node: &str| {
         let source =
             format!("component App:\n  state r = 12\n  view:\n    {node}:\n      text \"Row\"\n");
-        exact_core_link::plan_uses_android_rounded_clips(&contract::compile(&source).unwrap())
+        crate::plan_uses_android_rounded_clips(&contract::compile(&source).unwrap())
     };
     assert!(!selects("box"));
     assert!(!selects("box border-radius=12"));
@@ -51,9 +51,9 @@ fn android_opens_the_menu_of_a_held_button_and_links_that_only_where_asked() {
             "component App:\n  state n = 0\n  action back:\n    n = n + 1\n  view:\n    column:\n      button \"Back\" {button}\n      column id=\"history\" popover=\"auto\" role=\"menu\":\n        button \"First\" press=back\n"
         );
         let plan = contract::compile(&source).unwrap();
-        let mut refusals = exact_core_link::android_presenter_refusals(&plan);
+        let mut refusals = crate::android_presenter_refusals(&plan);
         assert!(refusals.next().is_none(), "{button}");
-        exact_core_link::plan_uses_context_menus(&plan)
+        crate::plan_uses_context_menus(&plan)
     };
     assert!(answers(r#"press=back contextPopover="history""#));
     assert!(answers("contextmenu=back"));
@@ -66,12 +66,10 @@ fn any_hit_slop_edge_selects_the_android_reader() {
         let source = format!("component App:\n  view:\n    button \"Add\" {style}\n");
         let plan = contract::compile(&source).unwrap();
         assert!(
-            exact_core_link::android_presenter_refusals(&plan)
-                .next()
-                .is_none(),
+            crate::android_presenter_refusals(&plan).next().is_none(),
             "{style}"
         );
-        exact_core_link::plan_uses_hit_slop(&plan)
+        crate::plan_uses_hit_slop(&plan)
     };
     assert!(!selects("padding=8"));
     assert!(selects(r#"-exact-hit-slop="8px""#));

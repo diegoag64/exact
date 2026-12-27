@@ -7,6 +7,9 @@ internal const val HEIGHT_HANDLE = 12
 internal const val TRANSFORM_RELEASE = 13
 internal const val PHOTO_HANDLE = 24
 
+/** `touch-action="manipulation"` in the policy: a scroller that zooms has no double tap. */
+internal const val MANIPULATION = 32
+
 internal data class CanvasMotion(
     val kind: Int, val depth: Int, val policy: Int,
     val tx: Float, val ty: Float, val scale: Float,
@@ -26,6 +29,29 @@ internal data class CanvasMotion(
     val observesRotate get() = rotateTiming != null || immediate and 256 != 0
     val hasTransform get() = hasScale || tx != 0f || ty != 0f || observesOpacity || observesTranslate || observesRotate
     val empty get() = kind == 0 && policy == 0 && !hasTransform
+}
+
+/** The app chose `none` for the whole list. */
+private const val NONE = 512
+
+/**
+ * How translation, scale and rotation reach the values that the app writes on an element with a gesture. The columns
+ * of each row are the curve, duration, delay and four parameters. -1 is `none`, -2 the gesture's own spring.
+ */
+internal fun CanvasMotion?.clocks(): DoubleArray {
+    val rows = DoubleArray(21)
+    val untimed = if (this != null && immediate and NONE != 0) -1.0 else -2.0
+    fun put(at: Int, timing: CanvasTiming?) {
+        rows[at] = untimed
+        with(timing ?: return) {
+            rows[at] = curve.toDouble()
+            floatArrayOf(duration, delay, p1, p2, p3, p4).forEachIndexed { i, value -> rows[at + 1 + i] = value.toDouble() }
+        }
+    }
+    put(0, this?.translateTiming)
+    put(7, this?.timing)
+    put(14, this?.rotateTiming)
+    return rows
 }
 
 internal data class CanvasTiming(val curve: Int, val duration: Float, val delay: Float,
@@ -86,7 +112,8 @@ internal fun SceneState.readMotion(buf: ByteBuffer) {
         val policy = buf.int
         check((kind == 0 && depth == 0) ||
             ((kind == HEIGHT_HANDLE || kind == PHOTO_HANDLE) && depth in 1..MAX_SCENE_DEPTH))
-        check(policy in 0..3 || (kind == 0 && policy in 4..31 && policy and 4 != 0)) {
+        val pans = if (node.zooms) policy and MANIPULATION.inv() else policy
+        check(pans in 0..3 || (kind == 0 && pans in 4..31 && pans and 4 != 0)) {
             "Invalid touch policy $policy for motion kind $kind"
         }
         val tx = buf.float
@@ -94,12 +121,12 @@ internal fun SceneState.readMotion(buf: ByteBuffer) {
         val scale = buf.float
         val scaleY = buf.float
         val timed = buf.int
-        check(tx.isFinite() && ty.isFinite() && scale.isFinite() && scaleY.isFinite() && timed and (if (KEYFRAMES) 511 else 383).inv() == 0)
+        check(tx.isFinite() && ty.isFinite() && scale.isFinite() && scaleY.isFinite() && timed and (if (KEYFRAMES) 1023 else 895).inv() == 0)
         // Only layout timing is valid without the gesture controller.
         if (!GESTURE_TRANSFORMS) check(timed == 0 || timed == 2) { "Rebuild with the gesture controller for transitions" }
         val style = if (GESTURE_TRANSFORMS) timed else 0
-        val immediate = style and (16 or 32 or 256)
-        check(style and (immediate shr 2) == 0)
+        val immediate = style and (16 or 32 or 256 or NONE)
+        check(style and ((immediate and NONE.inv()) shr 2) == 0 && (immediate and NONE == 0 || style and 1 == 0))
         val timing = if (style and 1 != 0) buf.readTiming() else {
             buf.skipTiming()
             null
@@ -161,6 +188,9 @@ internal data class MotionBinding(
 ) {
     // A new touch supersedes an outstanding release without changing the registration.
     var contactSequence = 0L
+
+    /** The timings that the engine has. */
+    var clocks: DoubleArray? = null
 }
 
 internal inline fun SceneNode.observeTransform(observe: (Int, Float, Float) -> Boolean): Boolean {

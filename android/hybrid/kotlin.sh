@@ -10,6 +10,10 @@ if [ ! -x "$kotlinc" ]; then
 fi
 kotlin_compiler_jar=""
 kotlin_stdlib="${KOTLIN_STDLIB:-}"
+if [ -n "$kotlin_stdlib" ] && [ ! -f "$kotlin_stdlib" ]; then
+    echo "KOTLIN_STDLIB names no file: $kotlin_stdlib. Correct the path or unset the variable." >&2
+    exit 2
+fi
 if [ ! -f "$kotlin_stdlib" ] && [ -f "$kotlinc" ]; then
     real_kotlinc=$kotlinc
     if [ -L "$kotlinc" ]; then

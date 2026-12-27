@@ -38,6 +38,18 @@ fn a_person_turns_the_tab_bar_into_a_sidebar() -> Result<()> {
     )
 }
 
+#[test]
+#[ignore = "opens menus on tabs and drops a card on them on owned simulators"]
+fn a_tab_opens_its_menu_and_takes_a_drop() -> Result<()> {
+    let source = root().join("apple/tool/tests/navigation/tab_targets/app.contract");
+    observe_on(
+        "tab_targets",
+        &source,
+        include_str!("tab_targets/Observe.swift"),
+        &["iPhone 17", "iPad Pro 11-inch (M5)"],
+    )
+}
+
 fn observe_on(name: &str, source: &Path, swift: &str, kinds: &[&str]) -> Result<()> {
     let product = build::build_simulator_app(name, source)?;
     for kind in kinds {

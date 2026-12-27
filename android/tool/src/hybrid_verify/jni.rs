@@ -57,10 +57,12 @@ pub(super) fn bridges(
 ) -> Result<()> {
     let placement = lists::places(plan);
     let settings = plan.root_settings_required();
-    let wall_clock = exact_origin_state::time::reads_wall_clock(plan)
+    let delivery = dex.contains(super::delivery::APPLICATION);
+    let wall_clock = exact_core_link::plan_uses_android_wall_clock(plan)
         || exact_core_plan::host_facts::reads_bundle_version(plan);
     let sounds = exact_core_plan::sounds_required(plan);
     let page = exact_core_plan::host_facts::reads_window_visibility(plan);
+    let picture = exact_core_plan::native_tables::drives_picture(plan);
     let players = exact_core_plan::native_tables::uses_player_events(plan);
     let scheme = exact_core_link::plan_uses_set_scheme(plan);
     let motion = exact_core_link::plan_uses_reduced_motion(plan);
@@ -78,6 +80,8 @@ pub(super) fn bridges(
         ("SliderStubKt", false, &[]),
         ("SpinbuttonKt", exact_core_plan::own_spinbutton(plan), &[]),
         ("SpinbuttonStubKt", false, &[]),
+        ("ButtonValueKt", exact_core_plan::button_value(plan), &[]),
+        ("ButtonValueStubKt", false, &[]),
         ("ExactPickerHost", needs_date_picker(plan), &[]),
         ("ExactPickerHostStubKt", false, &[]),
         ("TimePickerKt", needs_time_picker(plan), &[]),
@@ -98,6 +102,7 @@ pub(super) fn bridges(
         ("ExitMotionStubKt", false, &[]),
         ("PlacementNative", placement, &["scale", "answer", "scroll"]),
         ("SettingsNative", settings, &["createApp"]),
+        ("ExactDelivery", delivery, &["bindRelease"]),
         ("LocalCalls", calls, &["take", "complete", "sample"]),
         ("app.GeneratedLocalCalls", calls, &[]),
         (
@@ -114,6 +119,9 @@ pub(super) fn bridges(
         ("MotionTransactionStubKt", false, &[]),
         ("PlaybackLevelStubKt", false, &[]),
         ("VideoAlphaStubKt", false, &[]),
+        ("PictureNative", picture, &["unavailable"]),
+        ("VideoPictureStubKt", false, &[]),
+        ("VideoPosterStubKt", false, &[]),
         ("SchemeNative", scheme, &["take"]),
         ("AppSchemeStubKt", false, &[]),
         ("MotionNative", motion, &["set"]),
@@ -153,6 +161,25 @@ pub(super) fn bridges(
             if exports.contains(symbol.as_str()) != required && (required || !all_features) {
                 return Err(format!("{fix} JNI export {symbol}"));
             }
+        }
+    }
+    let html = exact_module_schema::local::writes_clipboard_html(plan);
+    let class = "exact.modules.exact_clipboard.ExactClipboardSanitizer";
+    let fix = if html { "add" } else { "remove" };
+    if dex.contains(class) != html {
+        return Err(format!("{fix} DEX class {class}"));
+    }
+    if let Some(symbol) = exports.iter().find(|s| {
+        s.starts_with("exact_clipboard_")
+            || **s == "Java_exact_modules_exact_1clipboard_ExactClipboardSanitizer_sanitizePng"
+    }) {
+        return Err(format!("remove unused clipboard export {symbol}"));
+    }
+    for method in ["sanitizeHtml", "plainText"] {
+        let symbol =
+            format!("Java_exact_modules_exact_1clipboard_ExactClipboardSanitizer_{method}");
+        if exports.contains(symbol.as_str()) != html {
+            return Err(format!("{fix} JNI export {symbol}"));
         }
     }
     Ok(())

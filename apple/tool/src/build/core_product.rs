@@ -42,6 +42,8 @@ impl Own {
 #[derive(Default)]
 pub(super) struct Selected {
     pub(super) module_host: bool,
+    /// The module host stays on this machine ([`push_quick`]).
+    pub(super) quick: bool,
     pub(super) account_files: bool,
     pub(super) packages: super::native_views::local::Packages,
     pub(super) config: CoreArchivePlan,
@@ -187,7 +189,7 @@ impl Selected {
 
     pub(super) fn of(action: &BuildAction<'_>) -> Self {
         let (own, observed) = match action {
-            BuildAction::ModuleHost(_) => (Some(Own::DynamicCore), false),
+            BuildAction::ModuleHost(..) => (Some(Own::DynamicCore), false),
             BuildAction::LinkPath { core: true, .. } | BuildAction::LinkSimulatorApp => {
                 (Some(Own::Core), false)
             }
@@ -199,9 +201,10 @@ impl Selected {
         };
         Self {
             own,
-            module_host: matches!(action, BuildAction::ModuleHost(_)),
+            module_host: matches!(action, BuildAction::ModuleHost(..)),
             observed,
             stress_lab: own == Some(Own::Tier2),
+            quick: matches!(action, BuildAction::ModuleHost(_, true)),
             ..Self::default()
         }
     }
@@ -250,6 +253,8 @@ impl Selected {
         self.config.timer_delays = crate::selection::timer_delays(plan, self.config.any_expression);
         self.config.button_hints = selection::control_hints(plan);
         self.config.access_options = exact_core_plan::access_options(plan);
+        self.config.uikit.access_focus = selection::accessibility_focus(plan);
+        self.config.uikit.shared_elements = exact_core_plan::shared_elements(plan);
         let per_app = standalone && !matches!(self.own, Some(Own::Seed | Own::DynamicCore));
         self.config.uikit.button_metrics = per_app && super::button_metrics::sized(plan);
         self.config.uikit.remote_tab_icons =
@@ -274,6 +279,14 @@ impl Selected {
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_sounds(plan) {
             reject_if!(!per_app => message.into());
             self.config.sounds = true;
+        }
+        if let Some((_, message)) = exact_apple_stamp::classify::unlinked_reader(plan) {
+            reject_if!(!per_app => message.into());
+            self.config.reader = true;
+            self.config.reader_links = !reader::listeners(plan, EventKind::Navigate).is_empty();
+            self.config.reader_place = !reader::listeners(plan, EventKind::Scroll).is_empty()
+                || reader::opens_at_a_place(plan);
+            self.config.document_commands = exact_core_plan::document_commands_required(plan);
         }
         if let Some((_, message)) = exact_apple_stamp::classify::unlinked_field_decorations(plan) {
             reject_if!(!per_app => message.into());
@@ -309,6 +322,7 @@ impl Selected {
             && !(standalone && self.config.list_selection)
             && !screen
             && !self.config.sounds
+            && !self.config.reader
             && !(per_app && self.config.timer_delays)
             && !self.config.uikit.button_metrics
             && !(per_app && exact_core_plan::text_language(plan))
@@ -591,7 +605,7 @@ impl Selected {
             self.config.localized = exact_origin_state::time::reads_region(plan);
             self.config.wall_clock = exact_origin_state::time::reads_wall_clock(plan);
             self.config.uikit.page = exact_core_plan::host_facts::reads_window_visibility(plan);
-            self.config.uikit.activities = exact_core_plan::host_facts::reads_push_start(plan);
+            self.config.uikit.activities = exact_core_plan::uses_activities(plan);
             self.config.root_settings = plan.root_settings_required();
             self.config.shared_settings =
                 self.config.root_settings && publication::supports_multiple_scenes(plan);
@@ -685,7 +699,7 @@ func initialPublication(_: SessionView.Type) -> FixedTextPublication { .init() }
         *registry += &format!("let exact_images_sizes = {symbol}\n");
     }
 
-    fn ios_plan(
+    pub(super) fn ios_plan(
         &self,
         development: bool,
         (catalogue, target, piece): (&str, &str, &str),
@@ -694,6 +708,7 @@ func initialPublication(_: SessionView.Type) -> FixedTextPublication { .init() }
         CoreArchivePlan {
             target: target.into(),
             development,
+            quick: development && target.ends_with("-sim"),
             catalogue: catalogue.into(),
             piece: piece.into(),
             tier2: self.is_tier2(),
@@ -793,6 +808,10 @@ mod orientationlock_tests;
 #[cfg(test)]
 #[path = "audio_tests.rs"]
 mod audio_tests;
+
+#[cfg(test)]
+#[path = "beside_drawing_tests.rs"]
+mod beside_drawing_tests;
 
 #[cfg(test)]
 #[path = "hatches_tests.rs"]

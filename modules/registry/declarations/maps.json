@@ -75,6 +75,28 @@
         }
       }
     },
+    "MapFilter": {
+      "property": {
+        "optional": false,
+        "type": "string",
+        "wire": {
+          "kind": "string",
+          "max_bytes": null
+        }
+      },
+      "values": {
+        "optional": false,
+        "type": "string[]",
+        "wire": {
+          "item": {
+            "kind": "string",
+            "max_bytes": null
+          },
+          "kind": "list",
+          "max_len": null
+        }
+      }
+    },
     "MapMarker": {
       "anchor": {
         "optional": true,
@@ -146,6 +168,39 @@
       "title": {
         "optional": true,
         "type": "option<string>",
+        "wire": {
+          "kind": "string",
+          "max_bytes": null
+        }
+      }
+    },
+    "MapPoints": {
+      "cluster": {
+        "optional": true,
+        "type": "option<bool>",
+        "wire": {
+          "kind": "bool"
+        }
+      },
+      "color": {
+        "optional": true,
+        "type": "option<string>",
+        "wire": {
+          "kind": "string",
+          "max_bytes": null
+        }
+      },
+      "filter": {
+        "optional": true,
+        "type": "option<MapFilter>",
+        "wire": {
+          "kind": "named",
+          "name": "MapFilter"
+        }
+      },
+      "src": {
+        "optional": false,
+        "type": "string",
         "wire": {
           "kind": "string",
           "max_bytes": null
@@ -282,6 +337,34 @@
           "min": 0.0
         }
       }
+    },
+    "MapUser": {
+      "accuracy": {
+        "optional": true,
+        "type": "option<number>",
+        "wire": {
+          "kind": "float",
+          "max": null,
+          "min": 0.0
+        }
+      },
+      "center": {
+        "optional": false,
+        "type": "MapCenter",
+        "wire": {
+          "kind": "named",
+          "name": "MapCenter"
+        }
+      },
+      "heading": {
+        "optional": true,
+        "type": "option<number>",
+        "wire": {
+          "kind": "float",
+          "max": 360.0,
+          "min": 0.0
+        }
+      }
     }
   },
   "slices": {
@@ -289,7 +372,8 @@
       "adapterSources": {
         "android": [
           "android/MapProvider.kt",
-          "android/MapLayers.kt"
+          "android/MapLayers.kt",
+          "android/MapPoints.kt"
         ],
         "ios": [
           "swift/MapProvider.swift",
@@ -347,6 +431,14 @@
         {
           "doc": "",
           "name": "unavailable",
+          "payload": {
+            "kind": "string",
+            "max_bytes": null
+          }
+        },
+        {
+          "doc": "Sends the ID of a pressed point.",
+          "name": "pointpress",
           "payload": {
             "kind": "string",
             "max_bytes": null
@@ -438,6 +530,38 @@
               "item": {
                 "kind": "named",
                 "name": "MapMarker"
+              },
+              "kind": "list",
+              "max_len": null
+            },
+            "kind": "option"
+          }
+        },
+        {
+          "doc": "Files of points, on Android and the web.",
+          "name": "points",
+          "optional": true,
+          "type": {
+            "inner": {
+              "item": {
+                "kind": "named",
+                "name": "MapPoints"
+              },
+              "kind": "list",
+              "max_len": null
+            },
+            "kind": "option"
+          }
+        },
+        {
+          "doc": "Positions to draw on the web.",
+          "name": "users",
+          "optional": true,
+          "type": {
+            "inner": {
+              "item": {
+                "kind": "named",
+                "name": "MapUser"
               },
               "kind": "list",
               "max_len": null

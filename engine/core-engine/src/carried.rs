@@ -253,12 +253,16 @@ pub(super) fn publish_media(
         _ => String::new(),
     };
     let flags = video_flags(set.as_ref(), &src);
+    #[cfg(any(exact_now_playing, exact_video_part))]
+    let (mut src, mut flags) = (src, flags);
     #[cfg(exact_now_playing)]
-    let (src, flags) = {
-        let mut src = src;
-        let extra = append_metadata(&mut src, set.as_ref())?;
-        (src, flags | extra)
-    };
+    {
+        flags |= append_metadata(&mut src, set.as_ref())?;
+    }
+    #[cfg(exact_video_part)]
+    if !audio {
+        flags |= append_part(&mut src, set.as_ref());
+    }
     let media = exact_scene::VideoMedia::new(node, flags, fit, volume, rate, position);
     crate::publication::insert(sides, media, src);
     Ok(())
@@ -281,6 +285,25 @@ fn append_metadata(src: &mut String, set: &dyn Set) -> Result<u32, exact_core::C
         }
     }
     Ok(128)
+}
+
+/// The part of its file that a video plays: `startTime` and `endTime`, each as the hexadecimal bits
+/// of a double, or empty.
+#[cfg(any(test, exact_video_part))]
+fn append_part(src: &mut String, set: &dyn Set) -> u32 {
+    let times = [PropId::StartTime, PropId::EndTime].map(|id| number(set, id));
+    if times == [None; 2] {
+        return 0;
+    }
+    for time in times {
+        src.push('\0');
+        let Some(time) = time else { continue };
+        for shift in (0..64).step_by(4).rev() {
+            let digit = (time.to_bits() >> shift) as u32 & 15;
+            src.push(char::from_digit(digit, 16).unwrap());
+        }
+    }
+    1 << 10
 }
 
 /// The volume and the speed.
@@ -337,6 +360,11 @@ fn video_flags(set: &dyn Set, src: &str) -> u32 {
 
 #[cfg(test)]
 mod video_tests;
+
+#[cfg(any(not(exact_core_product), exact_native, feature = "form-controls"))]
+mod ranges;
+#[cfg(any(not(exact_core_product), exact_native, feature = "form-controls"))]
+pub(super) use ranges::*;
 
 #[cfg(any(exact_native, not(exact_core_no_std)))]
 mod payloads;
@@ -508,15 +536,8 @@ pub(super) fn button_face_row(
             _ => 0,
         };
     }
-    if let Some(s) = styles().find(|s| s.written(P::LINE_CLAMP) || s.written(P::WHITE_SPACE)) {
-        let clamp = s.written(P::LINE_CLAMP) && s.typography().clamp == 1;
-        let ws = s.written(P::WHITE_SPACE);
-        if clamp || (ws && s.white_space() == 2) {
-            face.line_break = 1;
-        } else if ws && matches!(s.white_space(), 0 | 1 | 3) {
-            face.line_break = 2;
-        }
-    }
+    face.line_break =
+        exact_core::style_ir::ComputedStyle::title_line_break(caption_style, computed_style);
     if let Some(r) = paint
         .filter(|p| p.corners_written)
         .map(|p| p.corners[0][0])
@@ -589,148 +610,6 @@ pub(super) fn box_shadow_row(
             .ok()
             .map(|wire| (exact_scene::BoxShadow::new(node), wire))
     })?
-}
-
-/// An invalid authored value places the thumb at the nearest step to the midpoint.
-#[cfg(any(not(exact_core_product), exact_native, feature = "form-controls"))]
-pub(super) fn shown_range_value(min: f64, max: f64, step: Option<f64>, text: &str) -> f64 {
-    let value = text
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|n| n.is_finite())
-        .unwrap_or(min + (max - min) / 2.0);
-    sanitize_range_value(min, max, step, value)
-}
-
-#[cfg(any(not(exact_core_product), exact_native, feature = "form-controls"))]
-fn range_number(set: &dyn Set, id: PropId) -> Option<f64> {
-    match set.get(id as u16)? {
-        Value::Str(s) => s.with_str(|t| t.trim().parse::<f64>().ok().filter(|n| n.is_finite())),
-        _ => number(set, id),
-    }
-}
-
-/// Where a slider's fill starts, as a fraction of its track in 22 bits.
-#[cfg(all(exact_native, any(not(exact_core_product), exact_slider_neutral)))]
-fn neutral_flags(properties: &Properties, min: f64, max: f64) -> u32 {
-    let neutral = (max > min)
-        .then(|| range_number(properties.carried()?.as_ref(), PropId::NeutralValue))
-        .flatten();
-    neutral.map_or(0, |at| {
-        let part = ((at - min) / (max - min)).clamp(0.0, 1.0);
-        (1 << 9) | ((part * f64::from((1 << 22) - 1) + 0.5) as u32) << 10
-    })
-}
-
-#[cfg(any(not(exact_core_product), exact_native, feature = "form-controls"))]
-pub(super) fn range_bounds_from_props(properties: &Properties) -> (f64, f64, Option<f64>) {
-    let Some(set) = properties.carried() else {
-        return (0.0, 100.0, Some(1.0));
-    };
-    let num = |id: PropId| range_number(set.as_ref(), id);
-    let min = num(PropId::Min).unwrap_or(0.0);
-    let max = num(PropId::Max).unwrap_or(100.0).max(min);
-    let is_any = column_text(set.as_ref(), PropId::Step)
-        .is_some_and(|s| s.with_str(|t| t.trim().eq_ignore_ascii_case("any")));
-    let step = (!is_any).then(|| num(PropId::Step).filter(|n| *n > 0.0).unwrap_or(1.0));
-    (min, max, step)
-}
-
-/// Sanitize a range value using the HTML `input type="range"` algorithm (`kernel/style/src/control.rs`).
-#[cfg(any(not(exact_core_product), exact_native, feature = "form-controls"))]
-pub(super) fn sanitize_range_value(min: f64, max: f64, step: Option<f64>, value: f64) -> f64 {
-    let clamped = value.clamp(min, max);
-    let Some(step) = step else {
-        return clamped;
-    };
-    #[cfg(not(exact_core_no_std))]
-    let (floor, round) = (f64::floor, f64::round);
-    #[cfg(exact_core_no_std)]
-    let (floor, round) = (libm::floor, libm::round);
-    let tidy = |x: f64| round(x * 1e9) / 1e9;
-    // Subtracting a nonzero minimum can put a decimal tie just below half a step.
-    // Limit the correction to a small fraction of one step even at very large offsets.
-    let ticks = (clamped - min) / step;
-    let error = f64::EPSILON * (clamped.abs().max(min.abs()) / step + ticks);
-    let mut snapped = min + floor(ticks + 0.5 + error.min(1e-7)) * step;
-    if snapped > max && (tidy(snapped) != max || tidy(min) != min || tidy(step) != step) {
-        snapped -= step;
-    }
-    tidy(snapped).clamp(min, max)
-}
-
-/// Shared form-control row and authored state for native controls
-/// (`LLP 1258.001` D1, `P11`). Emits nothing for unpresented `Radio`.
-#[cfg(exact_native)]
-pub(super) fn form_control_row(
-    node: u32,
-    kind: exact_scene::Kind,
-    properties: &Properties,
-    authored_state: &mut (u32, u32),
-) -> Option<exact_scene::FormControl> {
-    use exact_scene::{FormControl, Kind};
-    match kind {
-        Kind::Select if crate::native::search_control(properties.carried().as_deref()) => {
-            Some(FormControl::new(node, 1 << 8, 0., 0., 0., 0.))
-        }
-        Kind::Checkbox | Kind::Switch => {
-            let crate::forms::FormState::Toggle { checked, mixed } =
-                crate::forms::FormState::read(kind, properties)?
-            else {
-                return None;
-            };
-            if checked {
-                authored_state.0 |= exact_scene::state::CHECKED;
-            }
-            let flags = u32::from(checked) | (u32::from(mixed) << 1);
-            Some(FormControl::new(node, flags, 0.0, 0.0, 1.0, 1.0))
-        }
-        #[cfg(any(not(exact_core_product), exact_file_input))]
-        Kind::File => {
-            let m = u32::from(properties.flag(PropId::Multiple as u16) == Some(true));
-            Some(FormControl::new(node, m << 5, 0., 0., 0., 0.))
-        }
-        #[cfg(any(not(exact_core_product), exact_date_input))]
-        Kind::Date | Kind::Time | Kind::DateTimeLocal => {
-            use crate::input::controls::{bounds_row, limit};
-            let set = properties.carried()?;
-            bounds_row(node, kind, |id| limit(kind, set.as_ref(), id))
-        }
-        Kind::Range | Kind::Stepper => {
-            let crate::forms::FormState::Range {
-                value,
-                min,
-                max,
-                step,
-            } = crate::forms::FormState::read(kind, properties)?
-            else {
-                return None;
-            };
-            range_position(value, min, max, authored_state);
-            let flags = 1 << 2;
-            #[cfg(any(not(exact_core_product), exact_slider_neutral))]
-            let flags = flags | neutral_flags(properties, min, max);
-            Some(FormControl::new(
-                node,
-                flags,
-                value as f32,
-                min as f32,
-                max as f32,
-                step.unwrap_or(0.0) as f32,
-            ))
-        }
-        _ => None,
-    }
-}
-
-#[cfg(any(exact_native, feature = "painted-range"))]
-pub(super) fn range_position(value: f64, min: f64, max: f64, state: &mut (u32, u32)) {
-    let span = max - min;
-    if span > 0.0 {
-        state.0 |= exact_scene::state::VALUED;
-        state.1 = (((value - min) / span).clamp(0.0, 1.0) * 1e6 + 0.5) as u32;
-    }
 }
 
 /// Carried `PropId::AccessibilityKeyShortcuts` string (`Table::Shortcut`, `LLP 1258.001` D2).
@@ -1010,13 +889,14 @@ pub(super) fn keyframe_anim_row(
     Ok(Some((exact_scene::KeyframeAnim::new(node, flags), wire)))
 }
 
-#[cfg(all(exact_native, exact_host_appkit))]
+#[cfg(all(exact_native, any(exact_host_appkit, exact_pointer_events)))]
 pub(super) fn uses_pointer(uses: &exact_core_plan::Counts) -> bool {
     [
         "style.cursor",
         "handlers.event.pointerdown",
         "handlers.event.pointermove",
         "handlers.event.pointerup",
+        "handlers.event.pointercancel",
         "handlers.event.dblclick",
         "handlers.event.wheel",
         "handlers.event.historyswipe",
@@ -1029,6 +909,7 @@ pub(super) fn uses_pointer(uses: &exact_core_plan::Counts) -> bool {
 pub(super) fn keyboard_hints(
     carried: &dyn Set,
     node: u32,
+    role: u32,
     sides: &mut exact_scene::Sides,
 ) -> Result<(), exact_core::CoreFault> {
     let get = |id: PropId| carried.get(id as u16);
@@ -1047,6 +928,15 @@ pub(super) fn keyboard_hints(
     };
     let search = crate::native::search_control(Some(carried));
     let flags = explicit | (u32::from(search) << 5) | (u32::from(retain) << 1) | (activation << 2);
+    #[cfg(exact_mac_key_groups)]
+    let flags = {
+        let vertical = matches!(get(PropId::AccessibilityOrientation), Some(Value::Str(way))
+            if way.with_str(|way| way.eq_ignore_ascii_case("vertical")));
+        let toolbar = role == exact_scene::Role::Toolbar as u32;
+        flags | (u32::from(vertical && toolbar) << 6)
+    };
+    #[cfg(not(exact_mac_key_groups))]
+    let _ = role;
     let hints = exact_scene::KeyboardHints::new(node, flags, rank);
     #[cfg(exact_mac_type_select)]
     if let Some(reading) =
@@ -1061,7 +951,7 @@ pub(super) fn keyboard_hints(
     Ok(())
 }
 
-#[cfg(all(exact_native, exact_host_appkit))]
+#[cfg(all(exact_native, any(exact_host_appkit, exact_pointer_events)))]
 pub(super) fn pointer_target(
     plan: &exact_plan::Plan,
     site: exact_core_plan::Site,
@@ -1080,9 +970,9 @@ pub(super) fn pointer_target(
         match plan.handler(id).event {
             EventKind::Pointerdown => flags[0] = 1,
             EventKind::Pointermove => flags[1] = 1,
-            EventKind::Pointerup => flags[2] |= 1,
+            EventKind::Pointerup | EventKind::Pointercancel => flags[2] |= 1,
             // A pressed element hears its double-click after the press.
-            EventKind::Dblclick if !pressable => flags[2] |= 2,
+            EventKind::Dblclick if cfg!(exact_host_appkit) && !pressable => flags[2] |= 2,
             EventKind::Wheel => {
                 let veto = exact_core_plan::wheel_consumption(plan, plan.handler(id).action)
                     .expect("conditional wheel veto refused at admission");
@@ -1385,9 +1275,10 @@ pub(super) fn places_touch(set: &dyn Set) -> bool {
     column_text(set, PropId::AccessibilityActivationPoint).is_some()
 }
 
-/// What the accessibility of Apple's platforms reads beside the advice, which it follows:
-/// the names for Voice Control, then where a touch of VoiceOver starts. The point is a share
-/// of the width and an offset, then the same of the height. U+0001 stands before each part.
+/// What a screen reader takes beside the advice, which it follows: the names for Voice
+/// Control, where a touch of VoiceOver starts, then the value of a button. The point is a
+/// share of the width and an offset, then the same of the height. U+0001 stands before each
+/// part. A written value has its part even if it is empty, so that a host clears the last one.
 #[cfg(exact_access_options)]
 pub(super) fn access_options(
     advice: Option<String>,
@@ -1404,12 +1295,19 @@ pub(super) fn access_options(
     let labels = text(PropId::AccessibilityInputLabels)?;
     let point = text(PropId::AccessibilityActivationPoint)?;
     let point = exact_schema::activation_point::parse(&point);
-    if labels.is_empty() && point.is_none() {
+    let valued = set.is_some_and(|s| column_text(s, PropId::AccessibilityValue).is_some());
+    if labels.is_empty() && point.is_none() && !valued {
         return Ok(advice);
     }
     let mut row = advice.unwrap_or_default() + "\u{1}" + &labels;
     if let Some([x, y]) = point {
         row += &format!("\u{1}{} {} {} {}", x.0, x.1, y.0, y.1);
+    } else if valued {
+        row.push('\u{1}');
+    }
+    if valued {
+        row.push('\u{1}');
+        row += &text(PropId::AccessibilityValue)?;
     }
     Ok(Some(row))
 }

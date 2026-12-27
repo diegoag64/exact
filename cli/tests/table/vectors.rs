@@ -158,6 +158,7 @@ fn android_draws_shapes_that_follow_data() {
         "rect x=2 y=2 width=n height=9 stroke-opacity=(n * 0.1)",
         "path d=\"M0 0L9 9\" stroke-dasharray=\"4 2\" stroke-dashoffset=n",
         "circle r=n pathLength=100 stroke-dasharray=`${n} 100`",
+        "circle r=9 stroke-dasharray=\"9\" stroke-dashoffset=n transition=\"stroke-dashoffset 1s\"",
     ] {
         android_vectors(&app(shape), true);
     }
@@ -169,8 +170,8 @@ fn android_draws_shapes_that_follow_data() {
             "literal number above 0",
         ),
         (
-            "circle r=9 stroke-dasharray=\"9\" stroke-dashoffset=n transition=\"stroke-dashoffset 1s\"",
-            "transition of stroke-dashoffset",
+            "circle r=n transition=\"r 1s\"",
+            "transition of r on <circle>",
             "target iOS",
         ),
         (

@@ -360,17 +360,22 @@ fn an_actor_reads_how_much_of_the_part_has_gone_out() {
     let text = plan.primitive(TypeKind::String);
     plan.source("send", &[text], text);
     plan.source("progress", &[text], text);
+    plan.source("open", &[text], text);
     let source = r#"import { fetch, uploadProgress } from "exact:http";
-async function send(path) {
+function open(path) { return send(path, true); }
+async function send(path, stream) {
     const exactBodyFrom = { path, start: 100, end: 350 };
-    try { return "" + (await fetch("https://api.example.test/part", { method: "PUT", exactBodyFrom })).status; }
+    try {
+        const response = await fetch("https://api.example.test/part", { method: "PUT", exactBodyFrom }, stream);
+        return "" + response.status;
+    }
     catch (e) { return e.message; }
 }
 function progress() {
     const p = uploadProgress();
     return p ? p.loaded + "/" + p.total + Object.isFrozen(p) : "none";
 }
-export { send, progress };"#;
+export { send, progress, open };"#;
     let files = Arc::new(Files::new("progress"));
     let code = module(source, &[ORIGIN, FILES]);
     let mut app = IbexAppCarrier::from_plan(plan.finish().unwrap(), code, Default::default())
@@ -411,6 +416,22 @@ export { send, progress };"#;
     assert_eq!(actor.take_replies().len(), 1);
     assert_eq!(start(&mut actor, "progress"), none);
     assert_eq!(files.sent()[0].1, bytes(100..350));
+    assert_eq!(start(&mut actor, "open"), None);
+    let request = actor.take_fetch().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        request.dispatch(files, Arc::default(), |reply| tx.send(reply).unwrap())
+    });
+    actor.complete_fetch(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+    let replies = actor.take_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        replies[0].1,
+        Reply::Called(Ok(Value::str("200").to_bytes()))
+    );
+    assert_eq!(start(&mut actor, "progress"), none);
+    actor.retire();
+    worker.join().unwrap();
     // Outside the actor the module still loads, and an ordinary read may not send.
     let path = vec![Value::str("app:/tmp/clip")];
     let refused = call(&mut app, "read", "send", path);

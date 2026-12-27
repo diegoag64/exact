@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 mod host_checks;
 mod selected;
 pub(crate) use host_checks::word;
-use host_checks::{icon_rows, multiple_selects, selection_actions, sidebar_tabs};
+use host_checks::{alternates, icon_rows, multiple_selects, selection_actions, sidebar_tabs};
 pub(crate) use selected::CheckedSelection;
 use selected::{compile_loaded_lowered_with_holes, declare_inferred_types};
 
@@ -399,6 +399,7 @@ fn compile_loaded_once(
         .and_then(|()| sidebar_tabs(&file, host))
         .and_then(|()| multiple_selects(&file, host))
         .and_then(|()| icon_rows(&file, host))
+        .and_then(|()| alternates(&file))
         .and_then(|()| crate::text_ranges::refuse(&file, host))
         .map_err(|e| vec![sources.resolve(e.into())])?;
     if let Some(host) = host.filter(|h| *h != "web") {
@@ -472,12 +473,15 @@ fn compile_loaded_once(
             related: Box::new([]),
         }]);
     }
-    if let Err(error) = manifest.check_sockets(&file, sources.allow_web_options) {
+    if let Err(error) = manifest.check_sockets(&file, host, sources.allow_web_options) {
         return Err(vec![sources.resolve(error.into())]);
     }
     let tests = host.is_none() && (cx.authored_test || capture == CaptureSites::Verification);
     let streams = manifest.json.get("event_streams").is_some();
-    let native = matches!(host, Some("ios" | "macos" | "linux" | "windows"));
+    let native = matches!(
+        host,
+        Some("ios" | "macos" | "android" | "linux" | "windows")
+    );
     if streams && native {
         manifest
             .event_streams(file.components.first())
@@ -487,7 +491,7 @@ fn compile_loaded_once(
         return Err(vec![CompileError {
             pass: "app",
             id: "event-stream-target".into(),
-            message: "Only web, iOS, macOS, Linux and Windows builds read event_streams. For Android or a terminal, remove the declaration and read a separate source that answers once.".into(),
+            message: "This target does not read event_streams. Remove the declaration and read a separate source that answers once.".into(),
             file: Some(app_root.join("app.json").into()),
             span: Span::default(),
             related: Box::new([]),
@@ -507,6 +511,20 @@ fn compile_loaded_once(
             };
             let source = &file.sources[at];
             streamed.push(at);
+            let serving = source.lines.iter().find(|l| l.key == "origin");
+            if let (Some(line), Some(host)) = (serving, host.filter(|_| native)) {
+                let known = &exact_plan::page::PLATFORMS;
+                let closes =
+                    |gate| contract_syntax::platform_closes(&file, root, gate, host, known);
+                if !resource.gate.as_ref().is_some_and(closes) {
+                    let error = contract_lower::LowerError {
+                        id: "source-line",
+                        message: format!("Event stream `{}` cannot open `{}` on `{host}`, where no server serves the app. Remove `origin serving` and write an absolute `url`, such as `https://api.example.com/events`.", resource.name, source.name),
+                        span: line.span,
+                    };
+                    return Err(vec![sources.resolve(error.into())]);
+                }
+            }
             let live = contract_syntax::SourceForm::Live.word();
             if let Some(line) = source.lines.iter().find(|l| l.key == live) {
                 let error = contract_lower::LowerError {

@@ -23,7 +23,7 @@ internal object AudioPlaybackTest {
     private const val PAUSED = 1
     private const val MUTED = 1 shl 2
     private const val COVERED = 1 shl 6
-    private const val TICKS = 1 shl 8
+    private const val TICKS = 1 shl 10
     private const val SONG = "https://example.org/song.mp3"
 
     class Row(

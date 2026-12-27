@@ -46,7 +46,7 @@ impl CoreLayoutDriver {
                 continue;
             }
             #[cfg(exact_button_metrics)]
-            if leaf::button::has_custom_caption_style(&meta.style) {
+            if leaf::has_custom_caption_style(&meta.style) {
                 *custom_caption = true;
             }
             if matches!(meta.kind, LayoutKind::Text | LayoutKind::AbsentText) {

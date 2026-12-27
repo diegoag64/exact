@@ -53,11 +53,15 @@ class GestureController(
 
     private var handle: Long = 0L
     internal val canvasRoot get() = (hostView as? ExactCanvasView)?.renderRootOverride ?: 0
-    private class StyleSlot(
-        val generation: Int, val style: CanvasMotion, val opacity: Float, val sample: TransformState,
+    /** [from] is the opacity that a fade to [opacity] leaves, or NaN. */
+    internal class StyleSlot(
+        val generation: Int, val style: CanvasMotion, val opacity: Float, val sample: TransformState, val from: Float,
     ) {
         var pending = true
         var active = false
+
+        /** Whether a fade or keyframes can still show the box while its own opacity is zero. */
+        var shows = false
 
         /** The box's keyframes follow a drag. They move with it and ask for no frame of their own. */
         var follows = false
@@ -112,7 +116,7 @@ class GestureController(
     private var lastFrameS = 0.0
 
     // Reorder host state (LLP 1215.004): private overlay RenderNode, additive sibling offsets, auto-scroll.
-    private val reorderSiblingOffsets = HashMap<Int, Float>(16)
+    private val reorderSiblingOffsets = ReorderOffsets(16)
     private val composedTransforms = HashMap<Int, TransformState>(16)
     private val initialScrollReported = HashSet<Int>(4)
     private var reorderArmed = false
@@ -200,6 +204,15 @@ class GestureController(
         return false
     }
 
+    /** Whether a transition or keyframes draw a box of zero opacity, or start to with this revision. */
+    internal fun showsClear(node: SceneNode): Boolean {
+        if (node.motion?.fades != true) return false
+        // A gesture writes the opacity of its own box or photo, which then has no slot.
+        val slot = styles[node.id]?.takeIf { it.generation == node.generation }
+            ?: return node.hasKeyframes || node.id in registrations || node.id in photos
+        return slot.shows || slot.style.keyframes != node.motion?.keyframes
+    }
+
     fun isReorderAutoScrolling(): Boolean = autoScrollListId != 0
 
     // Motion has first refusal. Never race its dp threshold with the canvas pixel threshold.
@@ -227,7 +240,9 @@ class GestureController(
         (LAYOUT_PANS && hasActivePan) || registrations.isNotEmpty() || handoffMode != HandoffMode.NONE ||
             hasReorderLists() || reorderActive || liftedActive
 
-    fun transformFor(nodeId: Int): TransformState? {
+    fun transformFor(nodeId: Int): TransformState? = scene.zoomed(nodeId, ownTransform(nodeId))
+
+    private fun ownTransform(nodeId: Int): TransformState? {
         if (transforms.isEmpty() && styles.isEmpty() && reorderSiblingOffsets.isEmpty()) {
             return scene.transforms.visual(nodeId, null)
         }
@@ -236,6 +251,8 @@ class GestureController(
         // A direct gesture already observes the authored angle through the engine.
         return if (direct && sample != null) sample else scene.transforms.visual(nodeId, sample)
     }
+
+    internal fun fadesFrom(id: Int): Float = styles[id]?.from ?: Float.NaN
 
     private fun dynamicTransform(nodeId: Int, direct: Boolean): TransformState? {
         val photo = photos[nodeId]
@@ -247,10 +264,11 @@ class GestureController(
         }
         val height = if (!direct && sheet != null) transforms[sheet]?.heightOverride else null
         val rdy = reorderSiblingOffsets[nodeId]
-        if (height == null && (rdy == null || abs(rdy) <= 0.01f)) return base
+        if (height == null && rdy == null) return base
+        val rdx = if (TILE_REORDER) reorderSiblingOffsets.x(nodeId) else 0f
         val out = composedTransforms.getOrPut(nodeId) { TransformState() }
         if (base != null) {
-            out.tx = base.tx
+            out.tx = if (TILE_REORDER) base.tx + rdx else base.tx
             out.ty = base.ty + (rdy ?: 0f)
             out.scale = base.scale
             out.scaleY = base.scaleY
@@ -259,7 +277,7 @@ class GestureController(
             out.heightOverride = base.heightOverride
             out.opacityOverride = base.opacityOverride
         } else {
-            out.tx = 0f
+            out.tx = rdx
             out.ty = rdy ?: 0f
             out.scale = 1f
             out.scaleY = 1f
@@ -292,6 +310,7 @@ class GestureController(
         if (h == 0L) return
 
         val now = nowSeconds()
+        Native.gestureSetStill(h, reducedMotion())
         val still = MOTION_TRANSACTION && scene.still
         val next = HashMap<Int, MotionBinding>()
         for (id in ids) {
@@ -356,7 +375,8 @@ class GestureController(
         sheets.clear()
         for ((id, binding) in next) {
             val node = scene.nodes[id] ?: continue
-            if (id !in registrations) {
+            val fresh = id !in registrations
+            if (fresh) {
                 val gid = Native.gestureRegisterDsl(h, id.toLong(), binding.spec, binding.kind == HEIGHT_HANDLE)
                 if (gid <= 0) continue
                 registrations[id] = binding
@@ -374,26 +394,24 @@ class GestureController(
                 if (other != null || next[binding.target]?.kind == 0) {
                     android.util.Log.w("Exact", "Competing gesture handles for node ${binding.target}")
                 }
-                val live = registrations.getValue(id)
+            }
+            val live = registrations.getValue(id)
+            if (binding.kind == PHOTO_HANDLE) queueGeometry(id, live)
+            val motion = if (binding.kind == PHOTO_HANDLE) scene.nodes[binding.target]?.motion else node.motion
+            if (fresh) {
+                // The first pose takes no time. A photo goes on from the scale that its own style showed.
+                check(Native.gestureSetClocks(h, id.toLong(), null, now))
+                syncAuthored(node, live, now)
                 if (binding.kind == PHOTO_HANDLE) {
-                    queueGeometry(id, live)
                     priorScales[binding.target]?.let { setStyle(id.toLong(), 1, null, now, it.first) }
                 }
-                syncTarget(id, live, now, still)
-                continue
             }
-            val smask = node.gestureStyleMask
-            if (smask != 0 && registrations.containsKey(id)) {
-                val nowS = nowSeconds()
-                var wake = syncTransform(node, nowS, still)
-                if ((smask and (1 shl 3)) != 0) {
-                    if (observe(id, 3, node.gestureAuthoredOpacity, 0f, nowS, still)) wake = true
-                }
-                if ((smask and (1 shl 4)) != 0) {
-                    if (observe(id, 4, node.gestureAuthoredHeight, 0f, nowS, still)) wake = true
-                }
-                if (wake) ensureAnimating()
+            val clocks = motion.clocks()
+            if (!clocks.contentEquals(live.clocks)) {
+                check(Native.gestureSetClocks(h, id.toLong(), clocks, now))
+                live.clocks = clocks
             }
+            if (syncAuthored(node, live, now, still)) ensureAnimating()
         }
 
         for (id in styleIds) {
@@ -410,7 +428,16 @@ class GestureController(
             if (MOTION_TRANSACTION && still) m.changes(node, old?.style, old?.opacity) { prop, x, y, z, w ->
                 setStyle(styleKey(id), prop, null, now, x, y, z, w, node)
             }
-            styles[id] = StyleSlot(node.generation, m, node.opacity, old?.sample ?: TransformState())
+            val from = when {
+                old == null -> Float.NaN
+                old.opacity == node.opacity -> old.from
+                // Reversing a fade to or from zero keeps the same halfway point.
+                old.from == 0f || old.opacity == 0f -> old.opacity
+                else -> old.sample.opacityOr(old.opacity)
+            }
+            styles[id] = StyleSlot(node.generation, m, node.opacity, old?.sample ?: TransformState(), from).apply {
+                shows = old?.shows == true || node.hasKeyframes
+            }
         }
         syncReorderToNative(h)
         if (sampleVisuals(now)) ensureAnimating()
@@ -436,12 +463,16 @@ class GestureController(
 
     /**
      * Give an element with a gesture its authored value, and return whether it now plays. A property that a finger
-     * holds ignores the value.
+     * holds ignores the value. The translation of [box] also has the percentages of its style.
      */
-    private fun observe(id: Int, prop: Int, x: Float, y: Float, now: Double, still: Boolean): Boolean {
-        val changed = Native.gestureObserveStyle(handle, id.toLong(), prop, x.toDouble(), y.toDouble(), now)
+    private fun observe(id: Int, prop: Int, x: Float, y: Float, now: Double, still: Boolean, box: SceneNode? = null): Boolean {
+        val z = if (box != null && prop == 0) scene.transforms.txPct(id).toDouble() else 0.0
+        val w = if (box != null && prop == 0) scene.transforms.tyPct(id).toDouble() else 0.0
+        val width = box?.shownWidth?.toDouble() ?: 0.0
+        val height = box?.shownHeight?.toDouble() ?: 0.0
+        val changed = Native.gestureObserveStyle(handle, id.toLong(), prop, x.toDouble(), y.toDouble(), z, w, width, height, now)
         if (MOTION_TRANSACTION && still && changed) {
-            check(Native.gestureSetBoxStyle(handle, id.toLong(), prop, x.toDouble(), y.toDouble(), 0.0, 0.0, 0.0, 0.0,
+            check(Native.gestureSetBoxStyle(handle, id.toLong(), prop, x.toDouble(), y.toDouble(), z, w, width, height,
                 LAND, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, now))
             return false
         }
@@ -449,7 +480,18 @@ class GestureController(
     }
 
     private fun syncTransform(node: SceneNode, now: Double, still: Boolean = false) =
-        node.observeTransform { property, x, y -> observe(node.id, property, x, y, now, still) }
+        node.observeTransform { property, x, y -> observe(node.id, property, x, y, now, still, node) }
+
+    private fun syncAuthored(node: SceneNode, binding: MotionBinding, now: Double, still: Boolean = false): Boolean {
+        if (binding.kind != 0) {
+            syncTarget(node.id, binding, now, still)
+            return false
+        }
+        var wake = syncTransform(node, now, still)
+        if (node.gestureStyleMask and 8 != 0 && observe(node.id, 3, node.gestureAuthoredOpacity, 0f, now, still)) wake = true
+        if (node.gestureStyleMask and 16 != 0 && observe(node.id, 4, node.gestureAuthoredHeight, 0f, now, still)) wake = true
+        return wake
+    }
 
     private fun syncTarget(id: Int, binding: MotionBinding, now: Double, still: Boolean = false) {
         val node = scene.nodes[binding.target] ?: return
@@ -482,9 +524,18 @@ class GestureController(
         for ((id, sample) in transforms) {
             if (Native.gestureSampleTransform(handle, id.toLong(), now, sampled)) active = true
             sample.readSample(sampled)
+            val binding = registrations[id] ?: continue
+            if (binding.kind == 0) scene.nodes[id]?.let { sample.leaveAuthored(it) }
+            val photo = binding.target.takeIf { binding.kind == PHOTO_HANDLE } ?: continue
+            // The scene applies the authored translation of a photo to the sample.
+            if (scene.transforms.hasTransform(photo)) scene.nodes[photo]?.motion?.let {
+                sample.tx -= it.tx
+                sample.ty -= it.ty
+            }
         }
         if (styles.isEmpty()) return active
         val animate = !reducedMotion()
+        var changed = false
         for ((id, slot) in styles) {
             if (!slot.pending && !slot.active && !(KEYFRAMES && slot.follows)) continue
             val node = scene.nodes[id] ?: continue
@@ -511,8 +562,7 @@ class GestureController(
             sample.readSample(sampled, authored = true)
             // The scene applies the authored translation and angle to the sample.
             if (m.observesTranslate) {
-                sample.tx = sample.tx + node.shownWidth * sampled[6].toFloat() * 0.01f - scene.transforms.dx(node)
-                sample.ty = sample.ty + node.shownHeight * sampled[7].toFloat() * 0.01f - scene.transforms.dy(node)
+                sample.leaveAuthored(node)
             } else if (!scene.transforms.hasTransform(id)) {
                 sample.tx = m.tx
                 sample.ty = m.ty
@@ -520,11 +570,26 @@ class GestureController(
             if (m.observesRotate) sample.rotateDeg = (sample.rotateDeg - scene.transforms.angle(id)) % 360f
             sample.opacityOverride = if (m.fades && sample.opacity != node.opacity) sample.opacity else Float.NaN
             sample.opacity = 1f
+            // Other motion of a box that rests at zero cannot show it.
+            val shows = (slot.shows || slot.opacity > 0f || node.hasKeyframes) &&
+                (slot.pending || slot.active || slot.follows || sample.opacityOr(node.opacity) > 0f)
+            if (shows != slot.shows && node.opacity <= 0f) changed = true
+            slot.shows = shows
             if (node.hasKeyframes && seen != sample.opacityOr(node.opacity) > 0f) {
                 (hostView as? ExactCanvasView)?.onKeyframesShown()
             }
         }
+        // A fade can end long before the next revision asks for images.
+        if (changed && scene.imageNodesByUrl.isNotEmpty()) hostView.post {
+            if (styles.isNotEmpty()) (hostView as? ExactCanvasView)?.onFadeEnded()
+        }
         return active
+    }
+
+    /** Resolve the sampled percentages, and leave out the translation that the scene applies to [node]. */
+    private fun TransformState.leaveAuthored(node: SceneNode) {
+        tx += node.shownWidth * sampled[6].toFloat() * 0.01f - scene.transforms.dx(node)
+        ty += node.shownHeight * sampled[7].toFloat() * 0.01f - scene.transforms.dy(node)
     }
 
     private fun syncReorderToNative(h: Long) {
@@ -557,16 +622,18 @@ class GestureController(
 
         writeU32(liveLists.size)
         for ((list, node) in liveLists) {
-            val origin = computeRootOrigin(node)
+            val tiles = TILE_REORDER && list.tiles
+            val port = if (tiles) tileScroller(node) else node
+            val origin = computeRootOrigin(port)
             writeU32(list.node)
             writeU32(list.totalCount)
             writeF32(origin[0])
             writeF32(origin[1])
-            writeF32(node.width)
-            writeF32(node.height)
-            writeF32(scene.shownScrollY(node))
-            writeF32(node.maxScrollY)
-            writeF32(maxOf(node.contentHeight, node.height))
+            writeF32(port.width)
+            writeF32(port.height)
+            writeF32(scene.shownScrollY(port))
+            writeF32(port.maxScrollY)
+            writeF32(maxOf(port.contentHeight, port.height))
             writeStr(list.listId)
             writeStr(list.group)
             val liveSlots = ArrayList<Pair<ReorderSlotMeta, SceneNode>>(list.slots.size)
@@ -574,12 +641,21 @@ class GestureController(
                 val rn = scene.nodes[slot.rowNode] ?: continue
                 if (rn.height > 0f) liveSlots.add(slot to rn)
             }
-            writeU32(liveSlots.size)
+            writeU32(if (tiles) liveSlots.size or Int.MIN_VALUE else liveSlots.size)
             for ((slot, rn) in liveSlots) {
                 writeU32(slot.rowNode)
                 writeU32(slot.logicalIndex)
-                writeF32(rn.y)
-                writeF32(rn.height)
+                if (tiles) {
+                    // The scroller moves its content by the amount that the root position leaves out.
+                    val at = computeRootOrigin(rn)
+                    writeF32(at[1] - origin[1] + scene.shownScrollY(port))
+                    writeF32(rn.height)
+                    writeF32(at[0] - origin[0])
+                    writeF32(rn.width)
+                } else {
+                    writeF32(rn.y)
+                    writeF32(rn.height)
+                }
                 writeStr(slot.key)
             }
         }
@@ -628,6 +704,9 @@ class GestureController(
         return floatArrayOf(x, y)
     }
 
+    private fun tileScroller(grid: SceneNode): SceneNode =
+        scene.tileScroller(grid, canvasRoot)
+
     fun rejectReorderHold() {
         val h = handle
         if (h == 0L) return
@@ -645,7 +724,8 @@ class GestureController(
         if (Native.gestureReorderAutoscroll(h, tmp3) && abs(tmp3[2]) > 0.5) {
             val listId = tmp3[0].toInt()
             val vel = tmp3[2]
-            val listNode = scene.nodes[listId]
+            val list = scene.nodes[listId]
+            val listNode = if (TILE_REORDER && list != null && scene.isTileGrid(listId)) tileScroller(list) else list
             if (listNode != null && listNode.isScrollable) {
                 val prev = listNode.scrollY
                 val next = (prev + (vel * dt).toFloat()).coerceIn(0f, listNode.maxScrollY)
@@ -654,7 +734,7 @@ class GestureController(
                     Native.gestureReorderStepScroll(h, listId.toLong(), next.toDouble(), nowS)
                     onAutoScroll(listNode, false)
                 }
-                autoScrollListId = listId
+                autoScrollListId = listNode.id
                 return true
             }
         }
@@ -695,15 +775,19 @@ class GestureController(
         var siblingActive = false
         val raw = Native.gestureReorderSiblingOffsets(h, nowS)
         if (raw != null && raw.isNotEmpty()) {
-            siblingActive = raw[raw.size - 1] > 0.5
+            val state = raw[raw.size - 1].toInt()
+            siblingActive = state and 1 != 0
+            val stride = if (TILE_REORDER && state and 2 != 0) 3 else 2
             var i = 0
-            while (i + 1 < raw.size - 1) {
+            while (i + stride <= raw.lastIndex) {
                 val rowId = raw[i].toInt()
-                val dy = raw[i + 1].toFloat()
-                if (abs(dy) > 0.01f) {
+                val dy = raw[i + stride - 1].toFloat()
+                val dx = if (TILE_REORDER && stride == 3) raw[i + 1].toFloat() else 0f
+                if (abs(dy) > 0.01f || abs(dx) > 0.01f) {
                     reorderSiblingOffsets[rowId] = dy
+                    if (TILE_REORDER && dx != 0f) reorderSiblingOffsets.putX(rowId, dx)
                 }
-                i += 2
+                i += stride
             }
         }
         reorderActive = lifted || siblingActive || autoScrollListId != 0
@@ -957,6 +1041,8 @@ class GestureController(
                     }
                 }
                 if (!hasHandle) return null
+                // A page can have scrolled since the scene last changed, and a grid moves with it.
+                if (TILE_REORDER && scene.reorderLists.any { it.tiles }) syncReorderToNative(h)
                 val pid = event.getPointerId(0)
                 val chain = LongArray(hitGestureChain.size) { hitGestureChain[it].toLong() }
                 val bits = Native.gestureReorderStepPointer(

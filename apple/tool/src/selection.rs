@@ -338,6 +338,7 @@ pub fn native_hints(plan: &Plan) -> bool {
 /// The local origin archive reports scroll offsets without the native list placement table.
 pub(crate) fn uikit_native_hints(plan: &Plan, list_placement: bool) -> bool {
     shared_hints(plan, list_placement)
+        || accessibility_focus(plan)
         || exact_core_link::plan_uses_alpha_shadow(plan)
         || control_label(plan)
         || menu_commands(plan)
@@ -488,6 +489,13 @@ pub(crate) fn view_region_styles(plan: &Plan) -> bool {
     style_reads(plan, |_, _, text| {
         (text.contains("--exact-layout-margins-") || text.contains("--exact-readable-content-"))
             && exact_kernel_style::style::env::reads_local_region(text)
+    })
+}
+
+/// Whether a list asks for the readable guide of its view.
+pub(crate) fn readable_rows(plan: &Plan) -> bool {
+    style_reads(plan, |_, _, text| {
+        text == exact_kernel_style::style::metrics::READABLE_ROW_INSET
     })
 }
 
@@ -677,13 +685,13 @@ pub(crate) fn property_values(plan: &Plan, prop: PropId) -> impl Iterator<Item =
 }
 
 /// UIKit's own interaction sends `contextmenu` for a link that opens a menu, without the event's
-/// record.
+/// record. A tab's menu asks whether the tab has such an action.
 pub(crate) fn context_events(plan: &Plan) -> bool {
     plan.takes_event_record(EventKind::Contextmenu, 0)
         || plan.nodes.iter().any(|node| {
             exact_core_plan::handles(plan, &node, EventKind::Contextmenu)
-                && !exact_core_plan::node_bindings(plan, &node)
-                    .any(|binding| binding.is_prop(PropId::ContextPopover))
+                && !(has_prop(plan, &node, PropId::ContextPopover)
+                    && has_prop(plan, &node, PropId::Href))
         })
 }
 
@@ -947,6 +955,11 @@ pub fn clock(plan: &Plan) -> bool {
     !exact_core_plan::never_wakes(plan) || exact_core_plan::sounds_required(plan)
 }
 
+/// Wake with the display's frames for `every(frame)`.
+pub fn frame_timers(plan: &Plan) -> bool {
+    plan.timers.iter().any(|t| t.frame)
+}
+
 /// An image below a pressable control must pass the hit to that control.
 pub(crate) fn image_control_hit(plan: &Plan) -> bool {
     let mut cache = ComponentCache::default();
@@ -971,11 +984,16 @@ pub fn image_roots(symbols: &str) -> crate::Result<Vec<&'static str>> {
     Ok(SymbolIndex::parse(symbols)?.image_roots())
 }
 
+pub(crate) fn accessibility_focus(plan: &Plan) -> bool {
+    listens(plan, EventKind::Accessibilityfocuschange)
+}
+
 /// Select the presenter for mapped roles, computed roles and states
 /// (LLP 1172.023.000 R11). The scene can also infer the link role from
 /// href without a role binding.
 pub fn accessibility(plan: &Plan) -> bool {
     hrefs(plan)
+        || accessibility_focus(plan)
         || accessibility_rows(plan, None)
         || exact_core_plan::presentation::has_swipe_groups(plan)
         || exact_core_plan::access_actions(plan)
@@ -1097,6 +1115,13 @@ fn accessibility_rows(plan: &Plan, flag: Option<&str>) -> bool {
             .any(|b| may_name_role(plan, &b, &names))
 }
 
+/// Whether an element can be a toolbar or a grid that the arrow keys move in.
+pub fn key_groups(plan: &Plan) -> bool {
+    plan.bindings.iter().any(|b| {
+        b.is_prop(PropId::AccessibilityRole) && may_name_role(plan, &b, &["toolbar", "grid"])
+    })
+}
+
 /// Whether a role binding can name one of `roles`. A condition counts with the text of each arm.
 fn may_name_role(plan: &Plan, binding: &BindingsRow, roles: &[&str]) -> bool {
     let mut named = false;
@@ -1161,6 +1186,20 @@ pub fn typography(plan: &Plan) -> bool {
             })
         })
     })
+}
+
+/// Whether a text sets its capitals or how its line is cut.
+pub fn face_options(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.is_style(StyleId::FontVariantCaps) || b.is_style(StyleId::AllowsTightening))
+}
+
+/// Whether a symbol can take the filled form of its name.
+pub fn symbol_variants(plan: &Plan) -> bool {
+    plan.bindings
+        .iter()
+        .any(|b| b.is_style(StyleId::SymbolVariant))
 }
 
 /// Whether a text can keep both ends of a line that is too long for its box.
@@ -1278,11 +1317,12 @@ pub(crate) fn may_return_word(plan: &Plan, binding: &exact_plan::BindingsRow, wo
 
 mod bars;
 pub(crate) use bars::{
-    clear_bars, leading_titles, prominent_header_button, uikit_navigation_chrome,
+    clear_bars, leading_titles, prominent_header_button, tab_menu_actions, tab_targets,
+    uikit_navigation_chrome,
 };
 pub use bars::{
     header_search, header_shortcuts, header_subtitle, hidden_bars, navigation_chrome,
-    search_controls, uikit_search,
+    search_controls, tab_contexts, tab_drops, tab_menus, uikit_search,
 };
 use bars::{is_header, projects_bar};
 

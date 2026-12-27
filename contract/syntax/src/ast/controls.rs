@@ -175,6 +175,18 @@ pub fn stepper(attrs: &[Attr]) -> Option<&Attr> {
     })
 }
 
+/// An `-exact-menu` apart: its `menu(Title)`, and the words around it, which a title can also hold.
+pub fn menu_words(placement: &str) -> (Option<&str>, Vec<&str>) {
+    let start = placement.find("menu(");
+    let end = start.and_then(|at| Some(at + placement[at..].find(')')? + 1));
+    let (title, head, tail) = match start.zip(end) {
+        Some((a, b)) => (Some(&placement[a..b]), &placement[..a], &placement[b..]),
+        None => (None, placement, ""),
+    };
+    let words = head.split_whitespace().chain(tail.split_whitespace());
+    (title, words.collect())
+}
+
 /// Whether an `-exact-menu` adds its button to the menu of selected text.
 pub fn selection_menu(placement: &str) -> bool {
     matches!(placement, "selection" | "selection only")

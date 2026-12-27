@@ -14,6 +14,9 @@ pub struct ViewRegions {
     pub measured_edges: u16,
     pub generation: u32,
     pub measured: Option<alloc::rc::Rc<[[i32; 4]; 4]>>,
+    /// Whether rows keep to the readable content guide of this view, and the insets of the guide.
+    pub reads_guide: bool,
+    pub guide: Option<[i32; 4]>,
 }
 
 /// A mounted measurement can wait for publication while the style changes.
@@ -22,6 +25,7 @@ pub struct ViewReport {
     pub generation: u32,
     pub edges: u16,
     pub bands: Option<[[i32; 4]; 4]>,
+    pub guide: Option<[i32; 4]>,
 }
 
 impl ViewRegions {

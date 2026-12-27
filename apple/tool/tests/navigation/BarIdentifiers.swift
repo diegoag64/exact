@@ -9,6 +9,7 @@ enum SceneTable: UInt32 {
   case covered = 3
   case tabbar = 4
   case tabbaritem = 5
+  case contextmenu = 8
 }
 
 enum SceneRole: UInt32 {
@@ -16,7 +17,7 @@ enum SceneRole: UInt32 {
   case button = 1
   case list, listitem, group
 }
-enum SceneKind: UInt32 { case button, field }
+enum SceneKind: UInt32 { case button, field, text }
 
 struct ExactSceneLabel {}
 
@@ -77,7 +78,17 @@ struct ExactSceneTabBarItem {
   var flags: UInt32
 }
 
-enum SceneFlag { static let disabled: UInt32 = 2 }
+struct ExactSceneContextMenu {}
+enum SceneFlag {
+  static let disabled: UInt32 = 2
+  static let nativeContextMenu: UInt32 = 4
+}
+private final class Pointer: UITouch {
+  var gestureState = UIGestureRecognizer.State.began
+  var point = CGPoint.zero
+  override var type: UITouch.TouchType { .indirectPointer }
+  override func location(in view: UIView?) -> CGPoint { point }
+}
 struct ExactSceneNode {
   var flags: UInt32 = 0
   var kind = SceneKind.button.rawValue
@@ -144,6 +155,7 @@ final class Snapshot {
 
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
+    case .contextmenu: return nil
     case .chrome: return chromes[id] as? T
     case .chromeitem: return chromeItems[id] as? T
     case .node: return node(id) as? T
@@ -155,7 +167,9 @@ final class Snapshot {
   }
   func children(_ id: UInt32) -> [UInt32] { kids[id] ?? [] }
   func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
-  func parent(_ id: UInt32) -> Int32 { -1 }
+  func parent(_ id: UInt32) -> Int64 { -1 }
+  func inert(_ id: UInt32) -> Bool { false }
+  func nativeTarget(_ id: UInt32) -> UInt32? { id }
   func role(_ id: UInt32) -> SceneRole { .button }
   func acceptsTarget(_ node: UInt32, generation: UInt32) -> Bool { true }
 }
@@ -166,6 +180,9 @@ final class Snapshot {
 @MainActor
 final class SessionView: UIView {
   var snapshot: Snapshot?
+  enum Input { case contextmenu }
+  var aimed: UInt32?
+  func nativeInput(_ id: UInt32, _ event: Input, value: String) { aimed = id }
   var testIdentifiers = TestIdentifiers()
   private var stack: [UInt64: UIViewController] = [:]
   var stackReads = 0
@@ -435,6 +452,51 @@ final class BarScene: UIResponder, UIWindowSceneDelegate {
 @main
 @MainActor
 enum Main {
+  @available(iOS 18.0, *)
+  static func checkSecondaryClick(
+    _ c: UITabBarController, _ session: SessionView, _ snap: Snapshot, _ window: UIWindow
+  ) async {
+    guard let frame = c.tabs[0].frame(in: window),
+      let click = window.gestureRecognizers?.first(where: {
+        $0.delegate is ContextClick && !($0 is UILongPressGestureRecognizer)
+      }), let owner = click.delegate as? ContextClick,
+      let tabs = TabBarHost.attached(to: session)
+    else { fail("no secondary press on the first tab") }
+    let pointer = Pointer()
+    pointer.point = CGPoint(x: frame.midX, y: frame.midY)
+    snap.nodes[41]?.flags = SceneFlag.nativeContextMenu
+    check(owner.gestureRecognizer(click, shouldReceive: pointer), "no secondary target")
+    check(owner.gestureRecognizerShouldBegin(click), "tab refused a secondary click")
+    // UIKit normally supplies the recognizer state at each action. Keep the button down
+    // across a main-loop turn and select again after release without sending another touch.
+    let phase: @convention(block) (AnyObject) -> Int = { _ in pointer.gestureState.rawValue }
+    let getter = #selector(getter: UIGestureRecognizer.state)
+    let original = class_getMethodImplementation(type(of: click), getter)!
+    let simulated = imp_implementationWithBlock(phase)
+    class_replaceMethod(type(of: click), getter, simulated, "q@:")
+    defer {
+      class_replaceMethod(type(of: click), getter, original, "q@:")
+      imp_removeBlock(simulated)
+    }
+    _ = owner.perform(NSSelectorFromString("run:"), with: click)
+    await withCheckedContinuation { done in
+      DispatchQueue.main.async { done.resume() }
+    }
+    pointer.gestureState = .ended
+    _ = owner.perform(NSSelectorFromString("run:"), with: click)
+    check(session.aimed == 41 && ranContext(session, 41), "a secondary click did not run")
+    let count = session.pressed.count
+    _ = tabs.tabBarController(c, shouldSelectTab: c.tabs[0])
+    check(session.pressed.count == count, "a secondary click selected the tab")
+    await withCheckedContinuation { done in
+      DispatchQueue.main.async { done.resume() }
+    }
+    _ = tabs.tabBarController(c, shouldSelectTab: c.tabs[0])
+    check(
+      session.pressed.count == count + 1 && session.pressed.last?.0 == 41,
+      "a secondary click blocked a later selection")
+  }
+
   static func checkPendingPress() {
     let session = SessionView()
     let snap = Snapshot()
@@ -1050,6 +1112,11 @@ enum Main {
       c.view.layoutIfNeeded()
       let more = c.moreNavigationController
       if c.tabBar.items?.last === more.tabBarItem {
+        let host = TabBarHost.attached(to: session)!
+        let frames = host.barItemFrames(in: c, window: window)
+        check(
+          frames.count + 1 == c.tabBar.items?.count,
+          "More took a tab target among \(frames.count) frames")
         check(more.tabBarItem.accessibilityIdentifier != "overflow", "More took a tab identifier")
         c.selectedViewController = more
         c.view.layoutIfNeeded()
@@ -1087,6 +1154,7 @@ enum Main {
         session.layoutTabBarHost()
         check(!more.isNavigationBarHidden, "the root must restore the way back to More")
       }
+      if !hosted { await checkSecondaryClick(c, session, snap, window) }
     }
 
     print(hosted ? "NATIVE_BAR_WINDOW_PASSED" : "NATIVE_BAR_IDENTIFIERS_SIM_PASSED")

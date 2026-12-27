@@ -58,15 +58,16 @@ pub fn uikit_moves(plan: &exact_plan::Plan) -> bool {
         || lower::keeps_flat_outlines(plan)
 }
 
-/// Whether a drawing has bound dashes, or dashes that follow a bound outline or offset.
-pub fn has_live_dashes(plan: &exact_plan::Plan) -> bool {
-    let (records, _) = lower::lower_catalogue_inner::<false>(plan, None, Catalogue::Uikit);
+/// Whether a drawing of the host has bound dashes, or dashes that follow a bound outline or offset.
+/// Another host can refuse the same drawing, which leaves no record to look at.
+pub fn has_live_dashes(plan: &exact_plan::Plan, host: Catalogue) -> bool {
+    let (records, _) = lower::lower_catalogue_inner::<false>(plan, None, host);
     records.iter().any(|r| !r.record.live_dashes().is_empty())
 }
 
-/// Whether a drawing on an Apple host has a loop.
-pub fn has_loops(plan: &exact_plan::Plan) -> bool {
-    let (records, _) = lower::lower_catalogue_inner::<false>(plan, None, Catalogue::Uikit);
+/// Whether a drawing of the host has a loop that the host repeats.
+pub fn has_loops(plan: &exact_plan::Plan, host: Catalogue) -> bool {
+    let (records, _) = lower::lower_catalogue_inner::<false>(plan, None, host);
     records.iter().any(|r| !r.parts.is_empty())
 }
 

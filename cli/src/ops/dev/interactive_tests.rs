@@ -30,9 +30,10 @@ fn ios_once_reports_the_stamped_target_and_discards_the_bundle() {
             "simulator": {"name": "iPhone", "runtime": "SimRuntime.iOS-18-0", "udid": "probe"}
         })
     );
-    assert!(outcome
-        .text
-        .contains("iOS build passed for iPhone (iOS 18.0, probe). It keeps no app: one under .exact/dev-ios is from an earlier run."));
+    assert!(outcome.text.contains(
+        "iOS build passed for iPhone (iOS 18.0, probe). It installed no app: one on the Simulator"
+    ));
+    assert_eq!(outcome.next[0].argv, ["exact", "dev", "ios"]);
     let id = "org.exact.skeleton.com.exact.example.development.dev-interactive";
     assert_eq!(
         running_ios(id, &sim, Some(7)),

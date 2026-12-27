@@ -41,6 +41,7 @@ public class WebView extends ViewGroup {
 
     /** The height of the document at a width of 100 px. It is half as tall at twice the width. */
     public int documentForTest;
+    public int scrolledForTest;
     public final ArrayList<MotionEvent> touchesForTest = new ArrayList<>();
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
@@ -50,7 +51,9 @@ public class WebView extends ViewGroup {
         setMeasuredDimension(width, content ? documentForTest * 100 / width : MeasureSpec.getSize(heightSpec));
     }
     @Override
-    public boolean canScrollVertically(int direction) { return direction > 0 && getMeasuredHeight() > getHeight(); }
+    public boolean canScrollVertically(int direction) {
+        return direction > 0 ? getMeasuredHeight() - scrolledForTest > getHeight() : scrolledForTest > 0;
+    }
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
         touchesForTest.add(MotionEvent.obtain(event));

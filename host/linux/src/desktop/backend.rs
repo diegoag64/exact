@@ -128,7 +128,7 @@ pub(super) trait Backend {
     }
     fn settle(&mut self) -> Result<(), String>;
     #[cfg(feature = "commands")]
-    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String>;
+    fn pick_files(&mut self, target: Target, wire: Option<&str>) -> Result<bool, String>;
     #[cfg(feature = "commands")]
     fn revoke_files(&self) {}
     #[cfg(feature = "script-http")]
@@ -287,7 +287,7 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
         self.advance_height(ms)
     }
     #[cfg(feature = "commands")]
-    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+    fn pick_files(&mut self, target: Target, wire: Option<&str>) -> Result<bool, String> {
         let delivered = self.engine.pick_files(target.node, wire)?;
         if delivered {
             self.settle()?;
@@ -429,13 +429,14 @@ impl<C: crate::Calls, H: Http> Backend for Host<C, H> {
                 self.settle()
             }
             Action::Submit(t, _) => self.submit(t.node),
-            Action::Editor(t, serial, entered) => self.editor_focus(
+            Action::Editor(t, serial, entered, other) => self.editor_focus(
                 crate::host::Editor {
                     node: t.node,
                     generation: t.generation,
                     serial,
                 },
                 entered,
+                other,
             ),
             Action::Edit(t, _, text) => self.enter(t.node, text),
             _ => unreachable!(),

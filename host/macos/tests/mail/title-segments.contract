@@ -67,6 +67,9 @@ component App:
             header:
               button "Back" id="back" press=close
               h2 "Card"
+              button "More" popovertarget="more" testId="more"
+              column id="more" popover="auto" role="menu":
+                button "Count" press=edit popovertarget="more" popovertargetaction="hide" testId="count"
             text "Front" testId="front"
             button "Replace" press=switchPage testId="replace"
         if e.name == "study":

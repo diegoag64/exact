@@ -31,7 +31,7 @@ pub use workspace::WorkspaceConfig;
 
 pub use admit::{admit_plan, format_refusal_guidance, MacosAdmissionRefusal};
 
-use exact_apple_stamp::plist::{info_keys, Target};
+use exact_apple_stamp::plist::{check_mac_containers, info_keys, Target};
 use exact_apple_tool::reject_if;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -367,6 +367,15 @@ impl MacosAppConfig {
     /// Executable filename inside `Contents/MacOS/` (ASCII alphanumeric/dash/underscore only).
     pub fn executable_name(&self) -> String {
         sanitized_name(&self.name, '_', "ExactApp")
+    }
+
+    /// Refuse an iCloud container in `infoPlist` that the signed app would not have.
+    pub fn check_containers(&self, app_dir: &Path) -> Result<(), String> {
+        if self.info_keys.is_empty() {
+            return Ok(());
+        }
+        let manifest = contract::Manifest::read(app_dir)?;
+        check_mac_containers(&manifest.json, &self.bundle_id)
     }
 
     pub fn validate(&self) -> Result<(), String> {

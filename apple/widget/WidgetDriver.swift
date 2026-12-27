@@ -60,9 +60,13 @@ private func row<Row>(_ snapshot: UnsafeRawPointer, _ node: UInt32, _ table: Sce
     .assumingMemoryBound(to: Row.self).pointee
 }
 
-/// Lay out `plan` once at `date`, with the `props` that the app saved or else those of `preview`.
+/// Lay out `plan` once at `date`, with the `props` that the app saved or else those of `preview`,
+/// and the `choices` of the person or else the defaults.
+/// The plan of a Live Activity holds every placement, and `place` is the one to draw.
 func widgetFrame(
-  plan: Data, props: String? = nil, size: CGSize, body: CGFloat, date: Date
+  plan: Data, props: String? = nil, choices: WidgetSelection = WidgetSelection(), size: CGSize,
+  body: CGFloat, date: Date,
+  place: Int? = nil
 ) throws -> [WidgetItem] {
   let handle = plan.withUnsafeBytes {
     exact_session_create_styled(
@@ -77,6 +81,7 @@ func widgetFrame(
   guard exact_watch_time(session, date.timeIntervalSince1970 * 1000, offset),
     exact_session_open(session, "/", 1),
     props.map({ exact_widget_settle(session, $0, $0.count) }) ?? true,
+    choices.apply(session),
     let revision = exact_session_take(session)
   else { throw refusal() }
   defer { exact_revision_release(revision) }
@@ -85,13 +90,19 @@ func widgetFrame(
   guard exact_snapshot_apply(snapshot, revision) else {
     throw WidgetRefusal(string { exact_snapshot_error(snapshot, $0) })
   }
-  return try items(session, snapshot, body)
+  return try items(session, snapshot, body, place)
 }
 
 private func items(
-  _ session: UnsafeMutableRawPointer, _ snapshot: UnsafeMutableRawPointer, _ body: CGFloat
+  _ session: UnsafeMutableRawPointer, _ snapshot: UnsafeMutableRawPointer, _ body: CGFloat,
+  _ place: Int?
 ) throws -> [WidgetItem] {
   var items: [WidgetItem] = []
+  func children(_ id: UInt32) -> [UInt32] {
+    var count = 0
+    let first = exact_snapshot_children(snapshot, id, &count)
+    return Array(UnsafeBufferPointer(start: first, count: count))
+  }
   func visit(_ id: UInt32, _ origin: CGPoint, root: Bool, hidden: Bool) throws {
     let authored: ExactSceneAuthored? = row(snapshot, id, .authored)
     let state = authored?.state ?? 0
@@ -112,19 +123,17 @@ private func items(
         link: link(snapshot, id),
         name: string { exact_snapshot_name(snapshot, id, $0) },
         heading: exact_snapshot_role(snapshot, id) == SceneRole.heading.rawValue, hidden: hidden))
-    var count = 0
-    let children = Array(
-      UnsafeBufferPointer(start: exact_snapshot_children(snapshot, id, &count), count: count))
     // A positioned box or a coloured symbol is above the boxes beside it.
     let rank = { (row(snapshot, $0, .paintorder) as ExactScenePaintOrder?)?.rank ?? 0 }
-    for child in children.sorted(by: { rank($0) < rank($1) }) {
+    for child in children(id).sorted(by: { rank($0) < rank($1) }) {
       try visit(child, frame.origin, root: false, hidden: hidden)
     }
   }
   var count = 0
   let all = Array(UnsafeBufferPointer(start: exact_snapshot_all(snapshot, &count), count: count))
   for id in all where exact_snapshot_parent(snapshot, id) < 0 {
-    try visit(id, .zero, root: true, hidden: false)
+    // The system draws the ground of a widget and of the Lock Screen, not that of the Island.
+    try visit(place.map { children(id)[$0] } ?? id, .zero, root: place ?? 0 == 0, hidden: false)
   }
   return items
 }

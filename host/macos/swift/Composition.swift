@@ -70,7 +70,8 @@ import AppKit
     let text = field.draftText
     start.keep(field, editor)
     return { [generation] in
-      field.host?.deliverComposition(field, generation, text, data, heard: marked.heard)
+      let host = marked.heard ? field.compositionOwner : field.host
+      host?.deliverComposition(field, generation, text, data, heard: marked.heard)
       if let pending = field.pendingValue { field.applyControlledValue(pending) }
     }
   }
@@ -79,7 +80,8 @@ import AppKit
 extension SessionView {
   func compositionGeneration(_ field: any MacTextDraft, heard: Bool = false) -> UInt32? {
     let id = field.nodeId
-    guard mounts(field), let scene = snapshot, let node = scene.node(id),
+    guard !retired, heard ? field.compositionOwner === self : mounts(field),
+      let scene = snapshot, let node = scene.node(id),
       let hints: ExactSceneFieldHints = scene.row(id, .fieldhints), hints.editor_events & 10 != 0,
       heard || acceptsMacEditor(node, scene)
     else { return nil }
@@ -106,7 +108,7 @@ extension SessionView {
   ) {
     if postComposition(field, generation, .compositionend, value, data, heard: heard) {
       if macCoreOffMain, field.pendingValue != nil {
-        pendingCompletions.fields[field.nodeId] = generation
+        pendingCompletions.fields[field.nodeId] = .init(field: field, generation: generation)
         field.pendingValue = nil
       }
       take()
@@ -117,16 +119,21 @@ extension SessionView {
 // A completion may publish another field or no scene at all. Reconcile the
 // original mount with its latest binding once the worker covers the edit.
 struct MacPendingCompletions {
-  var fields = [UInt32: UInt32]()
+  struct Pending {
+    weak var field: (any MacTextDraft)?
+    let generation: UInt32
+  }
+
+  var fields = [UInt32: Pending]()
 
   @MainActor func retry(_ host: SessionView) {
     guard let scene = host.snapshot else { return }
-    for (id, generation) in fields {
-      if let node = scene.node(id), node.generation == generation {
-        if !macFieldSettled(host, node) { continue }
-        let view = appSearchField(host, id) ?? host.views[id]
-        let field = ((view as? NSScrollView)?.documentView ?? view) as? MacTextDraft
-        if macFieldHasValue(node.flags) { field?.applyControlledValue(scene.text(id)) }
+    for (id, pending) in fields {
+      if let node = scene.node(id), node.generation == pending.generation, let field = pending.field
+      {
+        // A disabled toolbar search shares its node with a hidden inline field.
+        guard field.compositionOwner === host, macFieldSettled(host, node) else { continue }
+        if macFieldHasValue(node.flags) { field.applyControlledValue(scene.text(id)) }
       }
       host.pendingCompletions.fields[id] = nil
     }

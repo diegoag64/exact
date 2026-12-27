@@ -62,6 +62,10 @@ impl<
     ) -> Result<Self, String> {
         let inputs = inputs(size, platform);
         let mut engine = CoreEngine::with_admission(|| Self::admit(plan, links), session, inputs)?;
+        #[cfg(all(target_os = "linux", feature = "desktop"))]
+        if engine.plan().locale.is_some() {
+            crate::desktop::language::tell(&mut engine);
+        }
         configure(&mut engine);
         Self::opened(engine, url, (calls, http), size)
     }

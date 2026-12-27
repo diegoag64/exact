@@ -58,3 +58,16 @@ fn a_video_reports_what_its_player_does() {
         );
     }
 }
+
+#[test]
+#[ignore = "plays parts of a video whose frames show their numbers"]
+fn a_video_plays_one_part_of_its_file_and_then_the_next() {
+    for worker in [true, false] {
+        exercise_list_fixture(
+            worker,
+            "VideoPart",
+            include_str!("video_part.contract"),
+            include_str!("VideoPartWindow.swift"),
+        );
+    }
+}

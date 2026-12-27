@@ -537,6 +537,41 @@ fn view_region_styles_request_measurements_without_geometry_resources() {
 }
 
 #[test]
+fn a_readable_list_measures_views_on_ios_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.contract");
+    for (style, target, enabled) in [
+        ("plain readable", "ios", true),
+        ("plain", "ios", false),
+        ("plain readable", "macos", false),
+    ] {
+        let source = format!(
+            "component App:\n  view:\n    list listStyle=\"{style}\":\n      section:\n        row:\n          text \"Body\"\n"
+        );
+        std::fs::write(&path, source).unwrap();
+        let compiled = contract::compile_path_ported_for_target(&path, target).unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) = compiled else {
+            unreachable!("the app has no collection")
+        };
+        let mut hooks = crate::build::swift_hooks::SwiftHooks {
+            appearance: true,
+            ..Default::default()
+        };
+        let mut sources = vec![];
+        hooks.select_list_paint(&plan, false, &mut sources);
+        assert_eq!(
+            sources.iter().any(|p| p.ends_with("ReadableLines.swift")),
+            enabled
+        );
+        assert_eq!(
+            owner_policy(&plan).view_geometry,
+            enabled,
+            "{style} {target}"
+        );
+    }
+}
+
+#[test]
 fn controller_minimum_selects_only_the_controller_writer() {
     for (input, enabled) in [
         ("", false),

@@ -1065,6 +1065,39 @@ fn an_items_own_padding_gives_it_a_width_through_its_ratio() {
     }
 }
 
+/// So it does for a block, in a parent narrower than that or as wide as its content. The boxes
+/// are Chromium's: Firefox gives most of these blocks no width.
+#[test]
+fn a_blocks_own_padding_gives_it_a_width_through_its_ratio() {
+    let padded = |sizing, height| {
+        let mut padded = ratio(Display::Block, 2., 1.);
+        padded.padding[2] = px(4.);
+        padded.box_sizing = sizing;
+        padded.size[1] = height;
+        node(padded, vec![])
+    };
+    let half = LengthValue::Percent(0.5);
+    for height in [LengthValue::Auto, half] {
+        let mut column = style(Display::Flex);
+        column.flex_direction = FlexDirection::Column;
+        column.align_items = AlignItems::Center;
+        let fitted = node(column, vec![block(padded(BoxSizing::BorderBox, height))]);
+        let box_ = [0., 0., 8., 4.];
+        assert_boxes(fitted, &[[0., 0., 320., 4.], [156., 0., 8., 4.], box_]);
+        let mut narrow = style(Display::Block);
+        narrow.size[0] = px(2.);
+        let root = |sizing| block(node(narrow.clone(), vec![padded(sizing, height)]));
+        let around = |height| [[0., 0., 320., height], [0., 0., 2., height]];
+        let [page, parent] = around(4.);
+        assert_boxes(root(BoxSizing::BorderBox), &[page, parent, box_]);
+        let [page, parent] = around(5.);
+        assert_boxes(
+            root(BoxSizing::ContentBox),
+            &[page, parent, [0., 0., 2., 5.]],
+        );
+    }
+}
+
 /// The ratio of an item gives it a height from the narrowest width of its content. The content can
 /// read that height and get wider, which then widens the item (CSS Flexbox 1 §9.4 and CSS Sizing 4
 /// §5.1). The widths are Chromium's and Firefox's.
@@ -1422,6 +1455,25 @@ fn a_text_with_a_width_and_a_ratio_takes_the_fast_path_of_a_grid() {
                     assert_eq!(took, *fast && fixed, "case {case}: {width} {ratio}");
                 }
             }
+        }
+    }
+}
+
+/// So it does for text, and for an item of a grid. The boxes are Chromium's.
+#[test]
+fn the_padding_of_text_and_of_a_grid_item_gives_a_width_through_the_ratio() {
+    for display in [Display::Block, Display::Grid, Display::Flex] {
+        let mut narrow = style(display);
+        narrow.size[0] = px(50.);
+        narrow.align_items = AlignItems::FlexStart;
+        narrow.grid_container.justify_items = GridAlignment::Standard(AlignSelf::Start);
+        let mut padded = ratio(Display::Block, 1., 1.);
+        (padded.padding[0], padded.padding[2]) = (px(50.), px(10.));
+        padded.box_sizing = BoxSizing::BorderBox;
+        for (item, height) in [(text(padded.clone()), 140.), (node(padded, vec![]), 60.)] {
+            let page = block(node(narrow.clone(), vec![item]));
+            let [box_, item] = [[0., 0., 50., height], [0., 0., 60., height]];
+            assert_boxes(page, &[[0., 0., 320., height], box_, item]);
         }
     }
 }

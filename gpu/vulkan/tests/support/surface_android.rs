@@ -212,7 +212,7 @@ fn android_window_attaches_presents_resizes_detaches_and_attaches_again() {
         let s = &d.surfaces[&0];
         let config = s
             .native
-            .configuration(&d.cx, s.size, s.format, false)
+            .configuration(&d.cx, s.size, s.format, false, None)
             .unwrap();
         (
             config.modes.clone(),
@@ -364,7 +364,7 @@ fn android_window_end_is_a_lost_surface_through_recovery() {
     d.surfaces[&0].native.end();
     let s = &d.surfaces[&0];
     assert!(matches!(
-        s.native.configuration(&d.cx, s.size, s.format, false),
+        s.native.configuration(&d.cx, s.size, s.format, false, None),
         Err(ffi::Error::Vulkan(vk::Result::ERROR_SURFACE_LOST_KHR))
     ));
     for id in 2..4 {

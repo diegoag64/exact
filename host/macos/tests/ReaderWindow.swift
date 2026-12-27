@@ -116,7 +116,7 @@ extension ExactMacAppDelegate {
     var oldBody = ExactSceneTarget(
       revision: before.revision, node: inlineID,
       generation: host.snapshot!.node(inlineID)!.generation)
-    precondition(macReaderPolicy(host.session!, before.session, &oldBody) != 0)
+    precondition(readerPolicy(host.session!, before.session, &oldBody) != 0)
     func scrollInbox(_ offset: Double, to row: String) {
       guard macCoreOffMain else { return }
       let list = host.testIds.first { $0.value == "rows" }!.key
@@ -127,7 +127,7 @@ extension ExactMacAppDelegate {
     }
     scrollInbox(6_400, to: "row-199")
     precondition(inline.subviews.first === first)
-    precondition(macReaderPolicy(host.session!, before.session, &oldBody) != 0)
+    precondition(readerPolicy(host.session!, before.session, &oldBody) != 0)
     firstGate.report = { _, _ in false }
     first.evaluateJavaScript(
       "document.querySelector('a').click()", in: nil, in: .defaultClient
@@ -143,7 +143,7 @@ extension ExactMacAppDelegate {
     precondition(host.views[inlineID] === inline && first.superview == nil)
     if macCoreOffMain {
       precondition(
-        macReaderPolicy(host.session!, before.session, &oldBody) == 0,
+        readerPolicy(host.session!, before.session, &oldBody) == 0,
         "previous message is still current at the same node")
     }
     let next = inline.subviews.first as! WKWebView

@@ -7,7 +7,8 @@
 //! platform's own.
 
 use crate::LowerError;
-use contract_syntax::{Attr, Expr, Node, Span};
+use contract_syntax::inline::settled;
+use contract_syntax::{Attr, Expr, Node, Span, UnOp};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn has(attrs: &[Attr], name: &str) -> bool {
@@ -345,4 +346,185 @@ pub(crate) fn interest(view: &[Node], ids: &mut HintIds) -> Result<Option<Span>,
         }
     }
     Ok(first)
+}
+
+/// The boolean that `expr` names, and whether an odd number of `!` negates it. Inlining a
+/// component can wrap its prop in a type or put a negated argument under another `!`.
+fn indicator_condition(mut expr: &Expr) -> Option<(&str, bool)> {
+    let mut negated = false;
+    loop {
+        match expr {
+            Expr::Ident(name, _) => return Some((name, negated)),
+            Expr::Typed(inner, ..) => expr = inner,
+            Expr::Unary(UnOp::Not, inner, _) => {
+                negated = !negated;
+                expr = inner;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Whether a branch that can show holds a node that takes the button's symbol slot.
+fn shows_symbol(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Element { tag, .. } if tag == "image" || tag == "progress" => true,
+        Node::When {
+            cond,
+            then,
+            otherwise,
+            ..
+        } => match settled(cond) {
+            Some(true) => shows_symbol(then),
+            Some(false) => shows_symbol(otherwise),
+            None => shows_symbol(then) || shows_symbol(otherwise),
+        },
+        node => node.child_lists().any(shows_symbol),
+    })
+}
+
+pub(super) const INDICATOR: &str = "-exact-menu-indicator";
+
+impl crate::Lowerer<'_> {
+    pub(super) fn menu_indicator(
+        &self,
+        a: &Attr,
+        attrs: &[Attr],
+        native: bool,
+        children: &[Node],
+        instance: u32,
+    ) -> Result<Option<Vec<Node>>, LowerError> {
+        let span = a.span;
+        let refuse = |reason: &str| LowerError {
+            id: "lower-attr-tag",
+            message: format!("`{INDICATOR}` {reason}"),
+            span,
+        };
+        if !matches!(self.cx.shortcut_platform, None | Some("ios" | "macos")) {
+            return Err(refuse("requires iOS or macOS. Omit it on this host."));
+        }
+        let menu = opens(attrs).is_some_and(|id| {
+            let mut targets = Node::walk(self.reveal_view)
+                .filter_map(|node| match node {
+                    Node::Element { attrs, .. } if literal(attrs, "id") == Some(id) => Some(attrs),
+                    _ => None,
+                })
+                .peekable();
+            targets.peek().is_some()
+                && targets
+                    .all(|attrs| has(attrs, "popover") && literal(attrs, "role") == Some("menu"))
+        });
+        if self.in_header || self.in_bottom_toolbar {
+            return Err(refuse("needs a page button. Omit it in a native bar."));
+        }
+        if !native
+            || !menu
+            || matches!(
+                self.menu_parent,
+                Some(Parent::Menu | Parent::Section | Parent::Alert)
+            )
+            || has(attrs, "commandfor")
+            || has(attrs, "contextPopover")
+        {
+            return Err(refuse("needs a native button whose popovertarget opens a popover with role=\"menu\". Omit the indicator on other buttons."));
+        }
+        let direction = attrs.iter().rev().find(|a| a.name == "flex-direction");
+        if direction
+            .and_then(|a| crate::controls::literals(&a.value))
+            .is_some_and(|arms| arms.contains(&"column"))
+        {
+            return Err(refuse(
+                r#"needs a horizontal button. Remove "column" from its flex-direction."#,
+            ));
+        }
+        let visible = |e: &Expr| match e {
+            Expr::Str(s, _) if s == "visible" => Ok(true),
+            Expr::Str(s, _) if matches!(s.as_str(), "automatic" | "hidden") => Ok(false),
+            _ => Err(refuse(
+                "takes \"automatic\", \"visible\" or \"hidden\", or a choice of two.",
+            )),
+        };
+        let (condition, yes, no) = match &a.value {
+            Expr::Ternary(cond, t, f, _) => {
+                let (yes, no) = (visible(t)?, visible(f)?);
+                match settled(cond) {
+                    Some(first) => (None, if first { yes } else { no }, false),
+                    None => (Some(cond.as_ref()), yes, no),
+                }
+            }
+            value => (None, visible(value)?, false),
+        };
+        if let Some(cond) = condition {
+            if indicator_condition(cond).is_none() {
+                return Err(refuse("does not accept compound conditions. Derive a boolean and use its name or its negation."));
+            }
+            if yes != no && has(attrs, "-exact-sizing-titles") {
+                return Err(refuse("changes the button's symbol. Remove `-exact-sizing-titles` or use a fixed indicator."));
+            }
+        }
+        if !yes && !no {
+            return Ok(None);
+        }
+        // The native caption measures its symbol and gap together. Keep an icon-only
+        // alternative in the same region so the button never has two symbols.
+        let arrow = Node::Element {
+            tag: "image".into(),
+            positional: vec![Expr::Str("symbol:sf/chevron.down".into(), span)],
+            attrs: Vec::new(),
+            children: Vec::new(),
+            instance,
+            span,
+        };
+        let mut face = children.to_vec();
+        let check = |nodes: &[Node]| {
+            if shows_symbol(nodes) {
+                Err(refuse(
+                    "uses the button's symbol. Show only text when the indicator is visible.",
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        if let Some(cond) = condition.filter(|_| yes != no) {
+            if let [Node::When {
+                cond: branch,
+                then,
+                otherwise,
+                ..
+            }] = face.as_mut_slice()
+            {
+                if let Some(((_, invert), (_, reversed))) = indicator_condition(cond)
+                    .zip(indicator_condition(branch))
+                    .filter(|((x, _), (y, _))| x == y)
+                {
+                    let shown = if yes ^ invert ^ reversed {
+                        then
+                    } else {
+                        otherwise
+                    };
+                    check(shown)?;
+                    shown.push(arrow);
+                    return Ok(Some(face));
+                }
+            }
+            check(children)?;
+            let (then, otherwise) = if yes {
+                (vec![arrow], vec![])
+            } else {
+                (vec![], vec![arrow])
+            };
+            face.push(Node::When {
+                // No authored slot can refer to this generated region.
+                tag: u32::MAX,
+                cond: cond.clone(),
+                then,
+                otherwise,
+                span,
+            });
+        } else {
+            check(children)?;
+            face.push(arrow);
+        }
+        Ok(Some(face))
+    }
 }

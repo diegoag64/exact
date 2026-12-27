@@ -451,7 +451,7 @@ fn prepare_window(
 pub use exact_core_engine::HostCommand;
 
 /// The bytes of a text, four to a word of the first kind, then their count in the last.
-#[cfg(any(exact_mac_text_export, exact_mac_frames))]
+#[cfg(any(exact_mac_text_export, exact_document_commands))]
 fn text_words(parts: &mut Vec<(u32, u32)>, kinds: RangeInclusive<u32>, text: &str) {
     parts.reserve(text.len().div_ceil(4) + 1);
     for chunk in text.as_bytes().chunks(4) {
@@ -514,7 +514,7 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
             text_words(&mut parts, 78..=79, &text);
             (76, token)
         }
-        #[cfg(exact_mac_frames)]
+        #[cfg(exact_document_commands)]
         HostCommand::Frame(node, command) => match command {
             exact_core_engine::FrameCommand::Post(text) => {
                 text_words(&mut parts, 87..=88, &text);

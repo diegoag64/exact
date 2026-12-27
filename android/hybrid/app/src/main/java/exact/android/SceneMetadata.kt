@@ -23,7 +23,9 @@ class ReorderListMeta(
     val group: String,
     val totalCount: Int,
     val slots: ArrayList<ReorderSlotMeta> = ArrayList(16),
-)
+) {
+    var tiles = false
+}
 
 class ReorderHandleMeta(
     val handleNode: Int,
@@ -59,7 +61,7 @@ const val FIT_NONE = 3
 const val FIT_SCALE_DOWN = 4
 internal const val FIT_MASK = 7
 
-class SceneNode(var id: Int) : ScrollClipNode() {
+class SceneNode(var id: Int) : ZoomNode() {
     var generation: Int = 0
     var kind: Int = KIND_BOX
     var role: Int = 0
@@ -203,8 +205,8 @@ class SceneNode(var id: Int) : ScrollClipNode() {
     val isAxInvalid: Boolean get() = (flags and FLAG_AX_INVALID) != 0
     val isAxValued: Boolean get() = (flags and FLAG_AX_VALUED) != 0
     val isAxCollapsed: Boolean get() = (flags and FLAG_AX_COLLAPSED) != 0 && !isAxExpanded
-    val maxScrollX: Float get() = (contentWidth - width).coerceAtLeast(0f)
-    val maxScrollY: Float get() = (contentHeight - height).coerceAtLeast(0f)
+    val maxScrollX: Float get() = (extentX - width).coerceAtLeast(0f)
+    val maxScrollY: Float get() = (extentY - height).coerceAtLeast(0f)
     val canScrollX: Boolean get() = isScrollable && maxScrollX > 0.5f
     val canScrollY: Boolean get() = isScrollable && maxScrollY > 0.5f
 
@@ -217,6 +219,7 @@ class SceneNode(var id: Int) : ScrollClipNode() {
         inputToken = null
         if (NATIVE_CONTROLS) nativeControl = false
         if (CONTEXT_MENUS) clearContext()
+        if (POINTER_EVENTS) clearPointer()
         if (ACCESS_SETS) forgetAccessSet()
         layoutSample = null
         id = newId

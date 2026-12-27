@@ -678,8 +678,10 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
         super::core_product::Own::DynamicCore,
     ));
     assert!(dev_device.is_shared_host());
-    let module_host =
-        super::core_product::Selected::of(&super::BuildAction::ModuleHost(Path::new("/tmp/host")));
+    let module_host = super::core_product::Selected::of(&super::BuildAction::ModuleHost(
+        Path::new("/tmp/host"),
+        false,
+    ));
     assert!(module_host.is_shared_host());
     let core_app = super::core_product::Selected::of(&super::BuildAction::LinkOwn(
         super::core_product::Own::Core,
@@ -1072,6 +1074,65 @@ component App:
     assert_eq!(selects(&inert, false), (true, true));
     let drawn = page(r#" appearance="none" inert=true"#);
     assert_eq!(selects(&drawn, false), (false, false));
+}
+
+#[test]
+fn a_native_bar_links_the_menus_and_drops_of_its_tabs_alone() {
+    let page = |page: &str, tab: &str| {
+        format!(
+            r#"
+routes nav:
+  tab home "/"
+  tab more "/more"
+component App:
+  state log = ""
+  action pick(tab: string):
+    nav = select(nav, tab)
+  action receive(e: DragEvent):
+    log = e.items.slice(0, 1).map((item) => item.data).join(",")
+  view:
+    column width="100%" height="100%" navigationKey=`${{top(nav).id}}`:
+      link href="/more" draggable=true dataTransfer=DataTransfer(text="Rain", type="x-exact/card", data="c1") {page}:
+        text log
+      column id="options" popover="auto" role="menu":
+        button "More" press=pick("more") popovertarget="options" popovertargetaction="hide"
+      row role="tablist":
+        for tab in ["home", "more"] key=tab:
+          button role="tab" aria-selected=(nav.tab == tab) press=pick(tab) flex=1 {tab}:
+            image "symbol:book"
+            text tab
+"#
+        )
+    };
+    let selects = |source: &str| {
+        let mut sources = Vec::new();
+        let plan = contract::compile(source).unwrap();
+        let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+        own.config.uikit.bar_menus = true;
+        select_opt_in_hosts(
+            &plan,
+            &super::root().join("apps/hello"),
+            false,
+            false,
+            false,
+            &mut sources,
+            &own,
+        )
+        .unwrap();
+        ["TabMenus", "TabDrops", "TabContext"].map(|name| {
+            let file = format!("tabs/{name}.swift");
+            sources.iter().any(|s| s.ends_with(&file))
+        })
+    };
+    let menu = r#"contextPopover="options""#;
+    let action = r#"contextmenu=pick("more")"#;
+    let drop = r#"dropAccept="x-exact/card" drop=receive"#;
+    assert_eq!(selects(&page("", "")), [false; 3]);
+    let elsewhere = page(&format!("{menu} {action}"), "");
+    assert_eq!(selects(&elsewhere), [false; 3]);
+    assert_eq!(selects(&page("", menu)), [true, false, true]);
+    assert_eq!(selects(&page("", action)), [false, false, true]);
+    assert_eq!(selects(&page("", drop)), [false, true, true]);
 }
 
 #[test]

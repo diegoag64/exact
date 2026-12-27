@@ -214,6 +214,7 @@ fn text_and_environment_edits_roll_back_together() {
             generation: 1,
             edges: 1,
             bands: Some([[0; 4]; 4]),
+            guide: None,
         },
     );
     driver

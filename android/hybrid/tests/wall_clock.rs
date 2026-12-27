@@ -447,6 +447,69 @@ fn runtime_refresh_updates_exact_time_subtracts_elapsed_and_suppresses_jitter() 
 }
 
 #[test]
+fn a_page_with_only_time_elements_follows_the_device_clock_and_zone() {
+    // 11:17 UTC, two minutes after the launch below.
+    let plan = compile_plan(
+        r#"
+component App:
+  view:
+    column width="100%" height="100%"
+      time datetime=1765883820000 format="time-short" testId="time"
+      time datetime=1765883820000 format="countdown" testId="left"
+"#,
+    );
+    let at = |offset, zone| sample(1_765_883_700_000.0, offset, zone, "en-US", "en-US");
+    let mut session = Session::boot_with_inputs(
+        &plan,
+        1,
+        viewport(),
+        SafeAreaInsets::default(),
+        FixedMeasure,
+        launch(at(480.0, "Asia/Singapore")),
+    )
+    .unwrap();
+    session.set_test_clock_ms(0.0);
+    let mut mirror = Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(read_text(&mirror, "time"), "7:17 PM");
+    assert_eq!(read_text(&mirror, "left"), "02:00");
+
+    assert!(session.refresh_wall_clock(at(-210.0, "America/St_Johns"), 0));
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(read_text(&mirror, "time"), "7:47 AM");
+    assert_eq!(read_text(&mirror, "left"), "02:00");
+}
+
+/// Runs on the real clock: a product without a timer links no host that could set one.
+#[test]
+fn a_resume_without_a_clock_change_keeps_the_launch_time() {
+    let plan = compile_plan(WALL_CLOCK_APP);
+    let at = |ms: f64| sample(1_765_883_820_000.0 + ms, 0.0, "UTC", "en-US", "en-US");
+    let mut session = Session::boot_with_inputs(
+        &plan,
+        1,
+        viewport(),
+        SafeAreaInsets::default(),
+        FixedMeasure,
+        launch(at(0.0)),
+    )
+    .unwrap();
+    let opened = std::time::Instant::now();
+    let mut mirror = Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    // More than the shift that a refresh ignores.
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    let elapsed = opened.elapsed().as_secs_f64() * 1000.0;
+    assert!(!session.refresh_wall_clock(at(elapsed), elapsed as u64));
+    assert!(session.take_and_acknowledge_delta().is_none());
+
+    assert!(session.refresh_wall_clock(at(elapsed + 3_600_000.0), elapsed as u64));
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    let epoch: f64 = read_text(&mirror, "epoch").parse().unwrap();
+    assert!((epoch - 1_765_887_420_000.0).abs() < 100.0, "{epoch}");
+}
+
+#[test]
 fn refresh_uses_non_pausing_loader_clock_while_epoch_uses_session_elapsed_clock() {
     let plan = compile_plan(WALL_CLOCK_FETCH_APP);
     let mut session = Session::boot_with_inputs(
@@ -556,7 +619,7 @@ fn android_wall_clock_kotlin_and_build_script_contracts_hold() {
         std::fs::read_to_string(root.join("app/src/main/java/exact/android/ExactWallClockStub.kt"))
             .unwrap();
     let jni_rs = std::fs::read_to_string(root.join("src/jni/wall_clock.rs")).unwrap();
-    let build_sh = ["build.sh", "plan-features.sh"]
+    let build_sh = ["build.sh", "plan-features.sh", "compile/compile-only.txt"]
         .map(|file| std::fs::read_to_string(root.join(file)).unwrap())
         .concat();
     let proguard = std::fs::read_to_string(root.join("app/proguard-rules.pro")).unwrap();
@@ -608,6 +671,16 @@ fn android_wall_clock_kotlin_and_build_script_contracts_hold() {
         assert!(
             !stub.contains(forbidden),
             "ExactWallClockStub.kt must not reference `{forbidden}`"
+        );
+    }
+    // A default test build always has deadlines. A product can read the wall clock without timers.
+    let host = include_str!("../src/lib.rs");
+    for item in ["pub mod deadlines;", "let deadline = {"] {
+        let (before, _) = host.split_once(item).unwrap();
+        let guard = before.trim_end().lines().next_back().unwrap();
+        assert!(
+            guard.contains("exact_wall_clock"),
+            "{item} excluded from wall-clock products by {guard}"
         );
     }
     assert!(build_sh.contains("--has-wall-clock"));

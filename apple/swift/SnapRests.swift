@@ -7,15 +7,11 @@ import CoreGraphics
 
   /// Reads the scrollers before `revision` applies.
   init(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {
-    guard revision.header.whole == 0 else { return }
-    let removed = revision.removals.filter {
-      $0.table == SceneTable.snaparea.rawValue || $0.table == SceneTable.node.rawValue
-    }.compactMap { snapshot.snapAreas.owner[UInt32(truncatingIfNeeded: $0.key)] }
-    let changed = revision.nodes.map(\.node) + revision.snapports.map(\.node)
-    for id in changed + revision.snapareas.map(\.owner) + removed where areas[id] == nil {
-      guard let port: ExactSceneSnapPort = snapshot.row(id, .snapport),
+    guard revision.header.whole == 0, !snapshot.snapAreas.owner.isEmpty else { return }
+    func capture(_ id: UInt32) {
+      guard areas[id] == nil, let port: ExactSceneSnapPort = snapshot.row(id, .snapport),
         let rest = snapRest(host, snapshot, id)
-      else { continue }
+      else { return }
       func area(_ vertical: Bool) -> UInt32? {
         snapshot.snapAreas.resting(
           id, port, vertical, at: rest.at, range: rest.range, visible: rest.visible)
@@ -23,6 +19,16 @@ import CoreGraphics
       areas[id] = (
         snapshot.node(id)?.generation, area(false), rest.placesRows ? nil : area(true)
       )
+    }
+    for row in revision.nodes { capture(row.node) }
+    for row in revision.snapports { capture(row.node) }
+    // An unchanged stop at the end can come within reach as the document grows.
+    for row in revision.scroll_extents { capture(row.node) }
+    for row in revision.snapareas { capture(row.owner) }
+    for removal in revision.removals
+    where removal.table == SceneTable.snaparea.rawValue || removal.table == SceneTable.node.rawValue
+    {
+      if let id = snapshot.snapAreas.owner[UInt32(truncatingIfNeeded: removal.key)] { capture(id) }
     }
   }
 

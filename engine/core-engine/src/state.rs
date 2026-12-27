@@ -93,6 +93,9 @@ pub(super) struct WindowState {
         any(not(exact_core_product), exact_text_ranges)
     ))]
     pub(super) range_commits: Vec<Capability>,
+    /// The sends of Live Activities that a carrier would have taken.
+    #[cfg(exact_activities)]
+    pub(super) activity_sends: Vec<ActivitySend>,
     pub(super) points: Option<[f32; 2]>,
     pub(super) insets: [i32; 4],
     /// The host's body font, which the session's roots are styled at.
@@ -194,6 +197,7 @@ impl WindowState {
 pub(super) struct KeptStore {
     pub(super) image: exact_core_plan::kept::KeptImage,
     pub(super) dirty: bool,
+    pub(super) sizes: exact_core_plan::kept::Sizes,
     /// Outbound non-forced launch refresh tickets carrying `If-None-Match` / `If-Modified-Since`
     /// derived from `image`, mapped to `(res_idx, expected_request_key)`.
     pub(super) conditional: BTreeMap<Ticket, (usize, [u8; 32])>,
@@ -342,7 +346,7 @@ impl HostConfig {
         }
         #[cfg(exact_tier2_text)]
         if let Some(hook) = self.tier2_driver.as_mut() {
-            #[cfg(exact_markdown_runs)]
+            #[cfg(all(exact_markdown_runs, not(exact_inline_atoms)))]
             {
                 inputs.markdown_runs = Some(crate::carried::markdown::runs);
             }
@@ -352,19 +356,31 @@ impl HostConfig {
     }
 }
 
-/// Recorded turn history, forgetting watermark, and refusal diagnostics.
+/// What an app that runs with the display's frames keeps. No other app allocates it.
+#[cfg(not(exact_core_no_std))]
+#[derive(Default)]
+pub(super) struct Frames {
+    /// The display's frame interval, or zero while no display paces the frame timers.
+    pub(super) interval_ms: f64,
+    /// The values that each kept clock turn wrote, by turn index. They become text only for a
+    /// reader: an app that moves a long list each frame records it each frame.
+    pub(super) held: Vec<(u64, Vec<(SlotsId, Value)>)>,
+}
+
+/// Recorded turn history and refusal diagnostics.
 #[derive(Default)]
 pub(super) struct TurnLog {
     /// A design edit replaces scene sites but leaves the recorded state in place.
     #[cfg(any(exact_native, exact_engine_development))]
     pub(super) passwords: Option<Box<input::fields::Passwords>>,
-    /// The turns kept, oldest first; `forgotten` turns before them are dropped.
+    /// The turns kept, oldest first, with consecutive indices.
     pub(super) turns: Vec<Turn>,
-    pub(super) forgotten: u64,
+    #[cfg(not(exact_core_no_std))]
+    pub(super) frames: Option<Box<Frames>>,
     /// Diagnostics by recorded turn index, in commit order.
     pub(super) refused: Vec<(u64, refusal::Reason)>,
     /// The refusals by the step limit that a device host has logged.
-    #[cfg(any(test, exact_ios_development, exact_android_diagnostics))]
+    #[cfg(any(test, exact_names_issuers, exact_android_diagnostics))]
     pub(super) limits: alloc::collections::BTreeSet<String>,
     /// The solver's refusal of the last resize, if one refused it.
     pub(super) resize_refused: Option<LayoutRefusalKey>,
@@ -374,25 +390,58 @@ pub(super) struct TurnLog {
 }
 
 impl TurnLog {
-    pub(super) fn next_index(&self) -> u64 {
-        self.forgotten + self.turns.len() as u64
+    #[cfg(not(exact_core_no_std))]
+    pub(super) fn frame_ms(&self) -> f64 {
+        self.frames.as_ref().map_or(0., |frames| frames.interval_ms)
     }
 
-    pub(super) fn since(&self, from: u64) -> Vec<Turn> {
-        let from = from.saturating_sub(self.forgotten);
-        self.turns
+    /// The turns dropped, which come before the first one kept.
+    pub(super) fn forgotten(&self) -> u64 {
+        self.turns.first().map_or(0, |turn| turn.index)
+    }
+
+    pub(super) fn next_index(&self) -> u64 {
+        self.forgotten() + self.turns.len() as u64
+    }
+
+    pub(super) fn since(&self, _plan: &Plan, from: u64) -> Vec<Turn> {
+        let from = from.saturating_sub(self.forgotten());
+        let kept = self
+            .turns
             .get(usize::try_from(from).unwrap_or(usize::MAX)..)
             .unwrap_or_default()
-            .to_vec()
+            .to_vec();
+        #[cfg(not(exact_core_no_std))]
+        if exact_core::keyed::tree::REFRESHES {
+            return self.with_held(_plan, kept);
+        }
+        kept
+    }
+
+    #[cfg(not(exact_core_no_std))]
+    fn with_held(&self, plan: &Plan, mut turns: Vec<Turn>) -> Vec<Turn> {
+        let Some(frames) = &self.frames else {
+            return turns;
+        };
+        let written = |index| frames.held.iter().find(|(turn, _)| *turn == index);
+        for turn in &mut turns {
+            let held = written(turn.index).into_iter().flat_map(|(_, held)| held);
+            let held = held.map(|(slot, value)| journal::write(plan, *slot, value));
+            turn.writes.extend(held);
+        }
+        turns
     }
 
     pub(super) fn forget(&mut self, before: u64) -> u64 {
         let kept = self.turns.len().saturating_sub(1) as u64;
-        let drop = before.saturating_sub(self.forgotten).min(kept);
+        let drop = before.saturating_sub(self.forgotten()).min(kept);
         self.turns.drain(..drop as usize);
-        self.forgotten += drop;
-        let forgotten = self.forgotten;
+        let forgotten = self.forgotten();
         self.refused.retain(|(at, _)| *at >= forgotten);
+        #[cfg(not(exact_core_no_std))]
+        if let Some(frames) = &mut self.frames {
+            frames.held.retain(|(at, _)| *at >= forgotten);
+        }
         release_room(&mut self.turns);
         release_room(&mut self.refused);
         forgotten
@@ -484,6 +533,9 @@ pub(super) struct PublicationState<const SELECT: u32> {
     /// Whether the plan transforms or animates a box. The display reads its nodes only then.
     #[cfg(not(exact_core_no_std))]
     pub(super) moves: bool,
+    /// Whether the plan gives any node an opacity.
+    #[cfg(not(exact_core_no_std))]
+    pub(super) fades: bool,
     pub(super) sites: publication::Sites<SELECT>,
     pub(super) numbers: NodeNumbers,
     pub(super) last: Option<publication::Projection>,
@@ -548,6 +600,8 @@ impl<const SELECT: u32> PublicationState<SELECT> {
             generation,
             #[cfg(not(exact_core_no_std))]
             moves: crate::terminal_motion::declared(_used),
+            #[cfg(not(exact_core_no_std))]
+            fades: _used.contains_key("style.opacity"),
             sites,
             numbers: Default::default(),
             last: None,
@@ -653,26 +707,32 @@ impl<const SELECT: u32> PublicationState<SELECT> {
     }
 
     /// Classify the pending core delta for both native and non-native revision builders.
-    #[allow(clippy::type_complexity)]
     pub(super) fn pending_projection<const EDITS: bool>(
         &self,
         core: &Reader<'_>,
         numbers: &NodeNumbers,
         based: bool,
-    ) -> (
-        Option<PendingChange>,
-        bool,
-        Option<Vec<(SlotId, stacking::Inputs)>>,
-    ) {
+    ) -> PendingProjection {
+        #[cfg(exact_native)]
+        let moves = self.sites.moves;
+        #[cfg(not(exact_native))]
+        let moves = None;
         let mut change = based
             .then(|| match EDITS {
-                true => core.pending_change(),
+                true => core.pending_change_moving(moves),
                 false => core.pending_updates().map(|updated| PendingChange {
                     updated,
                     ..Default::default()
                 }),
             })
             .flatten();
+        #[cfg(exact_native)]
+        let moves = match (&mut change, &self.last) {
+            (Some(change), Some(last)) if publication::Sites::<SELECT>::MOVES => {
+                self.sites.moves(core, last, change)
+            }
+            _ => Default::default(),
+        };
         if SELECT & exact_core_plan::MOUNTED_STYLE != 0 {
             let changed = change.as_mut().map(|change| &mut change.updated);
             self.sites
@@ -705,14 +765,39 @@ impl<const SELECT: u32> PublicationState<SELECT> {
                         }))
                     || c.updated.iter().any(keyed)
             });
-        let stacking = match (&change, &self.last) {
-            (Some(c), Some(last)) if structural => {
-                self.sites.structure_keeps_stacking(core, last, c, numbers)
+        let (mut stand, mut stacking) = (false, None);
+        if let (Some(c), Some(last), true) = (&change, &self.last, structural) {
+            let checked = self
+                .sites
+                .check_stacking_updates(core, None, last, &c.updated);
+            stand = checked.is_some();
+            if stand {
+                stacking = self.sites.structure_keeps_stacking(core, last, c, numbers);
             }
-            _ => None,
-        };
-        (change, structural, stacking)
+        }
+        PendingProjection {
+            change,
+            structural,
+            stand,
+            stacking,
+            #[cfg(exact_native)]
+            moves,
+        }
     }
+}
+
+/// The pending core delta, classified for the revision builders.
+pub(super) struct PendingProjection {
+    pub(super) change: Option<PendingChange>,
+    pub(super) structural: bool,
+    /// Whether the stacking inputs of every node that a structural change keeps stand.
+    #[cfg_attr(not(exact_native), allow(dead_code))]
+    pub(super) stand: bool,
+    /// The stacking inputs of the created nodes, where the change also keeps the paint order.
+    pub(super) stacking: Option<Vec<(SlotId, stacking::Inputs)>>,
+    /// The transforms of the nodes that only moved.
+    #[cfg(exact_native)]
+    pub(super) moves: exact_scene::Sides,
 }
 
 /// Session call provenance, refusal log and settlement counters.

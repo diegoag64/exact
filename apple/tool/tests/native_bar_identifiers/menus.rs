@@ -34,7 +34,7 @@ final class SceneButton: UIButton {
     self.host = host
   }
 }
-enum SceneFlag { static let disabled: UInt32 = 1, authoredInert: UInt32 = 2 }
+enum SceneFlag { static let disabled: UInt32 = 1, authoredInert: UInt32 = 2, nativeContextMenu: UInt32 = 4 }
 enum SceneState { static let displayNone: UInt32 = 1, checked: UInt32 = 2 }
 enum Event { case activate, contextmenu }
 struct ExactSceneLabel {}

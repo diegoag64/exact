@@ -3,6 +3,37 @@ package exact.android
 import exact.android.images.*
 import kotlin.math.ceil
 
+internal fun ExactActivity.syncSceneImages(images: ImageStore, window: WindowSample, dialogs: ExactDialogHost?) {
+    val display = resources.displayMetrics
+    syncSceneImageDemands(
+        scene, images, display.density,
+        vpW = if (window.width > 0f) window.width else display.widthPixels / display.density,
+        vpH = if (window.height > 0f) window.height else display.heightPixels / display.density,
+        // Only the canvas that draws a box knows when its keyframes end.
+        showsClear = { (dialogs?.sheetCanvasFor(it) ?: canvasView).gestures.showsClear(it) },
+        isDialogOpen = { dialogs?.isDialogOpen(it) == true },
+    )
+}
+
+/** Marks the nodes whose images became ready, and returns whether there are any. */
+internal fun SceneState.takeReadyImages(images: ImageStore, urls: ArrayList<String>): Boolean {
+    urls.clear()
+    images.drainReadyUrls(urls)
+    var anyDirty = false
+    for (i in 0 until urls.size) {
+        val ids = imageNodesByUrl[urls[i]] ?: continue
+        for (id in ids) {
+            nodes[id]?.let { n ->
+                n.cachedShader = null
+                n.cachedShaderBmp = null
+            }
+            markEnclosingRowDirty(id)
+            anyDirty = true
+        }
+    }
+    return anyDirty
+}
+
 /**
  * Computes live image demand specs from [SceneState], assigning HIGH priority to nodes intersecting
  * the visible viewport (plus 40 dp edge margin) and NORMAL priority to mounted lookahead rows
@@ -14,6 +45,7 @@ internal fun syncSceneImageDemands(
     density: Float,
     vpW: Float,
     vpH: Float,
+    showsClear: (SceneNode) -> Boolean = { false },
     isDialogOpen: (Int) -> Boolean = { false },
 ) {
     if (IMAGE_EVENTS && scene.revision == 0L) return
@@ -38,8 +70,8 @@ internal fun syncSceneImageDemands(
             var depth = 0
             while (pid != 0 && depth < MAX_SCENE_DEPTH) {
                 val p = scene.nodes[pid]
-                // A load handler can reveal a parent whose opacity starts at zero. A timed parent can still be fading.
-                if (p == null || p.isCovered || (!IMAGE_EVENTS && p.opacity <= 0f && p.motion?.fades != true)) {
+                // A load handler can reveal a parent whose opacity starts at zero.
+                if (p == null || p.isCovered || (!IMAGE_EVENTS && p.opacity <= 0f && !showsClear(p))) {
                     hidden = true
                     break
                 }

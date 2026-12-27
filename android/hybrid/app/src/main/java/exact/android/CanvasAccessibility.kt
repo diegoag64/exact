@@ -883,12 +883,13 @@ internal class CanvasAccessibility(
             info.isScreenReaderFocusable = node.isPressable || sb.isNotEmpty()
         }
         if (SPINBUTTONS) node.describeSpinbutton(info)
+        if (BUTTON_VALUES) node.describeButtonValue(info)
         if (node.label.isNotEmpty()) {
             info.contentDescription = node.label
         }
         if (ACCESS_SETS) scene.describeAccessSet(info, node)
         if (INLINE_ATOMS && !node.isDisabled && !node.isPointerNone) node.describeAtoms(info)
-        if (TEXT_SELECTION && node.isSelectable) scene.describeSelection(info, node)
+        if (TEXT_SELECTION && scene.selectable(node)) scene.describeSelection(info, node)
         if (info.isClickable) {
             info.addAction(AccessibilityAction.ACTION_CLICK)
             when (expandCollapseActionOf(node)) {
@@ -908,6 +909,7 @@ internal class CanvasAccessibility(
             }
         }
         if (PULL_REFRESH) scene.offerRefresh(info, node)
+        if (SCROLL_ZOOM) scene.offerZoom(info, node)
         if (ELEMENT_ACTIONS) scene.offerElementActions(info, node, view)
         if (node.isReorderHandle && !node.reorderHandleDisabled) addReorderActions(info, node)
         if (EXACT_VIDEO_CONTROLS_ENABLED && node.kind == KIND_VIDEO) {
@@ -928,8 +930,13 @@ internal class CanvasAccessibility(
         val raw = gestures.reorderAvailableActions(node.id)
         if (raw == null || raw.isEmpty()) return
         val bits = raw[0].toIntOrNull() ?: 0
-        if ((bits and 1) != 0) info.addAction(AccessibilityAction(AX_REORDER_UP, "Move up"))
-        if ((bits and 2) != 0) info.addAction(AccessibilityAction(AX_REORDER_DOWN, "Move down"))
+        val tile = TILE_REORDER && scene.isTile(node)
+        if ((bits and 1) != 0) {
+            info.addAction(AccessibilityAction(AX_REORDER_UP, if (tile) "Move earlier" else "Move up"))
+        }
+        if ((bits and 2) != 0) {
+            info.addAction(AccessibilityAction(AX_REORDER_DOWN, if (tile) "Move later" else "Move down"))
+        }
         val targets = ArrayList<Pair<Long, String>>()
         var idx = 1
         while (idx + 1 < raw.size) {
@@ -1026,7 +1033,8 @@ internal class CanvasAccessibility(
             }
         }
         if (PULL_REFRESH && scene.refreshByAction(view, node, action)) return true
-        if (TEXT_SELECTION && node.isSelectable && scene.selectByAction(view, node, action, arguments)) return true
+        if (TEXT_SELECTION && scene.selectable(node) && scene.selectByAction(view, node, action, arguments)) return true
+        if (SCROLL_ZOOM && scene.zoomByAction(view, node, action)) return true
         if (ELEMENT_ACTIONS) {
             val button = scene.elementActionButton(node, action, view)
             if (button != null) {
@@ -1053,12 +1061,13 @@ internal class CanvasAccessibility(
             return true
         }
         if (!node.isReorderHandle || node.reorderHandleDisabled) return false
+        val tile = TILE_REORDER && scene.isTile(node)
         if (action == AX_REORDER_UP && gestures.performReorderAction(virtualViewId, 0, 0L)) {
-            view.announceForAccessibility("Moved up")
+            view.announceForAccessibility(if (tile) "Moved earlier" else "Moved up")
             return true
         }
         if (action == AX_REORDER_DOWN && gestures.performReorderAction(virtualViewId, 1, 0L)) {
-            view.announceForAccessibility("Moved down")
+            view.announceForAccessibility(if (tile) "Moved later" else "Moved down")
             return true
         }
         if (action >= AX_REORDER_LIST_BASE) {

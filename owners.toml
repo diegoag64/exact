@@ -309,6 +309,14 @@ path = "painted"
 owner = "painted"
 
 [[owner]]
+path = "canonical"
+owner = "painted"
+
+[[owner]]
+path = "canonical/checks"
+owner = "painted"
+
+[[owner]]
 path = "trials/tvos"
 owner = "apple"
 
@@ -568,6 +576,10 @@ owner = "auths1"
 
 [[owner]]
 path = "apple/auth"
+owner = "auths5"
+
+[[owner]]
+path = "apple/keychain"
 owner = "auths5"
 
 [[owner]]

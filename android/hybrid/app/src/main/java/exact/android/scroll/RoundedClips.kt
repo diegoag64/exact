@@ -13,10 +13,6 @@ internal class SceneNodes<K, V>(capacity: Int) : HashMap<K, V>(capacity) {
     val clipRadii = FloatArray(8)
 }
 
-// A paragraph paints its runs as part of its own label, before the child clip.
-private val SceneNode.hasPaintedChildren: Boolean
-    get() = kind != KIND_TEXT && children.isNotEmpty()
-
 private val SceneNode.roundedClip: Boolean
     get() = clipEnabled && (radiusTL > 0f || radiusTR > 0f || radiusBR > 0f || radiusBL > 0f)
 
@@ -45,7 +41,7 @@ private inline fun SceneState.clipEdges(
 }
 
 internal fun SceneState.outsideRoundedClip(n: SceneNode, x: Float, y: Float, h: Float): Boolean {
-    if (!n.roundedClip || !n.hasPaintedChildren) return false
+    if (!n.roundedClip || n.children.isEmpty()) return false
     clipEdges(n, h) { left, top, w, height, r ->
         val u = x - left
         val v = y - top
@@ -85,7 +81,7 @@ internal class ClipMatrix(parent: Matrix) : Matrix(parent) {
         scene: SceneState, n: SceneNode, h: Float, density: Float,
         left: Int, top: Int, right: Int, bottom: Int,
     ) {
-        if (!n.hasPaintedChildren || !n.isScrollable && !n.clipEnabled) return
+        if (n.children.isEmpty() || !n.isScrollable && !n.clipEnabled) return
         if (!n.roundedClip) {
             val parent = clip ?: return
             clip = parent.intersectPath(density) {

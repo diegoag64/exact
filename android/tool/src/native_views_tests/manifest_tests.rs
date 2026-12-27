@@ -118,6 +118,57 @@ fn orientation_is_staged_on_the_launch_activity_without_any_module() {
 }
 
 #[test]
+fn only_an_app_that_floats_a_video_declares_the_small_window() {
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("app");
+    fs::create_dir(&app).unwrap();
+    let staged = |name: &str, manifest: &str, option: &str| {
+        fs::write(app.join("app.json"), manifest).unwrap();
+        let source = format!(
+            "component App:\n  action float:\n    requestPictureInPicture(\"film\")\n  view:\n    column:\n      video \"film.mp4\" id=\"film\"\n      button \"Float\" {option}\n"
+        );
+        let source = if option.is_empty() {
+            "component App:\n  view:\n    video \"film.mp4\" controls=true\n"
+        } else {
+            &source
+        };
+        let out = tmp.path().join(name);
+        stage_android_native_views(&contract::compile(source).unwrap(), &app, &out).unwrap();
+        fs::read_to_string(out.join("AndroidManifest.xml")).ok()
+    };
+    assert_eq!(staged("plain", "{}", ""), None);
+    for (name, manifest) in [
+        ("alone", "{}"),
+        ("turned", r#"{"orientation":"landscape"}"#),
+    ] {
+        let xml = staged(name, manifest, "press=float").unwrap();
+        let (_, activity) = xml
+            .split_once("android:name=\"exact.android.ExactActivity\"")
+            .unwrap();
+        let (attrs, _) = activity.split_once('>').unwrap();
+        assert!(
+            attrs.contains("android:supportsPictureInPicture=\"true\""),
+            "{attrs}"
+        );
+        assert_eq!(
+            attrs.contains("sensorLandscape"),
+            name == "turned",
+            "{attrs}"
+        );
+        // Android starts an activity again for a change that it does not name.
+        for change in [
+            "screenSize",
+            "smallestScreenSize",
+            "screenLayout",
+            "orientation",
+        ] {
+            assert!(attrs.contains(change), "{change}: {attrs}");
+        }
+    }
+}
+
+#[test]
 fn packaged_orientation_belongs_to_the_launcher() {
     let activity = |name: &str, attr: &str| {
         format!(

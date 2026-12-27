@@ -41,6 +41,7 @@ use exact_origin_start::{Launched, Progress, StartRefused, Started, Why};
 use exact_partition_writer::{NotPosted, Posted, ProjectedOrigin, Worker};
 use exact_plan::collection::CollectionPlan;
 use exact_store_api::Refusal as ByteRefusal;
+#[cfg(unix)]
 use exact_store_file_host::{collection_partition, NativeDirectory};
 
 pub(crate) mod observed;
@@ -458,9 +459,17 @@ fn launch_in<D: Door>(
     launch_prepared(tell, app, prepared, prepare_session, door)
 }
 
+#[cfg(unix)]
 pub(super) fn collection_directory(app_id: &str, name: &str) -> impl FnOnce() -> NativeDirectory {
     let partition = collection_partition(app_id, name);
     move || NativeDirectory::new(partition, Default::default())
+}
+
+// Windows tests reopen their own temporary store on reload. The native
+// file host needs Unix, so the same writer uses the portable reference store.
+#[cfg(windows)]
+fn collection_directory(_: &str, _: &str) -> impl FnOnce() -> exact_store_sqlite::SqliteDirectory {
+    || exact_store_sqlite::SqliteDirectory
 }
 
 /// The identity the compile read. The authored manifest must still state it.
@@ -513,7 +522,9 @@ pub(crate) fn launch_prepared<D: Door>(
             path.display()
         )
     };
+    #[cfg(unix)]
     let root = app.join(".exact");
+    #[cfg(unix)]
     if default_path
         || crate::canonical_destination(&path)
             .is_ok_and(|path| crate::under_session_root(app, &path))

@@ -689,6 +689,7 @@ final class Snapshot {
     var generations: [UInt32: UInt32] = [1: 1, 2: 1, 3: 1]
     var all: [UInt32] { Array(activeNodes).sorted() }
     var entries: [ExactSceneEntry] { [] }
+    func parent(_: UInt32) -> Int64 { -1 }
     func subtree(_ roots: [UInt32]) -> [UInt32] { roots.filter { activeNodes.contains($0) } }
     func node(_ id: UInt32) -> ExactSceneNode? {
         guard let gen = generations[id], activeNodes.contains(id) else { return nil }

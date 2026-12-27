@@ -1,0 +1,16 @@
+check = "EXACT_VULKAN_MANIFEST_SHA256=$(cat canonical/checks/tests/vulkan.sha256) cargo test --manifest-path canonical/checks/Cargo.toml --test pixels -- --ignored"
+builds = "Cargo prepares the Vulkan executor and the page fixtures in the standalone checks workspace."
+gate = false
+
+package = "exact-canonical"
+
+platform = "linux"
+exclusive = ["build-directory"]
+
+paths = ["canonical", "painted", "gpu/device", "gpu/vulkan", "gpu/bake", "gpu/manifest", "gpu/measurements"]
+requires = [
+    "vulkaninfo --summary",
+    '''"${EXACT_SPIRV_VAL:-spirv-val}" --version | grep -q '^SPIRV-Tools v2025[.]1 '''',
+]
+
+reason = "The same pages on a Linux machine's Vulkan driver, under the same bounds as the Metal row."

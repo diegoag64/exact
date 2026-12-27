@@ -90,7 +90,8 @@ object Native {
     @JvmStatic external fun invalidateTier2Env(handle: Long): Long
     @JvmStatic external fun setSurfaceRecord(handle: Long, name: String, json: String): Boolean
     @JvmStatic external fun takeSurfaceMessage(handle: Long): Array<String>?
-    @JvmStatic external fun nextDeadline(handle: Long, out2: DoubleArray): Long
+    @JvmStatic external fun nextDeadline(handle: Long, out3: DoubleArray): Long
+    @JvmStatic external fun presentFrames(handle: Long, intervalMs: Double)
     @JvmStatic external fun wakeDeadline(handle: Long, token: Long, loaderNowMs: Long): Int
     @JvmStatic external fun setClockPaused(handle: Long, paused: Boolean)
     @JvmStatic external fun lastError(handle: Long): String
@@ -126,7 +127,12 @@ object Native {
     @JvmStatic external fun gestureHandoffBounds(handle: Long, nodeId: Long, out2: DoubleArray): Boolean
     @JvmStatic external fun gestureTakeHaptics(handle: Long): IntArray?
     @JvmStatic external fun gestureTakeCommits(handle: Long): Array<String>?
-    @JvmStatic external fun gestureObserveStyle(handle: Long, nodeId: Long, propCode: Int, x: Double, y: Double, nowS: Double): Boolean
+    @JvmStatic external fun gestureSetStill(handle: Long, still: Boolean)
+    @JvmStatic external fun gestureSetClocks(handle: Long, nodeId: Long, rows: DoubleArray?, nowS: Double): Boolean
+    @JvmStatic external fun gestureObserveStyle(
+        handle: Long, nodeId: Long, propCode: Int, x: Double, y: Double, z: Double, w: Double,
+        width: Double, height: Double, nowS: Double,
+    ): Boolean
     @JvmStatic external fun gestureSyncReorder(handle: Long, data: ByteArray, nowS: Double): Boolean
     @JvmStatic external fun gestureReorderStepPointer(
         handle: Long,
@@ -350,8 +356,11 @@ open class TextMeasurer(
         val pitch = if (FONT_LINES && lineHeight == 0f) paint.normalLine(density) else lineHeight
         val width = offerPx(maxWidth, text, paint)
         if (text.indexOf('\n') < 0) {
-            val natural = plainLineWidth(text, shortLine, paint::measureText) { chars, n ->
-                paint.getRunAdvance(chars, 0, n, 0, n, false, n)
+            // From API 35 a line has no letter spacing at its two ends. Only measureText leaves it out, as drawing does.
+            val natural = if (spacingDp != 0f) paint.measureText(text) else {
+                plainLineWidth(text, shortLine, paint::measureText) { chars, n ->
+                    paint.getRunAdvance(chars, 0, n, 0, n, false, n)
+                }
             }
             if (natural <= width) {
                 val fm = entry.metrics

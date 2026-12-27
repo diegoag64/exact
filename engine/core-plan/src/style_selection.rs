@@ -321,7 +321,12 @@ pub fn selectable_text<const SELECT: u32>(p: &Plan, id: NodesId, host: Admission
         let node = p.node(id);
         node.node_type == NodeType::Text as u8
             && requests_text_selection(p, &node)
-            && paragraph_handlers(p, &node, host == AdmissionHost::AppKit && PARAGRAPH_MENUS)
+            && paragraph_handlers(
+                p,
+                &node,
+                host == AdmissionHost::AndroidCanvas
+                    || host == AdmissionHost::AppKit && PARAGRAPH_MENUS,
+            )
             && !(host == AdmissionHost::UIKit && labels_runs(p, id))
     }
 }

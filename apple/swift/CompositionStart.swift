@@ -13,6 +13,10 @@ import UIKit
 }
 
 extension SessionView {
+  func forgetDraft(_ input: TextInputView) {
+    objc_setAssociatedObject(input, CompositionStart.key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+  }
+
   func keepDraft(_ input: TextInputView, _ id: UInt32) {
     guard !input.textInputIsSecure, let selection = input.textInputSelection,
       let hints: ExactSceneFieldHints = snapshot?.row(id, .fieldhints), hints.editor_events & 8 != 0
@@ -35,8 +39,8 @@ extension SessionView {
     let rest = String(decoding: Array(units.prefix(head)) + units.suffix(tail), as: UTF16.self)
     let value = data == nil ? rest : start.draft.text
     let request = UInt64((data ?? "").utf8.count) << 1 | (input.textInputIsSecure ? 1 : 0)
-    nativeInput(target, .compositionstart, request: request, value: (data ?? "") + value)
-    return true
+    return nativeInput(
+      target, .compositionstart, request: request, value: (data ?? "") + value)
   }
 
   /// UIKit can leave the marked range in an editor that the app disables or makes read-only.

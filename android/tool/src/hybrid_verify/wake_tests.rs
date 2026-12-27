@@ -1,6 +1,19 @@
 use super::verify;
 
 #[test]
+fn a_signed_update_host_needs_the_release_bridge_even_when_the_apk_never_reads_seq() {
+    let plan = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let mut dex = [super::super::delivery::APPLICATION.to_owned()].into();
+    let symbol = "00000100 T Java_exact_android_ExactDelivery_bindRelease";
+    assert!(verify(&plan, false, &dex, symbol).is_err());
+    dex.insert("exact.android.ExactDelivery".to_owned());
+    assert!(verify(&plan, false, &dex, "").is_err());
+    verify(&plan, false, &dex, symbol).unwrap();
+    dex.clear();
+    assert!(verify(&plan, false, &dex, symbol).is_err());
+}
+
+#[test]
 fn a_screen_request_needs_both_sides_of_its_reader_only_when_selected() {
     for (request, class, method) in [
         ("wakelock=\"screen\"", "power.WakeNative", "takeDelta"),
@@ -164,6 +177,7 @@ fn launch_facts_need_both_sides_for_time_or_installed_version() {
     for (reads, source) in [
         (false, "component App:\n  view:\n    text \"Hello\"\n"),
         (true, "component App:\n  resource wall = exactTime()\n  view:\n    text wall.timeZone\n"),
+        (true, "component App:\n  view:\n    time datetime=0 format=\"time-short\"\n"),
         (true, "type Build = { buildNumber: string }\ncomponent App:\n  resource release = exactDelivery() as shape Build\n  view:\n    text release.buildNumber\n"),
     ] {
         let plan = contract::compile(source).unwrap();
@@ -391,5 +405,32 @@ fn app_scheme_bridge_must_match_the_set_scheme_command() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn html_keeps_only_the_two_clipboard_methods_that_the_app_calls() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules/packages/clipboard/tests/sensitive/app.contract");
+    let plan = contract::compile_path_for_build(&path, Default::default(), Some("android"))
+        .unwrap()
+        .compiled
+        .0
+        .unwrap()
+        .0;
+    let class = "exact.modules.exact_clipboard.ExactClipboardSanitizer";
+    let methods = "Java_exact_modules_exact_1clipboard_ExactClipboardSanitizer";
+    let classes = [class.to_owned()].into_iter().collect();
+    let html = format!("00000100 T {methods}_sanitizeHtml");
+    let both = format!("{html}\n00000110 T {methods}_plainText");
+    verify(&plan, false, &classes, &both).unwrap();
+    assert!(verify(&plan, false, &classes, &html).is_err());
+    assert!(verify(&plan, false, &Default::default(), &both).is_err());
+    for extra in [
+        format!("{methods}_sanitizePng"),
+        "exact_clipboard_buffer_free".into(),
+    ] {
+        let symbols = format!("{both}\n00000120 T {extra}");
+        assert!(verify(&plan, false, &classes, &symbols).is_err());
     }
 }

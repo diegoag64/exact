@@ -10,7 +10,7 @@ extension ExactMacAppDelegate {
       let deadline = Date().addingTimeInterval(5)
       while !ready() {
         guard Date() < deadline else { fatalError("waiting for \(label), saw \(text("seen"))") }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
       }
     }
     until("first frame") { host.firstFrameTime != nil && find("once") != nil }
@@ -53,9 +53,16 @@ extension ExactMacAppDelegate {
         if !(content && host.routePointer(release, from: window)) { hit.mouseUp(with: release) }
       }
       expected += marks
-      until("click \(count) on \(name), expecting \(expected)") { text("seen") == expected }
+      until("click \(count) on \(name) hit \(type(of: hit)), expecting \(expected)") {
+        text("seen") == expected
+      }
     }
 
+    // Two separate clicks on the title each change the checkbox once.
+    click("keepTitle", 1, adding: "+")
+    click("keepTitle", 1, adding: "-")
+    click("label", 1, adding: "+")
+    click("label", 2, adding: "-y")
     // The first click selects at once, and the second one also edits.
     click("card", 1, adding: "p")
     click("card", 2, adding: "pe")
@@ -65,7 +72,7 @@ extension ExactMacAppDelegate {
       ("only", "", "o"), ("tile", "c", "C"), ("tileText", "c", "C"), ("box", "", "b"),
       ("inside", "", "b"), ("inner", "i", ""), ("word", "", "w"), ("linked", "t", "T"),
       ("drawing", "", "s"), ("picture", "", "m"), ("heard", "u", "U"), ("off", "", ""),
-      ("under", "", "n"), ("label", "", "y"), ("within", "", "a"), ("glyphs", "", "g"),
+      ("under", "", "n"), ("within", "", "a"), ("glyphs", "", "g"),
       ("swiped", "", "z"),
     ] {
       click(name, 1, adding: press)

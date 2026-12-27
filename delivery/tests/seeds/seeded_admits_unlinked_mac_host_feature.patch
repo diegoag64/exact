@@ -1,6 +1,6 @@
 --- a/delivery/src/lib.rs
 +++ b/delivery/src/lib.rs
-@@ -507,7 +507,7 @@
+@@ -513,7 +513,7 @@
          .linked_capabilities
          .difference(&envelope.linked_capabilities)
          .map(String::as_str)

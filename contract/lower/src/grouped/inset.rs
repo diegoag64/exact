@@ -152,7 +152,7 @@ impl Look {
         self,
         attrs: &[Attr],
         sections: &[Node],
-    ) -> [(&'static str, Option<Span>); 3] {
+    ) -> [(&'static str, Option<Span>); 2] {
         let written = attrs.iter().rev().find(|a| a.name == "listStyle");
         let written = written.map(|a| a.span);
         let font = metric("heading-font");
@@ -168,9 +168,41 @@ impl Look {
         });
         [
             ("compact", written.filter(|_| self.compact)),
-            ("readable", written.filter(|_| self.readable)),
             ("strong", strong),
         ]
+    }
+}
+
+/// Give the rows, headers and footers of a list the inset that widens to the readable width. A
+/// row keeps its own width, so a press, a swipe and the highlight still reach across the list.
+/// Its line and its symbol start at its text, and follow it.
+pub(super) fn widen(nodes: &mut [Node]) {
+    let insets = [
+        "row-inset",
+        "row-padding-end",
+        "label-inset-plain",
+        "swipe-padding",
+        "button-padding-start",
+        "button-padding-end",
+    ]
+    .map(metric);
+    for node in nodes {
+        if let Node::Element { tag, attrs, .. } = node {
+            // A swiped disclosure already pads its summary and indents its body.
+            if tag == "details" {
+                attrs.retain(|a| a.name != "ua:padding-left");
+            }
+            for a in attrs.iter_mut().filter(|a| a.name.starts_with(super::MARK)) {
+                if let Expr::Str(value, _) = &mut a.value {
+                    if insets.contains(value) {
+                        *value = exact_kernel_style::style::metrics::READABLE_ROW_INSET.into();
+                    }
+                }
+            }
+        }
+        for list in node.child_lists_mut() {
+            widen(list);
+        }
     }
 }
 

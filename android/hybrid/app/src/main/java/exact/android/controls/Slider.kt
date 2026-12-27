@@ -204,7 +204,7 @@ internal fun SceneState.slide(canvas: ExactCanvasView, event: MotionEvent): Bool
         val far = slide.far(x, y, canvas.touchSlop)
         if (far && !slide.isAlong(x, y) || !far && !lifts) return false
         slide.moving = true
-        canvas.yieldTouch(event)
+        canvas.yieldTouch(event, keepsPointer = true)
     }
     put(canvas, node, slide.slider, slide.value(x), felt = !lifts)
     if (!lifts) return true

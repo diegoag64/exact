@@ -14,7 +14,7 @@ use crate::ast::{
     Action, Attr, Binding, Component, Expr, File, MutationDecl, Node, Param, ResourceDecl, Stmt,
     StmtMatchArm, TypeExpr,
 };
-use crate::notfound::{implicit_notfound, implicit_notfound_view};
+use crate::notfound::{implicit_notfound, implicit_notfound_view, undrawn_notfound};
 use crate::parser::SyntaxError;
 use crate::scope::local_ids;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -35,13 +35,15 @@ mod tests;
 mod use_node;
 mod vnext;
 
+pub use arms::settled;
 use arms::{inline_when, Expansion};
 pub use derives::resolved_derives;
 use owned::Gate;
 pub use owned::{inlines_shared_calls, or_shared};
 pub use rename::attribute_values;
+pub(crate) use rename::rename_nodes;
 pub(crate) use rename::renamed_values;
-use rename::{map_attr_value, map_positional, rename_nodes};
+use rename::{map_attr_value, map_positional};
 pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
 pub use vnext::is_popover;
@@ -72,8 +74,13 @@ pub const DEVICE_FACTS: &[&str] = &["exactViewport", "exactPage"];
 pub fn device_fact(r: &ResourceDecl) -> bool {
     // A literal element id names the same mounted box in every use.
     let shared = (DEVICE_FACTS.contains(&r.source.as_str()) && r.args.is_empty())
-        || (matches!(r.source.as_str(), "exactGeometry" | "exactNativeChain")
-            && matches!(r.args.as_slice(), [Expr::Str(..)]));
+        || match r.args.as_slice() {
+            [Expr::Str(..)] => matches!(r.source.as_str(), "exactGeometry" | "exactNativeChain"),
+            [Expr::Str(..), Expr::NamedArg(_, value, _)] => {
+                r.source == "exactGeometry" && matches!(**value, Expr::Number(..))
+            }
+            _ => false,
+        };
     shared && r.placeholder.is_none() && r.each.is_none() && r.pages.is_none()
 }
 
@@ -672,7 +679,7 @@ fn expand_once(
     // The implicit not-found screen wraps the expanded outlet (LLP 1116.009 D2).
     let outlet_view = routes::expand_outlets(file, &source.view);
     let view_after_outlet = outlet_view.as_deref().unwrap_or(&source.view);
-    let screen = implicit_notfound(file)
+    let screen = (implicit_notfound(file) || undrawn_notfound(file, view_after_outlet))
         .then(|| {
             let routes = file.routes.as_ref()?;
             implicit_notfound_view(routes, view_after_outlet)

@@ -8,6 +8,8 @@ mod pickers;
 mod captions;
 #[path = "composition.rs"]
 mod composition;
+#[path = "dials.rs"]
+mod dials;
 #[path = "gestures.rs"]
 mod gestures;
 #[path = "ground_fills.rs"]
@@ -18,6 +20,8 @@ mod hints;
 mod hover;
 #[path = "motion.rs"]
 mod motion;
+#[path = "opacity.rs"]
+mod opacity;
 #[path = "row_program.rs"]
 mod row_program;
 #[path = "schemes.rs"]

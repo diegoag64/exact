@@ -34,6 +34,60 @@ internal const val TEXT_SELECTION = true
 
 internal val SceneNode.isSelectable get() = kind == KIND_TEXT && flags and FLAG_SELECTABLE != 0
 
+internal fun SceneState.selectable(node: SceneNode) =
+    node.isSelectable || TEXT_GROUPS && selectionOwner(node) != null
+
+/** Offsets in the copyable document and the local text that supplies them. */
+private class Block(val node: SceneNode, val base: Int, val text: String) {
+    val token = node.inputIdentity()
+    val limit get() = base + text.length
+}
+
+private class Document(val owner: SceneNode, scene: SceneState) {
+    val blocks = linkedMapOf<SceneNode, Block>()
+    val stamp = scene.applyStamp
+    val text = buildString {
+        scene.visitGroup(owner) { node ->
+            val words = scene.selectableText(node)
+            if (words.isNotEmpty()) {
+                if (isNotEmpty()) append('\n')
+                blocks[node] = Block(node, length, words)
+                append(words)
+            }
+        }
+    }
+
+    fun follows(old: Document, end: Int): Boolean = old.blocks.values.all {
+        it.base >= end || blocks[it.node]?.let { next -> next.token === it.token && next.base == it.base } == true
+    }
+
+    fun atom(offset: Int): IntRange? {
+        val block = blocks.values.firstOrNull { offset in it.base..it.limit } ?: return null
+        val local = block.node.atomAround(offset - block.base) ?: return null
+        return block.base + local.first..block.base + local.last
+    }
+
+    /** A synthetic break has no line for a handle and no accessibility node. */
+    fun skipBreak(at: Int, forward: Boolean): Int = when {
+        forward && at < text.length && blocks.values.any { it.limit == at } -> at + 1
+        !forward && at > 0 && blocks.values.any { it.base == at } -> at - 1
+        else -> at
+    }
+
+    fun copy(range: SelectedText) = buildString {
+        for (block in blocks.values) {
+            val start = maxOf(range.start, block.base)
+            val end = minOf(range.end, block.limit)
+            if (start < end) {
+                if (INLINE_ATOMS && block.node.children.isEmpty()) {
+                    append(block.node.atomSource(start - block.base, end - block.base))
+                } else append(text, start, end)
+            }
+            if (block.limit in range.start until range.end) append('\n')
+        }
+    }
+}
+
 /** A session shows one selection. */
 open class SelectionOwner : SliderOwner() {
     internal var selection: TextSelection? = null
@@ -169,6 +223,7 @@ internal class SelectedText private constructor(
 
 /** One of the platform's two handles, with the line edge that it hangs from. */
 private class SelectionHandle {
+    var visible = false
     val caret = RectF()
     private var image: Drawable? = null
     private var left: Boolean? = null
@@ -208,10 +263,27 @@ internal class TextSelection(
     private val clip = RectF()
     private val path = Path()
     private val bounds = RectF()
+    private val area = RectF()
     private val shownAt = Rect()
     private val menuAt = Rect()
     private val point = FloatArray(2)
-    private val atom: ((Int) -> IntRange?)? = if (INLINE_ATOMS) node::atomAround else null
+    private var document: Document? = null
+    private var anchor = 0
+    private var reportedStart = 0
+    private var reportedEnd = 0
+
+    private fun collect() {
+        if (TEXT_GROUPS && document == null) document = scene.selectionOwner(node)?.let { Document(it, scene) }
+    }
+
+    private val atom: ((Int) -> IntRange?)? = when {
+        !INLINE_ATOMS -> null
+        TEXT_GROUPS -> { offset ->
+            val doc = document
+            if (doc == null) node.atomAround(offset) else doc.atom(offset)
+        }
+        else -> node::atomAround
+    }
     private val style by lazy { TextView(canvas.context) }
     private val ink by lazy { Paint().also { it.color = style.highlightColor } }
     private val first = SelectionHandle()
@@ -235,15 +307,39 @@ internal class TextSelection(
 
     fun on(view: View) = view === canvas
 
-    fun shows(node: SceneNode) = node === this.node && live()
+    fun shows(node: SceneNode) = (node === this.node || TEXT_GROUPS && document?.blocks?.containsKey(node) == true) && live()
 
-    fun live() = canvas.isAttachedToWindow && scene.nodes[node.id] === node && node.inputToken === token &&
-        node.isSelectable && isCanvasTargetLive(scene, node.id, generation, canvas.renderRootOverride) &&
-        range?.follow(scene.selectableText(node)) != false
+    fun live(): Boolean {
+        if (!canvas.isAttachedToWindow || scene.nodes[node.id] !== node || node.inputToken !== token ||
+            !isCanvasTargetLive(scene, node.id, generation, canvas.renderRootOverride)) return false
+        if (TEXT_GROUPS) document?.let { old ->
+            if (old.stamp != scene.applyStamp) {
+                if (scene.selectionOwner(node) !== old.owner) return false
+                val next = Document(old.owner, scene)
+                if (!next.follows(old, range?.end ?: 0)) return false
+                document = next
+            }
+            return range?.follow(document!!.text) != false
+        }
+        return node.isSelectable && range?.follow(scene.selectableText(node)) != false
+    }
+
+    fun backwards() = document != null && anchor == range?.end
+
+    /** The offsets that this paragraph can show or report to a screen reader. */
+    fun local(node: SceneNode): IntRange? {
+        val range = range ?: return null
+        if (TEXT_GROUPS) document?.let {
+            val block = it.blocks[node] ?: return null
+            val start = maxOf(0, range.start - block.base)
+            val end = minOf(block.text.length, range.end - block.base)
+            return if (start < end) start..end else null
+        }
+        return if (node === this.node) range.start..range.end else null
+    }
 
     /** The lines on the screen and where they are, or null while the text is not drawn. */
-    private fun lines(): ShownLines? {
-        if (!live()) return null
+    private fun lines(node: SceneNode): ShownLines? {
         var turned = false
         val on = place.resolve(scene, node, canvas.renderRootOverride, density) { id ->
             canvas.gestureTransform(id).also {
@@ -256,7 +352,7 @@ internal class TextSelection(
         // Shaped glyphs stand in the box of the text, and the platform's lines inside its padding.
         var left = if (shaped != null) 0f else (edges?.left ?: 0f) * density
         var top = if (shaped != null) 0f else (edges?.top ?: 0f) * density
-        val lines = shaped ?: platformLines { x, y -> left += x; top += y }
+        val lines = shaped ?: platformLines(node) { x, y -> left += x; top += y }
         toView.setScale(place.scale, place.scaleY)
         toView.preTranslate(left, top)
         toView.postTranslate(place.x * density, place.y * density)
@@ -268,7 +364,7 @@ internal class TextSelection(
         return lines.takeIf { toView.invert(toText) }
     }
 
-    private inline fun platformLines(at: (Float, Float) -> Unit): ShownLines {
+    private inline fun platformLines(node: SceneNode, at: (Float, Float) -> Unit): ShownLines {
         val edges = node.fieldHints
         val width = (node.width - (edges?.left ?: 0f) - (edges?.right ?: 0f)).coerceAtLeast(0f) * density
         if (INLINE_PARAGRAPHS && node.children.isNotEmpty()) {
@@ -292,42 +388,90 @@ internal class TextSelection(
 
     /** Select the word under the finger. */
     override fun run() {
+        if (scene.held !== this) return
         scene.held = null
-        val lines = lines() ?: return
-        val gap = lines.gapAt(downX, downY)
-        val under = lines.character(point[0], point[1])
-        if (under < 0) return
-        val text = scene.selectableText(node)
+        collect()
+        if (!live()) return
+        val lines = lines(node) ?: return
+        val base = if (TEXT_GROUPS) document?.blocks?.get(node)?.base ?: 0 else 0
+        val gap = base + lines.gapAt(downX, downY)
+        val character = lines.character(point[0], point[1])
+        if (character < 0) return
+        val under = base + character
+        val text = document?.text ?: scene.selectableText(node)
         // A press between two words takes the nearer one.
         val word = SelectedText.word(text, under, atom)
             ?: SelectedText.word(text, if (under < gap) gap else gap - 1, atom) ?: return
+        if (POINTER_EVENTS) canvas.pointers.takeAway()
         select(word)
         dragging = true
         pressed = true
         canvas.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
     }
 
-    /** Show [word] in place of any other selection of the session. */
-    fun select(word: SelectedText) {
+    fun selectLocal(node: SceneNode, word: SelectedText, from: Int) {
+        collect()
+        if (TEXT_GROUPS) document?.let {
+            val base = it.blocks[node]?.base ?: return
+            select(SelectedText.between(it.text, base + word.start, base + word.end, atom), base + from)
+            return
+        }
+        select(word)
+    }
+
+    /** A screen reader keeps the anchor when its moving end enters another paragraph. */
+    fun extendSpoken(source: SceneNode, forward: Boolean, words: Boolean): Boolean? {
+        val doc = document ?: return null
+        val range = range ?: return null
+        val origin = doc.blocks[source] ?: return null
+        val moving = if (anchor == range.end) range.start else range.end
+        val at = doc.skipBreak(moving, forward)
+        val (start, end) = segment(doc.text, at, forward, words) ?: return false
+        val block = doc.blocks.values.firstOrNull { start in it.base until it.limit } ?: return false
+        if (block === origin && anchor in origin.base..origin.limit && moving in origin.base..origin.limit) return null
+        val to = if (forward) end else start
+        val node = block.node
+        if (scene.isEffectivelyAxHidden(node.id) ||
+            INLINE_PARAGRAPHS && block.text != scene.paragraphText(node, accessible = true)) return false
+        val next = if (to == anchor) to else doc.skipBreak(to, to < anchor)
+        if (next == anchor) {
+            val home = doc.blocks.values.first { anchor in it.base..it.limit }
+            val caret = anchor - home.base
+            scene.spoken = SpokenCaret(home.node, caret, caret)
+            clear()
+        } else {
+            select(SelectedText.between(doc.text, minOf(anchor, next), maxOf(anchor, next), atom), anchor)
+        }
+        val by = if (words) AccessibilityNodeInfo.MOVEMENT_GRANULARITY_WORD else AccessibilityNodeInfo.MOVEMENT_GRANULARITY_CHARACTER
+        canvas.traversed(node, block.text, start - block.base, end - block.base, by, forward)
+        return true
+    }
+
+    private fun select(word: SelectedText, from: Int = word.start) {
         if (scene.selection !== this) scene.selection?.clear()
         scene.selection = this
         range = word
+        if (TEXT_GROUPS && document != null) {
+            scene.spoken = null
+            anchor = from
+        }
         changed()
     }
 
     /** Draw the new range and tell a screen reader about it. */
     private fun changed() {
-        scene.tellSelection(canvas, node, range)
+        tellSelection()
         redraw()
     }
 
     /** Draw the highlight under glyphs that Exact has [shaped], or under the platform's lines. */
     fun highlight(target: Canvas, node: SceneNode, shaped: Boolean) {
-        val range = range?.takeIf { shows(node) } ?: return
+        if (!shows(node)) return
+        val local = local(node) ?: return
         var left = 0f
         var top = 0f
-        val lines = if (shaped) scene.shapedLines(node, density) ?: return else platformLines { x, y -> left = x; top = y }
-        lines.highlight(range.start, range.end, path)
+        val lines = if (shaped) scene.shapedLines(node, density) ?: return else platformLines(node) { x, y -> left = x; top = y }
+        lines.highlight(local.first, local.last, path)
         path.offset(left, top)
         target.drawPath(path, ink)
     }
@@ -335,20 +479,35 @@ internal class TextSelection(
     /** Draw the handles over the page and keep the menu beside the selection. */
     fun drawHandles(target: Canvas) {
         val range = range ?: return
-        val lines = lines()
+        first.visible = false
+        last.visible = false
         bounds.setEmpty()
-        if (lines != null) {
-            lines.highlight(range.start, range.end, path)
-            path.computeBounds(bounds, true)
-            toView.mapRect(bounds)
-            if (!bounds.intersect(clip)) bounds.setEmpty()
+        fun draw(part: SceneNode, base: Int) {
+            val local = local(part) ?: return
+            val lines = lines(part) ?: return
+            lines.highlight(local.first, local.last, path)
+            path.computeBounds(area, true)
+            toView.mapRect(area)
+            if (!area.intersect(clip)) return
+            if (bounds.isEmpty) bounds.set(area) else bounds.set(
+                minOf(area.left, bounds.left), minOf(area.top, bounds.top),
+                maxOf(area.right, bounds.right), maxOf(area.bottom, bounds.bottom),
+            )
             for (at in arrayOf(first, last)) {
                 val leading = at === first
-                val rtl = lines.caret(if (leading) range.start else range.end, leading, at.caret)
+                val gap = if (leading) local.first else local.last
+                if (base + gap != (if (leading) range.start else range.end)) continue
+                val rtl = lines.caret(gap, leading, at.caret)
                 toView.mapRect(at.caret)
                 at.place(style, leading != rtl)
-                if (shown(at)) at.draw(target)
+                at.visible = shown(at)
+                if (at.visible) at.draw(target)
             }
+        }
+        if (live()) {
+            if (TEXT_GROUPS && document != null) {
+                for (block in document!!.blocks.values) draw(block.node, block.base)
+            } else draw(node, 0)
         }
         // The platform hides the menu while its place is outside the view.
         if (bounds.isEmpty) shownAt.set(0, -2, 1, -1) else {
@@ -367,7 +526,7 @@ internal class TextSelection(
     fun holds(x: Float, y: Float) = handleAt(x, y) != null
 
     private fun handleAt(x: Float, y: Float): SelectionHandle? =
-        listOf(first, last).filter { shown(it) && it.holds(x, y, canvas.touchSlop) }.minByOrNull { abs(x - it.caret.left) }
+        listOf(first, last).filter { it.visible && it.holds(x, y, canvas.touchSlop) }.minByOrNull { abs(x - it.caret.left) }
 
     fun grab(event: MotionEvent): Boolean {
         tapX = event.x
@@ -393,12 +552,42 @@ internal class TextSelection(
         if (action != MotionEvent.ACTION_MOVE || index < 0 || handle == null && glass == null && !moved(event)) return
         val x = event.getX(index) + byX
         val y = event.getY(index) + byY
-        val at = (lines() ?: return).gapAt(x, y)
+        if (!live()) return
+        val at = if (TEXT_GROUPS && document != null) {
+            var nearest = Float.POSITIVE_INFINITY
+            var offset = -1
+            for (block in document!!.blocks.values) {
+                val lines = lines(block.node) ?: continue
+                if (clip.isEmpty) continue
+                val dx = maxOf(clip.left - x, 0f, x - clip.right)
+                val dy = maxOf(clip.top - y, 0f, y - clip.bottom)
+                val distance = dx * dx + dy * dy
+                if (distance < nearest) {
+                    nearest = distance
+                    offset = block.base + lines.gapAt(x, y)
+                }
+            }
+            if (offset < 0) return
+            offset
+        } else (lines(node) ?: return).gapAt(x, y)
         val (start, end) = range.start to range.end
-        if (handle == null) range.extend(at) else range.move(handle === first, at)
+        if (handle == null) {
+            range.extend(at)
+            if (TEXT_GROUPS) document?.let {
+                range.start = it.skipBreak(range.start, true)
+                range.end = it.skipBreak(range.end, false)
+            }
+        } else {
+            val leading = handle === first
+            val gap = if (TEXT_GROUPS) document?.skipBreak(at, leading) ?: at else at
+            range.move(leading, gap)
+        }
         val glass = glass ?: Magnifier.Builder(canvas).build().also { glass = it }
         glass.show(x, y)
-        if (range.start != start || range.end != end) changed()
+        if (range.start != start || range.end != end) {
+            anchor = range.start
+            changed()
+        }
     }
 
     private fun lift() {
@@ -435,8 +624,26 @@ internal class TextSelection(
         return event.actionMasked == MotionEvent.ACTION_UP && !tapX.isNaN()
     }
 
+    private fun tellSelection() {
+        if (TEXT_GROUPS) document?.let { doc ->
+            val current = range.takeIf { scene.selection === this }
+            for ((part, block) in doc.blocks) {
+                val wasSelected = reportedStart < block.limit && reportedEnd > block.base
+                if ((wasSelected || current != null && local(part) != null) && !scene.isEffectivelyAxHidden(part.id) &&
+                    (!INLINE_PARAGRAPHS || scene.paragraphText(part, accessible = true) == block.text)
+                ) scene.tellSelection(canvas, part)
+            }
+            reportedStart = current?.start ?: 0
+            reportedEnd = current?.end ?: 0
+            return
+        }
+        scene.tellSelection(canvas, node)
+    }
+
     private fun redraw() {
-        scene.markEnclosingRowDirty(node.id)
+        if (TEXT_GROUPS && document != null) {
+            for (part in document!!.blocks.keys) scene.markEnclosingRowDirty(part.id)
+        } else scene.markEnclosingRowDirty(node.id)
         canvas.invalidate()
     }
 
@@ -449,7 +656,7 @@ internal class TextSelection(
         shown?.finish()
         if (Build.VERSION.SDK_INT >= 33) back?.let { canvas.findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(it) }
         back = null
-        scene.tellSelection(canvas, node, null)
+        tellSelection()
         redraw()
     }
 
@@ -473,6 +680,7 @@ internal class TextSelection(
         val range = range?.takeIf { live() } ?: return false
         if (item.itemId == android.R.id.selectAll) {
             range.all()
+            anchor = range.start
             mode.invalidate()
             changed()
         } else copy(range)
@@ -480,7 +688,11 @@ internal class TextSelection(
     }
 
     fun copy(range: SelectedText) {
-        val text = if (INLINE_ATOMS && node.children.isEmpty()) node.atomSource(range.start, range.end) else "$range"
+        val text = when {
+            TEXT_GROUPS && document != null -> document!!.copy(range)
+            INLINE_ATOMS && node.children.isEmpty() -> node.atomSource(range.start, range.end)
+            else -> "$range"
+        }
         canvas.context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(null, text))
         clear()
     }
@@ -562,10 +774,11 @@ internal class SpokenCaret(private val node: SceneNode, val from: Int, val to: I
 /** The selection or the caret of a text. A selection that a finger has changed is read forwards. */
 private fun SceneState.spokenCaret(node: SceneNode, text: String): SpokenCaret? {
     val last = spoken?.takeIf { it.isIn(node) }
-    val range = selection?.takeIf { it.shows(node) }?.range
+    val range = selection?.takeIf { it.shows(node) }?.local(node)
         ?: return last?.takeIf { it.from == it.to && it.to <= text.length }
-    return last?.takeIf { minOf(it.from, it.to) == range.start && maxOf(it.from, it.to) == range.end }
-        ?: SpokenCaret(node, range.start, range.end)
+    if (TEXT_GROUPS && selection?.backwards() == true) return SpokenCaret(node, range.last, range.first)
+    return last?.takeIf { minOf(it.from, it.to) == range.first && maxOf(it.from, it.to) == range.last }
+        ?: SpokenCaret(node, range.first, range.last)
 }
 
 /** Offer the actions of the platform's own selectable text. */
@@ -614,13 +827,14 @@ private fun SceneState.speakFrom(canvas: ExactCanvasView, node: SceneNode, text:
     val shown = selection?.takeIf { it.shows(node) }
     if (from == to) {
         spoken = SpokenCaret(node, from, to)
-        if (shown != null) shown.clear() else tellSelection(canvas, node, null)
+        if (shown != null) shown.clear() else tellSelection(canvas, node)
         return
     }
     val range = SelectedText.between(text, minOf(from, to), maxOf(from, to), if (INLINE_ATOMS) node::atomAround else null)
-    spoken = if (from < to) SpokenCaret(node, range.start, range.end) else SpokenCaret(node, range.end, range.start)
+    val caret = if (from < to) SpokenCaret(node, range.start, range.end) else SpokenCaret(node, range.end, range.start)
+    spoken = caret
     (shown ?: TextSelection(this, canvas, node, null)).run {
-        select(range)
+        selectLocal(node, range, caret.from)
         endOnBack()
     }
 }
@@ -629,6 +843,10 @@ private fun SceneState.speakFrom(canvas: ExactCanvasView, node: SceneNode, text:
 private fun SceneState.step(canvas: ExactCanvasView, node: SceneNode, text: String, forward: Boolean, arguments: Bundle): Boolean {
     val by = arguments.getInt(AccessibilityNodeInfo.ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, 0)
     if (by == 0 || by and SPOKEN_STEPS != by) return false
+    val extends = arguments.getBoolean(AccessibilityNodeInfo.ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, false)
+    if (TEXT_GROUPS && extends) selection?.takeIf { it.shows(node) }?.extendSpoken(
+        node, forward, by == AccessibilityNodeInfo.MOVEMENT_GRANULARITY_WORD,
+    )?.let { return it }
     val now = spokenCaret(node, text)
     var (start, end) = segment(text, now?.to ?: if (forward) 0 else text.length, forward, by == AccessibilityNodeInfo.MOVEMENT_GRANULARITY_WORD)
         ?: return false
@@ -637,9 +855,13 @@ private fun SceneState.step(canvas: ExactCanvasView, node: SceneNode, text: Stri
         node.atomAround(end)?.let { end = it.last }
     }
     val to = if (forward) end else start
-    val extends = arguments.getBoolean(AccessibilityNodeInfo.ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN, false)
     speakFrom(canvas, node, text, if (extends) now?.from ?: if (forward) start else end else to, to)
-    canvas.ax.sendVirtual(node.id, AccessibilityEvent.TYPE_VIEW_TEXT_TRAVERSED_AT_MOVEMENT_GRANULARITY) {
+    canvas.traversed(node, text, start, end, by, forward)
+    return true
+}
+
+private fun ExactCanvasView.traversed(node: SceneNode, text: String, start: Int, end: Int, by: Int, forward: Boolean) {
+    ax.sendVirtual(node.id, AccessibilityEvent.TYPE_VIEW_TEXT_TRAVERSED_AT_MOVEMENT_GRANULARITY) {
         it.text.add(text)
         it.fromIndex = start
         it.toIndex = end
@@ -647,7 +869,6 @@ private fun SceneState.step(canvas: ExactCanvasView, node: SceneNode, text: Stri
         it.action = if (forward) AccessibilityNodeInfo.ACTION_NEXT_AT_MOVEMENT_GRANULARITY
             else AccessibilityNodeInfo.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY
     }
-    return true
 }
 
 /** The next character or word from [at], or null at the end of the text. */
@@ -664,13 +885,13 @@ private fun segment(text: String, at: Int, forward: Boolean, words: Boolean): Pa
 }
 
 /** Tell a screen reader where the selection or its caret is now. */
-internal fun SceneState.tellSelection(canvas: ExactCanvasView, node: SceneNode, range: SelectedText?) {
+internal fun SceneState.tellSelection(canvas: ExactCanvasView, node: SceneNode) {
     canvas.ax.sendVirtual(node.id, AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
         val text = selectableText(node)
         val at = spokenCaret(node, text)
         it.text.add(text)
         it.itemCount = text.length
-        it.fromIndex = range?.start ?: at?.from ?: -1
-        it.toIndex = range?.end ?: at?.to ?: -1
+        it.fromIndex = at?.from ?: -1
+        it.toIndex = at?.to ?: -1
     }
 }

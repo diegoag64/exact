@@ -539,7 +539,9 @@ pub(crate) fn project_plan<'p>(
     let exits = motion.publish_closing(&mut page, plan, context.census);
     motion.publish_layouts(&mut page, plan, context.census);
     crate::page_scroll::publish(plan, &mut page);
-    crate::scroll_start::publish(plan, &mut page, context.census);
+    for script in [crate::scroll_start::SCRIPT, crate::scroll_zoom::SCRIPT] {
+        script.publish(plan, &mut page, context.census);
+    }
     page.press_haptic = plan.facts.emitted_press_haptic.get();
     if page.press_haptic && context.census.embed.is_none() {
         crate::press_haptic::publish(&mut page, plan.session_fieldset(context.census));

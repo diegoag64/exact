@@ -121,7 +121,7 @@ component Tasks:
         text "Loading" role="status"
       elif failed(tasks):
         button "Try again" press=reload testId="retry"
-      list virtualized=true flex=1 min-height=0 estimated-item-height=44:
+      list virtualized=true flex=1 min-height=0:
         for t in visible key=t.id:
           row min-height=44 align-items="center":
             text t.title testId=`task-${t.id}`

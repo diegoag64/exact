@@ -29,7 +29,8 @@ fn style(
         line_height_set: u32::from(s.line_height.is_some()),
         line_height: s.line_height.unwrap_or(0.),
         spacing: s.letter_spacing,
-        numeric: s.font_variant_numeric.into(),
+        // The scene's face row packs them alike.
+        numeric: u32::from(s.font_variant_numeric) | (s.font_variant_caps as u32) << 1,
         ligatures: s.font_variant_ligatures.into(),
         bold: u32::from(s.bold_text),
         variations_offset,

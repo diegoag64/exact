@@ -120,9 +120,53 @@ impl CaptureSession {
     }
 }
 
+fn option(name: &str, ty: TypeRef, doc: &str) -> FieldDecl {
+    FieldDecl {
+        name: name.into(),
+        ty,
+        optional: true,
+        doc: doc.into(),
+    }
+}
+
+/// The names of a camera track's constraints (W3C Media Capture and Streams), and the length.
+fn video_options() -> Vec<FieldDecl> {
+    let count = || TypeRef::Int {
+        min: Some(1),
+        max: None,
+    };
+    let facing = TypeRef::Named {
+        name: "VideoFacingMode".into(),
+    };
+    let rate = TypeRef::Float {
+        min: Some(1.0),
+        max: None,
+    };
+    vec![
+        option("facingMode", facing, "The camera, `user` by default."),
+        option(
+            "width",
+            count(),
+            "Pixels of the picture with the device on its side.",
+        ),
+        option(
+            "height",
+            count(),
+            "Pixels of the picture with the device on its side.",
+        ),
+        option("frameRate", rate, "Frames per second."),
+        option(
+            "maxDuration",
+            count(),
+            "Milliseconds after which the recording ends, at most ten minutes.",
+        ),
+    ]
+}
+
 pub fn schema() -> ModuleSchema {
-    let video_hint =
-        format!("Use {START_VIDEO}, {MUTE_VIDEO} and {STOP_VIDEO} only in an iOS app.");
+    let video_hint = format!(
+        "Use {START_VIDEO} and {STOP_VIDEO} only in an iOS or Android app, and {MUTE_VIDEO} only in an iOS app."
+    );
     let playback_hint = format!("Use {PLAYBACK_LEVEL} only in a web, iOS or Android app.");
     let no_capture = format!(
         "No camera or microphone capture on this host. Record on iOS or take photos on the web. {playback_hint}"
@@ -164,6 +208,38 @@ pub fn schema() -> ModuleSchema {
                     optional: true,
                     doc: "Temporary app file until removal or session end.".into(),
                 },
+                option(
+                    "width",
+                    TypeRef::Int {
+                        min: Some(1),
+                        max: None,
+                    },
+                    "Width of the upright picture in pixels, on Android.",
+                ),
+                option(
+                    "height",
+                    TypeRef::Int {
+                        min: Some(1),
+                        max: None,
+                    },
+                    "Height of the upright picture in pixels, on Android.",
+                ),
+                option(
+                    "frameRate",
+                    TypeRef::Float {
+                        min: Some(0.0),
+                        max: None,
+                    },
+                    "Frames per second that the file holds, on Android.",
+                ),
+                option(
+                    "size",
+                    TypeRef::Int {
+                        min: Some(1),
+                        max: None,
+                    },
+                    "Bytes of the movie file, on Android.",
+                ),
             ],
             doc: "Completed media recording.".into(),
         }],
@@ -171,6 +247,10 @@ pub fn schema() -> ModuleSchema {
             name: "AudioCodec".into(),
             members: vec!["rfc6716-voice".into(), "aac".into(), "pcm16".into()],
             doc: "Audio recording codec.".into(),
+        }, EnumDecl {
+            name: "VideoFacingMode".into(),
+            members: vec!["user".into(), "environment".into()],
+            doc: "The direction that a camera faces.".into(),
         }],
         slices: vec![
             SliceDecl {
@@ -303,7 +383,11 @@ pub fn schema() -> ModuleSchema {
                 sync_from_owner: false,
                 args: vec![],
                 result: TypeRef::Unit,
-                errors: vec!["AlreadyRecording".into(), "Unavailable".into()],
+                errors: vec![
+                    "AlreadyRecording".into(),
+                    "PermissionDenied".into(),
+                    "Unavailable".into(),
+                ],
                 resources: vec![ResourceKey::new(PACKAGE_ID, "microphone")],
                 coordinators: vec!["audio-capture-session".into()],
                 contention: ContentionPolicy::Busy,
@@ -469,6 +553,9 @@ pub fn schema() -> ModuleSchema {
             .insert(0, ResourceKey::new(PACKAGE_ID, "camera"));
         op.requires_user_activation = name == START_VIDEO;
         op.requires_foreground = name == START_VIDEO;
+        if name == START_VIDEO {
+            op.args = video_options();
+        }
         if name == MUTE_VIDEO {
             op.errors = vec!["NotRecording".into()];
             op.args.push(FieldDecl {
@@ -484,13 +571,13 @@ pub fn schema() -> ModuleSchema {
         if !target.supported {
             continue;
         }
-        // iOS serves every slice.
-        if target.target == Target::Ios {
+        // iOS and Android serve every slice.
+        if matches!(target.target, Target::Ios | Target::Android) {
             continue;
         }
         let mut served = vec![AUDIO.into(), "camera".into()];
         let mut hint = video_hint.clone();
-        if matches!(target.target, Target::Web | Target::Android) {
+        if target.target == Target::Web {
             served.push(PLAYBACK.into());
         } else {
             hint = format!("{hint} {playback_hint}");

@@ -317,6 +317,7 @@ pub fn enable_plan_updates(links: &mut String) {
         GRID_ROWS,
         ITEM_ORDER,
         TEXT_FIT,
+        FACE_OPTIONS,
         TEXT_LANGUAGE,
         REREADS,
         SHARED_ANSWERS,
@@ -407,6 +408,8 @@ fn static_bodies(
 ) -> Result<(), String> {
     // Thousands of overlapping patterns exhaust rustc's pattern checker.
     let indexed = bodies.len() > 256;
+    let mut natives = exact_core_eval::native::link::Functions::default();
+    let start = out.len();
     out.push_str("    fn linked(wire: &[u8]) -> Option<&'static [exact_core_eval::Step]> {\n");
     out.push_str(if indexed {
         "        static BODIES: &[(&[u8], &[exact_core_eval::Step])] = &[\n"
@@ -427,7 +430,7 @@ fn static_bodies(
         } else {
             write!(out, "        {bytes:?} => Some(").unwrap();
         }
-        exact_core_eval::write_linked_body(&bytes, Some(plan), shares, out)?;
+        exact_core_eval::write_linked_body(&bytes, Some(plan), shares, &mut natives, out)?;
         out.push_str("),\n");
     }
     out.push_str(if indexed {
@@ -438,6 +441,9 @@ fn static_bodies(
     } else {
         "        _ => None,\n        }\n    }\n"
     });
+    let bodies = out.split_off(start);
+    natives.write(out);
+    out.push_str(&bodies);
     Ok(())
 }
 
@@ -836,7 +842,7 @@ pub fn length_refusals(p: &Plan, links: super::Links) -> impl Iterator<Item = Pr
             if parse(p, &b, &value).is_some_and(|decl| !lowers(&decl)) {
                 unread.insert(key, value.as_str().and_then(math_function));
             } else if let (StyleId::LineHeight, Some(word)) = (id, value.as_str()) {
-                words.push((key, word.to_owned(), ""));
+                words.push((key, word.to_owned(), String::new()));
             }
         } else if let Some(forms) = product_forms(p, &b, links) {
             for (value, decl) in forms {
@@ -853,17 +859,17 @@ pub fn length_refusals(p: &Plan, links: super::Links) -> impl Iterator<Item = Pr
                 let decl =
                     super::style::metric(p, &b, &v, StyleColumn::Web).or_else(|| parse(p, &b, &v));
                 if let (Some(text), true) = (v.as_str(), decl.as_ref().is_some_and(lowers)) {
-                    words.push((key, text.into(), ""));
+                    words.push((key, text.into(), String::new()));
                 }
             }
             let lengths = open_lengths(p, &b, index, parse);
             for (v, _) in lengths.fixed {
                 if let Some(text) = v.as_str() {
-                    words.push((key, text.into(), ""));
+                    words.push((key, text.into(), String::new()));
                 }
             }
             for (head, tail, _) in lengths.terms {
-                words.push((key, head.into(), tail));
+                words.push((key, head, tail));
             }
             if !by_platform && !lengths.unread.is_empty() {
                 pending.push((key, b, lengths.unread));
@@ -881,25 +887,24 @@ pub fn length_refusals(p: &Plan, links: super::Links) -> impl Iterator<Item = Pr
                 .any(|(owner, prefix, suffix)| {
                     let head = text.trim_end_matches('-') == prefix;
                     let whole = |tail| {
-                        suffix.is_empty() && prefix.starts_with(text) && prefix.contains(tail)
+                        suffix.is_empty() && prefix.starts_with(&*text) && prefix.contains(tail)
                     };
                     match tail {
                         Missing::Invalid => false,
-                        Missing::Template(tail) => {
-                            head && *suffix == tail || *joined && whole(tail)
-                        }
+                        Missing::Template(tail) => head && suffix == tail || *joined && whole(tail),
                         Missing::Partial(tail) => {
                             head && suffix.starts_with(tail)
                                 || (*owner != key || *joined) && whole(tail)
                         }
                         Missing::Whole | Missing::Part => {
                             let covered = *owner != key || matches!(tail, Missing::Part) && *joined;
-                            head || suffix.contains(text) || covered && prefix.contains(text.trim())
+                            head || suffix.contains(&*text)
+                                || covered && prefix.contains(text.trim())
                         }
                     }
                 });
             if !linked {
-                unread.insert(key, math_function(text));
+                unread.insert(key, math_function(&text));
                 break;
             }
         }
@@ -934,7 +939,7 @@ pub fn length_refusals(p: &Plan, links: super::Links) -> impl Iterator<Item = Pr
                 Some(name) if live => (
                     format!("style.{names}"),
                     format!("The product cannot link this computed `{name}()` for {names}."),
-                    "Use one numeric pixel term, as in `calc(50% - ${gap}px)`. Write a zero length as 0px.",
+                    "Use one live number, as in `calc(50% - ${gap}px)`. Write a zero length as 0px.",
                 ),
                 _ => (COMPUTED.into(), format!("The product cannot read a length computed for {names}."), LENGTH_REPAIR),
             };

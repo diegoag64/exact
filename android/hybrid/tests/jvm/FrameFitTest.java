@@ -17,6 +17,7 @@ import static exact.android.SceneKt.*;
 
 /** A frame with `frame-sizing="content-height"` in the scroller of the canvas. */
 final class FrameFitTest {
+    private static final int REFRESH = 28;
     private static final String SOURCE = "data:text/html,Hello";
     private final SceneState scene;
     private final SceneNode list;
@@ -24,12 +25,14 @@ final class FrameFitTest {
     private final ExactCanvasView canvas;
     private final FrameLayout root;
     private final ExactFrameHost host;
+    private final List<Integer> commits;
     private final List<String> reports = new ArrayList<>();
 
     FrameFitTest(CanvasHandoffTest page) {
         scene = page.scene;
         list = page.list;
         canvas = page.canvas;
+        commits = page.commits;
         root = new FrameLayout(page.canvas.getContext());
         root.addView(page.canvas);
         host = new ExactFrameHost(root, scene, page.canvas, (revision, id, generation, kind, value) -> {
@@ -130,6 +133,35 @@ final class FrameFitTest {
         check(list.getScrollY() > 0 == app, name + " app " + list.getScrollY());
     }
 
+    /** Drags the frame along y and checks whether that refreshed the list once or stayed with the page. */
+    private void pulls(String name, boolean refreshes, int from, int to) {
+        commits.clear();
+        var seen = drag(20, 80, from, 80, to, 80, to);
+        check(seen.equals(refreshes ? List.of(ACTION_DOWN, ACTION_CANCEL) : List.of(ACTION_DOWN, ACTION_MOVE, ACTION_UP)),
+                name + " page " + seen);
+        check(commits.equals(refreshes ? List.of(REFRESH) : List.of()), name + " app " + commits);
+        check(list.getScrollY() == 0, name + " moved the rows");
+    }
+
+    private void pullsAShortList() {
+        int flags = list.getFlags();
+        float content = list.getContentHeight();
+        list.setContentHeight(150);
+        list.setScrollY(0);
+        layout();
+        pulls("a short list without `refresh`", false, 20, 320);
+        list.setFlags(flags | PullRefreshKt.FLAG_REFRESH);
+        web().scrolledForTest = web().getMeasuredHeight() - web().getHeight();
+        pulls("a page at its end, dragged up", false, 140, 20);
+        pulls("a page at its end, dragged down", false, 20, 320);
+        web().scrolledForTest = 0;
+        pulls("a page at its top", true, 20, 320);
+        pulls("before the app has answered", false, 20, 320);
+        canvas.releaseSettlement$main(list.getId(), REFRESH).invoke();
+        list.setFlags(flags);
+        list.setContentHeight(content);
+    }
+
     void run() {
         show(128);
         var web = web();
@@ -190,6 +222,7 @@ final class FrameFitTest {
         node.setHeight(150);
         layout();
         drags("in a capped page", false, 20, 80, 140, 80, 60, 80, 60);
+        pullsAShortList();
 
         // A frame that leaves in the middle of a drag gives the canvas back.
         node.setHeight(1000);

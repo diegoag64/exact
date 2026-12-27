@@ -117,7 +117,7 @@ impl Lowerer<'_> {
         // attribute of the same name replaces the style's (LLP 1017 P6).
         // @ref LLP 1084 D7 — a grouped list's sheet, under its classes.
         let (mut button_context, mut separated, mut acting, mut shadow_part) =
-            (None, false, None, None);
+            (None, None, None, None);
         let (mut sheet, mut unmarked) = (Vec::new(), None);
         if attrs
             .iter()
@@ -253,7 +253,7 @@ impl Lowerer<'_> {
         }
         // @ref LLP 1084 D7 — the platform's separator under a grouped row; a
         // native button row is the platform's control, under none.
-        let separated = separated && !native_button;
+        let separated = separated.filter(|_| !native_button);
         let sheet_len = sheet.len();
         let class_len = expanded.as_ref().map_or(0, Vec::len) + sheet_len;
         let expanded = match &mut expanded {
@@ -500,6 +500,18 @@ impl Lowerer<'_> {
         let t = kind.map_or(t.clone(), |kind| controls::tag(kind, t.clone()));
         crate::roles::check_widgets(tag, &t, expanded)?;
         let face = self.control_children(tag, control, children, *span)?;
+        let face = if let Some(a) = expanded.iter().find(|a| a.name == menu_rows::INDICATOR) {
+            self.menu_indicator(
+                a,
+                expanded,
+                native_button,
+                face.as_deref().unwrap_or(children),
+                *instance,
+            )?
+            .or(face)
+        } else {
+            face
+        };
         let authored_children = children;
         let children: &[Node] = face.as_deref().unwrap_or(authored_children.as_slice());
         if let (Some("button"), Some(sites)) = (control, &mut self.sites) {
@@ -541,7 +553,7 @@ impl Lowerer<'_> {
         let children: &[Node] = parted.as_deref().unwrap_or(children);
         let closedby = menus::implied_closedby(tag, expanded, *span, alert);
         let expanded = closedby.as_deref().unwrap_or(expanded);
-        let menu_only = menus::menu_only(tag, expanded, *span)?;
+        let menu_only = menus::menu_only(tag, expanded, *span, self.cx.shortcut_platform)?;
         let expanded = menu_only.as_deref().unwrap_or(expanded);
         let sheet = scroll_bounds::sheet_column(tag, expanded, children, *span);
         let expanded = sheet.as_deref().unwrap_or(expanded);
@@ -565,6 +577,7 @@ impl Lowerer<'_> {
                         rows: &|a| self.class_rows(a),
                         without_inherited: &|a| self.without_inherited(a),
                         cx: Some(&self.cx),
+                        follow: grouped::Follow::Never,
                     },
                     &self.declaration_arms,
                 )?);
@@ -583,6 +596,8 @@ impl Lowerer<'_> {
             }
             None => (expanded, children),
         };
+        let estimated = self.derived_estimate(tag, expanded, children);
+        let expanded = estimated.as_deref().unwrap_or(expanded);
         tags::validate_list(tag, expanded, *span)?;
         let grouped_list = grouped.is_some();
         self.check_collection(tag, expanded, children, *span, scope, grouped_list)?;
@@ -661,6 +676,7 @@ impl Lowerer<'_> {
                 (positional.iter()).any(|word| contract_syntax::is_scroll_document(tag, word));
             scroll_bounds::check(expanded, named, self.parents, *span)?;
         }
+        crate::scroll_zoom::check(tag, expanded, children, *span)?;
         controls::check_zero_size(tag, expanded, children, *span)?;
         let site = self.sites.as_mut().map(|s| &mut s.system_spacing);
         let spaced = crate::system_spacing::lower(tag, expanded, site)?;
@@ -823,8 +839,8 @@ impl Lowerer<'_> {
                 IMPLIED,
             ));
         }
-        if separated {
-            let on = self.b.constant(&Value::Bool(true));
+        if let Some(row) = separated {
+            let on = self.b.constant(&Value::Bool(row));
             bindings.push(prop_row(
                 exact_kernel_style::PropId::GroupedRowSeparator,
                 on,
@@ -969,6 +985,7 @@ impl Lowerer<'_> {
             }
             if (is_module && native::leftover(tag, a))
                 || refused.contains(&a.name.as_str())
+                || a.name == menu_rows::INDICATOR
                 || a.name == "gesture"
                 || dataset::paint_part(&a.name)
                 || dataset::authored(tag, &a.name)
@@ -1290,11 +1307,14 @@ impl Lowerer<'_> {
                 look_sites,
             );
             site.presentation = match tag.as_str() {
-                _ if grouped_row => Some(Presentation::Grouped(if native_button {
-                    Err((*span, "the platform draws this button"))
-                } else {
-                    grouped::value_row(&self.cx, n, expanded)
-                })),
+                _ if grouped_row => Some(Presentation::Grouped(
+                    if native_button {
+                        Err((*span, "the platform draws this button"))
+                    } else {
+                        grouped::value_row(&self.cx, n, expanded)
+                    },
+                    grouped::actions::disclosure_source(&self.cx, children, *span),
+                )),
                 "header" => Some(Presentation::Header),
                 _ => (grouped.and_then(|list| list.look.variant())).map(Presentation::List),
             };

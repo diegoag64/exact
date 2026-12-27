@@ -398,3 +398,15 @@ fn a_broken_link_in_a_crate_hides_no_file() {
     watch.rebuild(false, |_| builds += 1);
     assert_eq!(builds, 4);
 }
+
+#[test]
+fn a_log_in_the_apps_folder_starts_no_build() {
+    let app = tempfile::tempdir().unwrap();
+    let mut inputs = InputWatch::new(app.path());
+    fs::write(app.path().join("server.log"), "GET /").unwrap();
+    inputs.rebuild(false, |_| panic!("a log started a build"));
+    fs::write(app.path().join("words.json"), "[]").unwrap();
+    let mut builds = 0;
+    inputs.rebuild(false, |_| builds += 1);
+    assert_eq!(builds, 1);
+}

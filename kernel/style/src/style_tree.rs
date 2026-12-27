@@ -254,6 +254,7 @@ static NEUTRAL_CONTROL_STARTS: LazyLock<[StyleProps; 3]> = LazyLock::new(|| {
         start.mask.set(StyleId::LineHeight);
         start.mask.set(StyleId::FontVariantLigatures);
         start.mask.set(StyleId::FontVariantNumeric);
+        start.mask.set(StyleId::FontVariantCaps);
         start.font_weight = number(metric::CONTROL_WEIGHT) as u16;
         start.mask.set(StyleId::FontWeight);
         start

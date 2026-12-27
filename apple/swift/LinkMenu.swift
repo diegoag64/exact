@@ -7,7 +7,7 @@ import UIKit
 { nil }
 
 @MainActor
-final class LinkMenu: UIContextMenuInteraction {
+class LinkMenu: UIContextMenuInteraction {
   // Two different links can produce identical visible actions. The menu
   // opened last owns those actions even when neither aim changed a row.
   private static let token = NSObject()
@@ -53,8 +53,12 @@ final class LinkMenu: UIContextMenuInteraction {
     }
     let provider: Provider = { [weak host, weak self] complete in
       guard let host, let self, let current = host.snapshot, host.acknowledgement == nil,
-        valid(current), case (let aim, let value) = linkContext(host, self, point) ?? (self.id, ""),
-        let target = current.nativeTarget(aim),
+        valid(current)
+      else { return complete([]) }
+      guard let (aim, value) = self.action(host, point) else {
+        return complete(menuElements(host, current, menu, of: self.id, valid: valid))
+      }
+      guard let target = current.nativeTarget(aim),
         host.postNativeInput(target, .contextmenu, value: value)
       else { return complete([]) }
       // A repeated aim may succeed without changing any row.
@@ -104,7 +108,12 @@ final class LinkMenu: UIContextMenuInteraction {
     return menuTitle(scene, menu.node)
   }
 
-  private func source(_ host: SessionView) -> ExactSceneNode? {
+  /// The element whose `contextmenu` action runs before the menu opens, and the value of the event.
+  func action(_ host: SessionView, _ point: CGPoint) -> (UInt32, String)? {
+    linkContext(host, self, point) ?? (id, "")
+  }
+
+  func source(_ host: SessionView) -> ExactSceneNode? {
     guard let control = view as? UIControl, control.window != nil, control.isEnabled,
       host.views[id] === control, let snapshot = host.snapshot,
       snapshot.acceptsTarget(id, generation: generation),

@@ -97,14 +97,27 @@ internal class StatusProjection : Canvas() {
         return b < 0
     }
 
+    /** A box that fades in or out takes the icons, or gives them up, halfway. It keeps them between two visible opacities. */
+    private fun shows(node: SceneNode, sample: GestureController.TransformState?, from: Float): Boolean {
+        val drawn = sample.drawnOpacity(node.opacity)
+        val full = when {
+            node.opacity <= 0f -> if (from > 0f) from else 1f
+            from > 0f -> minOf(from, node.opacity)
+            else -> node.opacity
+        }
+        return drawn > 0f && drawn >= full / 2
+    }
+
     private fun intersects(start: SceneNode, scene: SceneState, view: ExactCanvasView, paint: CanvasPrimitives): Boolean {
         val d = paint.density
         var n = start
         while (true) {
-            if (n.isCovered || n.isDialogRoot || n.id == view.hiddenReorderRowId() || n.opacity <= 0f) return false
             val sample = view.gestureTransform(n.id)
+            if (n.isCovered || n.isDialogRoot || n.id == view.hiddenReorderRowId() ||
+                !shows(n, sample, view.gestures.fadesFrom(n.id))
+            ) return false
             val gt = sample?.takeIf { it.hasNonIdentity() }
-            if (gt != null && (gt.opacity <= 0f || gt.collapsed)) return false
+            if (gt != null && gt.collapsed) return false
             val w = n.shownWidth * d
             val h = sample.heightOr(n.shownHeight) * d
             chain.add(n)

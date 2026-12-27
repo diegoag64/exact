@@ -20,9 +20,10 @@ fn only_a_collection_on_the_device_gets_the_preference_store() {
 
 #[test]
 fn a_mac_app_with_a_collection_gets_the_parts_its_plan_selects() {
-    let parts: [(fn(&mut CoreArchivePlan), &str); 9] = [
+    let parts: [(fn(&mut CoreArchivePlan), &str); 10] = [
         (|p| p.mac_table = true, "exact_mac_table"),
         (|p| p.mac_type_select = true, "exact_mac_type_select"),
+        (|p| p.mac_key_groups = true, "exact_mac_key_groups"),
         (|p| p.font_smoothing = true, "exact_font_smoothing"),
         (|p| p.mac_swipes = true, "exact_mac_swipes"),
         (|p| p.mac_focus = true, "exact_mac_focus"),
@@ -69,16 +70,18 @@ fn origin_archives_have_distinct_directories_under_a_shared_target() {
 #[test]
 fn origin_archive_matches_the_swift_readers() {
     let out = tempfile::tempdir().unwrap();
-    for (press_detail, context_events, background_layers, popover) in [
-        (false, false, false, false),
-        (true, false, false, false),
-        (false, true, false, false),
-        (false, false, true, false),
-        (true, false, false, true),
+    for (press_detail, context_events, access_focus, background_layers, popover) in [
+        (false, false, false, false, false),
+        (true, false, false, false, false),
+        (false, true, false, false, false),
+        (false, false, true, false, false),
+        (false, false, false, true, false),
+        (true, false, false, false, true),
     ] {
         let mut hooks = swift_hooks::SwiftHooks {
             press_detail,
             context_events,
+            access_focus,
             background_layers,
             popover_side: popover,
             popover_anchor: popover,
@@ -96,7 +99,7 @@ fn origin_archive_matches_the_swift_readers() {
             system_spacing: false,
             text_language: false,
         };
-        let native = press_detail || context_events;
+        let native = press_detail || context_events || access_focus;
         let catalogue = if native { "rust-native" } else { "rust" };
         let mut command = |list_selection, images| {
             selected.list_selection = list_selection;
@@ -129,6 +132,8 @@ fn origin_archive_matches_the_swift_readers() {
             ("-press-detail", press_detail),
             ("exact_context_events", context_events),
             ("-context", context_events),
+            ("exact_access_focus", access_focus),
+            ("-access-focus", access_focus),
             ("exact_background_layers", background_layers),
             ("-background-layers", background_layers),
             ("exact_popover_side", popover),

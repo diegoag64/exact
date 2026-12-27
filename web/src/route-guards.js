@@ -4,6 +4,14 @@ function routeSetHold(v){routeHolding=!!v;/*part{*/if(!v)routePart=[];/*}else{*/
 const routeGuards=new Map([/*guard.rows*/]);
 /*signals{*/let routeRefused=false;/*}else{*//*}signals*/
 /*refusals{*/var routeClean,routeCleanStored;
+function routeAtReset(adm){
+  const reset=routeMove('preview',nav,adm.url,adm);
+  return nav.tab===reset.tab&&nav.tabs.length===reset.tabs.length&&nav.tabs.every(([name,stack],i)=>{
+    const [tab,entries]=reset.tabs[i];
+    return name===tab&&stack.length===entries.length&&stack.every((e,j)=>
+      e[1]===entries[j][1]&&e[2]===entries[j][2]&&e[5]===entries[j][5]);
+  });
+}
 function routeCleans(from){
   routeClean=Object.fromEntries(nav.tabs.map(([n,{0:e,length}])=>[n,from??routeClean[n],e,length]).filter(([n,id,e,length])=>
     e[0]>=id&&length<2&&e[1]===n&&!e[5]&&!e[2].includes('?')&&(a=>a.held||a.redirected)(routeAdmit(routeURL(e[2],true)))));
@@ -75,7 +83,7 @@ function routeGuardEnforce(hop=0,asked){
             tabs[ti][1]=t[1].slice(0,i);
           }else{/*refusals{*/
             if(routeClean[t[0]]>=0)break;
-            if(refused||=nav.stack.at(-1)[1]===adm.row.name&&tabs.every(t=>t[0]===nav.tab||t[1].length<2)){
+            if(refused||=asked===top&&top[1]===adm.row.name&&routeAtReset(adm)){
               /*signals{*/routeRefused||routeFenceNext||routeFenceBump();/*}else{*//*}signals*/
               break;
             }

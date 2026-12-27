@@ -31,6 +31,28 @@ pub struct PackageView {
     pub agent: String,
     /// The prop and event types checked at each use (LLP 1133.021 §9).
     pub declared: contract_lower::DeclaredView,
+    /// First reachable position, for the host refusal.
+    pub map_user: Option<Span>,
+}
+
+impl crate::sources::Sources {
+    pub(crate) fn map_view(&self) -> Option<&PackageView> {
+        let mut views = self.views.values();
+        views.find(|v| v.package == exact_module_schema::local::MAPS_PROVIDER)
+    }
+
+    /// Link the layers of the map that `file` draws, once [`map_children`] made its lists.
+    pub(crate) fn select_map_layers(&mut self, file: &contract_syntax::File) {
+        let mut views = self.views.values_mut();
+        let Some(map) = views.find(|v| v.package == exact_module_schema::local::MAPS_PROVIDER)
+        else {
+            return;
+        };
+        let (level, user) = map_layers(file, &map.tag);
+        let digest = map.extension.rsplit(':').next().unwrap_or_default();
+        map.extension = format!("{}{digest}", level.prefix());
+        map.map_user = user;
+    }
 }
 
 /// Tags in the lowered program, including deferred branches but excluding
@@ -230,6 +252,7 @@ fn views(
             extension: extension.to_owned(),
             package: package.to_owned(),
             agent: agent.clone(),
+            map_user: None,
             displayed: decl.is_some_and(|d| d.get("displayed") == Some(&Value::Bool(true))),
             binds: decl
                 .and_then(|d| d.get("props"))
@@ -493,10 +516,36 @@ pub(crate) fn local(
     Ok(exported)
 }
 
+/// Locate a reachable item without removing untaken branches before type checking.
+fn drawn(list: &Expr) -> Option<Span> {
+    match list {
+        Expr::List(items, _) => items.iter().find_map(drawn),
+        Expr::Ternary(test, then, other, _) => match **test {
+            Expr::Bool(true, _) => drawn(then),
+            Expr::Bool(false, _) => drawn(other),
+            _ => drawn(then).or_else(|| drawn(other)),
+        },
+        Expr::Match { some, none, .. } => drawn(some).or_else(|| drawn(none)),
+        Expr::Call(name, args, _) if name == contract_types::BUILTIN_FLAT => {
+            args.first().and_then(drawn)
+        }
+        Expr::Call(name, args, _) if name == contract_types::BUILTIN_MAP => match args.get(1) {
+            Some(Expr::Arrow { body, .. }) => drawn(body),
+            _ => Some(list.span()),
+        },
+        _ => Some(list.span()),
+    }
+}
+
 /// Check every component, but link layers only for placements reachable
 /// from the entry or a route. Both arms of a live condition can appear.
-pub(crate) fn map_layers(file: &contract_syntax::File, tag: &str) -> bool {
+fn map_layers(
+    file: &contract_syntax::File,
+    tag: &str,
+) -> (exact_module_schema::local::maps::Level, Option<Span>) {
     use contract_syntax::Node;
+    use exact_module_schema::local::maps::Level;
+    let (mut layers, mut points, mut user) = (false, false, None);
     let mut views: BTreeMap<_, _> = file
         .components
         .iter()
@@ -526,33 +575,46 @@ pub(crate) fn map_layers(file: &contract_syntax::File, tag: &str) -> bool {
                 continue;
             }
             Node::Element {
-                tag: name,
-                attrs,
-                children,
-                ..
+                tag: name, attrs, ..
             } if name == tag => {
-                let live = |n: &Node| match n {
-                    Node::When { cond, .. } => !matches!(cond, Expr::Bool(false, _)),
-                    _ => true,
-                };
-                if children.iter().any(live)
-                    || attrs
-                        .iter()
-                        .any(|a| matches!(a.name.as_str(), "markers" | "polygons" | "polylines"))
-                {
-                    return true;
+                for attr in attrs {
+                    match attr.name.as_str() {
+                        "users" => user = user.or_else(|| drawn(&attr.value)),
+                        "points" => points |= drawn(&attr.value).is_some(),
+                        "markers" | "polylines" | "polygons" => {
+                            layers |= drawn(&attr.value).is_some()
+                        }
+                        _ => {}
+                    }
                 }
             }
             _ => {}
         }
         nodes.extend(node.children());
     }
-    false
+    let level = match (points, user.is_some()) {
+        (true, true) => Level::PointsAndUser,
+        (true, false) => Level::Points,
+        (false, true) => Level::User,
+        _ if layers => Level::Layers,
+        _ => Level::Camera,
+    };
+    (level, user)
 }
 
 /// A map is one native leaf. Bind its children to the provider's scoped record
 /// names before type checking, so no child owns a layout box or a native view.
 pub(crate) fn map_children(
+    view: &PackageView,
+    file: &mut contract_syntax::File,
+) -> Result<(), crate::CompileError> {
+    let defaults = file.vnext().map(|v| v.field_defaults.clone());
+    let defaults = defaults.unwrap_or_default();
+    let mut components = file.components.iter_mut();
+    components.try_for_each(|c| map_nodes(view, &defaults, &mut c.view))
+}
+
+fn map_nodes(
     view: &PackageView,
     defaults: &FieldDefaults,
     nodes: &mut [contract_syntax::Node],
@@ -568,7 +630,7 @@ pub(crate) fn map_children(
             } if *tag == view.tag => (attrs, children),
             _ => {
                 for branch in node.child_lists_mut() {
-                    map_children(view, defaults, branch)?;
+                    map_nodes(view, defaults, branch)?;
                 }
                 continue;
             }
@@ -597,6 +659,25 @@ pub(crate) fn map_children(
     Ok(())
 }
 
+/// The lists of two arms by name. An arm without children of a kind has an empty list for it.
+fn map_arms(
+    view: (&PackageView, &FieldDefaults),
+    (then, other): (Vec<contract_syntax::Node>, Vec<contract_syntax::Node>),
+    key: Option<&Expr>,
+    span: Span,
+) -> Result<Vec<(&'static str, Expr, Expr)>, crate::CompileError> {
+    let (mut then, mut other) = (map_lists(view, then, key)?, map_lists(view, other, key)?);
+    let names: BTreeSet<_> = then.keys().chain(other.keys()).copied().collect();
+    let mut take = |name| {
+        let list = |of: &mut BTreeMap<_, _>| {
+            let empty = || Expr::List(vec![], span);
+            of.remove(name).unwrap_or_else(empty)
+        };
+        (name, list(&mut then), list(&mut other))
+    };
+    Ok(names.into_iter().map(&mut take).collect())
+}
+
 /// The records that a map's children stand for, one list per prop of the view. A loop maps its
 /// list and a condition chooses between lists, so a record comes and goes with its child.
 fn map_lists(
@@ -615,22 +696,29 @@ fn map_lists(
                 span,
                 ..
             } => {
-                let mut other = map_lists(view, otherwise, key)?;
-                let empty = || Expr::List(vec![], span);
-                let mut choose = |name, then, other| {
-                    let list = Expr::Ternary(
-                        Box::new(cond.clone()),
-                        Box::new(then),
-                        Box::new(other),
-                        span,
-                    );
+                let pairs = map_arms(view, (then, otherwise), key, span)?;
+                for (name, then, other) in pairs {
+                    let (cond, then, other) = (Box::new(cond.clone()), then.into(), other.into());
+                    let list = Expr::Ternary(cond, then, other, span);
                     chunks.entry(name).or_default().push(list);
-                };
-                for (name, list) in map_lists(view, then, key)? {
-                    choose(name, list, other.remove(name).unwrap_or_else(empty));
                 }
-                for (name, list) in other {
-                    choose(name, empty(), list);
+            }
+            Node::Match {
+                subject,
+                some: (local, some),
+                none,
+                span,
+                ..
+            } => {
+                for (name, some, none) in map_arms(view, (some, none), key, span)? {
+                    let list = Expr::Match {
+                        subject: Box::new(subject.clone()),
+                        var: local.clone(),
+                        some: Box::new(some),
+                        none: Box::new(none),
+                        span,
+                    };
+                    chunks.entry(name).or_default().push(list);
                 }
             }
             Node::Each {
@@ -687,7 +775,7 @@ fn map_lists(
     Ok(chunks.into_iter().map(|(k, v)| (k, join(v))).collect())
 }
 
-/// One child as a call of its record. In a loop, the key is the ID of a child that names none.
+/// A loop key supplies a missing ID for markers, lines and polygons.
 fn map_record(
     (view, defaults): (&PackageView, &FieldDefaults),
     node: contract_syntax::Node,
@@ -696,7 +784,7 @@ fn map_record(
     let span = node.span();
     let invalid = || {
         crate::sources::name_error("contract-view-prop",
-        "Use map-marker, map-polyline or map-polygon under map. An if or a for can hold them, and nothing can be inside them.".into(), span)
+        "Use map-marker, map-polyline, map-polygon, map-points or map-user under map. An if, a for or a match on an optional value can hold them, and nothing can be inside them.".into(), span)
     };
     let contract_syntax::Node::Element {
         tag,
@@ -715,6 +803,8 @@ fn map_record(
         "map-polyline" => "polylines",
         "map-polygon" => "polygons",
         "map-marker" => "markers",
+        "map-user" => "users",
+        "map-points" => "points",
         _ => return Err(invalid()),
     };
     let record = view
@@ -723,7 +813,8 @@ fn map_record(
         .get(prop)
         .and_then(|s| s.strip_prefix("option<")?.strip_suffix("[]>"))
         .ok_or_else(invalid)?;
-    let id = key.filter(|_| attrs.iter().all(|a| a.name != "id"));
+    let id =
+        key.filter(|_| !matches!(prop, "users" | "points") && attrs.iter().all(|a| a.name != "id"));
     let fields = attrs
         .into_iter()
         .map(|a| {

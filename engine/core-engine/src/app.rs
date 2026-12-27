@@ -804,6 +804,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         // `self.view.generation` stays bound to `self.view.scene`'s immutable consumer generation;
         // `apply_local_fence_reset` mints disjoint VisitIds and fresh mounted node ids.
         self.queue.clear();
+        #[cfg(all(exact_native, exact_access_focus))]
+        {
+            self.receiver.access_focus = Default::default();
+        }
         #[cfg(all(exact_native, exact_canvas_pans))]
         {
             self.receiver.pan = None;

@@ -1033,6 +1033,22 @@ def consumer(source, data):
         refuse(origin, 'unpaired -if', 'Follow it with a keep rule')
     return result, omitted
 
+def read_text(z, entry):
+    """The bytes of an entry that this script parses.
+
+    A small archive can hold a very large entry and declare a false size for it. A refusal ends the
+    reading of the archive, as damaged data does.
+    """
+    limit = 1 << 20
+    if entry.file_size > limit:
+        raise ValueError(f'{entry.filename} is {entry.file_size} bytes, more than the limit of 1 MiB')
+    # Some versions of zipfile unpack data of other methods whole, whatever the limit of the read.
+    if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise ValueError(f'{entry.filename} has the compression method {entry.compress_type}, which Java cannot read')
+    with z.open(entry) as f:
+        # Without a limit, zipfile unpacks all the data before it compares the size.
+        return f.read(limit)
+
 rule_dirs = ('META-INF/proguard/', 'META-INF/com.android.tools/')
 service_dir = 'META-INF/services/'
 binary = re.compile(r'[a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)*')
@@ -1092,7 +1108,7 @@ def metadata(z, source, jars):
                 refuse(member, 'invalid service name', 'Use a Java binary name')
                 continue
             try:
-                lines = z.read(e).decode().splitlines()
+                lines = read_text(z, e).decode().splitlines()
             except UnicodeError:
                 refuse(member, 'invalid service descriptor', 'Supply UTF-8 text')
                 continue
@@ -1107,7 +1123,7 @@ def metadata(z, source, jars):
                     origins[interface] = member
                     origins[name] = member
     for entry in targeted or legacy:
-        add_rules(source + '!/' + entry.filename, z.read(entry), jars)
+        add_rules(source + '!/' + entry.filename, read_text(z, entry), jars)
 
 def notice(source, text):
     digest = hashlib.sha256(text).hexdigest()
@@ -1117,6 +1133,12 @@ def notice(source, text):
         with entry.open('xb') as f:
             f.writelines((source.encode(), b'\n', text, b'\n'))
 
+# javac compiles this library's R class in its package (JLS 3.9).
+reserved = '''abstract assert boolean break byte case catch char class const continue default do double else enum
+extends final finally float for goto if implements import instanceof int interface long native new package private
+protected public return short static strictfp super switch synchronized this throw throws transient try void volatile
+while true false null _'''.split()
+
 def resources(z, source, digest, xml, jars):
     entries = [e for e in z.infolist() if e.filename.startswith('res/') and not e.is_dir()]
     if not entries:
@@ -1125,8 +1147,11 @@ def resources(z, source, digest, xml, jars):
         namespace = ET.fromstring(xml).get('package', '')
     except (ET.ParseError, ValueError, LookupError):
         return
-    if not re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_]*(?:[.][a-zA-Z_][a-zA-Z0-9_]*)+',namespace):
-        refuse(source + '!/AndroidManifest.xml', 'expected an Android library package', 'Set a qualified package name')
+    if (not re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_]*(?:[.][a-zA-Z_][a-zA-Z0-9_]*)+',namespace)
+            or not set(reserved).isdisjoint(namespace.split('.'))):
+        found = f'package {namespace!r}' if namespace else 'no package'
+        refuse(source + '!/AndroidManifest.xml', 'expected an Android library package, found ' + found,
+               'Set a qualified package name without Java keywords')
     pins.append(dict(key=namespace, digest=digest, via=source))
     # AAPT2 generates this library's R classes after staging.
     jars['res'] = digest
@@ -1216,7 +1241,7 @@ def extract(z, source, data, jars, digest, product, member):
     if len(names) != len(set(names)) or 'AndroidManifest.xml' not in names:
         refuse(source, 'expected unique Android library entries and manifest', 'Supply a valid AAR with AndroidManifest.xml')
     else:
-        xml = z.read('AndroidManifest.xml')
+        xml = read_text(z, z.getinfo('AndroidManifest.xml'))
         manifests.append((source + '!/AndroidManifest.xml', list(xml), digest))
         resources(z, source, digest, xml, jars)
     declared = {}
@@ -1243,13 +1268,13 @@ def extract(z, source, data, jars, digest, product, member):
             continue
         member = source + '!/' + n
         if n == 'proguard.txt':
-            add_rules(member, z.read(entry), jars)
+            add_rules(member, read_text(z, entry), jars)
         elif re.fullmatch(r'third_party_licenses\.txt|(?:LICENSE|NOTICE)(?:\.txt)?', n):
             if out:
                 notice(source, z.read(entry))
         elif n == 'classes.jar' or n.startswith('libs/') and n.endswith('.jar'):
             stage(member, z.read(entry), jars, product=product, member=n)
-        elif n.startswith('aidl/') and (names := parcelables(z.read(entry))):
+        elif n.startswith('aidl/') and (names := parcelables(read_text(z, entry))):
             declared[member] = names
         elif n.startswith('jni/'):
             native(source, n, z.read(entry))

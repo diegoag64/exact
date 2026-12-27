@@ -46,14 +46,19 @@ exact-engine-origin-development = { path = "../engine/origin/development" }
 exact-partition-writer = { path = "../engine/partition-writer" }
 exact-origin-start = { path = "../engine/origin-start" }
 exact-store-api = { path = "../store/api" }
-exact-store-file-host = { path = "../store/file-host" }
 getrandom = "0.4"
-rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 
+[target.'cfg(unix)'.dependencies]
+exact-store-file-host = { path = "../store/file-host" }
+
+[target.'cfg(windows)'.dependencies]
+exact-store-sqlite = { path = "../store/sqlite" }
+
 [dev-dependencies]
+rustix = { version = "1", features = ["process"] }
 exact-auth-door = { path = "../auth/door" }
 caltrain-data = { path = "../apps/caltrain/data" }
 exact-data-seam = { path = "../data/seam" }

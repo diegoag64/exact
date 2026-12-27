@@ -242,12 +242,23 @@ distribution credentials off the worker that builds unsigned archives.
 
 ### Change a Live Activity label without relinking
 
-Use `ios-repack` on a trusted Mac if your release builder already produces
-an **unsigned** device archive with one WidgetKit extension for one Live
-Activity. The stock `ios` worker cannot build this extension. Both bundles
-must read the activity plan as a resource. Keep the same release settings
-and keep all app-owned inputs under the app directory.
+On a trusted Mac, declare one `live_activities` entry and set
+`host.ios.widgetBundle` to the folder containing your Swift `WidgetBundle`.
+Supply an `ActivityConfiguration` that reads `plans/<kind>.plan` from the
+extension bundle. A label hardcoded in Swift stays fixed when you repack.
+Keep all app-owned inputs under the app directory.
 
+```sh
+python3 -B toolchain/mobile_worker.py ios-repack "$app" \
+  --build-archive --icon "$icon" --privacy "$privacy" \
+  --version 1.0.1 --build-number 1 --out "$out/base"
+```
+
+The worker builds an unsigned device archive with the activity plan in
+both bundles and a matching dSYM for each executable. Continue with base
+approval below.
+
+If you already build your own archive, use `--archive` instead.
 In the full release job, compile the entry by its `live_activities` kind.
 The main app can use `app.ts`. The activity reads supplied state.
 
@@ -309,6 +320,11 @@ If `host.ios.appGroups` is a nonempty list, the profile must name each
 group in `com.apple.security.application-groups`. An app prepared with
 `ios` is signed with exactly that list. An imported `ios-archive` must
 carry every listed group and may carry others.
+
+If `host.ios.mailClient` is `true`, the profile must set
+`com.apple.developer.mail-client` to `true`. Apple grants this entitlement
+on request. Register `mailto` in every build. The publisher checks both
+the scheme and the entitlement in the archive and the exported app.
 
 If you prepare the input with `ios` and the app's `grants` include
 `notifications.push`, the profile must set `aps-environment` to

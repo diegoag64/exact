@@ -332,6 +332,7 @@ fn binding_in<const SELECT: u32>(
                         StyleValue::ControllerPadding(outer, _) => {
                             StyleValue::ControllerPadding(outer, inner)
                         }
+                        StyleValue::ReadableInset(_) => StyleValue::ReadableInset(inner),
                         _ => {
                             let fixed = value.length(0).ok()?? - UIKIT_GROUPED_ROW_INSET * 64;
                             StyleValue::Length(fixed.checked_add(inner)?)

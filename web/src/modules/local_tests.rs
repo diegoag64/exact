@@ -297,6 +297,31 @@ fn the_standard_map_needs_no_folder_in_the_app() {
     let out = tmp.path().join("out");
     crate::tests::publish(&app, &out);
     assert!(out.join("exact-pkg/local/maps").is_dir());
+
+    // Without the SDK, the refusal gives the command for the version that the install template pins.
+    fs::remove_dir_all(app.join("node_modules/maplibre-gl")).unwrap();
+    let mut template = exact_module_schema::local::install::files("maps").unwrap();
+    template.retain(|(name, _)| name == "package.json");
+    let template: serde_json::Value = serde_json::from_str(&template[0].1).unwrap();
+    let version = template["dependencies"]["maplibre-gl"].as_str().unwrap();
+    let result = crate::build(&crate::tests::options(&app, &out));
+    let why = format!("{:?}", result.findings);
+    assert_ne!(result.exit_code, 0);
+    assert!(why.contains("Could not resolve"), "{why}");
+    let command = format!("(run npm install maplibre-gl@{version} in the app directory)");
+    assert!(why.contains(&command), "{why}");
+}
+
+#[test]
+fn a_missing_dependency_of_another_module_gives_no_map_advice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = format!("import 'absent-sdk';\n{VIEWER}");
+    let app = viewer(tmp.path(), &source, &[("modules/web/worker.mjs", "")]);
+    let result = crate::build(&crate::tests::options(&app, &tmp.path().join("out")));
+    let why = format!("{:?}", result.findings);
+    assert_ne!(result.exit_code, 0);
+    assert!(why.contains("absent-sdk"), "{why}");
+    assert!(!why.contains("maplibre"), "{why}");
 }
 
 #[cfg(unix)]
@@ -394,7 +419,7 @@ fn a_map_publishes_its_pictures_and_may_miss_optional_fields() {
     images.sort();
     assert_eq!(images, ["assets/cafe-on.png", "assets/cafe.png"]);
 
-    let api = super::local::provider_api(&maps::projected(true));
+    let api = super::local::provider_api(&maps::projected(maps::Level::Layers));
     let optional = serde_json::json!(TypeRef::Option {
         inner: Box::new(TypeRef::String { max_bytes: None }),
     });

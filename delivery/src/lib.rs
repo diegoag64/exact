@@ -495,11 +495,17 @@ fn check_needs(manifest: &BundleManifest, envelope: &BinaryEnvelope) -> Result<(
     }
     // Unlike a feature, a widget that the update no longer has is a difference too.
     let (listed, installed) = (&manifest.linked_capabilities, &envelope.linked_capabilities);
-    let mut widgets = listed.symmetric_difference(installed);
-    if let Some(name) = widgets.find_map(|name| name.strip_prefix(IOS_WIDGET)) {
+    let widgets = listed.symmetric_difference(installed);
+    let named = |(what, prefix)| {
+        widgets
+            .clone()
+            .find_map(|name| Some((what, name.strip_prefix(prefix)?)))
+    };
+    let kinds = [("widget", IOS_WIDGET), ("live activity", IOS_ACTIVITY)];
+    if let Some((what, name)) = kinds.into_iter().find_map(named) {
         let kind = name.split('#').next().unwrap_or(name);
         return Err(Error::Envelope(format!(
-            "widget {kind}, which only a new binary can change"
+            "{what} {kind}, which only a new binary can change"
         )));
     }
     let unlisted = host.filter(|host| !manifest.linked_capabilities.contains(host.name));
@@ -662,6 +668,8 @@ pub const IOS_VECTORS: &str = "host.ios.v1.vectors";
 /// Begins the name of a widget in an iOS build's list. Its kind and the digest of all that the
 /// binary holds of it follow, joined by `#`. An update brings nothing of a widget.
 pub const IOS_WIDGET: &str = "host.ios.v1.widget:";
+/// The same for a Live Activity.
+pub const IOS_ACTIVITY: &str = "host.ios.v1.activity:";
 pub const IOS_FILES: [HostFile; 1] = [HostFile {
     feature: IOS_VECTORS,
     asset: VECTORS,

@@ -1574,13 +1574,9 @@
         "android": "View"
       },
       "presented": [
-        "appkit"
+        "appkit",
+        "uikit"
       ],
-      "uikit_refusal": {
-        "key": "host.ios.unpresented-iframe",
-        "description": "an `iframe`",
-        "guidance": "Use Contract content or an app-owned widget. For hosted pages, see “Build a widget” in `modules/AUTHORING.md`. To keep the `iframe` on other platforms, move it to a component file that you import `by platform`, and add an `.ios.contract` file without it."
-      },
       "uikit_catalogue": "native"
     },
     {
@@ -1901,7 +1897,7 @@
           "grouped_edges",
           "u32",
           [0, 4294967295],
-          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author. Bit 3 requests the native list size on an image. Bit 4 marks a generated swipe to delete. Bits 5 and 6 select the UIKit grouped ground and card fill. Bit 7 selects the system separator at the card edges. Bit 8 selects authored swipe groups. Bits 9 and 10 permit a full swipe on the leading and trailing edges. Bits 11 through 31 count the leading buttons."
+          "LLP 1263.004. Bit 0 requests a grouped row separator. Bits 1 and 2 reserve the top and bottom edges for the author. Bit 3 requests the native list size on an image. On a row it selects the readable margin for the separator end and inside a swipe it marks the cell that supplies the start. Bit 4 marks a generated swipe to delete. Bits 5 and 6 select the UIKit grouped ground and card fill. Bit 7 selects the system separator at the card edges. Bit 8 selects authored swipe groups. Bits 9 and 10 permit a full swipe on the leading and trailing edges. Bits 11 through 28 count the leading buttons. Bit 31 marks the title that the separator of its row starts at."
         ]
       ],
       "key": [
@@ -2239,8 +2235,9 @@
           "u32",
           [
             0,
-            1
-          ]
+            37
+          ],
+          "Bit 0 selects tabular figures, bits 1 and 2 select capitals, bit 3 requests a filled symbol and bits 4 and 5 select tightening."
         ],
         [
           "decoration",
@@ -3265,7 +3262,7 @@
         ]
       ],
       "rules": {
-        "flags": "bit 0 paused, bit 1 loop, bit 2 muted, bit 3 playsinline, bit 4 bundled asset (vs URL), bit 5 native playback controls, bit 6 continue in background when audible, bit 7 src is followed by NUL-separated title, artist and album, bit 8 picture in picture is off, bit 9 the lower half of each frame is the mask of the upper half"
+        "flags": "bit 0 paused, bit 1 loop, bit 2 muted, bit 3 playsinline, bit 4 bundled asset (vs URL), bit 5 native playback controls, bit 6 continue in background when audible, bit 7 src is followed by NUL-separated title, artist and album, bit 8 picture in picture is off, bit 9 the lower half of each frame is the mask of the upper half, bit 10 src ends with NUL-separated startTime and endTime in seconds (hexadecimal binary64 bits or empty)"
       }
     },
     {
@@ -4556,7 +4553,7 @@
           "u32",
           [
             0,
-            43
+            107
           ]
         ],
         [
@@ -4572,7 +4569,7 @@
       ],
       "rules": {
         "type_select": "The macOS workspace table uses this string for keyboard selection independently of cell text and accessible names.",
-        "flags": "Bit 0 marks an explicit Tab rank, including zero. Bit 1 retains focus on a click. Bits 2 and 3 govern Return on descendants, with 0 for inheritance, 1 for platform handling and 2 for activation as with Space. Bit 5 marks a control owned by its sibling search field."
+        "flags": "Bit 0 marks an explicit Tab rank, including zero. Bit 1 retains focus on a click. Bits 2 and 3 govern Return on descendants, with 0 for inheritance, 1 for platform handling and 2 for activation as with Space. Bit 5 marks a control owned by its sibling search field. Bit 6 marks a toolbar with `aria-orientation=\"vertical\"`."
       }
     },
     {
@@ -5152,7 +5149,7 @@
         ]
       ],
       "rules": {
-        "source": "The element of the page beneath that `navigationSource` names. No row without one."
+        "source": "The element of the page beneath that `navigationSource` names or, for an element of a page, the one with the same `sharedElement` name. No row without one."
       }
     },
     {
@@ -5444,6 +5441,17 @@
       "rules": {
         "flags": "bit 0 has_opacity, bit 1 has_scale, bit 2 has_bg, bit 3 has_ink, bits 4 to 7 a border side (top, right, bottom, left) that takes its own colour, bits 8 to 11 one that follows the ink. Every value replaces the resting one"
       }
+    },
+    {
+      "name": "ScrollZoom",
+      "rows": "scroll_zooms",
+      "feature": "scroll_zoom",
+      "sparse_extension": true,
+      "key": ["node"],
+      "fields": [
+        ["node", "u32"],
+        ["max", "f32", "The most that a person can zoom the scroller's child, at least 1."]
+      ]
     }
   ],
   "uikit_styles": {
@@ -5477,6 +5485,8 @@
       "font_style",
       "font_family",
       "font_variant_numeric",
+      "font_variant_caps",
+      "allows_tightening",
       "text_decoration_line",
       "text_transform",
       "box_shadow",
@@ -5506,6 +5516,8 @@
       "font_style",
       "font_family",
       "font_variant_numeric",
+      "font_variant_caps",
+      "allows_tightening",
       "text_decoration_line",
       "text_transform",
       "direction"
@@ -5514,6 +5526,7 @@
       "object_fit",
       "symbol_palette",
       "symbol_rendering",
+      "symbol_variant",
       "tint_color"
     ],
     "typography": [
@@ -5528,6 +5541,8 @@
       "font_style",
       "font_family",
       "font_variant_numeric",
+      "font_variant_caps",
+      "allows_tightening",
       "text_decoration_line",
       "text_transform",
       "direction"
@@ -6663,6 +6678,14 @@
     [
       "scroll-snap-change",
       67
+    ],
+    [
+      "accessibility-focus",
+      68
+    ],
+    [
+      "pointer-cancel",
+      69
     ]
   ],
   "geometry_events": [

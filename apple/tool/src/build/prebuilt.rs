@@ -125,17 +125,25 @@ pub(super) struct Recipe {
     /// Sends HTTP requests, runs `app.ts` and keeps `persist` state itself. In a session, the
     /// client answers requests and calls, and nothing outlives the launch.
     pub(super) live: bool,
+    /// For this machine alone. A host that a toolchain carries is optimized as a whole, which
+    /// makes it two fifths smaller.
+    pub(super) quick: bool,
 }
 
 impl Recipe {
     pub(super) fn new(kind: ResidentKind) -> Self {
-        Self { kind, live: false }
+        Self {
+            kind,
+            live: false,
+            quick: true,
+        }
     }
 
     /// The host a person runs (LLP 1199 D3).
     pub(super) const LIVE: Self = Self {
         kind: ResidentKind::Core,
         live: true,
+        quick: true,
     };
 
     pub(super) fn archive(&self) -> &'static str {
@@ -170,7 +178,7 @@ impl Recipe {
             ResidentKind::CanvasCalls => "resident-canvas-calls-v1",
         };
         let features = self.rust_features().unwrap_or_default();
-        format!("{TRIPLE};{version};{features}")
+        format!("{TRIPLE};{version};{features};{}", self.quick)
     }
 
     fn key(&self, read: impl Fn(&Path) -> std::io::Result<Vec<u8>>) -> Result<Identity> {
@@ -191,6 +199,7 @@ impl Recipe {
             (true, "exact_native"),
             (shared || app.button_hints, "exact_advisory"),
             (shared || app.access_options, "exact_access_options"),
+            (shared || app.access_focus, "exact_access_focus"),
             (shared || app.press_detail, "exact_press_detail"),
             (shared || app.popover_side, "exact_popover_side"),
             (shared || app.popover_anchor, "exact_popover_anchor"),
@@ -219,6 +228,7 @@ impl Recipe {
             (app.app_http || self.live, "exact_app_http"),
             (app.app_upload || self.live, "exact_app_upload"),
             (app.app_download || self.live, "exact_app_download"),
+            (app.app_secrets, "exact_app_secrets"),
             (self.live, "exact_root_settings"),
             (self.live, "exact_sounds"),
             (app.images, "exact_canvas_images"),
@@ -719,11 +729,13 @@ pub(super) fn stamp_with<'a>(
     let mut opts = publication::plist_options(
         &identifier,
         &manifest.name,
-        false,
+        crate::selection::frame_timers(&plan),
         publication::supports_multiple_scenes(&plan),
         app_fonts,
         &manifest,
     )?
+    .with_languages(app, &manifest)
+    .map_err(|error| Failure::check(error.message))?
     .with_protocol_routes(exact_module_schema::local::protocol_routes(app)?);
     opts.app_accent = exact_core_link::app_accent(&plan);
     opts.start_location = opts.start_location.filter(|_| plan.router.is_some());

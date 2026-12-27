@@ -460,7 +460,7 @@ fn solve_simple_flex_items(
                     if let Some(cb) = cross_known {
                         probe_space.fixed[b] = Some((cb, Definite(true)));
                         probe_space.available[b] = Available::Definite(cb);
-                    } else if let Some(v) = offer {
+                    } else if let Some(v) = offer.filter(|_| b == 0 || c_definite[1]) {
                         // A non-stretched column item needs its fitted width before layout.
                         if b == 0 && !stretch {
                             return None;
@@ -738,7 +738,7 @@ fn solve_simple_flex_items(
             if it.is_container() {
                 let reuse = guard.ids[idx].is_some()
                     && it.prebuilt_size[a] == main_border
-                    && stands_at_its_size(it, a, m, ctx, cold)
+                    && stands_at_its_size(it, guard.ids[idx], a, m, ctx, cold)
                     && !reads_main(it, a, ctx, cold)
                     || settled == Some(idx);
                 if reuse {
@@ -877,13 +877,14 @@ fn solve_simple_flex_items(
                 b,
                 unit(i64::from(final_line_cross.raw()) - it.margin_sum(b)),
             );
-            let became_definite = |it: &SimpleItem| {
+            let became_definite = |it: &SimpleItem, cold: &ColdContext<'_>| {
                 !it.cross_known.is_some()
                     && reads_incoming_percent(ctx, cold, it.node, b, b == 1 && !it.max[1].is_some())
             };
             if final_cross == it.prebuilt_size[b]
-                && (it.cross_known.is_some() || stands_at_its_size(it, b, m, ctx, cold))
-                && !became_definite(it)
+                && (it.cross_known.is_some()
+                    || stands_at_its_size(it, guard.ids[idx], b, m, ctx, cold))
+                && !became_definite(it, cold)
             {
                 continue;
             }
@@ -897,7 +898,7 @@ fn solve_simple_flex_items(
                 && it.prebuilt_size[1] == it.target + it.edges[1];
             let reads_height = content_height
                 && (reads_main(it, a, ctx, cold)
-                    || c_definite[1] && !stands_at_its_size(it, 1, m, ctx, cold));
+                    || c_definite[1] && !stands_at_its_size(it, guard.ids[idx], 1, m, ctx, cold));
             let relines = || b == 0 && !single_line && breaks_at_new_width(it, ctx, cold);
             if reads_height || relines() {
                 return None;

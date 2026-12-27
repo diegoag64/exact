@@ -470,6 +470,7 @@ where
             return;
         }
         self.refresh.sorted = now;
+        let mut released = false;
         for parked in mem::take(&mut self.refresh.parked) {
             self.refresh.visit();
             let capability = &parked.work.capability;
@@ -483,9 +484,14 @@ where
                 (true, true) => {
                     parked.state.store(SPENT, SeqCst);
                     self.work.push(parked.work);
+                    released = true;
                 }
                 (true, false) => self.refresh.parked.push(parked),
             }
+        }
+        // The host may have taken its work before this pump, and nothing else is left to wait for.
+        if released {
+            (self.wake)();
         }
     }
 

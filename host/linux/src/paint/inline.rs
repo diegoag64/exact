@@ -1,4 +1,4 @@
-//! Passive text descendants use the paragraph's box. Byte ranges refer to
+//! Inline text descendants use the paragraph's box. Byte ranges refer to
 //! the displayed string, after whitespace shared by adjacent runs collapses.
 use super::*;
 use exact_scene::text::WhiteSpace;
@@ -11,6 +11,36 @@ pub struct Run {
     pub decoration: u8,
     pub ink: u32,
     pub backgrounds: Vec<u32>,
+    #[cfg(feature = "text-links")]
+    hits: Option<Box<Hits>>,
+}
+
+/// An action can enclose several runs with different faces.
+#[cfg(feature = "text-links")]
+struct Hits {
+    owners: Box<[u32]>,
+    rects: std::cell::RefCell<Vec<Rect>>,
+}
+
+impl Run {
+    pub fn tracks_hits(&self) -> bool {
+        #[cfg(feature = "text-links")]
+        return self.hits.is_some();
+        #[cfg(not(feature = "text-links"))]
+        false
+    }
+
+    /// One untrimmed fragment in layout coordinates, before clipping.
+    pub fn record_hit(&self, area: Rect) {
+        #[cfg(feature = "text-links")]
+        if let Some(hits) = &self.hits {
+            if !area.is_empty() {
+                hits.rects.borrow_mut().push(area);
+            }
+        }
+        #[cfg(not(feature = "text-links"))]
+        let _ = area;
+    }
 }
 
 #[derive(Default)]
@@ -23,6 +53,8 @@ pub(super) struct Paragraph {
     pub visited: usize,
     /// The painter shapes a run of any kind.
     shapes: bool,
+    #[cfg(feature = "text-links")]
+    owners: Vec<u32>,
     decoration: u8,
     backgrounds: Vec<u32>,
 }
@@ -33,6 +65,17 @@ pub(super) fn own_text<'a>(view: &View<'a>, id: u32, children: &[u32]) -> Option
     let time = meta.is_some_and(|m| m.semantic_tag.as_deref() == Some("time"));
     let (_, text) = view.snapshot.row::<Text>(id)?;
     (time || children.is_empty()).then_some(text)
+}
+
+#[cfg(feature = "text-links")]
+pub(super) fn has_action(view: &View<'_>, children: &[u32]) -> bool {
+    children.iter().any(|&id| {
+        view.snapshot.item(id).is_some_and(|item| {
+            Kind::of(item.node.kind) == Some(Kind::Text)
+                && (text_action(Kind::Text, view.companion.node(id))
+                    || has_action(view, &item.children))
+        })
+    })
 }
 
 /// Join the texts under `id`. Without `shapes`, stop at a part that has its own box or takes
@@ -84,6 +127,12 @@ impl Paragraph {
             let palette = from.palette.enter(view.companion, id);
             let ink = palette.text_ink(view.snapshot, id).or(from.ink);
             let meta = view.companion.node(id);
+            #[cfg(feature = "text-links")]
+            let owners = self.owners.len();
+            #[cfg(feature = "text-links")]
+            if meta.is_some_and(|m| m.has_press || m.href.is_some() || m.has_hover) {
+                self.owners.push(id);
+            }
             let alpha = palette.opacity(from.alpha, &node, meta);
             let depth = self.backgrounds.len();
             let decoration = self.decoration;
@@ -116,6 +165,8 @@ impl Paragraph {
                 let ink = faded(ink.unwrap_or_else(|| palette.canvas_text()), alpha);
                 self.append(id, raw, space, ink);
             }
+            #[cfg(feature = "text-links")]
+            self.owners.truncate(owners);
             self.backgrounds.truncate(depth);
             self.decoration = decoration;
         }
@@ -146,6 +197,13 @@ impl Paragraph {
                     bytes: start..self.text.len(),
                     ink,
                     backgrounds: self.backgrounds.clone(),
+                    #[cfg(feature = "text-links")]
+                    hits: (!self.owners.is_empty()).then(|| {
+                        Box::new(Hits {
+                            owners: self.owners.as_slice().into(),
+                            rects: Default::default(),
+                        })
+                    }),
                 });
             }
         }
@@ -160,6 +218,57 @@ impl Paragraph {
             last.bytes.end -= 1;
             if last.bytes.is_empty() {
                 self.runs.pop();
+            }
+        }
+    }
+}
+
+#[cfg(feature = "text-links")]
+pub(super) fn fragments(
+    view: &View<'_>,
+    label: Label<'_>,
+    navigation: &Navigation,
+    out: &mut Painted,
+) {
+    let start = out.controls.len();
+    for run in label.runs {
+        let Some(hits) = &run.hits else { continue };
+        for &node in &hits.owners {
+            let meta = view.companion.node(node).unwrap();
+            let inert = navigation.inert(view.snapshot, view.companion, node);
+            for &rect in hits.rects.borrow().iter() {
+                let part = Control {
+                    node,
+                    rect,
+                    clip: label.clip.rect,
+                    pointer_ignored: meta.pointer_ignored,
+                };
+                if meta.has_hover && !inert {
+                    out.hovers.push(part);
+                }
+                if meta.has_press || meta.href.is_some() {
+                    if !inert && out.rows.is_none() {
+                        // Adjacent styles on one line share a single focus ring.
+                        let previous = out.controls[start..]
+                            .iter_mut()
+                            .rev()
+                            .find(|c| c.node == node)
+                            .filter(|c| {
+                                c.rect.y == rect.y
+                                    && c.rect.h == rect.h
+                                    && (c.rect.x + c.rect.w == rect.x
+                                        || rect.x + rect.w == c.rect.x)
+                            });
+                        if let Some(c) = previous {
+                            c.rect = c.rect.span(rect);
+                        } else {
+                            out.controls.push(part);
+                        }
+                    }
+                    if view.places {
+                        out.places.push(part);
+                    }
+                }
             }
         }
     }

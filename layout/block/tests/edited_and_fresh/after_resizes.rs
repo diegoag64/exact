@@ -178,6 +178,106 @@ fn an_edit_after_a_resize_stops_at_a_growing_item_of_a_row() {
     }
 }
 
+/// The edited text keeps its size at the first width, so no box above it changes. The grid at the
+/// second width is left to the general solver, for the word is wider than its column. The next
+/// turn asks for that width again, where the text has one line and not three.
+#[test]
+fn a_resize_that_is_undone_with_an_edit_before_it_leaves_no_layout() {
+    let words = |n| text(style(Display::Block), OFFERED + n);
+    let columns = vec![block(vec![words(1)]), words(1)];
+    let page = |width| sized(px(width), LengthValue::Auto);
+    let tree = node(page(300.), vec![node(grid(Display::Grid, 2), columns)]);
+    let narrow = || Edit::Style(0, page(60.));
+    let undone = Edit::Undone(vec![Edit::Text(3, OFFERED + 3), narrow()]);
+    assert_fresh(tree, &[undone, narrow()]);
+}
+
+/// A growing item is laid out at its content height and then at the height it grows to. The first
+/// layout stays in the cache for the case that the item is asked again.
+#[test]
+fn a_growing_box_keeps_no_content_height_of_an_edit_that_is_undone() {
+    let words = text(style(Display::Block), OFFERED + 5);
+    assert_growing_box_is_fresh(words, 2, &[80.]);
+}
+
+/// The first layout of the growing item gives the height in percent no base and the second does, so
+/// each asks the box between it and the text a question of its own.
+#[test]
+fn a_box_in_a_growing_box_keeps_no_height_of_an_edit_that_is_undone() {
+    let words = text(style(Display::Block), OFFERED + 5);
+    let half = sized(LengthValue::Auto, LengthValue::Percent(0.5));
+    let child = node(half, vec![words]);
+    assert_growing_box_is_fresh(child.clone(), 3, &[80.]);
+    // The second resize of the turn takes the place of the first one's records.
+    assert_growing_box_is_fresh(child, 3, &[80., 300.]);
+}
+
+/// `child` is in the growing item of a page. The text at `at` gets fewer words in a turn that is
+/// undone, and then the page these widths. The new words keep the text's size at the page's first
+/// width and take a line from it at the first of `widths`, which the next turn sets again.
+#[track_caller]
+fn assert_growing_box_is_fresh(child: Node, at: usize, widths: &[f32]) {
+    let page = |width| BoxStyle {
+        size: [px(width), px(400.)],
+        ..flex(FlexDirection::Column)
+    };
+    let item = BoxStyle {
+        flex_grow: 0.5,
+        ..style(Display::Block)
+    };
+    let tree = node(page(300.), vec![node(item, vec![child])]);
+    let mut undone = vec![Edit::Text(at, OFFERED + 3)];
+    undone.extend(widths.iter().map(|&width| Edit::Style(0, page(width))));
+    let again = Edit::Style(0, page(widths[0]));
+    assert_fresh(tree, &[Edit::Undone(undone), again]);
+}
+
+/// The source of so many [`Offered`] words.
+pub const OFFERED: i32 = 1_000_000;
+
+/// Words that tell what they answered at the only width they were asked for, as an app's do. An
+/// edit that finds the same answer there lays nothing out.
+pub struct Offered {
+    words: i32,
+    widths: std::cell::RefCell<std::collections::BTreeSet<LayoutUnit>>,
+}
+
+impl Offered {
+    pub fn new(words: i32) -> Self {
+        let widths = Default::default();
+        Self { words, widths }
+    }
+}
+
+impl MeasureLeaf for Offered {
+    fn natural_block_is_final(&self) -> bool {
+        true
+    }
+    fn text_can_overflow(&self) -> bool {
+        true
+    }
+    fn text_offer(&self, at: Option<LayoutUnit>) -> Result<Option<[LayoutUnit; 3]>, LeafFailure> {
+        if at.is_some() {
+            self.measure([at, None])?;
+        }
+        let widths = self.widths.borrow();
+        let only = widths
+            .first()
+            .filter(|&&width| widths.len() == 1 && width >= units(40));
+        let height = |width| {
+            Words(self.words)
+                .measure([Some(width), None])
+                .map(|m| m.size[1])
+        };
+        only.map(|&width| Ok([width, height(width)?, units(0)]))
+            .transpose()
+    }
+    fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
+        self.widths.borrow_mut().extend(known[0]);
+        Words(self.words).measure(known)
+    }
+}
+
 /// The layouts held after `root` has had each of `widths`.
 fn layouts_after(root: &Node, widths: impl Iterator<Item = BoxStyle>) -> usize {
     let mut registry = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
@@ -200,4 +300,66 @@ fn layouts_after(root: &Node, widths: impl Iterator<Item = BoxStyle>) -> usize {
         while !job.commit_txn(&mut whole()) {}
     }
     job.arena().fragment_count()
+}
+
+/// The second width finds a layout again that the first one made. The box around it asks for it
+/// on the fast path and then by the general solver, which records at once.
+#[test]
+fn a_layout_found_by_both_solvers_is_recorded_after_two_widths() {
+    let width = |n| Edit::Style(0, sized(px(n), LengthValue::Auto));
+    let words = |n| text(style(Display::Block), n);
+    let mut full = flex(FlexDirection::Row);
+    full.size[1] = LengthValue::Percent(1.);
+    let mut low = style(Display::Block);
+    low.max_size[1] = px(50.);
+    let half = node(
+        sized(LengthValue::Percent(0.5), LengthValue::Auto),
+        vec![words(1)],
+    );
+    let item = node(
+        style(Display::Block),
+        vec![half, node(full, vec![text(low, 7)])],
+    );
+    let page = node(
+        sized(px(60.), LengthValue::Auto),
+        vec![node(grid(Display::Grid, 2), vec![item])],
+    );
+    let row = Edit::Style(2, flex(FlexDirection::Row));
+    let edits = [
+        row,
+        width(260.),
+        width(165.),
+        Edit::Text(4, 3),
+        Edit::Text(6, 5),
+    ];
+    assert_fresh(page, &edits);
+}
+
+/// The proof that a list keeps its content height looks at 64 boxes at most, and an item that
+/// has been proven counts as one of them. So the first layout has to ask for a proof of each item.
+#[test]
+fn a_resize_takes_the_height_of_a_long_list_as_it_does_that_of_a_short_one() {
+    let work = [10, 20, 40].map(|lines| {
+        let words = |n| text(style(Display::Block), n);
+        // The general solver lays out both rows. The grid has no proof without a walk to it.
+        let mut row = flex(FlexDirection::Row);
+        row.flex_wrap = FlexWrap::WrapReverse;
+        let line = || {
+            let grid = node(style(Display::Grid), vec![]);
+            node(
+                column(),
+                vec![node(row.clone(), vec![words(9), grid, words(3)])],
+            )
+        };
+        let mut last = style(Display::Block);
+        last.align_self = AlignSelf::LastBaseline;
+        let list = node(column(), (0..lines).map(|_| line()).collect());
+        let page = node(flex(FlexDirection::Row), vec![list, text(last, 2)]);
+        let edits = [310., 330., 350.].map(|width| Edit::Style(0, wide_column(width)));
+        assert_fresh(node(wide_column(300.), vec![page]), &edits)[0].clone()
+    });
+    for resize in 1..=3 {
+        let [short, middle, long] = [0, 1, 2].map(|i| work[i][resize]);
+        assert_eq!(long - middle, 2 * (middle - short), "{work:?}");
+    }
 }

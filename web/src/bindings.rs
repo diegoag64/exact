@@ -762,7 +762,9 @@ pub(crate) fn keep(
 ) -> String {
     let deps = crate::shapes::inputs(plan, scope, deps);
     if scope.flat {
-        let compute = census.view_functions.callback(plan, scope, body);
+        let compute = census
+            .view_functions
+            .callback(plan, scope, &census.css_sheet, body);
         format!("kept({id},k,{deps},{compute})")
     } else {
         format!("kept({id},k,{deps},()=>{body})")

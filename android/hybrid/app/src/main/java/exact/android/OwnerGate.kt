@@ -175,12 +175,13 @@ internal inline fun publishAppliedScene(
         commitPlacement()
         applyAuthoredScroll()
     }
-    syncImages()
     // The first video projection needs the same translation sample as the canvas.
     val syncPlain = !isPosOnly && !hasNativeViews
     if (syncPlain) syncGestures()
     syncVideo()
     if (syncPlain) syncDialogs()
+    // Image demand uses the opacity sampled by the canvas that draws each box.
+    syncImages()
     if (hasFields) syncFields()
     if (!isPosOnly && hasCommands) applyCommands()
     registerSplashExit()
@@ -247,14 +248,34 @@ internal fun ArrayList<OwnerSettleWaiter>.takeReadyOnNoDelta(
     return ready
 }
 
-/** The handler always delivers. A pending frame may take the same results first. */
-internal class OwnerResults(private val wake: (Runnable) -> Unit) {
+/**
+ * The handler always delivers. A pending frame may take the same results first.
+ *
+ * While a frame timer runs, each turn's scene gets a frame of its own. A result that arrives
+ * while the scene before it is still [undrawn] comes back [afterFrame]. Applying it at once would
+ * draw two turns as one whenever a turn ends just after the display's frame.
+ */
+internal class OwnerResults(
+    private val undrawn: () -> Boolean = { false },
+    private val afterFrame: (Runnable) -> Unit = {},
+    private val wake: (Runnable) -> Unit,
+) {
     @Volatile private var ready: Batch? = null
 
     private inner class Batch(val first: Runnable) : Runnable {
         var rest: ArrayList<Runnable>? = null
+        private var waited = false
 
         override fun run() {
+            if (!waited && ready === this && undrawn()) {
+                waited = true
+                afterFrame(this)
+            } else {
+                deliver()
+            }
+        }
+
+        fun deliver() {
             synchronized(this@OwnerResults) {
                 if (ready !== this) return
                 ready = null
@@ -279,7 +300,7 @@ internal class OwnerResults(private val wake: (Runnable) -> Unit) {
     }
 
     fun beforeDraw() {
-        ready?.run()
+        ready?.deliver()
     }
 }
 

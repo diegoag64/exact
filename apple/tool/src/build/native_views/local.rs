@@ -6,7 +6,7 @@ use crate::{root, strings};
 pub use exact_apple_stamp::plist::APPLE_SIGN_IN;
 use exact_apple_stamp::{plist::Entitlements, SdkTarget};
 pub use exact_module_schema::local::passkeys::GRANT as PASSKEYS;
-pub use exact_module_schema::local::protocol_routes;
+pub use exact_module_schema::local::{approves, protocol_routes, ICLOUD_DOCUMENTS};
 use exact_module_schema::{codegen, local, Target};
 use exact_plan::Plan;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,9 +28,8 @@ pub struct Packages {
     pub passkey_domain: Option<String>,
     /// The Bonjour services that the app can search for.
     service_types: BTreeSet<String>,
-    /// Grants of iOS modules, some of which sign entitlements, each with the iCloud
-    /// container that its line names.
-    ios_grants: BTreeMap<String, Option<String>>,
+    /// Each signing grant and its optional iCloud container.
+    signing_grants: BTreeMap<String, Option<String>>,
     pub(in crate::build) receipt: Option<Vec<u8>>,
     graph: super::sdk::Graph,
     lock: PathBuf,
@@ -72,16 +71,26 @@ struct Provider {
     library: Option<Library>,
 }
 
-pub fn has_calls(plan: &Plan) -> bool {
+/// The calls of the app's own modules and of the packages whose Swift the build links.
+pub(crate) fn calls(plan: &Plan) -> impl Iterator<Item = &exact_plan::ModulesRow> {
     plan.modules
         .iter()
-        .any(|m| plan.str(m.package).starts_with("local/"))
+        .filter(|m| plan.str(m.package).starts_with("local/"))
+}
+
+/// The views of the same modules and packages.
+pub(crate) fn views(plan: &Plan) -> impl Iterator<Item = &exact_plan::ViewsRow> {
+    plan.views
+        .iter()
+        .filter(|v| plan.str(v.package).starts_with("local/"))
+}
+
+pub fn has_calls(plan: &Plan) -> bool {
+    calls(plan).next().is_some()
 }
 
 pub fn has_views(plan: &Plan) -> bool {
-    plan.views
-        .iter()
-        .any(|v| plan.str(v.package).starts_with("local/"))
+    views(plan).next().is_some()
 }
 
 /// Whether the Mac shows definitions beside the words of its views.
@@ -345,13 +354,12 @@ fn resolve_packages(
         }
         let access = provider.access;
         result.apple_sign_in |= access.names.iter().any(|name| name == APPLE_SIGN_IN);
-        if target == Target::Ios {
-            let container = |name: &String| access.container(name).map(str::to_owned);
-            let grants = access
-                .names
-                .iter()
-                .map(|name| (name.clone(), container(name)));
-            result.ios_grants.extend(grants);
+        for name in &access.names {
+            if target == Target::Ios || (target == Target::Macos && name == ICLOUD_DOCUMENTS) {
+                result
+                    .signing_grants
+                    .insert(name.clone(), access.container(name).map(str::to_owned));
+            }
         }
         result.temporary_files |= provider.temporary_files;
         result.picked_files |= provider.picked_files;
@@ -690,7 +698,7 @@ impl Packages {
             account,
         );
         let development = sdk == SdkTarget::Simulator || development;
-        for (name, container) in &self.ios_grants {
+        for (name, container) in &self.signing_grants {
             entitlements.enable_device(name, container.as_deref(), development);
         }
         if self.apple_sign_in {
@@ -705,8 +713,9 @@ impl Packages {
         entitlements
     }
 
-    pub(in crate::build) fn start_activities_by_push(&mut self, frequent: bool) {
-        (self.push_start, self.live_activities) = (true, true);
+    pub(in crate::build) fn show_activities(&mut self, push: bool, frequent: bool) {
+        self.live_activities = true;
+        self.push_start = push;
         if frequent {
             self.flags.insert("NSSupportsLiveActivitiesFrequentUpdates");
         }
@@ -976,9 +985,21 @@ impl Packages {
         Ok(None)
     }
 
+    pub fn macos_icloud(&self, id: &str, development: bool) -> BTreeMap<String, serde_json::Value> {
+        self.signing_grants
+            .get(ICLOUD_DOCUMENTS)
+            .map_or_else(BTreeMap::new, |container| {
+                local::ios_entitlements(ICLOUD_DOCUMENTS, id, container.as_deref(), development)
+            })
+    }
+
+    pub fn refuses_dev_host(&self) -> bool {
+        self.apple_sign_in || self.signing_grants.contains_key(ICLOUD_DOCUMENTS)
+    }
+
     /// A Mac app needs a provisioning profile for these entitlements.
     pub fn needs_profile(&self) -> bool {
-        self.apple_sign_in || self.passkey_domain.is_some()
+        self.refuses_dev_host() || self.passkey_domain.is_some()
     }
 
     pub fn can_reuse_host(&self) -> bool {
@@ -1016,9 +1037,11 @@ impl Packages {
         ctx: &Build<'_>,
         sources: &mut Vec<PathBuf>,
     ) -> Result<Vec<String>, String> {
-        return_if!(!self.can_reuse_host() => self.attach(ctx, sources));
-        let help = crate::run("xcrun", &strings(&["swiftc", "-help-hidden"]))?;
-        self.attach_swift(ctx, sources, Some(&help), false)
+        crate::stage("compiling the app's Swift modules", || {
+            return_if!(!self.can_reuse_host() => self.attach(ctx, sources));
+            let help = crate::run("xcrun", &strings(&["swiftc", "-help-hidden"]))?;
+            self.attach_swift(ctx, sources, Some(&help), false)
+        })
     }
 
     /// The names of the resource bundles in the providers' folders.

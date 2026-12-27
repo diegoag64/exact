@@ -857,9 +857,7 @@ fn a_selection_action_follows_the_editor_it_names() {
         "selection separator",
         "edit selection",
         " selection",
-        "only",
         "only selection",
-        "view only",
     ] {
         let source = view.replace(r#""selection""#, &format!("{placement:?}"));
         refused(

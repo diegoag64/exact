@@ -5,9 +5,6 @@ import Foundation
 private let macFontWeights: [NSFont.Weight] = [
   .ultraLight, .thin, .light, .regular, .medium, .semibold, .bold, .heavy, .black,
 ]
-private let macTabularNumbers: [NSFontDescriptor.FeatureKey: Int] = [
-  .typeIdentifier: kNumberSpacingType, .selectorIdentifier: kMonospacedNumbersSelector,
-]
 
 func macTextWeight(_ css: UInt32) -> NSFont.Weight {
   let clamped = min(8, max(0, CGFloat(css) / 100.0 - 1.0))
@@ -56,9 +53,9 @@ func macDesign(_ points: CGFloat, _ weight: UInt32, _ slant: UInt32, _ family: U
 }
 
 func macNumericFont(_ font: NSFont, _ numeric: UInt32) -> NSFont {
-  guard numeric == 1 else { return font }
+  guard numeric & 7 != 0 else { return font }
   return NSFont(
-    descriptor: font.fontDescriptor.addingAttributes([.featureSettings: [macTabularNumbers]]),
+    descriptor: font.fontDescriptor.addingAttributes([.featureSettings: fontFeatures(numeric)]),
     size: font.pointSize) ?? font
 }
 
@@ -640,6 +637,7 @@ struct MacLabel: Hashable {
   let clamp: Int
   let clips, ellipsis: Bool
   fileprivate let keepsEnd: Bool
+  fileprivate let tightening: Bool?
   let inset: CGPoint
   let insetSize: CGSize
   let font: NSFont
@@ -650,6 +648,9 @@ struct MacLabel: Hashable {
   var text: String { source.value }
   /// Whether the ellipsis goes in the middle of the line.
   var cutsMiddle: Bool { macosHasMiddleEllipsis && keepsEnd }
+  /// Whether AppKit may draw a line with closer letters before it cuts it. By default it does so
+  /// to letters without spacing.
+  var tightens: Bool { tightening ?? (spacing == 0) }
 
   func contentRect(_ bounds: CGRect) -> CGRect {
     CGRect(
@@ -711,7 +712,8 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
   func configure(
     text: String, font: NSFont, lightInk: UInt32, darkInk: UInt32, hasInk: Bool,
     alignment: NSTextAlignment, decoration: UInt32, spacing: Float, lineHeight: CGFloat?,
-    clamp: Int, ellipsis: Bool, keepsEnd: Bool = false, whitespace: UInt32,
+    clamp: Int, ellipsis: Bool, keepsEnd: Bool = false, tightening: Bool? = nil,
+    whitespace: UInt32,
     paint: ExactScenePaint? = nil,
     runs: MacInlineRuns = MacInlineRuns(), insets: NSEdgeInsets = NSEdgeInsets(),
     smoothing: MacSmoothing = MacSmoothing(), language: TextLanguage = TextLanguage()
@@ -722,7 +724,8 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
       alignment: alignment, decoration: decoration, spacing: spacing, lineHeight: lineHeight,
       clamp: effectiveClamp,
       clips: !macWhitespaceWraps(whitespace) && !(ellipsis && effectiveClamp == 1),
-      ellipsis: ellipsis, keepsEnd: keepsEnd, inset: CGPoint(x: insets.left, y: insets.top),
+      ellipsis: ellipsis, keepsEnd: keepsEnd, tightening: tightening,
+      inset: CGPoint(x: insets.left, y: insets.top),
       insetSize: CGSize(width: insets.left + insets.right, height: insets.top + insets.bottom),
       font: font, smoothing: smoothing, language: language,
       source: MacLabelText(value: displayed), runs: runs)
@@ -762,6 +765,10 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
   {
     let style = label.lineHeight.map(macParagraphStyle) ?? NSMutableParagraphStyle()
     style.alignment = label.alignment
+    if label.ellipsis {
+      style.allowsDefaultTighteningForTruncation =
+        label.tightening ?? (label.spacing == 0 && !hasSpacedRun(label.runs))
+    }
     if label.clips { style.lineBreakMode = .byClipping }
     if label.runs.joined != nil, let styled = label.runs.attributed(style, color, dark ?? isDark) {
       return strutted(styled, label.font as CTFont)
@@ -990,8 +997,7 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
     }
   }
 
-  // The runs that AppKit shortens into one line, and that line's metrics. AppKit tightens letters
-  // without spacing first.
+  // The runs that AppKit shortens into one line, and that line's metrics.
   func shortenedLine(
     _ text: NSAttributedString, from start: Int, to end: Int, _ label: MacLabel
   ) -> (text: NSAttributedString, ascent: CGFloat, descent: CGFloat, leading: CGFloat) {
@@ -1000,13 +1006,15 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
         from: NSRange(location: start, length: end - start)))
     let paragraph = NSMutableParagraphStyle()
     (paragraph.alignment, paragraph.lineBreakMode, paragraph.allowsDefaultTighteningForTruncation) =
-      (label.alignment, .byTruncatingTail, label.spacing == 0)
+      (label.alignment, .byTruncatingTail, label.tightens)
     // AppKit positions the baseline using every font before the first
     // hard break, even those it later replaces with the ellipsis.
     let first = (line.string as NSString).lineRange(for: NSRange(location: 0, length: 0))
     var (asc, desc, lead): (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
     line.enumerateAttributes(in: first) { attrs, _, _ in
-      if attrs[.kern] != nil { paragraph.allowsDefaultTighteningForTruncation = false }
+      if label.tightening == nil, attrs[.kern] != nil {
+        paragraph.allowsDefaultTighteningForTruncation = false
+      }
       guard let font = attrs[.font] as? NSFont else { return }
       (asc, desc, lead) = (
         max(asc, font.ascender), max(desc, -font.descender), max(lead, font.leading)
@@ -1043,7 +1051,7 @@ final class SceneTextView: MacTextBox, MacTextRaster, MacBorderSurface, MacAcces
     (paragraph.alignment, paragraph.lineBreakMode, paragraph.allowsDefaultTighteningForTruncation) =
       (
         label.alignment, label.cutsMiddle ? .byTruncatingMiddle : .byTruncatingTail,
-        label.spacing == 0
+        label.tightens
       )
     let font = label.font
     var attrs = text.attributes(at: start, effectiveRange: nil)
@@ -1230,3 +1238,5 @@ class SceneBitmapView: SceneDrawingView {
 
 // A paragraph with an element that hears the pointer links the concrete overload.
 @MainActor @inline(__always) private func hoverHit<T>(_: T, _: NSPoint) -> Bool { false }
+
+@inline(__always) private func hasSpacedRun<T>(_: T) -> Bool { false }

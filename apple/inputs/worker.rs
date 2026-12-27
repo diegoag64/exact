@@ -150,6 +150,7 @@ enum WorkerSignal {
     #[cfg(exact_delivery_check)]
     Delivery(u8, u64, bool),
     Deadline(ArmedDeadline, f64),
+    Frames(f64),
     #[cfg(exact_wall_clock)]
     WallClock,
     #[cfg(any(exact_page, test))]
@@ -157,8 +158,6 @@ enum WorkerSignal {
         focused: bool,
         hidden: bool,
     },
-    #[cfg(any(exact_activities, test))]
-    Activities(String),
     #[cfg(all(exact_host_appkit, exact_native))]
     Shortcut(Target, ShownIdentity, u64),
     #[cfg(exact_canvas_images)]
@@ -352,24 +351,15 @@ impl WorkerCore {
                         Err(_) => Verdict::CommitRefused,
                     }
                 }
-                #[cfg(any(exact_activities, test))]
-                Some(WorkerSignal::Activities(json)) => {
-                    let changed = self.loaded.engine.try_update_host_facts(|facts| {
-                        facts.activities_json = Some(json);
-                        Ok(())
-                    });
-                    match changed {
-                        Ok(true) => self.run(),
-                        Ok(false) => Verdict::Accepted,
-                        Err(_) => Verdict::CommitRefused,
-                    }
-                }
                 #[cfg(exact_delivery_check)]
                 Some(WorkerSignal::Delivery(status, seq, staged)) => {
                     self.loaded.engine.delivery_checked(status, seq, staged)
                 }
                 Some(WorkerSignal::Deadline(arm, now_ms)) => {
                     self.loaded.engine.post_deadline(arm, now_ms)
+                }
+                Some(WorkerSignal::Frames(interval_ms)) => {
+                    self.loaded.engine.present_frames(interval_ms)
                 }
                 #[cfg(exact_canvas_images)]
                 Some(WorkerSignal::ImageSizes(sizes)) => self.loaded.engine.image_sizes(&sizes),

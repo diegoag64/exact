@@ -19,6 +19,27 @@ import android.text.TextUtils
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
+internal fun ExactCanvasView.isStackedVideo(node: SceneNode) =
+    VIDEO_ALPHA && node.kind == KIND_VIDEO && videoPaint?.stacked?.invoke(node, null, 0f, 0f) == true
+
+internal fun ExactCanvasView.poster(node: SceneNode, wPx: Float, hPx: Float): Bitmap? =
+    if (VIDEO_POSTER && node.kind == KIND_VIDEO && node.imageUrl.isNotEmpty() && wPx > 0f && hPx > 0f &&
+        filmShows?.invoke(node.id) != true
+    ) imageBitmap(node, wPx, hPx) else null
+
+/** Whether the canvas draws a video itself, so it clears no shape for the view behind it. */
+internal fun ExactCanvasView.drawsVideo(node: SceneNode, wPx: Float, hPx: Float) =
+    isStackedVideo(node) || (VIDEO_POSTER && poster(node, wPx, hPx) != null)
+
+internal fun ExactCanvasView.imageBitmap(node: SceneNode, wPx: Float, hPx: Float): Bitmap? {
+    val requestW = scene.keyboardMotion.imageWidth(node)?.times(density) ?: if (node.animatingLayout) node.width * density else wPx
+    val requestH = scene.keyboardMotion.imageHeight(node)?.times(density) ?: if (node.animatingLayout) node.height * density else hPx
+    val fit = if (IMAGE_BLUR) scene.imageFit(node, density) else node.objectFit
+    val ready = scene.pictureFor(node, requestW, requestH) { w, h -> images.getOrFetch(node.imageUrl, w, h, fit) }
+    val sharp = if (SHARED_ELEMENTS) scene.shared.picture(node, ready) else ready
+    return if (IMAGE_BLUR) scene.shownImage(node, sharp) else sharp
+}
+
 /** Whether a line that is wider than the box is cut at its edges, without an ellipsis. */
 internal val SceneNode.cutsLine: Boolean get() = singleLine && !ellipsize
 
@@ -31,11 +52,13 @@ internal fun SceneNode.newRecording() = RenderNode("node-$id").also {
     renderNode = it
 }
 
+/** [clip] cuts to the clip box of [node]. */
 internal inline fun Canvas.drawLabel(
     node: SceneNode,
     density: Float,
     wPx: Float,
     hPx: Float,
+    clip: () -> Unit,
     overflows: (Float) -> Boolean,
     drawGlyphs: () -> Boolean,
     drawText: (Float) -> Unit,
@@ -43,9 +66,12 @@ internal inline fun Canvas.drawLabel(
     val edges = node.fieldHints
     val width = (if (edges == null) node.width else node.width - edges.left - edges.right).coerceAtLeast(0f) * density
     var saved = -1
-    // The ink of a line that fits can still reach past the box, as an italic letter's does.
     val resizing = node.animatingLayout && (node.shownWidth != node.width || node.shownHeight != node.height)
-    if (resizing || (node.cutsLine && (node.clipEnabled || overflows(width)))) {
+    if (node.clipEnabled) {
+        saved = save()
+        clip()
+    } else if (resizing || node.cutsLine && overflows(width)) {
+        // The ink of a line that fits can still reach past the box, as an italic letter's does.
         saved = save()
         clipRect(0f, 0f, wPx, hPx)
     }
@@ -61,6 +87,11 @@ internal inline fun Canvas.drawLabel(
     if (saved >= 0) restoreToCount(saved)
 }
 
+internal val SceneNode.isRound: Boolean get() = radiusTL > 0f || radiusTR > 0f || radiusBR > 0f || radiusBL > 0f
+
+/** Whether the clip box cuts the content. A scroller with square corners cuts to its whole viewport instead. */
+internal val SceneNode.cutsToClipBox: Boolean get() = clipEnabled && (isRound || !isScrollable)
+
 /**
  * Reusable HWUI drawing primitives and scratch buffers owned per [ExactCanvasView] instance:
  * fills, borders, video cutout shapes, rounded hardware `BitmapShader` images, and single-line /
@@ -74,7 +105,8 @@ internal class CanvasPrimitives(
 ) : BackdropCanvas() {
     val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private var clearVideoPaint: Paint? = null
-    private val rectFillPaint = Paint().apply { style = Paint.Style.FILL }
+    // Paint() can antialias a fraction of the background past the whole-pixel clip.
+    private val rectFillPaint = Paint(0)
     val strokePaint = BorderStroke(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -383,8 +415,7 @@ internal class CanvasPrimitives(
     /** Cuts to what [node] shows of its content: its viewport, its clip box or both. */
     fun clipContent(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float) {
         if (node.isScrollable) canvas.clipRect(0f, 0f, wPx, hPx)
-        val hasRadius = node.radiusTL > 0f || node.radiusTR > 0f || node.radiusBR > 0f || node.radiusBL > 0f
-        if (node.clipEnabled && (hasRadius || !node.isScrollable)) clipChildren(canvas, node, wPx, hPx, hasRadius)
+        if (node.cutsToClipBox) clipChildren(canvas, node, wPx, hPx, node.isRound)
     }
 
     /** Cuts to the clip box of [node], or to the inner edge of its borders after its last child has left. */
@@ -414,8 +445,10 @@ internal class CanvasPrimitives(
         }
     }
 
-    fun drawBorders(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, hasRadius: Boolean) {
-        if (!hasBorder(node)) return
+    /** An [opacity] below one is for a box that no layer fades. */
+    fun drawBorders(canvas: Canvas, node: SceneNode, wPx: Float, hPx: Float, hasRadius: Boolean, opacity: Float = 1f) {
+        if (!hasBorder(node) || opacity <= 0f) return
+        val layer = if (opacity < 0.999f) canvas.saveLayerAlpha(0f, 0f, wPx, hPx, (opacity * 255f).roundToInt()) else -1
         drawBoxBorders(
             canvas = canvas,
             wPx = wPx,
@@ -433,6 +466,7 @@ internal class CanvasPrimitives(
             strokePaint = strokePaint,
             fillPaint = fillPaint,
         )
+        if (layer >= 0) canvas.restoreToCount(layer)
     }
 
     fun drawFittedBitmap(

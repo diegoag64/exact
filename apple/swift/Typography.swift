@@ -38,7 +38,7 @@ func wholeLines(_ total: CGFloat, _ line: CGFloat, _ gap: CGFloat) -> CGFloat {
 func lineAttributes(
   _ font: UIFont, _ height: CGFloat?, _ alignment: NSTextAlignment,
   _ mode: NSLineBreakMode = .byWordWrapping, _ spacing: CGFloat = 0,
-  _ direction: NSWritingDirection = .natural, hyphenate: Bool = false
+  _ direction: NSWritingDirection = .natural, hyphenate: Bool = false, tightening: Bool = false
 ) -> [NSAttributedString.Key: Any] {
   let (p, tab) = (NSMutableParagraphStyle(), (" " as NSString).size(withAttributes: [.font: font]))
   (p.alignment, p.lineBreakMode, p.baseWritingDirection, p.tabStops, p.defaultTabInterval) = (
@@ -47,6 +47,7 @@ func lineAttributes(
   var attributes: [NSAttributedString.Key: Any] = [
     .font: font, .paragraphStyle: p, .baselineOffset: 0,
   ]
+  p.allowsDefaultTighteningForTruncation = tightening
   p.lineSpacing = lineRoom(height)
   if let height = fixedLine(height) {
     (p.minimumLineHeight, p.maximumLineHeight) = (height, height)
@@ -251,6 +252,7 @@ class TypographyLabel: PlainTypographyLabel {
     if paint { label.textColor = textColor.resolvedColor(with: traitCollection) }
     let content = wrapHints ? attributedText.map { prewrappedLayout($0) } : attributedText
     (label.attributedText, label.numberOfLines) = (content, numberOfLines)
+    copyTightening(self, label)
     return label
   }
   override func didMoveToSuperview() {
@@ -315,6 +317,7 @@ extension SessionView {
   func cachedTypographyFont(_ base: UIFont, _ weight: UInt32, _ slant: UInt32, _ numeric: UInt32)
     -> UIFont
   {
+    let numeric = numeric & 7
     guard weight != 0 || slant != 0 || numeric != 0 else { return base }
     let (cache, key) = (
       typoCache, TypographyFontKey(base: base, weight: weight, slant: slant, numeric: numeric)
@@ -358,6 +361,7 @@ extension SessionView {
     let cached = label as? PlainTypographyLabel
     typo?.contentInsets = textInsets(id)
     let row = textStyle(id)
+    applyTightening(label, row?.numeric ?? 0)
     let authored = row.flatMap { $0.line_height_set == 0 ? nil : CGFloat($0.line_height) }
     let gap = lineRoom(authored)
     let height = fixedLine(authored)
@@ -393,10 +397,12 @@ extension SessionView {
       if label.attributedText?.isEqual(to: paragraph) != true { label.attributedText = paragraph }
       return
     }
+    let tightening = tightens(row?.numeric ?? 0) ?? false
     let packed =
       UInt64(label.textAlignment.rawValue & 0xff) | (UInt64(mode.rawValue & 0xff) << 8)
       | (UInt64(dir.rawValue & 0xff) << 16) | (UInt64(dec) << 24)
       | (height != nil ? 1 << 56 : 0) | (hyphenate ? 1 << 57 : 0) | (trimmed ? 1 << 58 : 0)
+      | (tightening ? 1 << 59 : 0)
     let cache = typoCache
     var key = TypographyAttrKey(
       font: label.font, height: Double(authored ?? 0).bitPattern,
@@ -428,7 +434,8 @@ extension SessionView {
     var attributes = cache.attrs[key]
     if attributes == nil {
       attributes = lineAttributes(
-        label.font, line, label.textAlignment, mode, spacing, dir, hyphenate: hyphenate)
+        label.font, line, label.textAlignment, mode, spacing, dir, hyphenate: hyphenate,
+        tightening: tightening)
       attributes?.merge(textDecoration(dec)) { _, new in new }
       if cache.attrs.count == 128 { cache.attrs.removeAll(keepingCapacity: true) }
       cache.attrs[key] = attributes
@@ -440,6 +447,7 @@ extension SessionView {
   }
   func resetRecycledTypography(_ view: UIView) {
     guard let label = view as? UILabel else { return }
+    applyTightening(label, 0)
     if let typo = label as? TypographyLabel {
       typo.contentInsets = .zero
       typo.wrapHints = false
@@ -513,17 +521,14 @@ func paragraphText(_ source: NSAttributedString, _ whitespace: UInt32) -> NSAttr
   return result
 }
 func typographyFont(_ base: UIFont, _ slant: UInt32, _ numeric: UInt32) -> UIFont {
-  guard slant != 0 || numeric != 0 else { return base }
+  guard slant != 0 || numeric & 7 != 0 else { return base }
   let traits = base.fontDescriptor.symbolicTraits.union(
     slant == SceneKernelFontStyle.italic.rawValue ? .traitItalic : [])
   guard var descriptor = base.fontDescriptor.withSymbolicTraits(traits) else {
     preconditionFailure("platform font has no requested traits; provide a matching descriptor")
   }
-  if numeric == SceneKernelFontVariantNumeric.tabularnums.rawValue {
-    let t: [UIFontDescriptor.FeatureKey: Int] = [
-      .type: kNumberSpacingType, .selector: kMonospacedNumbersSelector,
-    ]
-    descriptor = descriptor.addingAttributes([.featureSettings: [t]])
+  if numeric & 7 != 0 {
+    descriptor = descriptor.addingAttributes([.featureSettings: fontFeatures(numeric)])
   }
   return UIFont(descriptor: descriptor, size: base.pointSize)
 }

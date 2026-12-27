@@ -456,6 +456,84 @@ fn an_item_over_its_maximum_shrinks_from_the_width_of_its_content() {
     }
 }
 
+/// The automatic minimum of an item is over its flex basis (CSS Flexbox 1 §4.5), and breaks the
+/// line or takes from the others. The places and widths are Chromium's.
+#[test]
+fn an_item_wider_than_its_flex_basis_has_the_width_of_its_longest_word() {
+    // The row's width, whether it wraps, its items' words, factors, basis and maximum, and their
+    // places and widths.
+    let none = f32::INFINITY;
+    type Item = (i32, [f32; 2], f32, f32);
+    let cases: [(f32, bool, &[Item], &[[f64; 3]]); 4] = [
+        (
+            200.,
+            false,
+            &[(3, [0., 1.], 20., none), (10, [0., 1.], 50., none)],
+            &[[0., 0., 40.], [40., 0., 50.]],
+        ),
+        (
+            100.,
+            true,
+            &[
+                (2, [1., 1.], 0., none),
+                (3, [1., 1.], 10., none),
+                (1, [0., 0.], 30., none),
+            ],
+            &[[0., 0., 45.], [45., 0., 55.], [0., 48., 40.]],
+        ),
+        (
+            60.,
+            false,
+            &[(2, [0., 1.], 30., none), (2, [0., 1.], 50., none)],
+            &[[0., 0., 40.], [40., 0., 40.]],
+        ),
+        (
+            90.,
+            true,
+            &[
+                (5, [0., 1.], 20., 30.),
+                (5, [0., 1.], 20., none),
+                (5, [0., 1.], 60., none),
+            ],
+            &[[0., 0., 30.], [30., 0., 40.], [0., 80., 60.]],
+        ),
+    ];
+    for (width, wraps, items, expected) in cases {
+        let (fast, reference, took_fast) = solve(|| {
+            let mut tree = SimpleTree::default();
+            let line = row(|s| {
+                s.size[0] = LengthValue::Px(width);
+                if wraps {
+                    s.flex_wrap = FlexWrap::Wrap;
+                }
+            });
+            let root = tree.insert(None, line);
+            for &(words, [grow, shrink], basis, max) in items {
+                let item = row(|s| {
+                    (s.flex_grow, s.flex_shrink) = (grow, shrink);
+                    s.flex_basis = LengthValue::Px(basis);
+                    s.min_size[0] = LengthValue::Auto;
+                    if max < none {
+                        s.max_size[0] = LengthValue::Px(max);
+                    }
+                });
+                let item = tree.insert(Some(root), item);
+                text(&mut tree, item, words, |s| s.flex_shrink = 1.);
+            }
+            (tree, root)
+        });
+        assert_eq!(shapes(&fast), shapes(&reference), "{width} {items:?}");
+        let children = &fast.fragments[fast.root.0 as usize].children;
+        let boxes = children.iter().map(|c| {
+            let at = [c.offset.x, c.offset.y];
+            let width = fast.fragments[c.fragment.0 as usize].size.width;
+            [at[0], at[1], width].map(LayoutUnit::to_f64)
+        });
+        assert_eq!(boxes.collect::<Vec<_>>(), expected, "{width} {items:?}");
+        assert!(took_fast, "{width} {items:?}");
+    }
+}
+
 /// An item narrower than its content is laid out at that width only, not at its content's first.
 #[test]
 fn a_line_that_shrinks_its_item_costs_what_one_with_room_does() {

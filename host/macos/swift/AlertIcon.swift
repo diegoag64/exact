@@ -59,7 +59,8 @@ struct MacAlertIcon {
       }
       image =
         macTemplateIcon(picture.symbol, side, tint: tint)
-        ?? NSImage(systemSymbolName: picture.symbol, accessibilityDescription: nil)?
+        ?? symbolNamed(
+          picture.symbol, { NSImage(systemSymbolName: $0, accessibilityDescription: nil) })?
         .withSymbolConfiguration(config)
     } else {
       image = nil

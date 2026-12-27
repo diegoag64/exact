@@ -38,6 +38,9 @@ pub use view::{STYLE_PROPS, STYLE_SHORTHANDS};
 pub const BOUND_DIALOG_CLOSE: &str = "@__dialog_close_";
 /// Name prefix of the generated action that an assignment to a bound item calls.
 pub const BOUND_DIALOG_SET: &str = "@__present_";
+/// Name prefix of the state that holds the `value` of the button that closes a dialog, and of the
+/// action that stores it.
+pub const BOUND_DIALOG_VALUE: &str = "@__dialog_value_";
 /// Synthesized root viewport resource that `@media` rows read (`LLP 1223.001` D2).
 pub const EXACT_RM_RESOURCE: &str = "@exact_rm";
 /// Synthesized shape for `@exact_rm`, with the fields its rows read (`LLP 1223.001` D2).

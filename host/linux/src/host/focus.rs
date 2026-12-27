@@ -62,9 +62,15 @@ impl<
         item.is_some_and(|i| i.node.flags & flag::LAYOUTRTL != 0)
     }
 
+    /// A text or box that takes input through its own press handler or link.
+    pub fn text_action(&self, node: u32) -> bool {
+        self.kind(node)
+            .is_some_and(|kind| crate::paint::text_action(kind, self.companion.node(node)))
+    }
+
     /// A button, or a box an author made pressable.
     pub(super) fn button(&self, node: u32) -> bool {
-        matches!(self.kind(node), Some(Kind::Button | Kind::Pressable))
+        self.text_action(node) || matches!(self.kind(node), Some(Kind::Button | Kind::Pressable))
     }
 
     pub(super) fn pressable(&self, node: u32) -> bool {
@@ -72,7 +78,11 @@ impl<
         let flagged = item.is_some_and(|item| item.node.flags & flag::PRESSABLE != 0);
         #[cfg(feature = "toggles")]
         let flagged = flagged || self.kind(node) == Some(Kind::Select);
-        flagged || self.companion.nodes.get(&node).is_some_and(|m| m.has_press)
+        flagged
+            || self
+                .companion
+                .node(node)
+                .is_some_and(|m| m.has_press || (m.href.is_some() && self.text_action(node)))
     }
 
     /// A node that is focusable for its handlers alone: not a control, a field or a
@@ -142,8 +152,8 @@ impl<
         };
         let reachable = |node: u32| {
             let flags = self.snapshot.item(node).map_or(0, |item| item.node.flags);
-            let takes =
-                flags & flag::DISABLED == 0 && flags & (flag::FOCUSABLE | flag::EDITABLE) != 0;
+            let takes = flags & flag::DISABLED == 0
+                && (flags & (flag::FOCUSABLE | flag::EDITABLE) != 0 || self.text_action(node));
             takes
                 && self.companion.nodes.get(&node).is_none_or(|meta| {
                     !meta.negative_tab_index()

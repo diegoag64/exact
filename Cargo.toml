@@ -17,6 +17,7 @@ members = [
     "apple/shown",
     "apple/delivery",
     "apple/auth",
+    "apple/keychain",
     "apple/account-origin",
     "apple/development",
     "apple/stamp",
@@ -35,6 +36,7 @@ members = [
     "auth/door",
     "auth/oauth",
     "auth/test-idp",
+    "canonical",
     "canvas",
     "canvas-painter",
     "canvas-painter/dash",
@@ -230,6 +232,7 @@ exclude = [
     "vendor",
     "gpu",
     "game",
+    "canonical/checks",
     "canvas-painter/checks",
     "js/test262",
 ]

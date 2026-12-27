@@ -192,7 +192,10 @@ pub(crate) fn admit_stack_entry(plan: &mut Plan) -> Result<(), Box<exact_diag::D
         let mut inputs = codes(plan);
         inputs.extend(plan.all_timer_codes());
         inputs.extend(plan.route_guards.iter().map(|guard| guard.predicate));
-        plan.facts.route_options.stack_hash = reads_entry_fragment(plan, inputs);
+        // A guard reads the fragment through the refused address or the reset comparison.
+        plan.facts.route_options.stack_hash = crate::routes::refusable_tabs(plan)
+            || crate::routes::codec::guards_take_next(plan)
+            || reads_entry_fragment(plan, inputs);
     }
     Ok(())
 }

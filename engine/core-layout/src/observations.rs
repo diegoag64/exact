@@ -7,6 +7,8 @@ pub(super) struct PaneQuery {
     pub size: [Option<i32>; 2],
     pub minimum_margins: Option<[i32; 3]>,
     pub bar: [i32; 2],
+    /// What the readable guide of the list takes from the left and right of its rows.
+    pub readable: [i32; 2],
 }
 
 #[derive(Clone, Default)]
@@ -20,6 +22,8 @@ pub(super) struct Observations {
     expansions: BTreeMap<SlotId, Expansion>,
     // The horizontal distance each list has already cleared, capped at the usable margin.
     card_ports: BTreeMap<SlotId, [i32; 2]>,
+    // Each list with rows of a readable width, and what its guide takes beside its own padding.
+    readable_lists: BTreeMap<SlotId, [i32; 2]>,
     padding: BTreeMap<SlotId, [Option<i32>; 4]>,
     pub(super) containers: BTreeMap<SlotId, (i32, Option<i32>)>,
     pub(super) queries: BTreeMap<SlotId, PaneQuery>,
@@ -44,9 +48,39 @@ impl Observations {
             || self.readers.contains_key(&id)
             || self.views.contains_key(&id)
     }
+
+    // Ask the host for the guide of each list here, and of no other.
+    fn read_guides(&mut self, lists: BTreeMap<SlotId, [i32; 2]>) {
+        self.views.retain(|slot, view| {
+            view.reads_guide = lists.contains_key(slot);
+            view.guide = view.guide.filter(|_| view.reads_guide);
+            view.reads_guide || view.edges != 0
+        });
+        for &list in lists.keys() {
+            self.views.entry(list).or_default().reads_guide = true;
+        }
+        self.readable_lists = lists;
+    }
 }
 
 impl CoreLayoutDriver {
+    /// The list whose readable width `slot` keeps to. The scroll of a row's swipe moves sideways
+    /// alone, so the row looks past it.
+    fn readable_list(&self, slot: SlotId) -> Option<SlotId> {
+        let mut node = self.nodes.find(&slot_key(slot))?;
+        if !node.style.reads_list_margins() {
+            return None;
+        }
+        loop {
+            let id = node.parent.filter(|_| !node.kind.is_top_layer())?;
+            node = self.nodes.find(&slot_key(id))?;
+            let sideways = node.style.overflow[1] == 1;
+            if node.kind == LayoutKind::Scroll && !sideways {
+                return Some(id);
+            }
+        }
+    }
+
     pub(super) fn record_padding(&mut self, slot: SlotId, limits: [Option<i32>; 4]) {
         let previous = self
             .observations
@@ -108,17 +142,16 @@ impl CoreLayoutDriver {
         &mut self,
         slices: &LayoutCheckpoints,
     ) -> Result<(), CoreFault> {
-        let Some(state) = self
-            .observations
-            .as_ref()
-            .filter(|s| !s.queries.is_empty() || !s.card_ports.is_empty())
-        else {
+        let Some(state) = self.observations.as_ref().filter(|s| {
+            !s.queries.is_empty() || !s.card_ports.is_empty() || !s.readable_lists.is_empty()
+        }) else {
             return Ok(());
         };
         let mut changed = Vec::new();
         let cache_ancestors = state.queries.len() > 1;
         let mut cache = HashMap::<SlotId, _>::default();
         let mut ports = BTreeMap::new();
+        let mut lists = BTreeMap::new();
         let mut chain = Vec::new();
         for (&slot, &old) in &state.queries {
             slices.charge().await;
@@ -223,13 +256,20 @@ impl CoreLayoutDriver {
                     query.minimum_margins = Some([(left - l).max(0), (right - r).max(0), top]);
                 }
             }
+            if let Some(list) = self.readable_list(slot) {
+                let taken = state.readable_lists.get(&list).copied().unwrap_or_default();
+                lists.insert(list, taken);
+                query.readable = taken;
+            }
             if query != old {
                 changed.push((slot, query));
             }
         }
         drop(cache);
-        if state.card_ports != ports {
-            Rc::make_mut(self.observations.as_mut().unwrap()).card_ports = ports;
+        if state.card_ports != ports || state.readable_lists != lists {
+            let state = Rc::make_mut(self.observations.as_mut().unwrap());
+            state.card_ports = ports;
+            state.read_guides(lists);
         }
         for (id, query) in changed {
             slices.charge().await;
@@ -300,7 +340,7 @@ impl CoreLayoutDriver {
         let views = &mut Rc::make_mut(self.observations.as_mut().unwrap()).views;
         let reader = views.get_mut(&id).unwrap();
         reader.measured_edges &= reader.edges;
-        if reader.edges == 0 {
+        if reader.edges == 0 && !reader.reads_guide {
             views.remove(&id);
         } else if reader.measured_edges == 0 {
             reader.measured = None;
@@ -314,6 +354,7 @@ impl CoreLayoutDriver {
         };
         if let Some(reader) = Rc::make_mut(state).views.get_mut(&id) {
             reader.generation = report.generation;
+            reader.guide = report.guide.filter(|_| reader.reads_guide);
             reader.measured_edges = reader.edges & report.edges;
             let bands = report.bands.filter(|_| reader.measured_edges != 0);
             if reader.measured.as_deref() != bands.as_ref() {
@@ -356,6 +397,7 @@ impl CoreLayoutDriver {
         state.containers.remove(&slot);
         state.queries.remove(&slot);
         state.card_ports.remove(&slot);
+        state.readable_lists.remove(&slot);
         state.owners.remove(&slot);
         state.expansions.remove(&slot);
         state.padding.remove(&slot);
@@ -528,7 +570,10 @@ impl CoreLayoutDriver {
         _last_pass: bool,
     ) -> Result<bool, CoreFault> {
         let Some(state) = self.observations.as_ref().filter(|s| {
-            !s.expansions.is_empty() || !s.readers.is_empty() || !s.card_ports.is_empty()
+            !s.expansions.is_empty()
+                || !s.readers.is_empty()
+                || !s.card_ports.is_empty()
+                || !s.readable_lists.is_empty()
         }) else {
             return Ok(false);
         };
@@ -590,11 +635,25 @@ impl CoreLayoutDriver {
             }
         }
         drop(cache);
-        let mut dirty = !margins.is_empty();
+        // The list can clear a side itself, as its padding does beside a display's cutout.
+        let mut readable = Vec::new();
+        for (&list, &old) in &state.readable_lists {
+            slices.charge().await;
+            let guide = state.views.get(&list).and_then(|v| v.guide);
+            let ([_, r, _, l], [_, right, _, left]) = (
+                guide.unwrap_or_default(),
+                self.settled_padding(list).map(|p| p.0).unwrap_or_default(),
+            );
+            let next = [(l - left).max(0), (r - right).max(0)];
+            if old != next {
+                readable.push((list, next));
+            }
+        }
+        let mut dirty = !margins.is_empty() || !readable.is_empty();
         if dirty {
-            Rc::make_mut(self.observations.as_mut().unwrap())
-                .card_ports
-                .extend(margins);
+            let state = Rc::make_mut(self.observations.as_mut().unwrap());
+            state.card_ports.extend(margins);
+            state.readable_lists.extend(readable);
             self.refresh_queries(slices).await?;
         }
         for (id, expansion, depth) in changed {

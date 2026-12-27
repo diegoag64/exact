@@ -100,6 +100,8 @@ pub struct Element {
 pub struct Tree {
     pub items: Vec<Element>,
     index: HashMap<u32, u32>,
+    /// Only elements with more than one painted rectangle need a finer hit test.
+    fragments: HashMap<u32, Vec<Rect>>,
 }
 
 impl Tree {
@@ -119,7 +121,13 @@ impl Tree {
 
     /// The deepest element at a point of the window.
     pub fn hit(&self, x: i32, y: i32) -> Option<&Element> {
-        self.items.iter().rev().find(|e| e.bounds.contains(x, y))
+        self.items.iter().rev().find(|e| {
+            e.bounds.contains(x, y)
+                && self
+                    .fragments
+                    .get(&e.id.node)
+                    .is_none_or(|parts| parts.iter().any(|r| r.contains(x, y)))
+        })
     }
 }
 
@@ -227,14 +235,13 @@ impl Viewport {
             return;
         }
         let grid = Grid::new(host.size(), self.shown);
-        let places = places.iter().map(|c| (c.node, (c.rect, c.clip)));
         let written = |node| {
             #[cfg(feature = "forms")]
             return self.forms.text(node).map(str::to_owned);
             #[cfg(not(feature = "forms"))]
             None::<String>.filter(|_: &String| node == 0)
         };
-        let tree = build(host, &written, grid, places.collect());
+        let tree = build(host, &written, grid, places);
         let mut shown = slot.lock().unwrap();
         if *shown.tree == tree {
             return;
@@ -289,7 +296,7 @@ impl Viewport {
             #[cfg(feature = "toggles")]
             Action::Write(title) if host.choices(node).is_some() => {
                 let all = host.choices(node).unwrap().options;
-                if let Some(choice) = all.iter().find(|c| c.title == title) {
+                if let Some(choice) = all.iter().find(|c| c.lines().0 == title) {
                     host.choose(node, choice)?;
                 }
             }
@@ -330,9 +337,29 @@ fn build<C: Sources>(
     host: &Host<C>,
     written: &impl Fn(u32) -> Option<String>,
     grid: Grid,
-    places: HashMap<u32, (Rect, Rect)>,
+    painted: &[Control],
 ) -> Tree {
     let mut tree = Tree::default();
+    let mut places = HashMap::with_capacity(painted.len());
+    for c in painted {
+        let rect = grid.rect(c.rect.intersect(c.clip));
+        places
+            .entry(c.node)
+            .and_modify(|bounds: &mut Rect| {
+                tree.fragments
+                    .entry(c.node)
+                    .or_insert_with(|| vec![*bounds])
+                    .push(rect);
+                if !rect.is_empty() {
+                    *bounds = if bounds.is_empty() {
+                        rect
+                    } else {
+                        bounds.span(rect)
+                    };
+                }
+            })
+            .or_insert(rect);
+    }
     let scene = host.snapshot();
     let companion = host.companion();
     let index = std::cell::OnceCell::new();
@@ -367,14 +394,14 @@ fn build<C: Sources>(
         let mut inside = parent;
         let place = places.get(&node);
         if let Some((kind, name)) = place.and_then(|_| describe(host, node)) {
-            let (rect, clip) = place.unwrap();
+            let bounds = *place.unwrap();
             let id = Id::of(host, node).unwrap();
             let value = match kind {
                 Kind::Field { secure: false } => Some(written(node).unwrap_or_default()),
                 #[cfg(feature = "toggles")]
                 Kind::Choice => host
                     .choices(node)
-                    .and_then(|c| Some(c.options.get(c.selected?)?.title.clone())),
+                    .and_then(|c| Some(c.options.get(c.selected?)?.lines().0.to_owned())),
                 _ => None,
             };
             let range = match (kind, authored) {
@@ -408,7 +435,7 @@ fn build<C: Sources>(
                     [Axis::Across, Axis::Down]
                         .map(|axis| Scroll::read(host.extent(node, axis).unwrap_or_default()))
                 }),
-                bounds: grid.rect(rect.intersect(*clip)),
+                bounds,
                 state: states,
                 enabled: usable,
                 description: facts
@@ -419,13 +446,13 @@ fn build<C: Sources>(
                 read_only: facts
                     .and_then(|m| m.preferences.as_ref())
                     .is_some_and(|p| p.read_only),
-                focusable: flags & reach != 0 && usable,
+                focusable: (flags & reach != 0 || host.text_action(node)) && usable,
                 focused: host.focus() == Some(node),
                 parent,
                 children: Vec::new(),
             });
             inside = Some(at);
-            // The name of these is their whole content.
+            // A paragraph keeps its full name. Only its interactive runs have places.
             let whole = kind.presses()
                 || matches!(
                     kind,
@@ -437,7 +464,7 @@ fn build<C: Sources>(
                         | Kind::Slider
                         | Kind::Choice
                 );
-            if whole {
+            if whole && SceneKind::of(item.node.kind) != Some(SceneKind::Text) {
                 continue;
             }
         }
@@ -477,8 +504,13 @@ fn describe<C: Sources>(host: &Host<C>, node: u32) -> Option<(Kind, String)> {
     if SceneKind::of(item.kind) == Some(SceneKind::WebView) {
         return Some((Kind::Page, label()));
     }
-    let role = scene.role(node)?;
-    let kind = match role {
+    let nested_text = || {
+        let parent = scene.parent(node).and_then(|id| scene.item(id));
+        SceneKind::of(item.kind) == Some(SceneKind::Text)
+            && parent.is_some_and(|p| SceneKind::of(p.node.kind) == Some(SceneKind::Text))
+    };
+    let kind = match scene.role(node)? {
+        _ if meta.is_some_and(|m| m.href.is_some() || m.has_press && nested_text()) => Kind::Link,
         Role::Heading => {
             let level = scene
                 .row::<exact_scene::Heading>(node)
@@ -498,10 +530,7 @@ fn describe<C: Sources>(host: &Host<C>, node: u32) -> Option<(Kind, String)> {
         Role::Listitem => Kind::Row,
         Role::Dialog | Role::Alertdialog => Kind::Dialog,
         _ if tag == Some("dialog") => Kind::Dialog,
-        _ if meta.is_some_and(|m| m.has_press) => match meta.is_some_and(|m| m.href.is_some()) {
-            true => Kind::Link,
-            false => Kind::Button,
-        },
+        _ if meta.is_some_and(|m| m.has_press) => Kind::Button,
         _ if SceneKind::of(item.kind) == Some(SceneKind::Text) => Kind::Text,
         _ if item.flags & flag::SCROLLS != 0 => Kind::Scroller,
         _ => Kind::Group,

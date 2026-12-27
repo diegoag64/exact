@@ -34,6 +34,7 @@ pub(crate) const SVG_INNER_TAGS: &[&str] =
 const FRAMED_PLACED_ATTRS: &[&str] = &[
     "aria-actions",
     "aria-details",
+    crate::menu_rows::INDICATOR,
     "-exact-menu-keys",
     "-exact-menu-remove",
     "contextTarget",

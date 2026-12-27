@@ -4,18 +4,23 @@ use super::{finding, finding_sites, run};
 fn native_checks_locate_unlinked_box_calculations_and_accept_the_repair() {
     for (property, expression, repair, hint) in [
         ("width", "min(${n}px, 0)", "min(${n}px, 0px)", "0px"),
-        ("left", "calc(${a}% - ${n}px)", "calc(50% - ${n}px)", "one"),
+        (
+            "left",
+            "calc(${a}% - ${n}px)",
+            "calc(50% - ${n}px)",
+            "one live number",
+        ),
         (
             "top",
             "calc(50% - ${n == 2}px)",
             "calc(50% - ${n}px)",
-            "numeric",
+            "calc(50% - ${gap}px)",
         ),
         (
             "height",
             "calc(${a}% - ${(n == 2 ? 8 : 10)}px)",
             "calc(50% - ${(n == 2 ? 8 : 10)}px)",
-            "one",
+            "one live number",
         ),
         ("max-height", "max(1rem, ${n}em)", "max(1rem, ${n}px)", "px"),
     ] {
@@ -32,7 +37,11 @@ fn native_checks_locate_unlinked_box_calculations_and_accept_the_repair() {
             assert!(problem
                 .message
                 .contains(expression.split_once('(').unwrap().0));
-            assert!(problem.expected.as_deref().unwrap().contains(hint));
+            let repair_hint = problem.expected.as_deref().unwrap();
+            assert!(
+                repair_hint.contains(hint),
+                "{host} {property}={expression} expected {hint:?}, got {repair_hint:?}"
+            );
             let fixed = check(&source.replace(expression, repair));
             assert_eq!(fixed.exit_code, 0, "{:?}", fixed.findings);
         }

@@ -33,7 +33,7 @@ component FastActivity:
 "#;
 
 /// The header, the registry and the keys of the app that reads the fields.
-fn linked(fields: &str, read: &str, push: bool, worker: bool) -> (String, String, String) {
+fn linked(fields: &str, read: &str, push: bool, declared: bool) -> (String, String, String) {
     let app = tempfile::tempdir().unwrap();
     let source = APP.replace("FIELDS", fields).replace("READ", read);
     std::fs::write(app.path().join("app.contract"), &source).unwrap();
@@ -43,9 +43,14 @@ fn linked(fields: &str, read: &str, push: bool, worker: bool) -> (String, String
             "preview": {"left": 3, "note": null}, "push": push, "frequent": push,
         })
     };
+    let entries = if declared {
+        vec![entry("fast", push), entry("quiet", false)]
+    } else {
+        Vec::new()
+    };
     let json = json!({
         "app": {"id": "dev.exact.fast", "name": "Fast"},
-        "live_activities": [entry("fast", push), entry("quiet", false)],
+        "live_activities": entries,
     });
     std::fs::write(app.path().join("app.json"), json.to_string()).unwrap();
     let manifest = contract::Manifest::read(app.path()).unwrap();
@@ -53,7 +58,7 @@ fn linked(fields: &str, read: &str, push: bool, worker: bool) -> (String, String
     let mut own = registered_product(&plan, Own::Core, false, false);
     let (mut header, mut registry) = (String::new(), String::new());
     let out = (&mut header, &mut registry);
-    own.emit_activities(false, worker, app.path(), &manifest, out)
+    own.emit_activities(false, app.path(), &manifest, out)
         .unwrap();
     let mut keys = exact_apple_stamp::plist::PlistOptions::default();
     own.apply_plist(&mut keys);
@@ -72,47 +77,44 @@ fn linked(fields: &str, read: &str, push: bool, worker: bool) -> (String, String
 
 const TOKEN: (&str, &str) = ("pushToStartToken: string?", "pushToStartToken ?? \"\"");
 
-/// P9: only a plan that reads the token links ActivityKit, and only for an entry with `push`.
+/// The kinds in one of the generated lists.
+fn kinds(registry: &str, name: &str) -> Vec<String> {
+    let start = format!("let {name} = ");
+    let line = registry.lines().find_map(|l| l.strip_prefix(&start));
+    let text: String = serde_json::from_str(line.unwrap()).unwrap();
+    let entries: Vec<Value> = serde_json::from_str(&text).unwrap();
+    for (entry, digest) in entries
+        .iter()
+        .flat_map(|e| [(e, "generation"), (e, "shape")])
+    {
+        assert_eq!(entry[digest].as_str().unwrap().len(), 64, "{text}");
+    }
+    let kinds = entries.iter().map(|e| e["kind"].as_str().unwrap().into());
+    kinds.collect()
+}
+
+/// P9: only an app that declares an activity and uses it links ActivityKit, and only an entry
+/// with `push` signs for pushes.
 #[test]
-fn an_app_that_reads_the_push_start_token_links_it_with_its_entries() {
-    for worker in [false, true] {
-        let (header, registry, keys) = linked(TOKEN.0, TOKEN.1, true, worker);
-        let entry = if worker {
-            "exact_worker_activities"
-        } else {
-            "exact_session_activities"
-        };
-        assert!(
-            header.contains(entry) && registry.contains(entry),
-            "{header}"
-        );
+fn an_app_links_its_activities_and_the_token_of_those_with_push() {
+    for push in [true, false] {
+        let (header, registry, keys) = linked(TOKEN.0, TOKEN.1, push, true);
+        assert!(header.contains("exact_session_activity_sends"), "{header}");
         assert_eq!(registry.matches("import ActivityKit").count(), 1);
-        assert_eq!(
-            keys,
+        assert_eq!(kinds(&registry, "activityEntries"), ["fast", "quiet"]);
+        assert!(registry.contains(r#""fast": "Fast","#));
+        let pushed: &[&str] = if push { &["fast"] } else { &[] };
+        assert_eq!(kinds(&registry, "pushStartEntries"), pushed);
+        let expected = if push {
             "true {\"NSSupportsLiveActivitiesFrequentUpdates\"} true"
-        );
-        let line = registry
-            .lines()
-            .find(|l| l.contains("pushStartEntries ="))
-            .unwrap();
-        let text: String = serde_json::from_str(line.split_once(" = ").unwrap().1).unwrap();
-        let entries: Vec<Value> = serde_json::from_str(&text).unwrap();
-        let [entry] = &entries[..] else {
-            panic!("only the entry with push starts by push: {text}")
+        } else {
+            "true {} false"
         };
-        assert_eq!(entry["kind"], "fast");
-        for digest in ["generation", "shape"] {
-            assert_eq!(entry[digest].as_str().unwrap().len(), 64, "{text}");
-        }
+        assert_eq!(keys, expected);
     }
-    for (fields, read, push) in [
-        (TOKEN.0, TOKEN.1, false),
-        ("frequentPushesEnabled: bool", "frequentPushesEnabled", true),
-    ] {
-        let (header, registry, keys) = linked(fields, read, push, false);
-        assert_eq!((&*header, &*registry), ("", ""), "{fields} {push}");
-        assert_eq!(keys, "false {} false");
-    }
+    let (header, registry, keys) = linked(TOKEN.0, TOKEN.1, true, false);
+    assert_eq!((&*header, &*registry), ("", ""));
+    assert_eq!(keys, "false {} false");
 }
 
 #[cfg(target_os = "macos")]
@@ -141,8 +143,8 @@ fn swift(sdk: &str, target: &str, mode: &[&str], file: &Path, source: &str) {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn the_token_reader_compiles_for_the_oldest_ios() {
-    let (_, registry, _) = linked(TOKEN.0, TOKEN.1, true, false);
+fn the_app_s_half_compiles_for_the_oldest_ios() {
+    let (_, registry, _) = linked(TOKEN.0, TOKEN.1, true, true);
     let app = r#"
 import UIKit
 final class SessionView: UIView {
@@ -154,6 +156,13 @@ final class SessionView: UIView {
 func exact_session_activities(
   _: UnsafeMutableRawPointer?, _: UnsafePointer<UInt8>?, _: Int
 ) -> Int32 { 0 }
+func exact_session_activity_sends(
+  _: UnsafeMutableRawPointer?, _: UnsafeMutablePointer<UnsafePointer<UInt8>?>?,
+  _: UnsafeMutablePointer<Int>?
+) -> Bool { false }
+func exact_session_activity_answer(
+  _: UnsafeMutableRawPointer?, _: UInt64, _: Bool, _: UnsafePointer<UInt8>?, _: Int
+) -> Bool { false }
 "#;
     let dir = tempfile::tempdir().unwrap();
     swift(
@@ -168,7 +177,7 @@ func exact_session_activities(
 /// The payload of `modules/BUILTINS.md`, read as ActivityKit reads it.
 #[cfg(target_os = "macos")]
 #[test]
-fn a_push_starts_an_activity_only_in_the_state_shape_of_the_app() {
+fn activitykit_reads_the_push_that_starts_an_activity() {
     let check = r#"
 struct Start: Decodable {
   struct Aps: Decodable {
@@ -180,24 +189,19 @@ struct Start: Decodable {
 }
 @main struct Check {
   static func main() throws {
-    let entries = [ExactActivityAttributes(kind: "fast", generation: "new", shape: "s2")]
-    func read(_ kind: String, _ shape: String, _ content: String) throws -> ActivityJSON? {
-      let text = """
-        {"aps":{"timestamp":1767052800,"event":"start","attributes-type":"ExactActivityAttributes",
-        "attributes":{"kind":"\(kind)","generation":"old","shape":"\(shape)"},
-        "content-state":{"shape":"\(content)","state":{"left":16.5,"note":null,"days":["Mo"],"on":true}},
-        "alert":{"title":"Fast started","body":""}}}
-        """
-      let start = try JSONDecoder().decode(Start.self, from: Data(text.utf8)).aps
-      return start.attributes.state(start.state, entries: entries)
-    }
+    let text = """
+      {"aps":{"timestamp":1767052800,"event":"start","attributes-type":"ExactActivityAttributes",
+      "attributes":{"kind":"fast","generation":"g","shape":"s"},
+      "content-state":{"shape":"s","state":{"left":16.5,"note":null,"days":["Mo"],"on":true}},
+      "alert":{"title":"Fast started","body":""}}}
+      """
+    let start = try JSONDecoder().decode(Start.self, from: Data(text.utf8)).aps
     let state = ActivityJSON.object([
       "left": .number(16.5), "note": .null, "days": .array([.string("Mo")]), "on": .bool(true),
     ])
-    guard try read("fast", "s2", "s2") == state else { fatalError("the state is lost") }
-    for (kind, shape, content) in [("fast", "s1", "s1"), ("fast", "s2", "s1"), ("ride", "s2", "s2")] {
-      guard try read(kind, shape, content) == nil else { fatalError("\(kind) \(shape) \(content)") }
-    }
+    guard start.attributes == ExactActivityAttributes(kind: "fast", generation: "g", shape: "s"),
+      start.state == ExactActivityAttributes.ContentState(shape: "s", state: state)
+    else { fatalError("the start is lost") }
     let again = try JSONDecoder().decode(ActivityJSON.self, from: JSONEncoder().encode(state))
     guard again == state else { fatalError("the state changes when it is written") }
   }
@@ -217,4 +221,49 @@ struct Start: Decodable {
         .status()
         .unwrap()
         .success());
+}
+
+#[test]
+fn a_literal_activity_kind_checks_the_state_argument() {
+    let app = tempfile::tempdir().unwrap();
+    let path = app.path().join("app.contract");
+    let source = APP
+        .replace("FIELDS", "linked: bool")
+        .replace("READ", "linked")
+        .replace(
+            "component App:",
+            r#"type Wrong = { time: number }
+type Started = { id: string }
+component App:
+  mutation started as shape Started
+  action start:
+    let stateArg = Wrong(time=4)
+    send started = startActivity("fast", stateArg)"#,
+        )
+        .replace(
+            "    text `${facts.linked}`",
+            r#"    button "Start" press=start"#,
+        );
+    std::fs::write(&path, &source).unwrap();
+    let manifest = json!({
+        "app": {"id":"dev.exact.fast","name":"Fast"},
+        "live_activities": [{"kind":"fast", "state":"Fast", "component":"FastActivity",
+            "preview":{"left":3,"note":null}}]
+    });
+    std::fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+    let error = contract::compile_path(&path)
+        .err()
+        .expect("wrong activity state");
+    assert_eq!(error.id, "type-activity-send", "{error:?}");
+    assert!(error.message.contains("Wrong") && error.message.contains("Fast"));
+    let line = source.lines().nth(error.span.line as usize - 1).unwrap();
+    assert!(line[error.span.col as usize - 1..].starts_with("stateArg"));
+    let computed = source
+        .replace(
+            "    send started",
+            "    let kind = \"fast\"\n    send started",
+        )
+        .replace("startActivity(\"fast\"", "startActivity(kind");
+    std::fs::write(&path, computed).unwrap();
+    contract::compile_path(&path).unwrap();
 }

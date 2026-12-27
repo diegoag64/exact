@@ -441,6 +441,7 @@ const STANDARD: &[&str] = &[
     "textarea",
     "shapes that follow state",
     "pointer targets",
+    "groups and second lines in a select",
     "key targets",
     "focus targets",
     "event streams",
@@ -517,27 +518,34 @@ impl Report<'_> {
         kind == NodeType::Text && around.any(|n| n == NodeType::Text as u8)
     }
 
+    /// Whether an element has a `press` or an `href` of its own. The value of a bound `href`
+    /// may change while the app runs.
+    fn acts(&self, node: &NodesRow) -> bool {
+        let mut handlers = node.handlers.iter().map(|id| self.plan.handler(id).event);
+        let mut bindings = node.bindings.iter().map(|id| self.plan.binding(id));
+        handlers.any(|event| event == EventKind::Press) || bindings.any(|b| b.is_prop(PropId::Href))
+    }
+
     /// Why an element would not take the focus that its `tabindex` asks for.
     fn unfocusable(&self, kind: NodeType, node: &NodesRow) -> Option<&'static str> {
-        if self.run(kind, node) {
-            return Some(RUN_FOCUS);
-        }
         // These take the focus without a `tabindex` too.
         let control = match kind {
             NodeType::Pressable | NodeType::TextInput | NodeType::WebView => true,
             NodeType::Control => literal(self.plan, node, PropId::Type) != Some("progress"),
+            NodeType::Text | NodeType::View => self.acts(node),
             _ => false,
         };
-        let presses = |id: &NodesId| {
-            let around = self.plan.node(*id);
-            let mut handlers = around.handlers.iter().map(|id| self.plan.handler(id).event);
-            let mut bindings = around.bindings.iter().map(|id| self.plan.binding(id));
-            around.node_type == NodeType::Pressable as u8
-                || handlers.any(|event| event == EventKind::Press)
-                || bindings.any(|b| b.is_prop(PropId::Href))
-        };
+        if control {
+            return None;
+        }
+        if self.run(kind, node) {
+            return Some(RUN_FOCUS);
+        }
         let around = exact_core_plan::ancestor_nodes(self.plan, node.parent, node.arm);
-        (!control && around.iter().any(presses)).then_some(INNER_FOCUS)
+        let mut around = around.iter().map(|&id| self.plan.node(id));
+        around
+            .any(|n| n.node_type == NodeType::Pressable as u8 || self.acts(&n))
+            .then_some(INNER_FOCUS)
     }
 
     /// Whether a key can come to an element: it, or one inside it, can have the focus.
@@ -548,8 +556,8 @@ impl Report<'_> {
             // The document in it takes the keys.
             NodeType::WebView => false,
             _ if stops => true,
-            // A `press` or an `href` gives these no focus, as it does a `button` and a `link`.
-            NodeType::Text | NodeType::Image | NodeType::Svg => false,
+            NodeType::Text => self.acts(node),
+            NodeType::Image | NodeType::Svg => false,
             NodeType::Control => literal(self.plan, node, PropId::Type) != Some("progress"),
             _ => true,
         }
@@ -617,12 +625,6 @@ impl Report<'_> {
         if hears(&[EventKind::Key]) && !self.hears_keys(kind, node) {
             self.refuse(UNFOCUSED.into(), Some(site));
         }
-        let mut bindings = node.bindings.iter().map(|id| self.plan.binding(id));
-        let acts = hears(&[EventKind::Hover, EventKind::Press])
-            || bindings.any(|b| b.is_prop(PropId::Href));
-        if acts && self.run(kind, node) {
-            self.refuse(RUN.into(), Some(site));
-        }
         // A tooltip of the system shows text alone.
         if !self.tips.is_empty() && !matches!(kind, NodeType::View | NodeType::Text) {
             let around = exact_core_plan::ancestor_nodes(self.plan, node.parent, node.arm);
@@ -650,6 +652,12 @@ impl Report<'_> {
                 if place.is_none() {
                     self.refuse(PLACE.into(), Some(site));
                 }
+                continue;
+            }
+            // The compiler marks an option with two texts by its rows.
+            if binding.is_prop(PropId::Rows)
+                && exact_core_plan::option_lines(self.plan).any(|option| option == id)
+            {
                 continue;
             }
             match STATUS.iter().find(|p| binding.is_prop(**p)) {
@@ -748,6 +756,9 @@ impl Report<'_> {
                             exact_core_plan::lists::repair_for(&format!("prop.{}", prop.name()))
                                 .expect("a repair")
                                 .into()
+                        }
+                        None if prop == PropId::TransferType => {
+                            "Windows does not drag an item from one element to another. Put a Move button beside it.".into()
                         }
                         None => format!("Windows does not support the property {prop:?} yet."),
                     },
@@ -883,7 +894,7 @@ const UNFOCUSED: &str =
     "Windows sends `keydown` from the element that has the focus and to those around it. This element never has the focus. Put `keydown` on a field, a button or the root of the page, or give an element other than an `iframe` a `tabindex`.";
 
 const RUN_FOCUS: &str =
-    "Windows gives no focus to a `text` inside another `text`. Put `tabindex` on the outer `text`, or put this `text` beside it in a `row`.";
+    "Windows gives focus to a `text` inside another `text` only if it has a `press` or an `href`. Put `tabindex` on the outer `text`, or put this `text` beside it in a `row`.";
 
 const INNER_FOCUS: &str =
     "Windows gives no focus of its own to a part of a button, a link or an element with `press`. A screen reader reads those as one. Put `tabindex` on the outer element, or put this element beside it.";
@@ -893,9 +904,6 @@ const FIELD_POINTER: &str =
 
 const RUN_POINTER: &str =
     "Windows does not send `pointerdown`, `pointermove`, `pointerup` or `pointercancel` from a `text` inside another `text`. Put the handlers on the outer `text`, or put this `text` beside it in a `row`.";
-
-const RUN: &str =
-    "Windows does not send `hover` or `press` from a `text` inside another `text`, and opens no link there. For `hover`, put the handler on the outer `text`. For the other two, put a `button` or a `link` beside the `text` in a `row`.";
 
 const PLACE: &str =
     "Windows needs a literal `position-area` on a hint, such as `bottom` or `right`.";
@@ -936,18 +944,6 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     for (index, node) in plan.nodes.iter().enumerate() {
         report.node(NodesId(index as u32), &node, &leaf);
     }
-    for id in exact_core_plan::option_groups(plan) {
-        report.refuse(
-            "Windows does not support headings in a select (select.optgroup). Put the options directly in the select.".into(),
-            Some(AdmissionSite::Node(id)),
-        );
-    }
-    for id in exact_core_plan::option_lines(plan) {
-        report.refuse(
-            "Windows does not support a second line of an option (select.option.subtitle). Give the option one text.".into(),
-            Some(AdmissionSite::Node(id)),
-        );
-    }
     for id in exact_core_plan::select_mounts(plan).collect::<BTreeSet<_>>() {
         report.refuse(
             "Windows does not support changing options in a select (select.options). Use fixed options or put a button for each choice in a column.".into(),
@@ -976,6 +972,8 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
                     "Windows does not deliver `compositionstart` yet. Use `input`, which also runs while an input method composes.".into()
                 } else if matches!(handler.event, EventKind::Scrolldragstart | EventKind::Scrolldragend) {
                     format!("Windows does not deliver the event {:?} yet. Nothing on Windows reports a finger on a list. To load more rows, use `reachend` on a virtualized `list`.", handler.event)
+                } else if handler.event == EventKind::Accessibilityfocuschange {
+                    "Windows does not deliver `accessibilityfocuschange`. Keep the controls on screen.".into()
                 } else if handler.event == EventKind::Scrollsnapchange {
                     "Windows does not deliver `scrollsnapchange` yet, and nothing there reports where a scroller comes to rest. Let the reader choose with a button on each card.".into()
                 } else {
@@ -1055,12 +1053,21 @@ pub fn admit(plan: &Plan, app: &App) -> Result<Runner, Vec<Refusal>> {
     if let Some(refusal) = exact_core_plan::modes::refusal(plan) {
         report.refuse(refusal, None);
     }
+    for dial in &plan.dials {
+        let name = plan.str(dial.name);
+        let message = format!("`{name}` changes while the app runs, which Windows does not show yet. Target the web, or remove `runtime` and `setDial`");
+        report.refuse(message, None);
+    }
     for resource in &plan.resources {
         let name = plan.str(resource.source);
         if exact_plan::host_owned_source(name)
             && !["exactTime", "exactPage", "exactViewport"].contains(&name)
         {
-            report.refuse(format!("Windows does not supply `{name}()` yet."), None);
+            let mut message = format!("Windows does not supply `{name}()` yet.");
+            if exact_core_plan::visible_rows(plan, &resource).is_some() {
+                message.push_str(" Nothing there reports which rows of a list show (`visibleKeys`). To load more rows near the end, use `reachend` on the list.");
+            }
+            report.refuse(message, None);
         }
     }
     let framed = app.window.kind == crate::WindowKind::Framed;

@@ -11,9 +11,21 @@ pub(super) type PaintMotion = [Option<NativeTiming>; 2];
 pub(super) fn may_move(plan: &Plan, site: u32) -> bool {
     declared(plan, site).is_some_and(|code| match value(plan, code) {
         // The engine asks this while the app runs, without the parser. Both spell an empty list.
-        Value::Str(list) => !list.trim().is_empty() && !list.trim().eq_ignore_ascii_case("none"),
+        Value::Str(list) => {
+            !list.trim().is_empty() && !list.trim().eq_ignore_ascii_case("none") && !moves_dashes_alone(list)
+        }
         _ => true,
     })
+}
+
+/// Whether each entry of a list names the offset of the dashes.
+fn moves_dashes_alone(list: &str) -> bool {
+    let mut depth = 0;
+    let mut entries = list.split(|c: char| {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        c == ',' && depth == 0
+    });
+    entries.all(|entry| entry.split_whitespace().any(|word| word.eq_ignore_ascii_case("stroke-dashoffset")))
 }
 
 fn declared(plan: &Plan, site: u32) -> Option<exact_plan::Code> {
@@ -57,8 +69,8 @@ impl<'a, const META: bool> Lowering<'a, META> {
         let plan = self.plan;
         let Some(code) = declared(plan, site) else { return Transitions::NONE };
         let (root, tag) = (ty == NodeType::Svg, ty.svg_tag().unwrap_or("svg"));
-        let uikit = self.catalogue == Catalogue::Uikit;
-        let plays = uikit && !definition;
+        let (uikit, android) = (self.catalogue == Catalogue::Uikit, self.catalogue == Catalogue::Android);
+        let plays = (uikit || android && !root) && !definition;
         let remove =
             if uikit { "Remove it. The shapes of a definition do not move" } else { "Remove it, or target iOS" };
         let list = match value(plan, code) {
@@ -81,12 +93,18 @@ impl<'a, const META: bool> Lowering<'a, META> {
                 (true, false) => {
                     self.catalogue != Catalogue::Appkit || !is_paint_property(t.property) && !is_part_value(t.property)
                 }
+                (false, true) if android => {
+                    matches!(t.property, TransitionProperty::Property(Property::StrokeDashoffset))
+                }
                 (false, true) => is_known(t.property),
                 (false, false) => false,
             };
             if !ok {
                 names.push(t.property.css_name());
-            } else if plays && (!root || is_paint_property(t.property)) && t.native().is_none() {
+            } else if plays
+                && (!root || is_paint_property(t.property))
+                && !t.native().is_some_and(|t| uikit || t.curve != 5)
+            {
                 easings.push(t.property.css_name());
             }
         }
@@ -94,18 +112,23 @@ impl<'a, const META: bool> Lowering<'a, META> {
             (
                 "the easing in the transition",
                 easings,
-                "Use a keyword such as ease-out, cubic-bezier() or -exact-spring()",
+                if uikit {
+                    "Use a keyword such as ease-out, cubic-bezier() or -exact-spring()"
+                } else {
+                    "Use a keyword such as ease-out, or cubic-bezier()"
+                },
             )
         } else if plays && root {
             ("a transition", names, "Write it on the shape that changes")
-        } else if plays {
+        } else if plays && uikit {
             let fix = "Name each property that changes. Bind `fill` or `stroke` itself, not `color`";
             ("a transition", names, fix)
         } else {
             ("a transition", names, remove)
         };
         if names.is_empty() {
-            return list;
+            // Only UIKit moves a paint of the `svg` itself.
+            return if plays { list } else { Transitions::NONE };
         }
         self.refuse_transition(site, format!("{what} of {} on <{tag}>", names.join(", ")), fix);
         Transitions::NONE

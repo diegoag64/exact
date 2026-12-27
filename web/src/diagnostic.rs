@@ -207,7 +207,9 @@ pub(crate) fn compiler_refusal(
             error.auth_required_construct().unwrap_or(&error.message),
             None,
         ),
-        "contract-module-target-unsupported" => {
+        "contract-module-target-unsupported"
+        | "manifest-grant-missing"
+        | "manifest-grant-scope-owed" => {
             let mut diagnostic = refusal(INPUT, &error.message, &error.message);
             diagnostic.id = error.id;
             diagnostic

@@ -704,7 +704,13 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             Ok(slots) => {
                 windows.append(self.project_changes(&slots, false));
                 let mut writes = Vec::new();
-                self.append_writes(&slots, &mut writes);
+                #[cfg(not(exact_core_no_std))]
+                let held = exact_core::keyed::tree::REFRESHES && self.hold_writes(&slots);
+                #[cfg(exact_core_no_std)]
+                let held = false;
+                if !held {
+                    self.append_writes(&slots, &mut writes);
+                }
                 (Verdict::Accepted, writes)
             }
             Err(error) => {
@@ -736,6 +742,12 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             None
         };
         let cutoff = live_start.map_or(end, |sample| end.min(sample));
+        #[cfg(not(exact_core_no_std))]
+        let frame_ms = if live { self.log.frame_ms() } else { 0. };
+        #[cfg(exact_core_no_std)]
+        let frame_ms = 0.;
+        #[cfg(not(exact_core_no_std))]
+        self.meet_frame(armed.map(|(arm, _)| arm), cutoff, frame_ms);
         // A host presents once per batch. An authored test presents between firings.
         #[cfg(not(exact_core_no_std))]
         let mut refresh_frames = true;
@@ -794,6 +806,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                             live: live_start.map(|s| exact_engine_api::LiveClockStep {
                                 cutoff_ms: cutoff,
                                 samples: vec![s],
+                                frame_ms,
                             }),
                             arrival,
                         })),
@@ -837,7 +850,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                 if let Some(session) = self.session.as_mut() {
                     clock_arm::advance_to(session, done);
                     for &(pos, due, at) in &live_fired {
-                        session.reschedule_live_due(due, at, done, cutoff);
+                        session.reschedule_live_due(due, at, done, cutoff, frame_ms);
                         if let Some(turn) = self.log.turns.get_mut(pos) {
                             if let Cause::ClockFired(firing) = &mut turn.cause {
                                 if let Some(live_info) = firing.live.as_mut() {
@@ -863,15 +876,16 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         step: ClockStep,
     ) -> Verdict {
         let live = firing.live.is_some();
-        let (cutoff, start_now, end_now) = match &firing.live {
+        let (cutoff, start_now, end_now, frame_ms) = match &firing.live {
             Some(info) => {
                 let [start, .., end] = info.samples.as_slice() else {
                     return Verdict::StaleGeneration;
                 };
-                (info.cutoff_ms, *start, *end)
+                (info.cutoff_ms, *start, *end, info.frame_ms)
             }
-            None => (firing.now_ms, firing.now_ms, firing.now_ms),
+            None => (firing.now_ms, firing.now_ms, firing.now_ms, 0.),
         };
+        self.meet_frame(Some(&firing.arm), cutoff, frame_ms);
         self.sync_geometry_frames();
         let session = self.session.as_mut().expect("open session");
         let scheduled = session.due_for_clock(live).filter(|(at, _)| *at <= cutoff);
@@ -888,7 +902,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let session = self.session.as_mut().unwrap();
             clock_arm::advance_to(session, end_now);
             if let Some((at, due)) = scheduled {
-                session.reschedule_live_due(due, at, end_now, cutoff);
+                session.reschedule_live_due(due, at, end_now, cutoff, frame_ms);
             }
         }
         let verdict = self.record_turn(
@@ -1248,6 +1262,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
         }
         let value = answer.as_ref().ok().cloned();
+        let landing = asked_for_kept
+            .as_ref()
+            .and_then(|_| session.decoded())
+            .cloned();
         let now = sampled_now.or_else(|| self.timing.clock.as_mut().map(|clock| clock()));
         let receipt = match if auto_land {
             session.deliver_answer_at(cap.record, answer, now)
@@ -1288,6 +1306,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             if refused || forbids_keep && committed.is_some() {
                 // A no-store or Vary: * reply also scrubs any stale disk entry (LLP 1240.004 D2).
                 if let Some(store) = &mut self.kept {
+                    store.sizes.remove(&i);
                     store.dirty |= store.image.remove_resource(&self.plan, i);
                 }
                 if refused {
@@ -1305,15 +1324,20 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     .as_ref()
                     .and_then(|s| s.image.account_key.as_deref());
                 if let Some(key) = kept::request_key_scoped(&self.plan, i, &args, account) {
-                    let (etag, modified) = kept::extract_validators(&resp_headers);
+                    let (etag, last_modified) = kept::extract_validators(&resp_headers);
+                    let entry = kept::KeptEntry {
+                        key,
+                        value: answer.clone(),
+                        etag,
+                        last_modified,
+                    };
                     let store = self.kept.get_or_insert_with(Default::default);
-                    store.dirty |= store.image.record_with_validators(
+                    store.dirty |= store.image.record_entry(
                         &self.plan,
                         i,
-                        key,
-                        answer.clone(),
-                        etag,
-                        modified,
+                        entry,
+                        &mut store.sizes,
+                        landing.as_ref(),
                     );
                 }
             }

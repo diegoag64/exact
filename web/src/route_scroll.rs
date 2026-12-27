@@ -513,7 +513,7 @@ pub(crate) fn scroll_session(
     };
     let carry = split && task && carry;
     let offsets = !kinds.is_empty()
-        && (crate::projection::props::offsets(plan) || crate::scroll_start::selected(plan));
+        && (crate::projection::props::offsets(plan) || crate::scroll_start::SCRIPT.selected(plan));
     let runtime = select_template(&runtime, "bound-offsets", offsets);
     let runtime = select_template(&runtime, "no-parts", !names_parts(plan));
     let runtime = crate::page_scroll::session(plan, &runtime);

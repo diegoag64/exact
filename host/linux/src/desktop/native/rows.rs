@@ -15,6 +15,7 @@ pub(in crate::desktop) struct Mounts {
 
 pub(in crate::desktop) fn plain(c: &Control) -> bool {
     c.passive
+        && !c.fades
         && c.role == Role::Listitem
         && c.state == 0
         && c.menu.is_none()
@@ -69,6 +70,9 @@ impl Mounts {
             {
                 return rows.swap_remove(i).1;
             }
+        }
+        if c.fades {
+            return glib::Object::new::<fading::Fading>().upcast();
         }
         glib::Object::new::<Group>().upcast()
     }

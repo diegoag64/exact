@@ -70,6 +70,14 @@ fn push_own_std(args: &mut Vec<String>, target: &str, development: bool) {
     }
 }
 
+/// A development host for the Simulator or this Mac leaves out whole-program optimization, which
+/// takes much of its first build. Each crate keeps its `opt-level`, so the app stays quick to try.
+fn push_quick(args: &mut Vec<String>, quick: bool) {
+    for value in ["lto=\"off\"", "codegen-units=16"].iter().filter(|_| quick) {
+        args.extend(["--config".into(), format!("profile.release.{value}")]);
+    }
+}
+
 fn push_rustflags(args: &mut Vec<String>, flags: &[&str]) {
     if !flags.is_empty() {
         args.extend([

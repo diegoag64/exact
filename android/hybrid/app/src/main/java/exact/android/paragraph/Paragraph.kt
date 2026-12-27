@@ -234,7 +234,7 @@ internal fun CanvasPrimitives.drawParagraph(
     if (canvas == null) return
     if (TEXT_SELECTION && view != null) {
         // The platform draws the background of a run together with its letters, above any highlight.
-        if (node.isSelectable && scene.paintsRuns(node)) {
+        if (scene.selectable(node) && scene.paintsRuns(node)) {
             return InlineStyle.drawApart(layout, canvas) { scene.drawHighlight(view, canvas, node, shaped = false) }
         }
         scene.drawHighlight(view, canvas, node, shaped = false)

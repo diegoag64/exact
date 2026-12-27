@@ -14,7 +14,7 @@ component App:
   view:
     main navigationKey=`${top(nav).id}`:
       for e in stack(nav) key=e.id:
-        column navigationKey=`${e.id}` padding=24 gap=24 align-items="start":
+        column -exact-symbol-variant="fill" navigationKey=`${e.id}` padding=24 gap=24 align-items="start":
           header:
             h1 "Deck"
             button press=toggle testId="bar":

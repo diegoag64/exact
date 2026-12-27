@@ -32,7 +32,7 @@ pub enum ReplacementSelection {
 }
 
 /// What an action asks of the page in an `iframe` (LLP 1020.002 D3).
-#[cfg(all(exact_native, any(exact_android_frames, exact_mac_frames)))]
+#[cfg(all(exact_native, any(exact_android_frames, exact_document_commands)))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FrameCommand {
     Reload,
@@ -46,10 +46,10 @@ pub enum FrameCommand {
     #[cfg(exact_android_frames)]
     Reply(i32, Box<str>),
     /// A text for a document of the app (LLP 1253.002 D4).
-    #[cfg(exact_mac_frames)]
+    #[cfg(exact_document_commands)]
     Post(Box<str>),
     /// The system's Find bar over the document (LLP 1253.002 D7).
-    #[cfg(exact_mac_frames)]
+    #[cfg(exact_document_commands)]
     Find,
 }
 
@@ -57,7 +57,7 @@ pub enum FrameCommand {
 pub enum HostCommand<Id = u32, Target = u32> {
     SetScheme(u8),
     Focus(Id),
-    #[cfg(all(exact_native, any(exact_android_frames, exact_mac_frames)))]
+    #[cfg(all(exact_native, any(exact_android_frames, exact_document_commands)))]
     Frame(Id, FrameCommand),
     SelectText(Id),
     ReplaceText(Id, Box<TextReplacement>),
@@ -207,9 +207,9 @@ fn element_command(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
     let id = id.as_str().filter(|s| !s.is_empty())?.to_owned();
     match (name, args) {
         // The app holds its documents, so there is no cache to ignore.
-        #[cfg(all(exact_native, exact_mac_frames))]
+        #[cfg(all(exact_native, exact_document_commands))]
         ("reload", [_]) => Some(Frame(id, FrameCommand::Reload)),
-        #[cfg(all(exact_native, exact_mac_frames))]
+        #[cfg(all(exact_native, exact_document_commands))]
         ("openFind", []) => Some(Frame(id, FrameCommand::Find)),
         #[cfg(all(exact_native, exact_android_frames))]
         ("reload", [Value::Option(None)]) => Some(Frame(id, FrameCommand::Reload)),
@@ -456,7 +456,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         exact_field_commands,
         exact_android_frames,
         exact_media_seek,
-        exact_motion_transaction
+        exact_motion_transaction,
+        exact_video_picture
     ))]
     pub fn take_scene_commands(&mut self, shown: Acknowledgement, out: &mut Vec<HostCommand>) {
         if let Some((ack, commands)) = &mut self.window.in_flight_host_commands {
@@ -466,6 +467,8 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     Frame(..) => true,
                     #[cfg(exact_media_seek)]
                     SeekMedia(..) => true,
+                    #[cfg(exact_video_picture)]
+                    FloatVideo(..) => true,
                     #[cfg(exact_motion_transaction)]
                     StillTransitions => true,
                     Reveal(..) | RevealInsets(..) => cfg!(exact_list_reveals),
@@ -506,7 +509,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             exact_core_plan::BLUR_BEFORE_MODAL => true,
             #[cfg(all(exact_native, exact_android_frames))]
             name if exact_core_plan::frame_command(name, n) => true,
-            #[cfg(all(exact_native, exact_mac_frames))]
+            #[cfg(all(exact_native, exact_document_commands))]
             name if exact_core_plan::document_command(name, n) => !authored,
             "setScheme" | "blur" => true,
             // The test viewport handles field focus but cannot present a window or a selection.
@@ -521,7 +524,9 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             "fastSeek" => (apple || cfg!(exact_media_seek)) && !authored && n == 2,
             #[cfg(any(not(exact_core_product), exact_video_picture))]
             "requestPictureInPicture" | "exitPictureInPicture" => {
-                apple && !authored && n == usize::from(name.starts_with('r'))
+                (apple || cfg!(exact_video_picture))
+                    && !authored
+                    && n == usize::from(name.starts_with('r'))
             }
             "scrollIntoView" => reveal_targets && !(hostless_lists && n == 7),
             #[cfg(any(not(exact_core_product), exact_reveal_results))]
@@ -613,7 +618,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
                     let Some(url) = url.as_str() else { continue };
                     OpenUrl(url.to_owned())
                 }
-                #[cfg(all(exact_native, exact_mac_frames))]
+                #[cfg(all(exact_native, exact_document_commands))]
                 ("postMessage", [text, id, _]) => {
                     let (Some(text), Some(id)) = (text.as_str(), id.as_str()) else {
                         continue;
@@ -894,7 +899,7 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             let node = |id: &str| target(id).map(|t| t.node);
             let command = match cmd {
                 Focus(id) => node(&id).map(Focus),
-                #[cfg(all(exact_native, any(exact_android_frames, exact_mac_frames)))]
+                #[cfg(all(exact_native, any(exact_android_frames, exact_document_commands)))]
                 Frame(id, command) => match &command {
                     #[cfg(exact_android_frames)]
                     FrameCommand::Reply(..) => id.parse().ok().filter(|&n| {

@@ -298,10 +298,26 @@ impl<'a, const DATA: bool, const SELECT: u32> Image<'a, DATA, SELECT> {
         Ok(())
     }
 
-    pub(super) fn intents(self) -> Result<ActionIntents, ActionError> {
+    pub(super) fn intents(mut self) -> Result<ActionIntents, ActionError> {
         if DATA {
-            for send in &self.turn.sends {
-                send.check_arguments().map_err(ActionError::Trap)?;
+            for send in &mut self.turn.sends {
+                if let Err(trap) = send.check_arguments() {
+                    #[cfg(all(
+                        not(exact_core_no_std),
+                        any(not(exact_core_product), exact_activities)
+                    ))]
+                    if self.allowed.is_some_and(|(plan, _)| {
+                        crate::queries::sends_activity(plan.str(send.source))
+                    }) {
+                        // An empty argument descriptor preserves the ticket for an ordered
+                        // encoding refusal without putting a non-finite number on the wire.
+                        send.args.clear();
+                        send.args.push(Value::str(""));
+                        send.check_arguments().map_err(ActionError::Trap)?;
+                        continue;
+                    }
+                    return Err(ActionError::Trap(trap));
+                }
             }
         }
         Ok(self.turn)

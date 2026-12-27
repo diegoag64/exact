@@ -111,7 +111,8 @@ func inlineParagraph(
     let spacing = CGFloat(run?.spacing ?? 0)
     var attributes = lineAttributes(
       host.platformFont(styled), height, label.textAlignment, label.lineBreakMode,
-      spacing, direction, hyphenate: hyphenate)
+      spacing, direction, hyphenate: hyphenate,
+      tightening: label.allowsDefaultTighteningForTruncation)
     attributes.merge(textDecoration(symbol ? 0 : run?.decoration ?? 0)) { _, new in new }
     attributes[.foregroundColor] = ink(child, linked)
     if let pill { attributes[inlinePillKey] = pill }

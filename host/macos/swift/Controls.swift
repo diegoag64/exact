@@ -1,10 +1,14 @@
 import AppKit
 import QuartzCore
 
+// FormControls supplies the overload for native group members.
+@inline(__always) private func macGroupTabStop<T>(_: T) -> Bool { false }
+
 extension NSControl {
   /// AppKit leaves each control without text to the system's Keyboard Navigation setting.
   var isMacTabStop: Bool {
-    macKeyboardNavigation && isEnabled && window != nil && !isHiddenOrHasHiddenAncestor
+    (macKeyboardNavigation || macGroupTabStop(self)) && isEnabled && window != nil
+      && !isHiddenOrHasHiddenAncestor
   }
 }
 
@@ -80,16 +84,20 @@ class SceneBoxView: SceneLayerNode {
 
   override var canBecomeKeyView: Bool {
     guard acceptsFirstResponder, window != nil, !isHiddenOrHasHiddenAncestor else { return false }
-    if macHasTabRanks, let snapshot = enclosingSessionView()?.snapshot,
-      let rank = macTabRank(snapshot, nodeId)
-    {
-      return rank >= 0
+    if macHasTabRanks, let host = enclosingSessionView(), let snapshot = host.snapshot {
+      if let asked = host.keyGroups.asked(nodeId, snapshot) {
+        if asked { return true }
+      } else if let rank = macTabRank(snapshot, nodeId) {
+        return rank >= 0
+      }
     }
     guard isPressable, !listensKey else { return listensKey || super.canBecomeKeyView }
     return macKeyboardNavigation || NSApp.isFullKeyboardAccessEnabled
   }
 
   override func keyDown(with event: NSEvent) {
+    // A popover's window does not hand its keys to the session first.
+    if MacKeyGroups.move(event, enclosingSessionView(), in: window) { return }
     // A native control hands on a Tab it does not use.
     let control = window?.firstResponder as? NSControl
     let origin = control?.isMacTabStop == true ? control : acceptsFirstResponder ? self : nil
@@ -136,6 +144,7 @@ class SceneBoxView: SceneLayerNode {
     (isPressable, isFocusableNode) = (false, false)
     (isHoveringNode, listensHover, listensKey, listensContextMenu) = (false, false, false, false)
     (pointerTarget, windowRegion, hitSlop) = (MacPointerTarget(), .around, NSEdgeInsets())
+    clearMacAccessValue(self)
     syncAccessibility(role: .group, label: "", identifier: "", enabled: true)
     if appearance != nil { appearance = nil }
     removeAppMaterialFromBox(self)
@@ -577,6 +586,7 @@ class SceneControlView: MacInterestControl {
   var onPress: ((NSEvent?) -> Void)?
   private var pressed = false
   private var face: MacButtonFace?
+  var showsSpinner: Bool { hasMacButtonSpinner(face) }
   private(set) var choiceSelected = false
   var symbol: NSImage? { face?.cell.image }
 
@@ -695,6 +705,7 @@ class SceneControlView: MacInterestControl {
   }
 
   func clearNativeButton() {
+    if showsSpinner { setAccessibilityValue(nil) }
     face?.removeFromSuperview()
     face = nil
   }

@@ -4,6 +4,10 @@
       "rfc6716-voice",
       "aac",
       "pcm16"
+    ],
+    "VideoFacingMode": [
+      "user",
+      "environment"
     ]
   },
   "kind": "module-schema",
@@ -65,7 +69,52 @@
         }
       ],
       "name": "startVideoRecording",
-      "options": {},
+      "options": {
+        "facingMode": {
+          "optional": true,
+          "type": "option<enum<user|environment>>",
+          "wire": {
+            "kind": "named",
+            "name": "VideoFacingMode"
+          }
+        },
+        "frameRate": {
+          "optional": true,
+          "type": "option<number>",
+          "wire": {
+            "kind": "float",
+            "max": null,
+            "min": 1.0
+          }
+        },
+        "height": {
+          "optional": true,
+          "type": "option<number>",
+          "wire": {
+            "kind": "int",
+            "max": null,
+            "min": 1
+          }
+        },
+        "maxDuration": {
+          "optional": true,
+          "type": "option<number>",
+          "wire": {
+            "kind": "int",
+            "max": null,
+            "min": 1
+          }
+        },
+        "width": {
+          "optional": true,
+          "type": "option<number>",
+          "wire": {
+            "kind": "int",
+            "max": null,
+            "min": 1
+          }
+        }
+      },
       "result": {
         "kind": "unit"
       },
@@ -144,12 +193,48 @@
           "kind": "bool"
         }
       },
+      "frameRate": {
+        "optional": true,
+        "type": "option<number>",
+        "wire": {
+          "kind": "float",
+          "max": null,
+          "min": 0.0
+        }
+      },
+      "height": {
+        "optional": true,
+        "type": "option<number>",
+        "wire": {
+          "kind": "int",
+          "max": null,
+          "min": 1
+        }
+      },
       "path": {
         "optional": true,
         "type": "option<string>",
         "wire": {
           "kind": "string",
           "max_bytes": 128
+        }
+      },
+      "size": {
+        "optional": true,
+        "type": "option<number>",
+        "wire": {
+          "kind": "int",
+          "max": null,
+          "min": 1
+        }
+      },
+      "width": {
+        "optional": true,
+        "type": "option<number>",
+        "wire": {
+          "kind": "int",
+          "max": null,
+          "min": 1
         }
       }
     }
@@ -189,7 +274,7 @@
       "grants": [],
       "linkUnit": "exact_pkg_media_playback",
       "targetRefusals": {
-        "macos": "Use startVideoRecording, setVideoRecordingMuted and stopVideoRecording only in an iOS app. Use playbackLevel only in a web, iOS or Android app."
+        "macos": "Use startVideoRecording and stopVideoRecording only in an iOS or Android app, and setVideoRecordingMuted only in an iOS app. Use playbackLevel only in a web, iOS or Android app."
       }
     },
     "video": {
@@ -209,9 +294,8 @@
       ],
       "linkUnit": "exact_pkg_media_video",
       "targetRefusals": {
-        "android": "Use startVideoRecording, setVideoRecordingMuted and stopVideoRecording only in an iOS app.",
-        "macos": "Use startVideoRecording, setVideoRecordingMuted and stopVideoRecording only in an iOS app. Use playbackLevel only in a web, iOS or Android app.",
-        "web": "Use startVideoRecording, setVideoRecordingMuted and stopVideoRecording only in an iOS app."
+        "macos": "Use startVideoRecording and stopVideoRecording only in an iOS or Android app, and setVideoRecordingMuted only in an iOS app. Use playbackLevel only in a web, iOS or Android app.",
+        "web": "Use startVideoRecording and stopVideoRecording only in an iOS or Android app, and setVideoRecordingMuted only in an iOS app."
       },
       "usageDescriptions": [
         "NSCameraUsageDescription",

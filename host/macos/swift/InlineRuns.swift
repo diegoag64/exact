@@ -140,10 +140,13 @@ struct MacInlineRuns: Hashable {
     return placeRooms(result)
   }
 
+  fileprivate var hasSpacing: Bool { runs.contains { $0.length > 0 && $0.spacing != 0 } }
   var hasLinks: Bool { runs.contains { $0.link != nil } }
   var hasPills: Bool { macosHasInlinePills && runs.contains { $0.length > 0 && $0.pill != .none } }
   static let linkKey = NSAttributedString.Key("MacInlineLink")
 }
+
+func hasSpacedRun(_ runs: MacInlineRuns) -> Bool { runs.hasSpacing }
 
 // A paragraph with an element that hears the pointer links the concrete overloads.
 @MainActor @inline(__always) private func hoveredElement<T>(_: T, _: UInt32, in _: UInt32)

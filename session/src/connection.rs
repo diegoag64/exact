@@ -1,6 +1,7 @@
-//! The socket of a session: its clients, their requests in turn, and the reply that closes it.
+//! Route each client’s requests to the session thread and return its replies.
 use super::*;
 
+#[cfg(unix)]
 pub(super) fn accept(
     listener: UnixListener,
     calls: mpsc::Sender<Msg>,
@@ -33,6 +34,7 @@ pub(super) fn refused(seq: u64, code: Code, message: &str) -> Reply {
 }
 
 /// One client: each request in turn, refused unread when out of sequence.
+#[cfg(unix)]
 fn connection(
     id: usize,
     stream: UnixStream,
@@ -73,29 +75,46 @@ fn connection(
             line = String::new();
         }
         let op = op.map_err(|(code, message)| Refused { code, message });
-        let (tell, told) = mpsc::channel();
-        let call = Msg::Call(seq, op, tell);
-        let sent = match paint {
-            Some(p) => p.send(calls, call),
-            None => calls.send(call),
-        };
-        let reply = sent
-            .ok()
-            .and_then(|()| told.recv().ok())
-            .unwrap_or_else(|| refused(seq, Code::Closed, CLOSED));
+        let reply = dispatch(calls, seq, op, paint);
         if send(&mut out, &reply).is_err() {
             return;
         }
     }
 }
 
+pub(super) fn dispatch(
+    calls: &mpsc::Sender<Msg>,
+    seq: u64,
+    op: Result<Op, Refused>,
+    paint: Option<&paint_requests::Ingress>,
+) -> Reply {
+    let (tell, told) = mpsc::channel();
+    let call = match op {
+        Ok(Op::Close) => Msg::Close(Closing {
+            seq,
+            tell,
+            #[cfg(unix)]
+            flush: None,
+        }),
+        op => Msg::Call(seq, op, tell),
+    };
+    let sent = match paint {
+        Some(p) => p.send(calls, call),
+        None => calls.send(call),
+    };
+    sent.ok()
+        .and_then(|()| told.recv().ok())
+        .unwrap_or_else(|| refused(seq, Code::Closed, CLOSED))
+}
+
+#[cfg(unix)]
 const CLOSE_WRITE_BOUND: Duration = Duration::from_millis(250);
 
 pub(super) struct Closing {
     pub(super) seq: u64,
     tell: mpsc::Sender<Reply>,
-    written: mpsc::Receiver<()>,
-    stream: UnixStream,
+    #[cfg(unix)]
+    flush: Option<(mpsc::Receiver<()>, UnixStream)>,
 }
 
 impl Closing {
@@ -103,27 +122,35 @@ impl Closing {
         if self.tell.send(reply).is_err() {
             return;
         }
+        #[cfg(unix)]
+        if let Some((written, stream)) = self.flush {
+            Self::wait_for_flush(written, stream);
+        }
+    }
+
+    #[cfg(unix)]
+    fn wait_for_flush(written: mpsc::Receiver<()>, stream: UnixStream) {
         // Keep the resident alive until its final reply is flushed. A peer that stops
         // reading can block the writer, so end that write when the wait expires.
-        let wait = |bound| self.written.recv_timeout(bound);
+        let wait = |bound| written.recv_timeout(bound);
         #[cfg(test)]
         let result = close_tests::wait_for_write(CLOSE_WRITE_BOUND, wait);
         #[cfg(not(test))]
         let result = wait(CLOSE_WRITE_BOUND);
         if result == Err(Woke::Timeout) {
-            let _ = self.stream.shutdown(std::net::Shutdown::Write);
+            let _ = stream.shutdown(std::net::Shutdown::Write);
         }
     }
 }
 
+#[cfg(unix)]
 fn close_connection(seq: u64, mut out: UnixStream, stream: UnixStream, calls: &mpsc::Sender<Msg>) {
     let (tell, told) = mpsc::channel();
     let (done, written) = mpsc::channel();
     let close = Closing {
         seq,
         tell,
-        written,
-        stream,
+        flush: Some((written, stream)),
     };
     let reply = calls
         .send(Msg::Close(close))

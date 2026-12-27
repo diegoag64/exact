@@ -796,6 +796,65 @@ component App:
     }
 }
 
+/// A press opens the tab, and a hold opens the menu, whatever comes first.
+#[test]
+fn a_tab_can_open_a_menu_and_run_an_action_on_a_hold() {
+    let menu = r#"contextPopover="options""#;
+    let app =
+        |attrs: &str| include_str!("../tests/navigation/tab_menu.contract").replace(menu, attrs);
+    for (attrs, legal) in [
+        (r#"contextPopover="options""#, true),
+        (r#"contextPopover="options" contextmenu=settings"#, true),
+        (r#"popovertarget="options""#, false),
+        (r#"contextPopover="options" popovertarget="options""#, false),
+    ] {
+        let (dir, plan) = compile_ios_plan(&app(attrs));
+        let admitted = admit_ios_plan(&plan, dir.path(), false);
+        assert_eq!(admitted.is_ok(), legal, "{attrs}: {admitted:?}");
+    }
+
+    let warned = |attrs: &str, oldest: Option<&str>| {
+        let (_dir, plan) = compile_ios_plan(&app(attrs));
+        let manifest = oldest.map(|oldest| contract::Manifest {
+            json: serde_json::json!({"host": {"ios": {"minimumOS": oldest}}}),
+            ..Default::default()
+        });
+        crate::admit::unplaced_tabs(&plan, manifest.as_ref()).len()
+    };
+    assert_eq!(warned(menu, None), 1);
+    assert_eq!(warned(menu, Some("16.4")), 1);
+    assert_eq!(warned(menu, Some("17.0")), 0);
+}
+
+#[test]
+fn ios_16_warns_only_for_targets_in_native_tab_lists() {
+    let source = include_str!("../tests/navigation/tab_targets/app.contract");
+    let review = source
+        .lines()
+        .find(|line| line.contains("dragenter="))
+        .unwrap();
+    let prefix = review.split(" contextmenu=").next().unwrap();
+    let warnings = |line: &str| {
+        let (_dir, plan) = compile_ios_plan(&source.replace(review, &format!("{prefix} {line}:")));
+        crate::admit::unplaced_tabs(&plan, None).len()
+    };
+    let other = warnings("");
+    for event in ["dragenter", "dragover", "dragleave"] {
+        assert_eq!(warnings(&format!("{event}=enter")), other + 1, "{event}");
+    }
+}
+
+#[test]
+fn ios_16_skips_drawn_tabs_beside_a_native_bar() {
+    let source = include_str!("../tests/navigation/tab_menu.contract");
+    let drawn = r#"row role="tablist" appearance="none":
+        button "First" role="tab" aria-selected=true press=settings contextPopover="options"
+        button "Second" role="tab" aria-selected=false press=settings
+      text result"#;
+    let (_dir, plan) = compile_ios_plan(&source.replace("text result", drawn));
+    assert_eq!(crate::admit::unplaced_tabs(&plan, None).len(), 1);
+}
+
 #[test]
 fn each_row_can_open_its_own_menu() {
     let source = r#"component App:

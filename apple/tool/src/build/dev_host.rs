@@ -72,6 +72,7 @@ fn emit_pack(
     target: SdkTarget,
     bundle: &Path,
     link_map: &Path,
+    quick: bool,
 ) -> Result<PathBuf> {
     let commit = validate_commit(commit)?;
     let simulator = target == SdkTarget::Simulator;
@@ -123,7 +124,7 @@ fn emit_pack(
     host.symbols_id = Some(format!("exact-symbols-{}-{commit}.tar.zst", host.id));
     manifest.commit = commit;
     manifest.sdk = detect_sdk_metadata(simulator, &executable)?;
-    module_pack::pack(out, &manifest, simulator)?;
+    module_pack::pack(out, &manifest, simulator, quick)?;
     let manifest_path = out.join(HOST_MANIFEST_REL_PATH);
     write_pretty(&manifest_path, &manifest)?;
     Ok(manifest_path)
@@ -131,14 +132,18 @@ fn emit_pack(
 
 /// Packs an unsigned `dev-sim` (`ios-sim-host`, `PLATFORM_IOSSIMULATOR = 7`) directory
 /// with `apple/manifest.json`, `apple/dev-sim/Hello.app`, and compact `ledger.json`.
-pub fn pack_dev_sim(out: &Path, commit: &str) -> Result<PathBuf> {
-    let prepared = prebuilt::prepare_for(prebuilt::Recipe::LIVE, |_| Ok(()))?;
+/// A `quick` one is for this machine alone.
+pub fn pack_dev_sim(out: &Path, commit: &str, quick: bool) -> Result<PathBuf> {
+    let mut recipe = prebuilt::Recipe::LIVE;
+    recipe.quick = quick;
+    let prepared = prebuilt::prepare_for(recipe, |_| Ok(()))?;
     emit_pack(
         out,
         commit,
         SdkTarget::Simulator,
         &prepared.host.join("Hello.app"),
         &prepared.host.join("link.map"),
+        quick,
     )
 }
 
@@ -153,7 +158,7 @@ pub fn checkout_pack(app: &Path, prepare: impl FnOnce() -> Result<()>) -> Result
     };
     prebuilt::keep("modules", key, module_pack::verify, |out| {
         prepare()?;
-        pack_dev_sim(out, &revision()?).map(drop)
+        pack_dev_sim(out, &revision()?, true).map(drop)
     })
 }
 
@@ -177,5 +182,6 @@ pub fn pack_dev_device(out: &Path, commit: &str) -> Result<PathBuf> {
         SdkTarget::Device,
         &product.bundle,
         &host_dir.join("link.map"),
+        false,
     )
 }

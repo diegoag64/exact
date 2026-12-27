@@ -13,6 +13,20 @@ impl Recipe {
             .collect();
         swift_flag_selection(&flags)
     }
+
+    fn cargo_args(&self, directory: &str) -> Vec<String> {
+        let target = catalogue::target(true);
+        let mut args = rust_archive_in(target, directory, "exact-apple-development");
+        args.extend(strings(&[
+            "--config",
+            &format!("build.rustflags={}", self.rust_flags(true, None)),
+        ]));
+        if let Some(features) = self.rust_features() {
+            args.extend(strings(&["--features", features]));
+        }
+        push_quick(&mut args, self.quick);
+        args
+    }
 }
 
 fn cache() -> Result<PathBuf> {
@@ -306,6 +320,7 @@ pub(super) fn prepare_for(
             steps,
         });
     };
+    crate::first_build();
     let pending = &building.pending;
     let work = building.owner.work_path(&workspace_root, &key);
     workspace(&work)?;
@@ -317,18 +332,7 @@ pub(super) fn prepare_for(
         &workspace_root.join(&directory),
         &wrapper_bytes,
     )?;
-    let mut rust_args = rust_archive_in(
-        catalogue::target(true),
-        &directory,
-        "exact-apple-development",
-    );
-    rust_args.extend(strings(&[
-        "--config",
-        &format!("build.rustflags={}", recipe.rust_flags(true, None)),
-    ]));
-    if let Some(features) = recipe.rust_features() {
-        rust_args.extend(strings(&["--features", features]));
-    }
+    let rust_args = recipe.cargo_args(&directory);
     let archive_started = Instant::now();
     let frozen_home = read.freeze_cargo_home(&work)?;
     let (archive, fresh, inputs) = catalogue::compile_resident_in(

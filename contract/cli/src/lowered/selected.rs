@@ -99,6 +99,8 @@ pub(super) fn compile_loaded_lowered_with_holes(
     };
     let result = compile(*selected, sources.clone(), &mut own).or_else(|errors| {
         own.clear();
+        let mut sources = sources;
+        sources.select_map_layers(&file);
         compile(file, sources, &mut own).map_err(|_| errors)
     });
     // Leaving out an arm adds no list steps. The compile of the whole program names their limits,

@@ -37,7 +37,9 @@ pub(super) fn serve(begun: Begun, mut local: Option<Live>, demand: Option<&Defer
         Some(begun.tell.clone()),
     );
     let turns = |local: &Option<Live>| local.as_ref().map_or(0, |s| s.turns());
-    let (mut waiting, mut streams, mut closing) = (Vec::<Waiting>::new(), BTreeMap::new(), None);
+    let (mut waiting, mut closing) = (Vec::<Waiting>::new(), None);
+    #[cfg(unix)]
+    let mut streams = BTreeMap::new();
     let mut handles = handles::Handles::default();
     let mut held = Vec::<Held>::new();
     let reply = |checkpoint: String, seq, result| Reply {
@@ -131,6 +133,7 @@ pub(super) fn serve(begun: Begun, mut local: Option<Live>, demand: Option<&Defer
             Ok(Msg::Call(seq, Ok(Op::WaitHandle { handle, within_ms }), tell)) => {
                 handles.wait(seq, handle, within_ms, tell, checkpoint)
             }
+            #[cfg(unix)]
             Ok(Msg::Attach(id, stream)) => drop(streams.insert(id, stream)),
             Ok(wake @ (Msg::Carried | Msg::Collected)) => {
                 if let Some(state) = local.as_mut() {
@@ -141,6 +144,7 @@ pub(super) fn serve(begun: Begun, mut local: Option<Live>, demand: Option<&Defer
             Ok(Msg::CheckHostJournal(name, index, sample, tell)) => {
                 let _ = tell.send(hosts.check_host_journal(&name, index, &sample));
             }
+            #[cfg(unix)]
             Ok(Msg::Detach(id)) => drop(streams.remove(&id)),
             Ok(Msg::Close(close)) => {
                 closing = Some(close);
@@ -382,6 +386,7 @@ pub(super) fn serve(begun: Begun, mut local: Option<Live>, demand: Option<&Defer
             .send(reply(engine_checkpoint(&local), h.seq, h.result));
     }
     // Each connection reads its end and stops; a reply already given is still written.
+    #[cfg(unix)]
     for stream in streams.values() {
         let _ = stream.shutdown(std::net::Shutdown::Read);
     }
@@ -401,6 +406,7 @@ pub(super) fn serve(begun: Begun, mut local: Option<Live>, demand: Option<&Defer
     // The checkpoint after the end: the record's last turn, which the end's deliveries to
     // the engine do not extend.
     let checkpoint = local.map(|s| s.checkpoint()).unwrap_or_default();
+    #[cfg(unix)]
     drop(begun.ending);
     if let Some(close) = closing {
         let _ = std::fs::remove_dir(&begun.dir);

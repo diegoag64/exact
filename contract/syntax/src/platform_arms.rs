@@ -99,6 +99,26 @@ pub fn platform_view(file: &File, root: &Component, platform: &str, known: &[&st
     view
 }
 
+/// Whether `gate`, a condition of `root` in `file`, never holds on `platform`.
+pub fn platform_closes(
+    file: &File,
+    root: &Component,
+    gate: &Expr,
+    platform: &str,
+    known: &[&str],
+) -> bool {
+    let target = Platform {
+        name: platform,
+        known,
+    };
+    if !known.contains(&platform) || answered(file) {
+        return false;
+    }
+    let components: Vec<_> = file.components.iter().map(|c| (file, c)).collect();
+    let facts = target.known_to((file, root), &components, &Facts::new());
+    target.settles(gate, &facts) == Some(false)
+}
+
 /// Whether a module or an app source of [`PAGE`]'s name answers instead of the device.
 fn answered(file: &File) -> bool {
     let mut used = file.uses.iter().flat_map(|line| &line.names);

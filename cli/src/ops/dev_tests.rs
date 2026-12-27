@@ -420,11 +420,11 @@ fn a_file_the_site_does_not_use_leaves_open_pages_alone() {
         assert_eq!(shown, built.revision, "{name}");
         (built.revision, built.repeated, built.passed)
     };
-    assert_eq!(save("results.log", "ok"), (first.clone(), true, true));
+    assert_eq!(save("results.txt", "ok"), (first.clone(), true, true));
 
     let (failed, repeated, passed) = save("app.contract", "component Broken\n");
     assert!(failed != first && !repeated && !passed);
-    assert_eq!(save("results.log", "failed"), (failed.clone(), true, false));
+    assert_eq!(save("results.txt", "failed"), (failed.clone(), true, false));
 
     let (repaired, repeated, passed) = save("app.contract", SAMPLE_APP);
     assert!(repaired != failed && !repeated && passed);

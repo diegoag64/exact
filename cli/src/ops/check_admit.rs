@@ -174,27 +174,38 @@ fn picture_in_picture(key: &str) -> bool {
 /// iOS and macOS also shrink a text that wraps, and say so themselves.
 const TEXT_FIT_REPAIR: &str = r#"Put `text-fit` on a `text` that has a literal `white-space="nowrap"` and no elements inside it. Any other text and the title of a `button` keep their font size: cut a long line off with `white-space="nowrap" overflow="hidden" text-overflow="ellipsis"`."#;
 
+const GRID_REPAIR: &str = r#"Write one literal track list, which can fit its columns to the width: `repeat(auto-fill, minmax(160px, 1fr))`. For other tracks in a wide window, put a grid for each width under an `if` that reads `exactViewport()`, not in `@media`. A `state` of type `bool` can choose between two literals, as in `(open ? "1fr 1fr" : "1fr")`, in an app that sets no `grid-column` or `grid-row`."#;
+
+/// The style attributes that a refusal is about. Its key names an inner feature.
+fn authored_styles(plan: &Plan, sites: &BTreeSet<AdmissionSite>) -> Option<BTreeSet<String>> {
+    use exact_core_plan::BindingKey;
+    let name = |id: StyleId| format!("`{}`", id.name().replace('_', "-"));
+    let styles = sites.iter().map(|site| site.binding(plan)?.style_id());
+    styles.map(|id| id.map(name)).collect()
+}
+
 /// A target may supply a more specific repair for the same binding.
 fn binding_repair(key: &str) -> Option<&'static str> {
     Some(match key {
         "select.options" => "For a changing list, put a button for each choice in a column.",
-        "select.optgroup" => "Put the options directly in the `select` for this host. The web, iOS and macOS show headings in the menu.",
-        "select.option.subtitle" => "Give the `option` one `text` for this host. The web, iOS and macOS show a second one in the menu.",
         "select.child" => "Return only option elements inside a select.",
         _ if picture_in_picture(key) => "Keep the video inline on this host. Remove the picture-in-picture commands and listeners.",
         "command.requestFullscreen" | "handlers.event.fullscreenchange" => "Remove this use from the native entry. Only the web can show an individual element full screen.",
         "handlers.event.compositionstart" => exact_core_link::COMPOSITION_START_REPAIR,
         "command.requestFullscreen.window" | "command.exitFullscreen" => "Remove this call from this entry. Only the web, macOS, Linux and Windows can show a whole page or window full screen.",
         "handlers.event.toggle" => "Remove `toggle` here. On a row with swipe actions, only iOS, Android and macOS report it. For a popover, change your state in the action that shows or hides it.",
+        "handlers.event.accessibilityfocuschange" => "Only iOS reports accessibility focus. Remove `accessibilityfocuschange` and keep the controls on screen.",
         "handlers.event.compositionend" => "Use submit on a single-line input.",
         "handlers.event.scrolldragstart" => "Use `scroll` and `scrollend` here: they run while the content moves and once it has come to rest. Only Android and a standalone iOS app report the start of a drag.",
         "handlers.event.scrolldragend" => "Use `scrollend` here: it runs once the content has come to rest, momentum included. Only Android reports that a finger let go or lost the touch.",
+        "handlers.event.pointerdown" | "handlers.event.pointermove" | "handlers.event.pointerup" => "This host does not report it yet. The web, macOS, Windows and Android do. Here use `press` for a tap, `longpress` for a hold and, on iOS, `pan` for a drag.",
         "handlers.event.scrollsnapchange" => "Only the web and Android report which element a scroller came to rest on. Here, keep the offset that `scroll` reports and work out the element from the width of a card and the gap in `scrollend`.",
+        "resource.exactGeometry.visibleKeys" => "Only the web and Android report which rows of a list show. On iOS and macOS, put `intersect` on each row and keep the keys whose last entry had `isIntersecting`. On Linux, `scroll` on the list reports the first row as `firstVisibleKey`.",
         "stdlib.elementFromPoint" | "stdlib.elementsFromPoint" => "Only the web answers what is under a point. Put the handler on each element that can be under it, or compare the point with `frame(id)`.",
         "command.format" => FORMAT_REPAIR,
         "command.motion" => exact_core_link::MOTION_REPAIR,
         "command.motion.then" => exact_core_link::MOTION_THEN_REPAIR,
-        "command.openFind" => "Remove `openFind` from this entry. Only macOS opens the system's Find bar in an `iframe`.",
+        "command.openFind" => "Remove `openFind` from this entry. Only iOS and macOS open the system's Find bar in an `iframe`.",
         "command.setSelectionRange.then" => "Remove `then=` from this call. Only the web, iOS and macOS can say what a field has selected.",
         "command.showModal.target" => "Give this id to a `dialog` for `showModal`. To open this popover, use a button with `popovertarget`.",
         "style.fit" => "Omit `text-fit`. `white-space=\"nowrap\" overflow=\"hidden\" text-overflow=\"ellipsis\"` cuts off a long line at its font size.",
@@ -204,6 +215,7 @@ fn binding_repair(key: &str) -> Option<&'static str> {
         "style.field_sizing" => "Omit `field-sizing`. For a fixed-height textarea set `rows` to the desired line count.",
         "value.style.control_size" => exact_apple_tool::admit::CONTROL_SIZE_HINT,
         "style.control_size" => "Omit `-exact-control-size` to use the default size for this control.",
+        _ if key.ends_with(exact_core_link::COMPUTED) => "Write a literal value here, or put an element for each value under an `if`.",
         "style-binding.control-inheritance" => "Give this control a fixed `appearance`.",
         "handlers.event.paste" => "Use `input` or `change` to read the updated field value, including pasted text.",
         exact_core_plan::presentation::CANCEL_PRESS => "Omit `cancel-press`. A drag on this host cancels the press after a few pixels.",
@@ -211,6 +223,9 @@ fn binding_repair(key: &str) -> Option<&'static str> {
         "prop.decorations" => "Omit `decorations` to keep the plain editable text on this host. The web and Android paint them in a `textarea` and an `input`, and a standalone iOS app in a `textarea`.",
         "value.SwipeActions" => "Use explicit action buttons on this host. SwipeActions requires iOS or macOS.",
         "node.Audio" => "Omit audio from this entry. Use audio on the web, on Android or in a standalone iOS app. On Android, omit `currentTime`.",
+        "timers.wait.1" => "No host runs `wait=frame` yet. Remove it, and the timer runs at its deadline. To act on the next frame, use `every(frame, action)` in a task with `when`, and let the action end that condition.",
+        "timers.wait.2" => "Only macOS runs `wait=update`. Remove it, and the timer runs at its deadline.",
+        "timers.wait.3" | "timers.wait.4" => "No host runs `wait=scrollend` or `wait=idle` yet. Remove `wait=` and `max=`, and the timer runs at its deadline.",
         "handlers.player-target" => "Put this handler on a `video` or an `audio`.",
         "prop.audiovisualBackgroundPlaybackPolicy" => "Remove audiovisualBackgroundPlaybackPolicy from this entry. Background video playback requires the web or a standalone iOS or Android app.",
         "prop.wakelock" => "Omit `wakelock`. This target cannot keep the screen awake on request.",
@@ -480,8 +495,22 @@ pub(super) fn push_admission_missing(
         {
             (refusal, None)
         } else {
-            let hint = guidance_for(key, count, sites).or_else(|| binding_repair(key).map(String::from));
-            let mut msg = format!("{host} host does not admit `{key}` ({uses})");
+            let computed = key.ends_with(exact_core_link::COMPUTED);
+            let styles = sites.and_then(|ids| authored_styles(ctx.plan, ids));
+            let styles = styles.filter(|_| computed || key.contains("style."));
+            let names = Vec::from_iter(styles.into_iter().flatten()).join(", ");
+            let hint = if computed && names.contains("grid-template") {
+                Some(GRID_REPAIR.into())
+            } else {
+                guidance_for(key, count, sites).or_else(|| binding_repair(key).map(String::from))
+            };
+            let what = match names.as_str() {
+                "" => format!("`{key}` ({uses})"),
+                _ if computed => format!("a computed {names} (`{key}`, {uses})"),
+                _ if key.starts_with("value.") => format!("this value of {names} (`{key}`, {uses})"),
+                _ => format!("{names} (`{key}`, {uses})"),
+            };
+            let mut msg = format!("{host} host does not admit {what}");
             if let Some(h) = &hint {
                 msg.push_str("; fix: ");
                 msg.push_str(h);
@@ -523,6 +552,20 @@ pub(super) fn host_finding(
         }
     }
     diag
+}
+
+/// The warning about a translated app whose session never hears the person's languages. `app` names
+/// the kind of app. A language picker still works there.
+pub(super) fn untold_languages(ctx: &AdmissionContext<'_>, app: &str) -> Option<Diagnostic> {
+    let plan = ctx.plan;
+    if plan.locale.is_none() || plan.locales.len() < 2 || plan.chooses_locale() {
+        return None;
+    }
+    let message = format!("{app} does not read the person's languages, so it starts in the same language for everyone. An action that calls `setLocale` works there: add a language picker, or keep one table in strings/. On Linux, an app with a collection starts in the person's language.");
+    let mut warning = Diagnostic::new(ids::CHECK_WARNING, message).actual("strings");
+    let tables = refusal_ranges(ctx, Some("table.locales"), &BTreeSet::new());
+    warning.range = tables.into_iter().next();
+    Some(warning)
 }
 
 pub(super) fn refusal_ranges(
@@ -726,9 +769,6 @@ fn select_repairs_distinguish_host_support_from_invalid_children() {
     assert!(binding_repair("select.options")
         .unwrap()
         .contains("button for each choice"));
-    for key in ["select.optgroup", "select.option.subtitle"] {
-        assert!(binding_repair(key).unwrap().contains("iOS and macOS"));
-    }
     assert!(binding_repair("select.child")
         .unwrap()
         .contains("only option"));

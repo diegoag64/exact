@@ -239,13 +239,13 @@ fn seeded_macos_capture_entitlements_remain_independent_of_apple_sign_in() {
             }
             packages.apple_sign_in = false;
             assert_eq!(
-                crate::plist::module_entitlements(&packages),
+                crate::plist::module_entitlements(&packages, "test.probe", true),
                 format!(
                     r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>{keys}</dict></plist>"#
                 )
             );
             packages.apple_sign_in = true;
-            let xml = crate::plist::module_entitlements(&packages);
+            let xml = crate::plist::module_entitlements(&packages, "test.probe", true);
             assert!(xml.contains(&keys));
             assert_eq!(xml.matches("com.apple.developer.applesignin").count(), 1);
         }
@@ -254,7 +254,7 @@ fn seeded_macos_capture_entitlements_remain_independent_of_apple_sign_in() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn seeded_macos_apple_sign_in_requires_external_signing_before_staging() {
+fn seeded_macos_grants_require_external_signing_before_staging() {
     let app = tempfile::tempdir().unwrap();
     let root = app.path();
     let module = root.join("modules/probe");
@@ -292,18 +292,20 @@ fn seeded_macos_apple_sign_in_requires_external_signing_before_staging() {
         {"from":"missing.txt", "to":"Resources/hello.txt"}
     ]);
     fs::write(&manifest, unused.to_string()).unwrap();
-    let plan = || {
+    let plan = |release, bundle_id_override| {
         let mut result = serde_json::json!({});
         let mut blockers = Vec::new();
         let options = super::MacosBuildOptions {
             unsigned: true,
+            bundle_id_override,
+            release,
             ..Default::default()
         };
-        super::record_signing_plan(&mut result, root, &options, &mut blockers).unwrap();
+        super::record_signing_plan(&mut result, root, &options, false, &mut blockers).unwrap();
         assert!(blockers.is_empty());
         result
     };
-    assert!(plan().get("entitlements").is_none());
+    assert!(plan(false, None).get("entitlements").is_none());
     fs::write(
         &entry,
         r#"use read from "local/probe"
@@ -324,7 +326,7 @@ component App:
     );
 
     fs::write(&manifest, approved).unwrap();
-    let result = plan();
+    let result = plan(false, None);
     let xml = result["entitlements"].as_str().unwrap();
     assert!(xml.contains(
         "<key>com.apple.developer.applesignin</key><array><string>Default</string></array>"
@@ -349,6 +351,74 @@ component App:
         ] {
             assert!(why.contains(detail), "{why}");
         }
+    }
+    fs::write(
+        module.join("module.contract"),
+        "module:\n  requires device.icloud-documents\n  async read() -> string\n",
+    )
+    .unwrap();
+    for (grant, container) in [
+        (
+            "device.icloud-documents iCloud.org.shared",
+            "iCloud.org.shared",
+        ),
+        ("device.icloud-documents", "iCloud.test.probe"),
+    ] {
+        fs::write(&manifest, approved.replace("signin.apple", grant)).unwrap();
+        let result = plan(false, None);
+        let xml = result["entitlements"]
+            .as_str()
+            .expect("iCloud signing plan");
+        for key in [
+            "icloud-container-identifiers",
+            "ubiquity-container-identifiers",
+        ] {
+            assert!(xml.contains(&format!("<key>com.apple.developer.{key}</key><array><string>{container}</string></array>")), "{xml}");
+        }
+        let overridden = plan(false, Some("org.example.alt".into()));
+        assert_eq!(
+            overridden["entitlements"],
+            xml.replace("iCloud.test.probe", "iCloud.org.example.alt")
+        );
+        assert!(xml.contains("<string>CloudDocuments</string>"));
+        assert!(xml.contains("<string>Development</string>"));
+        assert_eq!(
+            plan(true, None)["entitlements"],
+            xml.replace("Development", "Production")
+        );
+        assert_eq!(build(true, true, None), staging);
+        for why in [
+            build(false, false, None),
+            super::build_or_stamp_dev_host(root, &entry).unwrap_err(),
+        ] {
+            assert!(
+                why.contains("--unsigned") && why.contains("iCloud Documents"),
+                "{why}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_plan_names_the_signing_that_an_account_app_refuses() {
+    let app = super::root().join("apps/notes/release");
+    for identity in [None, Some("test".to_owned())] {
+        let options = super::MacosBuildOptions {
+            release: true,
+            signing_identity: identity.clone(),
+            ..Default::default()
+        };
+        let mut blockers = Vec::new();
+        super::record_signing_plan(
+            &mut serde_json::json!({}),
+            &app,
+            &options,
+            false,
+            &mut blockers,
+        )
+        .unwrap();
+        assert_eq!(blockers.len(), usize::from(identity.is_some()));
+        assert!(blockers.iter().all(|why| why.contains("--unsigned")));
     }
 }
 
@@ -504,6 +574,54 @@ fn seeded_macos_account_windows_leave_together() {
 }
 
 #[test]
+fn staged_bundle_declares_the_apps_languages() {
+    use super::{compile_presented_app, MacosAppConfig};
+    use serde_json::json;
+
+    let work = tempfile::tempdir().unwrap();
+    let app = work.path();
+    let contents = app.join("Contents");
+    fs::create_dir_all(contents.join("Resources")).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        "component App:\n  view:\n    text \"Shop\"\n",
+    )
+    .unwrap();
+    let stage = |keys, expected: &[&str]| {
+        let doc = json!({
+            "app": {"id": "com.example.shop", "name": "Shop"}, "lang": "de",
+            "host": {"macos": {"infoPlist": keys}}
+        });
+        fs::write(app.join("app.json"), doc.to_string()).unwrap();
+        let config = MacosAppConfig::load(app).unwrap();
+        let presented = compile_presented_app(app, None, false).unwrap();
+        presented.stage(app, &contents, &config).unwrap();
+        let xml = fs::read_to_string(contents.join("Info.plist")).unwrap();
+        let strings: String = expected
+            .iter()
+            .map(|tag| format!("<string>{tag}</string>"))
+            .collect();
+        let languages = format!("<key>CFBundleLocalizations</key><array>{strings}</array>");
+        let region = format!(
+            "<key>CFBundleDevelopmentRegion</key><string>{}</string>",
+            expected[0]
+        );
+        assert_eq!(xml.matches("<key>CFBundleLocalizations</key>").count(), 1);
+        assert!(xml.contains(&languages) && xml.contains(&region), "{xml}");
+    };
+    stage(json!({}), &["de"]);
+    fs::create_dir(app.join("strings")).unwrap();
+    for tag in ["en", "ja"] {
+        fs::write(app.join(format!("strings/{tag}.json")), "{}").unwrap();
+    }
+    stage(json!({}), &["en", "ja"]);
+    stage(
+        json!({"CFBundleLocalizations": ["fr", "ja"]}),
+        &["fr", "ja"],
+    );
+}
+
+#[test]
 fn seeded_an_app_sets_only_the_keys_that_the_mac_build_does_not_write() {
     use crate::{plist::render_plan_plist, MacosAppConfig};
     let app = |keys: serde_json::Value| {
@@ -528,7 +646,15 @@ fn seeded_an_app_sets_only_the_keys_that_the_mac_build_does_not_write() {
     let mut packages = exact_apple_tool::build::native_views::local::Packages::default();
     packages.callbacks.insert("shop-login".into());
     let config = app(keys.clone()).unwrap();
-    let xml = render_plan_plist(&config, true, &plan, &packages, Some("d"), true).unwrap();
+    let render = |languages: &[String]| {
+        render_plan_plist(&config, true, &plan, &packages, Some("d"), true, languages).unwrap()
+    };
+    let region = "<key>CFBundleDevelopmentRegion</key>";
+    let undeclared = render(&[]);
+    assert!(undeclared.contains(&format!("{region}\n  <string>de</string>")));
+    assert!(!undeclared.contains("CFBundleLocalizations"));
+    let xml = render(&["en".into(), "ja".into()]);
+    assert_eq!(xml.matches(region).count(), 1);
     let work = tempfile::tempdir().unwrap();
     let path = work.path().join("Info.plist");
     fs::write(&path, xml).unwrap();
@@ -550,7 +676,12 @@ fn seeded_an_app_sets_only_the_keys_that_the_mac_build_does_not_write() {
     let local = serde_json::json!({"NSAllowsLocalNetworking": true});
     assert_eq!(written["NSAppTransportSecurity"], local);
     assert!(written.len() > 18, "{written:?}");
-    for key in written.keys().filter(|key| keys.get(key).is_none()) {
+    assert_eq!(written["CFBundleDevelopmentRegion"], "en");
+    // An app's own list of languages replaces the derived one before rendering.
+    let localizations = "CFBundleLocalizations";
+    assert_eq!(written[localizations], serde_json::json!(["en", "ja"]));
+    let fixed = |key: &&String| *key != localizations && keys.get(key).is_none();
+    for key in written.keys().filter(fixed) {
         let error = app(serde_json::json!({(key.clone()): "x"})).err();
         assert!(error.is_some(), "an app can replace {key}");
     }

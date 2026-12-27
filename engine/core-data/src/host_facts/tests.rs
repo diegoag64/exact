@@ -64,10 +64,8 @@ fn a_host_without_activities_answers_every_push_start_field() {
             ("pushToStartActivities", starts),
         ],
     );
-    assert!(!reads_push_start(b.plan()));
     b.resource("facts", "exactActivities", &[], ty, None);
     let plan = b.plan();
-    assert!(reads_push_start(plan));
     let empty = Value::record(vec![Value::NONE, Value::list(vec![])]);
     let facts = HostFacts::default();
     assert_eq!(project_activities(plan, ty, &facts), Some(empty));

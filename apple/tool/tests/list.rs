@@ -285,7 +285,28 @@ fn pages_at_the_start_leave_the_reader_on_their_row() -> Result<()> {
     observes("pages", "testPages", include_str!("list/Pages.swift"))
 }
 
+#[test]
+#[ignore = "drives the linked release app on an owned iPad simulator"]
+fn readable_rows_keep_their_text_to_the_guide_and_their_width_to_the_list() -> Result<()> {
+    let (app, name) = ("readable", format!("li-readable-{}", std::process::id()));
+    let mut device = Simulator::pad(&name)?;
+    let result = observes_on(
+        &device,
+        app,
+        "testReadable",
+        include_str!("list/Readable.swift"),
+    );
+    let deleted = device.delete();
+    result?;
+    deleted
+}
+
 fn observes(app: &str, test: &str, source: &str) -> Result<()> {
+    let device = Simulator::named_for_automation(&format!("{app}-{}", std::process::id()))?;
+    observes_on(&device, app, test, source)
+}
+
+fn observes_on(device: &Simulator, app: &str, test: &str, source: &str) -> Result<()> {
     let product = build::build_app_core_from(
         Options {
             simulator: true,
@@ -296,7 +317,6 @@ fn observes(app: &str, test: &str, source: &str) -> Result<()> {
         &root().join(format!("apple/tool/tests/list/{app}.contract")),
     )?;
     let source = source.replace("PRODUCT_IDENTIFIER", &product.identifier);
-    let device = Simulator::named_for_automation(&format!("{app}-{}", std::process::id()))?;
     device.install(&product)?;
-    ui::run_xctest(&device, test, &source)
+    ui::run_xctest(device, test, &source)
 }

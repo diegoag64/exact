@@ -259,6 +259,8 @@ pub struct TextStyle {
     pub letter_spacing: f32,
     /// OpenType numeric-feature bitmask.
     pub font_variant_numeric: u8,
+    /// The font's own small capitals.
+    pub font_variant_caps: crate::FontVariantCaps,
     /// CSS `font-variant-ligatures` as [`crate::FontVariantLigatures`]'
     /// bits: which OpenType ligature features are turned on or off.
     pub font_variant_ligatures: u8,
@@ -275,7 +277,7 @@ pub struct TextStyle {
 
 impl TextStyle {
     /// The style rows that contribute to a [`TextStyle`].
-    pub const ROWS: [StyleId; 12] = [
+    pub const ROWS: [StyleId; 13] = [
         StyleId::FontSize,
         StyleId::FontWeight,
         StyleId::FontStyle,
@@ -286,6 +288,7 @@ impl TextStyle {
         StyleId::LineHeight,
         StyleId::LetterSpacing,
         StyleId::FontVariantNumeric,
+        StyleId::FontVariantCaps,
         StyleId::FontVariantLigatures,
         StyleId::FontFeatureSettings,
     ];
@@ -303,6 +306,7 @@ impl TextStyle {
             line_height: None,
             letter_spacing: 0.0,
             font_variant_numeric: 0,
+            font_variant_caps: crate::FontVariantCaps::Normal,
             font_variant_ligatures: 0,
             font_features: FontFeatures::DEFAULT,
             bold_text: false,

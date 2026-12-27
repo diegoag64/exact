@@ -824,8 +824,11 @@ extension ExactMacAppDelegate {
     checkEdge(1)
     snap("chapters", 150, 125)
     snap("chapters", 125 + pixel, 125)
+    // The last card cannot align until there is more content after it.
+    snap("last-card", 340, 350)
     press("advance")
     expect("stage", "1")
+    waitForOffset("last-card", 400)
     // The pager keeps its page as its pages widen.
     waitForOffset("pager", 520)
     // The app hears of the new offset. The reader has not scrolled, so nothing ends.
@@ -852,12 +855,19 @@ extension ExactMacAppDelegate {
     snap("other-pages", 220, 205)
     press("advance")
     expect("stage", "3")
+    // A half-point shift before the page must not lose it on the next resize.
+    waitForOffset("pager", 560)
     snap("chapters", 132, 132)
     snap("chapters", 131, 123)
     snap("pages", 420, 420)
     snap("pages", 550, 600)
     snap("other-pages", 230, 230)
     snap("other-pages", 490, 370)
+    press("advance")
+    expect("stage", "4")
+    waitForOffset("pager", 520)
+    // The app writes scrollLeft as the last card moves.
+    waitForOffset("last-card", 100)
     precondition(mask.path === path, "scrolling rebuilt the strip mask")
     strip.automaticallyAdjustsContentInsets = false
     strip.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 84)

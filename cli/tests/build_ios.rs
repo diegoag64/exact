@@ -737,6 +737,8 @@ mod dev;
 
 #[path = "build_ios/protocol.rs"]
 mod protocol;
+#[path = "build_ios/refused.rs"]
+mod refused;
 #[path = "build_ios/release.rs"]
 mod release;
 

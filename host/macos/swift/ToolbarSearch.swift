@@ -120,6 +120,9 @@ final class MacHeaderSearch: NSSearchField, NSSearchFieldDelegate, MacSingleLine
     willSet { if newValue != isEnabled { newValue ? resumeDraft() : saveInterruptedEdit() } }
   }
 
+  // Disabling the search revokes input. Detaching it also revokes the end of a composition.
+  var compositionOwner: SessionView? { owner }
+
   var host: SessionView? {
     guard let owner, appSearchField(owner, nodeId) === self else { return nil }
     // A preceding blur may replace this field before the new input is sent.

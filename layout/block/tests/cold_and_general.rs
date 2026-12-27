@@ -27,6 +27,8 @@ mod grid_placement;
 mod image_widths;
 #[path = "cold_and_general/implicit_column.rs"]
 mod implicit_column;
+#[path = "cold_and_general/kept_heights.rs"]
+mod kept_heights;
 #[path = "cold_and_general/keyword_heights.rs"]
 mod keyword_heights;
 #[path = "cold_and_general/keyword_widths.rs"]
@@ -47,6 +49,8 @@ mod scroll;
 mod tracks;
 #[path = "cold_and_general/unread_ratios.rs"]
 mod unread_ratios;
+#[path = "cold_and_general/vertical_text.rs"]
+mod vertical_text;
 #[path = "cold_and_general/widths_from_heights.rs"]
 mod widths_from_heights;
 

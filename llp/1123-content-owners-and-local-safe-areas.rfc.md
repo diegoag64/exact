@@ -134,6 +134,20 @@ insets. To center a box, set
 `height="fit-content"`. A manual popover with its own background
 and no light dismissal can draw a banner. Set `top=0 left=0 right=0`
 on the absolute box. Leave controls outside the banner reachable.
+A banner belongs to the page, route sheet or dialog that contains it.
+UIKit scales and clips a partial sheet, so place a dialog’s banner
+above the sheet. Convert the document’s content rectangle into the
+presentation container’s coordinates when the banner opens and when
+the viewport moves. A tap on the banner counts as a tap inside the
+dialog. Closing the dialog closes its banners and cancels pending
+requests to show them.
+VoiceOver reaches a banner after the controls of its owner. A modal
+dialog above hides both. A covering sheet silences banner updates.
+Opening a banner leaves focus in place and announces each live region
+once. A banner with `role="status"` or `role="alert"` groups its texts
+into one announcement. Its children remain separate VoiceOver stops.
+With only an `aria-label`, the banner itself is one stop. Check
+`a_banner_is_reachable_beside_what_it_covers` on the iOS simulator.
 An explicit sheet height or grabber takes precedence over paint.
 A background on a child leaves the presentation alone.
 

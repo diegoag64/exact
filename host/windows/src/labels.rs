@@ -328,7 +328,9 @@ impl Labels {
     ) -> Result<Option<Ink>> {
         let clip = self.grid.clip(label.clip).within(frame.bounds());
         let blank = label.text.is_empty() || (label.runs.is_empty() && label.ink & 255 == 0);
-        if clip.rect.is_empty() || blank {
+        // Tab needs the line positions even when a scrollport hides the paragraph.
+        let hidden = clip.rect.is_empty();
+        if blank || hidden && !label.runs.iter().any(|run| run.tracks_hits()) {
             return Ok(None);
         }
         let snapshot = view.snapshot;
@@ -494,19 +496,32 @@ impl Labels {
         let above = 0.;
         let rect = self.grid.rect(rect);
         if let Some(runs) = &nested {
-            backgrounds(&layout, label, runs, |hit, rgba| {
+            fragments(&layout, label, runs, |hit, run| {
+                if run.tracks_hits() {
+                    run.record_hit(Rect::snap(
+                        label.rect.x as f32 + hit.left + shift,
+                        label.rect.y as f32 + hit.top,
+                        hit.width,
+                        hit.height,
+                    ));
+                }
+                if hidden {
+                    return;
+                }
                 let area = Rect::snap(
                     rect.x as f32 + (hit.left + shift) * sx,
                     rect.y as f32 + hit.top * sy,
                     hit.width * sx,
                     hit.height * sy,
                 );
-                fill_inline::<true>(frame, batch, self, area, clip, rgba);
+                for &rgba in &run.backgrounds {
+                    fill_inline::<true>(frame, batch, self, area, clip, rgba);
+                }
             })?;
         }
         // The brush of a run holds its own opacity.
         let mixed = !inks.is_empty();
-        if !mixed && label.ink & 255 == 0 {
+        if hidden || !mixed && label.ink & 255 == 0 {
             return Ok(None);
         }
         unsafe {
@@ -570,16 +585,16 @@ impl Labels {
 
 // Each line or bidi segment of a marked range has its own rectangle.
 // Resolve it on every paint, even when the layout's text is unchanged.
-fn backgrounds(
+fn fragments(
     layout: &IDWriteTextLayout,
     label: Label<'_>,
     runs: &Runs,
-    mut fill: impl FnMut(&DWRITE_HIT_TEST_METRICS, u32),
+    mut visit: impl FnMut(&DWRITE_HIT_TEST_METRICS, &display::paint::Run),
 ) -> Result<()> {
     let mut hits = vec![DWRITE_HIT_TEST_METRICS::default(); 4];
     let marked = runs
         .of(label)
-        .filter(|(run, _)| !run.backgrounds.is_empty());
+        .filter(|(run, _)| !run.backgrounds.is_empty() || run.tracks_hits());
     for (run, Span { range, .. }) in marked {
         let mut count = 0;
         let query = |out: &mut [DWRITE_HIT_TEST_METRICS], n: &mut u32| unsafe {
@@ -594,9 +609,7 @@ fn backgrounds(
         }
         for hit in &hits[..count as usize] {
             if !hit.isTrimmed.as_bool() {
-                for &rgba in &run.backgrounds {
-                    fill(hit, rgba);
-                }
+                visit(hit, run);
             }
         }
     }

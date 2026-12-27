@@ -99,6 +99,12 @@ intersects the status bar chooses its icons. Use the first content pixel
 when the window reserves the top inset. Apply the displayed transform,
 height, scroll position and ancestor clips before testing the intersection.
 A covered page, closed dialog or transparent branch cannot win.
+A branch fading in or out can win at half the visible endpoint's opacity
+or above. Include gesture opacity in the sample. Reversing the fade keeps
+the same threshold. A transition between two visible opacities keeps the
+icons. If a fade to zero interrupts it, measure from the last drawn opacity.
+`thePageChoosesTheStatusIconsAndTheThemeTheButtons` and `stylePlayback`
+check the threshold and the interruption.
 A dialog with its own canvas uses its root declaration in its own window.
 The page keeps its choice while the dialog is open.
 

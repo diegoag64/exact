@@ -184,12 +184,8 @@ impl ColdContext<'_> {
         let mut out = ChildSummary::default();
         if info.has_leaf {
             let source = tree.leaf_source(node).flatten()?.as_ref();
-            // Its natural size and ratio decide nothing, whatever its limits are.
-            let sized_image = style.leaf_sizing.is_replaced()
-                && style.size.iter().all(|size| size.is_nonneg_finite_px())
-                && !source.text_can_overflow();
             // The baseline of any other leaf can follow a height that its style sets.
-            if !sized_image && !is_simple_leaf(style, source) {
+            if !is_simple_leaf(style, source) && !is_absolute_image_of_given_size(style, source) {
                 return None;
             }
             let memos = &mut *self.leaf_memos;

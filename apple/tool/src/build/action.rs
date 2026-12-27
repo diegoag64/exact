@@ -12,7 +12,8 @@ pub(super) enum BuildAction<'a> {
         out: Option<&'a Path>,
     },
     LinkSimulatorApp,
-    ModuleHost(&'a Path),
+    /// Whether it is for this machine alone, after the directory that takes it.
+    ModuleHost(&'a Path, bool),
     /// Link that product again, with the host's launch mark compiled in.
     LinkObserved(core_product::Own),
     LinkOrigin,

@@ -114,6 +114,11 @@ fn vector_sources(full_text: bool) -> String {
         } else {
             ""
         },
+        if full_text {
+            include_str!("../../../apple/fonts/FaceOptionsStub.swift")
+        } else {
+            ""
+        },
         &zoom[zoom.find("@MainActor func macRasterScale(").unwrap()..],
         include_str!("../swift/IdentifiedView.swift"),
         include_str!("../../../apple/vectors/swift/VectorRecord.swift"),
@@ -163,6 +168,7 @@ fn macos_appkit_idle_layer_memory_and_pixel_parity() {
         include_str!("../swift/Borders.swift"),
         include_str!("../swift/Controls.swift"),
         include_str!("../swift/Text.swift"),
+        include_str!("../../../apple/fonts/FaceOptionsStub.swift"),
         include_str!("../../../apple/swift/FittingWidth.swift"),
         include_str!("../../../apple/vectors/swift/VectorRecord.swift"),
         include_str!("../swift/Vectors.swift"),
@@ -186,6 +192,7 @@ fn macos_appkit_idle_layer_memory_and_pixel_parity() {
 #[test]
 fn grouped_card_lines_follow_visible_rows_and_author_edges() {
     run_appkit(&[
+        include_str!("../../../apple/list-placement/GroupedTitle.swift"),
         include_str!("../swift/GroupedLines.swift"),
         include_str!("GroupedLines.swift"),
     ]);
@@ -532,6 +539,7 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
         include_str!("../../../modules/apple-runtime/ExactAppModules.swift"),
         include_str!("../swift/ImageOriginal.swift"),
         include_str!("../swift/Images.swift"),
+        include_str!("../../../apple/image-pipeline/SymbolVariantStub.swift"),
         include_str!("../../../apple/image-pipeline/ImageEdges.swift"),
         include_str!("ImageEdges.swift"),
         include_str!("images/AppImageFiles.swift"),

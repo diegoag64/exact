@@ -57,6 +57,7 @@ fn button_custom_face_binding(p: &Plan, b: &BindingsRow) -> bool {
         | StyleId::FontFamily
         | StyleId::FontStyle
         | StyleId::FontVariantNumeric
+        | StyleId::FontVariantCaps
         | StyleId::LetterSpacing
         | StyleId::LineHeight => true,
         StyleId::FlexDirection => {

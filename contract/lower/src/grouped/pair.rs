@@ -117,7 +117,7 @@ pub(super) fn laid_out(row: &Node, class: ClassRows<'_>) -> Option<Node> {
             box_attrs.extend(align);
         }
     }
-    let mut sheet = box_rows(Expr::Number(1.0, *box_span), *box_span);
+    let mut sheet = box_rows(Expr::Number(1.0, *box_span), *box_span, true, class);
     sheet.push(Attr {
         name: PAIR.into(),
         value: Expr::Bool(true, *box_span),

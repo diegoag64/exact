@@ -140,7 +140,7 @@ impl Step {
         let word = match self {
             Self::Burst { .. } if host == "web" => return None,
             Self::Burst { .. } => return Some(format!(
-                "{host} tests do not support `burst`. Remove any `on` list and run `exact test` without a host, on macOS or Linux, to hold replies between inputs."
+                "{host} tests do not support `burst`. To hold replies between inputs, remove any `on` list and run `exact test` without a host."
             )),
             Self::FailCall { .. } if host != "web" => "fail call",
             _ => self.secret_step()?.0,

@@ -1,5 +1,15 @@
 //! Titles of the standard menus in the language of the app (LLP 1253.001 D1).
 
+/// The languages an app can show: its strings tables, base first, or the `lang` of an app with one.
+pub(crate) fn languages<'a>(plan: &'a exact_plan::Plan, lang: &'a str) -> Vec<&'a str> {
+    if plan.locales.len() < 2 {
+        return vec![lang];
+    }
+    (plan.locales.iter())
+        .map(|table| plan.str(table.name))
+        .collect()
+}
+
 /// Titles by English name. Empty for a language with no table, whose menus stay in English.
 /// Use the words macOS uses for the same items. `%@` stands for the name of the app.
 pub(crate) fn for_language(lang: &str) -> &'static [(&'static str, &'static str)] {

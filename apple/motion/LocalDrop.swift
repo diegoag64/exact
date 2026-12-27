@@ -85,7 +85,9 @@ struct DropPath {
     }
     // A child may overflow an unclipped receiver. Its ancestor still
     // owns the decision even when the point lies outside its bounds.
-    guard let offset = offset(), node.flags & SceneFlag.disabled == 0, !scene.inert(id),
+    // A native tab covers the button that it stands for.
+    guard let offset = offset(), node.flags & SceneFlag.disabled == 0,
+      !scene.inert(id) || scene.acceptsTarget(id, generation: node.generation),
       item.accepted(by: row, in: scene)
     else { return }
     let visit = Visit(row: row, generation: node.generation, client: client, offset: offset)

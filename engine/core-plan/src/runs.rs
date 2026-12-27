@@ -227,6 +227,7 @@ fn reader_run(p: &Plan, n: &NodesRow) -> bool {
                 | FontStyle
                 | FontFamily
                 | FontVariantNumeric
+                | FontVariantCaps
                 | LetterSpacing
                 | TextColor
                 | TextDecorationLine

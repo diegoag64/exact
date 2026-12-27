@@ -22,10 +22,10 @@ Write the views, state and actions in `app.contract`:
 
 Build one feature at a time. After each one:
 1. Run `exact check` and fix every error. For an example of an error, run `exact explain` with its ID, as in `exact explain type-unknown-name`.
-2. On macOS or Linux, add a test to `app.test.contract` and run `exact test`.
+2. Add a test to `app.test.contract` and run `exact test`.
 3. On macOS or Linux, run `exact verify`, which walks the app's screens, URLs and requests.
 
-At the end, run `exact fmt --canonical`, then `exact check <platform>` for each of `web`, `ios`, `macos`, `android`, `linux` and `windows` that the app runs on. On macOS or Linux, rerun `exact test` and `exact verify`. Report what each command printed and explain any claim that `exact verify` lists as false or unknown.
+At the end, run `exact fmt --canonical`, then `exact check <platform>` for each of `web`, `ios`, `macos`, `android`, `linux` and `windows` that the app runs on. Rerun `exact test`. On macOS or Linux, also rerun `exact verify`. Report what each command printed and explain any claim that `exact verify` lists as false or unknown.
 
 Show me the files to edit and how to open the app on each platform. Use `exact dev` for the web, iOS, macOS, Linux and Windows. For Android and the terminal, follow the platform guides at https://exact.expo.dev/docs/platforms.md.
 ```

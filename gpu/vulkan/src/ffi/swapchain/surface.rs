@@ -6,6 +6,13 @@ use crate::surface_boundary::Event;
 use exact_gpu_device::SurfaceId;
 use exact_gpu_device::{Format, Size};
 
+/// Whether a window that reports the size `reported` can take a chain for `wanted`. A turned
+/// Android window can report the size of its running chain, `previous`, until that chain is
+/// replaced. A width of `u32::MAX` leaves the size to the chain.
+fn follows(reported: Size, wanted: Size, previous: Option<Size>) -> bool {
+    reported.width == u32::MAX || reported == wanted || previous == Some(reported)
+}
+
 impl NativeSurface {
     #[cfg(any(target_os = "android", all(test, feature = "surface-tests")))]
     pub fn set_android_frame_rate(
@@ -41,6 +48,7 @@ impl NativeSurface {
         size: Size,
         format: Format,
         convert: bool,
+        previous: Option<Size>,
     ) -> std::result::Result<Configuration, Error> {
         #[cfg(all(test, feature = "surface-tests"))]
         if self.lost.get() {
@@ -157,7 +165,11 @@ impl NativeSurface {
         #[cfg(feature = "surface-tests")]
         let current = self.extent.get().unwrap_or(current);
         let size_ok = |x, lo, hi| (lo..=hi).contains(&x);
-        if (current.width != u32::MAX && current != extent)
+        let reported = Size {
+            width: current.width,
+            height: current.height,
+        };
+        if !follows(reported, size, previous)
             || !size_ok(
                 chain_extent.width,
                 caps.min_image_extent.width,
@@ -462,5 +474,45 @@ impl<M: crate::Mode> crate::GraphicsQueue<M> {
             .map(|raw| self.owned_window(raw, window))
             .map_err(Error::from);
         self.attach_created(id, size, format, native, attachment)
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    fn check(rule: impl Fn(Size, Size, Option<Size>) -> bool) {
+        let size = |width, height| Size { width, height };
+        let (upright, turned) = (size(400, 800), size(800, 400));
+        for (case, reported, previous, expected) in [
+            ("the same size", turned, None, true),
+            (
+                "the previous size after a turn",
+                upright,
+                Some(upright),
+                true,
+            ),
+            ("an unrelated size", size(5, 7), Some(upright), false),
+            ("no previous size", upright, None, false),
+            (
+                "a size left to the chain",
+                size(u32::MAX, u32::MAX),
+                None,
+                true,
+            ),
+        ] {
+            assert_eq!(rule(reported, turned, previous), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_chain_is_made_for_the_reported_size_or_over_the_previous_one() {
+        check(follows);
+    }
+
+    #[test]
+    #[should_panic(expected = "the previous size after a turn")]
+    fn seeded_a_turned_window_waits_for_its_own_chain() {
+        check(|reported, wanted, _| follows(reported, wanted, None));
     }
 }

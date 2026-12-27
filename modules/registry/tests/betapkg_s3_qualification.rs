@@ -163,11 +163,11 @@ const SLICE3_SPECS: &[BetaSlice3Spec] = &[
         kotlin_interface: None,
         rust_native_rel: "src/native.rs",
         swift_rel: Some("swift/VideoProvider.swift"),
-        kotlin_rel: None,
+        kotlin_rel: Some("android/VideoProvider.kt"),
         web_rel: None,
         web_test_rel: "web/media.test.mjs",
         web_forbidden_symbol: None,
-        web_declared_refusal: Some("Use startVideoRecording, setVideoRecordingMuted and stopVideoRecording only in an iOS app."),
+        web_declared_refusal: Some("Use startVideoRecording and stopVideoRecording only in an iOS or Android app, and setVideoRecordingMuted only in an iOS app."),
     },
     BetaSlice3Spec {
         package_id: "@exact/media",
@@ -1185,11 +1185,11 @@ fn betapkg_slice3_hostless_digests_parity_codegen_and_honest_declared_only_gate(
 
     assert_eq!(
         required_cells.len(),
-        23,
+        24,
         "supported Slice 3 cells derived from HostSupportTable"
     );
     for (slice, targets) in [
-        ("video", &[Target::Ios][..]),
+        ("video", &[Target::Ios, Target::Android][..]),
         ("playback", &[Target::Ios, Target::Android, Target::Web]),
     ] {
         let cells = required_cells.iter();

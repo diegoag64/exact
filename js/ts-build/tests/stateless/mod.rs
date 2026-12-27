@@ -82,6 +82,7 @@ fn seeded_only_stateless_bytecode_admits_computed_keys() {
             &env,
             actor,
         )
+        .map_err(String::from)
     };
     let hostless = |kept, actor| {
         exact_js_ts_build::calls::compile_hostless(

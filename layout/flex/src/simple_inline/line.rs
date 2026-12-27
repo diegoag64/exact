@@ -37,7 +37,9 @@ pub(super) fn auto_min_for_opt_base(
     if min <= base {
         return Some(ZERO);
     }
-    it.is_leaf().then_some(min)
+    // After an edit the general solver takes the row: what it records of such a container lets
+    // later edits stop inside it.
+    (it.is_leaf() || !cold.edits()).then_some(min)
 }
 
 /// The automatic minimum of an item where that is over `enough`, else a size from it to

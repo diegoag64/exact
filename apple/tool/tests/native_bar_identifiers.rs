@@ -387,6 +387,8 @@ fn bar_identifiers() -> (Probe, Probe) {
         &root.join("apple/swift/Chrome.swift"),
         &root.join("apple/accessibility/TestIdentifiers.swift"),
         &root.join("apple/tabs/TabBarHost.swift"),
+        &root.join("apple/tabs/TabContext.swift"),
+        &root.join("apple/swift/ContextClick.swift"),
         &root.join("apple/tool/tests/navigation/BarStandIns.swift"),
         &root.join("apple/tool/tests/navigation/BarIdentifiers.swift"),
     ];
@@ -645,6 +647,9 @@ fn page_menu_compiles_without_navigation() {
   view:
     column:
       button "Choose" popovertarget="options"
+      row role="tablist" appearance="none":
+        button "First" role="tab" aria-selected=true press=pick contextPopover="options"
+        button "Second" role="tab" aria-selected=false press=pick
       column id="options" popover="auto" role="menu":
         button "Save" press=pick popovertarget="options" popovertargetaction="hide"
 "#,
@@ -657,6 +662,26 @@ fn page_menu_compiles_without_navigation() {
             reference: false,
         },
         "page-menu",
+        &source,
+    )
+    .unwrap();
+    let links =
+        build::product_directory("compile-only").join("simulator-page-menu-release/Links.swift");
+    assert!(!fs::read_to_string(links)
+        .unwrap()
+        .contains("func linkPreviewTarget("));
+}
+
+#[test]
+fn native_tab_menu_compiles_without_links() {
+    let source = repo_root().join("apple/tool/tests/navigation/tab_menu.contract");
+    build::compile_app_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "tab-menu",
         &source,
     )
     .unwrap();

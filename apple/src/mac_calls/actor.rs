@@ -311,9 +311,9 @@ impl Actor {
         std::thread::Builder::new()
             .name("exact.actor.http".into())
             .spawn(move || {
-                let reply = fetch.send(Arc::new(sender));
-                drop(owner);
-                let _ = resume.send(super::Request::Fetched(reply, lease, cap));
+                fetch.dispatch(Arc::new(sender), owner, |reply| {
+                    let _ = resume.send(super::Request::Fetched(reply, lease.clone(), cap.clone()));
+                });
             })?;
         Ok(())
     }

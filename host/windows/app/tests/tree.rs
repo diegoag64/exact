@@ -367,3 +367,248 @@ fn a_description_pair_in_a_grouped_list_is_one_stop() {
     let texts = ["Meaning", "Cat"];
     assert!(!all.iter().any(|(_, name)| texts.contains(name)), "{all:?}");
 }
+
+const PARAGRAPH: &str = r##"component App:
+  state over = false
+  action enter(now: bool):
+    over = now
+  action go:
+    openURL("https://go.example/")
+  view:
+    text width=110:
+      text "Read "
+      text "one two three four five six" href="https://web.example/" testId="web" hover=enter background-color=(over ? "#00ff00" : "#ff0000")
+      text " or "
+      text press=go role="button" aria-label="go" testId="go":
+        text "g"
+        text "o" color="#333333"
+      text "."
+"##;
+
+fn links(mut display: Display<Standard>) {
+    use exact_linux::host::pointing::Cursor;
+    let watch = read(&mut display);
+    let urls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let opened = urls.clone();
+    display
+        .host
+        .on_browse(move |url| opened.borrow_mut().push(url.to_owned()));
+    let web = display.host.find("web").unwrap();
+    let go = display.host.find("go").unwrap();
+    let lines: Vec<_> = display
+        .host
+        .presented()
+        .unwrap()
+        .controls
+        .iter()
+        .filter(|c| c.node == web)
+        .map(|c| c.rect)
+        .collect();
+    assert!(lines.len() >= 2 && lines[0].x > 0, "{lines:?}");
+    let first = lines[0];
+    let last = *lines.last().unwrap();
+    let key = |name| Input::Stroke(name, Default::default(), false);
+    send(&mut display, key("Tab"));
+    assert_eq!(display.host.focus(), Some(web));
+    for r in &lines {
+        assert_ne!(pixel(&display, r.x, r.y), 0xff0000);
+    }
+    send(&mut display, key("Enter"));
+    send(&mut display, key("Tab"));
+    assert_eq!(display.host.focus(), Some(go));
+    send(&mut display, key("Enter"));
+    assert_eq!(urls.take(), ["https://web.example/", "https://go.example/"]);
+    for r in &lines {
+        assert_eq!(pixel(&display, r.x, r.y), 0xff0000);
+    }
+    send(&mut display, Input::Move(first.x + 1, first.y + 1));
+    assert_eq!(display.host.cursor(), Cursor::Link);
+    assert_eq!(pixel(&display, last.x, last.y), 0x00ff00);
+    send(&mut display, Input::Move(1, first.y + 1));
+    assert_eq!(display.host.cursor(), Cursor::Arrow);
+    assert_eq!(pixel(&display, last.x, last.y), 0xff0000);
+    press(&mut display, 1, first.y + 1);
+    press(&mut display, last.x + 1, last.y + 1);
+    let (x, y) = middle(&display, "go");
+    send(&mut display, Input::Move(x, y));
+    assert_eq!(display.host.cursor(), Cursor::Link);
+    display.host.touch_down(1, x as f32, y as f32);
+    display.host.touch_up(1).unwrap();
+    assert_eq!(urls.take(), ["https://web.example/", "https://go.example/"]);
+
+    let tree = watch.tree();
+    let paragraph = named(&tree, "Read one two three four five six or go.");
+    assert_eq!(paragraph.children.len(), 2);
+    let link = named(&tree, "one two three four five six");
+    assert_eq!(link.kind, Kind::Link);
+    assert!(link.focusable && link.enabled);
+    assert_eq!(link.parent, tree.place(paragraph.id));
+    assert_eq!(tree.hit(1, first.y + 1).unwrap().id, paragraph.id);
+    for r in lines {
+        assert!(link.bounds.contains(r.x, r.y));
+        assert_eq!(tree.hit(r.x, r.y).unwrap().id, link.id);
+    }
+    assert_eq!(named(&tree, "go").kind, Kind::Link);
+    act(&mut display, &watch, &link.name, Action::Press);
+    assert_eq!(urls.take(), ["https://web.example/"]);
+}
+
+#[test]
+fn seeded_paragraph_links_share_the_painted_lines() {
+    links(open(PARAGRAPH));
+    #[cfg(windows)]
+    links(painted(PARAGRAPH, 96));
+}
+
+#[test]
+fn seeded_tab_reveals_a_link_below_the_visible_lines() {
+    const PAGE: &str = r#"component App:
+  view:
+    scroll width=120 height=40:
+      text "Above" height=100
+      text width=110 height=300 overflow="hidden":
+        text "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+        text "next" testId="next" href="/next"
+"#;
+    reveal(open(PAGE));
+    #[cfg(windows)]
+    reveal(painted(PAGE, 96));
+}
+
+fn reveal(mut display: Display<Standard>) {
+    let id = display.host.find("next").unwrap();
+    let visible = |d: &Display<Standard>| {
+        d.host
+            .presented()
+            .unwrap()
+            .controls
+            .iter()
+            .any(|c| c.node == id && !c.rect.intersect(c.clip).is_empty())
+    };
+    assert!(display
+        .host
+        .presented()
+        .unwrap()
+        .controls
+        .iter()
+        .any(|c| c.node == id && c.rect.y >= 100 && c.clip.is_empty()));
+    assert!(!visible(&display));
+    send(
+        &mut display,
+        Input::Stroke("Tab", Default::default(), false),
+    );
+    assert_eq!(display.host.focus(), Some(id));
+    assert!(visible(&display));
+}
+
+#[test]
+fn seeded_dialog_focus_starts_at_the_first_text_action() {
+    for first in [
+        r#"text "Go" href="/go""#,
+        r#"box press=go role="button" aria-label="Go""#,
+        "text:\n          text \"Go\" href=\"/go\"",
+    ] {
+        let mut display = open(&format!(
+            r#"component App:
+  state n = 0
+  action go:
+    n = n + 1
+  view:
+    column:
+      button "Open" command="show-modal" commandfor="ask" testId="open"
+      dialog id="ask" aria-label="Ask":
+        {first} testId="first"
+        button "Later" press=go
+        text `${{n}}`
+"#
+        ));
+        click(&mut display, "open");
+        assert_eq!(
+            display.host.focus(),
+            Some(display.host.find("first").unwrap()),
+            "{first}"
+        );
+    }
+}
+
+#[test]
+fn seeded_styled_links_have_one_ring_per_owner_on_a_line() {
+    let d = open(
+        r##"component App:
+  view:
+    text:
+      text href="/outer" testId="outer":
+        text href="/inner" testId="inner":
+          text "A"
+          text "B" color="#333333"
+"##,
+    );
+    for name in ["outer", "inner"] {
+        let node = d.host.find(name).unwrap();
+        assert_eq!(
+            d.host
+                .presented()
+                .unwrap()
+                .controls
+                .iter()
+                .filter(|c| c.node == node)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn seeded_touch_drift_keeps_the_link_origin() {
+    let mut d = open(
+        r#"component App:
+  state x = 0
+  action tap(e: MouseEvent):
+    x = e.offsetX
+  view:
+    column:
+      text:
+        text "before "
+        text "tap" press=tap role="button" testId="tap"
+      text `${x}` testId="log"
+"#,
+    );
+    let id = d.host.find("tap").unwrap();
+    let r = d
+        .host
+        .presented()
+        .unwrap()
+        .controls
+        .iter()
+        .find(|c| c.node == id)
+        .unwrap()
+        .rect;
+    let (x, y) = (r.x as f32, r.y as f32 + 2.);
+    d.host.touch_down(1, x + 1., y);
+    d.host.touch_move(1, x - 2., y).unwrap();
+    d.host.touch_up(1).unwrap();
+    assert_eq!(d.host.text("log").unwrap(), "-2");
+}
+
+#[test]
+fn seeded_scrolling_plain_text_reuses_rows_with_places() {
+    let mut d = open(
+        r#"component App:
+  view:
+    scroll width=200 height=200:
+      for i in range(100) key=i:
+        text `Row ${i}` height=20
+"#,
+    );
+    d.host.keep_places(true);
+    let mut d = d.host;
+    d.present(d.stage()).unwrap();
+    let initial = d.stage_static_layers::<true>(Vec::new(), None);
+    let before = initial.visited;
+    d.present(initial).unwrap();
+    d.scroll_root(40).unwrap();
+    let scrolled = d.stage_static_layers::<true>(Vec::new(), None);
+    assert_eq!(scrolled.scrollers[0].offset, 40.);
+    let after = scrolled.visited;
+    assert!(after < before, "{after} of {before}");
+}

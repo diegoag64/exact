@@ -205,6 +205,19 @@ final class MacTabSidebar: NSSplitViewController, NSOutlineViewDataSource,
     }
   }
 
+  /// The tab under a point in the window, the frame of its row in the list, and the point in it.
+  func target(at point: NSPoint) -> (
+    node: UInt32, generation: UInt32, row: NSRect, offset: NSPoint
+  )? {
+    let place = list.convert(point, from: nil)
+    let row = list.row(at: place)
+    guard list.visibleRect.contains(place), tabs.indices.contains(row) else { return nil }
+    let (tab, frame) = (tabs[row], list.rect(ofRow: row))
+    return (
+      tab.node, tab.generation, frame, NSPoint(x: place.x - frame.minX, y: place.y - frame.minY)
+    )
+  }
+
   private func press(_ tab: Tab) {
     guard !tab.disabled, host.snapshot?.node(tab.node)?.generation == tab.generation else { return }
     _ = host.performAccessiblePress(tab.node)

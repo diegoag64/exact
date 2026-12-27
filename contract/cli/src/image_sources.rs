@@ -9,12 +9,13 @@ use exact_plan::{ArmsId, Code, Opcode, Plan, Stdlib, TypeKind, TypesId};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Whether the source of an image, or the icon of an inline atom, can be a raster data URL.
+/// Whether the source of an image, the poster of a video, or the icon of an inline atom can be a
+/// raster data URL.
 /// A field, a list row or a reply can supply the whole URL.
 pub fn uses_image_data(plan: &Plan) -> bool {
     plan.bindings.iter().enumerate().any(|(index, b)| {
         let faces = b.is_prop(PropId::AtomFaces);
-        if !faces && !b.is_prop(PropId::ImageSource) {
+        if !faces && !b.is_prop(PropId::ImageSource) && !b.is_prop(PropId::Poster) {
             return false;
         }
         let mut found = false;

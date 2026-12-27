@@ -142,14 +142,14 @@ pub(super) fn validate(app: &App, plan: &Plan) -> Result<(), String> {
                 return m.live != (declared == clipboard::CHANGES)
                     || !links_call(clipboard::PACKAGE_ID, slice, declared, "linux");
             }
-            m.live
-                || !(plan.str(m.package).starts_with("local/")
-                    || exact_core_plan::clipboard_module(plan, m))
+            let own = plan.str(m.package).starts_with("local/");
+            (m.live && !own)
+                || !(own || exact_core_plan::clipboard_module(plan, m))
                 || !plan.str(m.request).starts_with("schema:core:")
         })
     {
         return Err(
-            "Use Linux providers for local operations, views, reminders or clipboard writes without streams.".into(),
+            "Use Linux providers for the operations, streams and views of local modules, for local reminders or for the clipboard.".into(),
         );
     }
     if data.collection.is_some() || data.module.is_some() {

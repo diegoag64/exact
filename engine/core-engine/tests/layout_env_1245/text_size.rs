@@ -226,7 +226,10 @@ fn a_grouped_value_moves_below_its_title_as_in_a_value_cell() {
     let symbol = "image \"symbol:settings\" testId=\"lead\"";
     let tile = "column width=30 height=30 testId=\"lead\":\n            image \"symbol:settings\"";
     let long = "text \"Saturday, October 17, 2026 at 7:30 PM\" testId=\"value\"";
-    let cut = "text \"A title that needs more than the whole line\" testId=\"title\" flex=1 white-space=\"nowrap\" overflow=\"hidden\" text-overflow=\"ellipsis\"";
+    let long_title = r#"text "A title that needs more than the whole line" testId="title""#;
+    let cut =
+        format!(r#"{long_title} white-space="nowrap" overflow="hidden" text-overflow="ellipsis""#);
+    let clamped = format!("{long_title} line-clamp=1");
     let chosen = "if true:\n            text \"English\" testId=\"value\"";
     for (parts, lead, fits) in [
         (vec![title, value], None, true),
@@ -234,7 +237,9 @@ fn a_grouped_value_moves_below_its_title_as_in_a_value_cell() {
         (vec![tile, title, value], Some(30.), true),
         (vec![title, long], None, false),
         (vec![title, chosen], None, true),
-        (vec![cut, value], None, true),
+        (vec![&format!("{cut} flex=1"), value], None, true),
+        (vec![symbol, &cut, value], Some(24.), true),
+        (vec![symbol, &clamped, value], Some(24.), true),
     ] {
         let parts = parts.join("\n          ");
         let plan = compile(&format!(
@@ -259,7 +264,7 @@ fn a_grouped_value_moves_below_its_title_as_in_a_value_cell() {
                     value.1 >= title.1 + title.3,
                     "below at {font}: {parts} {title:?} {value:?}"
                 );
-                assert_eq!(value.0, title.0, "{parts}");
+                assert_eq!(value.0, 0., "{parts}");
             }
             if let Some(width) = lead {
                 let lead = node_frame(&mut engine, &scene, "lead");

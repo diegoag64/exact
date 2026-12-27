@@ -10,11 +10,15 @@ private const val STILL_MAGIC = 0x45584D54
 open class MotionOwner : ShortcutOwner() {
     /** The scene that was applied last shows its changes without a transition. */
     internal var still = false
+
+    /** Called when a scene has said whether it is [still]. A later scene can say otherwise before the next draw. */
+    internal var landed: (() -> Unit)? = null
 }
 
 internal fun SceneState.readStill(buf: ByteBuffer) {
     still = buf.remaining() >= 4 && buf.getInt(buf.position()) == STILL_MAGIC
     if (still) buf.int
+    landed?.invoke()
 }
 
 /** Each property whose value this update changes. The others keep their running transition. */

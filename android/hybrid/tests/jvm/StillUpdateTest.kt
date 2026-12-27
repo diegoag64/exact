@@ -110,10 +110,19 @@ object StillUpdateTest {
             update(still = true, 1f, 0f, 0.5f, 0f), "an element that gets its first transition")
     }
 
+    private fun drawings() {
+        val scene = SceneState()
+        val heard = ArrayList<Boolean>()
+        scene.landed = { heard += scene.still }
+        for (still in listOf(true, false)) scene.update(still)
+        same(listOf(true, false), heard, "a drawing hears of each update when it lands")
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
         boxes()
         styles()
+        drawings()
         println("StillUpdateTest passed")
     }
 }

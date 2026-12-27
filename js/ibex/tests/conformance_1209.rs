@@ -5,6 +5,47 @@ use exact_js_ibex::{ActorState, IbexActorRuntime, IbexEngine};
 use exact_js_ibex_compile::compile_module;
 use exact_plan::Value;
 
+fn run_standalone(source: &str) -> Value {
+    use exact_js_ibex_compile::{compile_app_entry, AppEntry};
+
+    let AppEntry::Standalone(bytes) = compile_app_entry(source).unwrap() else {
+        panic!("the entry has no runtime imports");
+    };
+    let module = compile_module("app.ts", source).unwrap();
+    assert_eq!(bytes, module.bytes);
+    let mut engine = IbexEngine::new(EngineConfig::default()).unwrap();
+    let out = engine.call_stateless(&module, "run", &[], None).unwrap();
+    Value::from_bytes(&out.value_bytes).unwrap()
+}
+
+#[test]
+fn standalone_app_closures_keep_literal_resource_bindings() {
+    for (prefix, declaration) in [("", "using"), ("async ", "await using")] {
+        let source = format!(
+            "export {prefix}function run() {{
+                {declaration} x = null;
+                const read = () => x;
+                return read() === null;
+            }}"
+        );
+        assert_eq!(run_standalone(&source), Value::Bool(true), "{declaration}");
+    }
+}
+
+#[test]
+fn float64_array_and_map_agree_on_nan_bytes() {
+    let result = run_standalone(
+        r#"
+        export function run() {
+            const values = new Float64Array([0 / 0, -(0 / 0)]);
+            const bits = a => new BigUint64Array(a.buffer).join();
+            return bits(values) === bits(values.map(x => x));
+        }
+        "#,
+    );
+    assert_eq!(result, Value::Bool(true));
+}
+
 #[test]
 fn ibex3_enforces_typeof_process_undefined_and_disables_eval_and_function() {
     let module = compile_module(

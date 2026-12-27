@@ -671,6 +671,10 @@ impl FragmentArena {
         s.fragments.insert_fresh_with(id, || (f, 1));
         id
     }
+    /// What the next fragment will be called.
+    pub(crate) fn next_id(&self) -> FragmentId {
+        FragmentId(self.store.borrow().next)
+    }
     /// Interns `space` (normalized against `deps` and `hints`), stamps `f.key = (space_id, epoch)`,
     /// and inserts `f` in a single arena borrow without a separate retain/release pair.
     #[inline(never)]

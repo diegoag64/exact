@@ -10,8 +10,32 @@ impl<C: Calls, H: Http, const D: bool, const E: bool, const R: bool, const S: u3
         self.reveal_part(node, None);
     }
 
+    /// A run has no layout box. Put its first painted fragment back in the
+    /// unscrolled coordinates used by window_frame.
+    #[cfg(feature = "text-links")]
+    fn link_frame(&self, node: u32) -> Option<(f32, f32, f32, f32)> {
+        let scene = &self.snapshot;
+        let parent = scene.parent(node)?;
+        if self.kind(parent) != Some(Kind::Text) {
+            return None;
+        }
+        let shown = self.presented()?;
+        let r = shown.controls.iter().find(|c| c.node == node)?.rect;
+        let (mut x, mut y) = (r.x as f32, r.y as f32);
+        for port in &shown.scrollers {
+            if self.inside(node, port.node) {
+                x += port.across.round();
+                y += port.offset.round();
+            }
+        }
+        Some((x, y, r.w as f32, r.h as f32))
+    }
+
     pub(super) fn reveal_part(&mut self, node: u32, caret: Option<[f32; 3]>) {
-        let Some((_left, mut top, _width, height)) = self.snapshot.window_frame(node) else {
+        let frame = || self.snapshot.window_frame(node);
+        #[cfg(feature = "text-links")]
+        let frame = || self.link_frame(node).or_else(frame);
+        let Some((_left, mut top, _width, height)) = frame() else {
             return;
         };
         #[cfg(feature = "pointing")]

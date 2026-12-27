@@ -1412,6 +1412,8 @@ mod bodies;
 mod cursor;
 #[path = "product_native/edges.rs"]
 mod edges;
+#[path = "product_native/face_options.rs"]
+mod face_options;
 #[path = "product_native/filters.rs"]
 mod filters;
 #[path = "product_native/gradients.rs"]

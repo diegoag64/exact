@@ -1115,6 +1115,7 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
             );
         }
         for case in [
+            "banner_owner",
             "commanded_popover_follows_its_source",
             "retain_content",
             "present_dismiss_race",

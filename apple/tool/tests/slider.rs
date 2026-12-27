@@ -82,6 +82,7 @@ fn run_probe(host: &str, probe: &str, versions: &[(String, i32)]) {
             ])
             .arg(path.join("Scene.h"))
             .arg(path.join("Scene.swift"))
+            .arg(here.join("../swift/RangeSteps.swift"))
             .arg(path.join(host))
             .arg(here.join("tests/slider").join(probe))
             .arg("-o")
@@ -130,6 +131,15 @@ fn slider_delivers_snapped_input_then_one_change() {
     let versions = [
         (source.clone(), 0),
         seed(&source, "send(.controlchange)", "send(.controlinput)", 42),
+        seed(&source, "#selector(cancel)", "#selector(end)", 47),
+        seed(&source, "!matchesLastValue(next)", "next != lastValue", 46),
+        seed(
+            &source,
+            "!matchesLastValue(ended.start)",
+            "ended.start != lastValue",
+            46,
+        ),
+        seed(&source, "host?.syncSliderFace(identity.node)", "", 48),
         seed(&source, "slider.fill(form)", "", 43),
         seed(
             &source,
@@ -156,8 +166,8 @@ fn stepper_previews_while_held_and_saves_on_release() {
         seed(&source, "held = value", "held = nil", 42),
         seed(
             &source,
-            "max(steps, 1) * step",
-            "Double(form.max) - low",
+            "max(steps, 1) * range.step",
+            "Double(form.max) - range.low",
             43,
         ),
         seed(

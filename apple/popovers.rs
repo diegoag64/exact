@@ -525,18 +525,23 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
             && word(id, AccessibilityRole).as_deref() == Some("link")
             && handles(&n, EventKind::Contextmenu)
     };
-    // A button's tap runs its action, and a hold opens its menu.
+    // A button's tap runs its action, and a hold opens its menu. A tab can also run a `contextmenu`
+    // action first.
+    let tab = |id| word(id, AccessibilityRole).as_deref() == Some("tab");
     let holds = |id: NodesId| {
         let n = plan.node(id);
         let face = n.node_type == NodeType::Pressable as u8
-            && word(id, AccessibilityRole).as_deref() == Some("button");
+            && matches!(
+                word(id, AccessibilityRole).as_deref(),
+                Some("button" | "tab")
+            );
         (is_button(plan, &n) || face)
             && has(id, ContextPopover)
             && [Commandfor, Command, Popover, Popovertarget, Href]
                 .iter()
                 .all(|&key| !has(id, key))
             && handles(&n, EventKind::Press)
-            && !handles(&n, EventKind::Contextmenu)
+            && (tab(id) || !handles(&n, EventKind::Contextmenu))
     };
     let contexts: Vec<_> = ids()
         .filter(|&id| {
@@ -702,6 +707,8 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
                 child_ids(route).contains(&p)
                     && !drawn(p)
                     && (has(p, ToolbarPlacement)
+                        // A tablist asks for a sidebar with this word, and not for a toolbar.
+                        && word(p, AccessibilityRole).as_deref() != Some("tablist")
                         || bar
                             && prop(p, SemanticTag)
                                 .is_some_and(|b| !all_closed_words(plan, &b, |s| s != "header")))
@@ -863,7 +870,8 @@ fn menu_nodes(mounts: &Mounts<'_>, inactive_site: fn(&Plan, NodesId) -> bool) ->
                 let button = || {
                     names(id, key(id))
                         && opens(id)
-                        && word(id, AccessibilityRole).as_deref() == Some("button")
+                        && (tab(id) && holds(id)
+                            || word(id, AccessibilityRole).as_deref() == Some("button"))
                         && !mounts.ancestors(&plan.node(id)).into_iter().any(menu)
                 };
                 !in_bar(id) && (link() || button()) && mounted_with(id)

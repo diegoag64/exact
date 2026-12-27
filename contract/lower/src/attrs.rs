@@ -1,10 +1,10 @@
 //! Attribute-to-binding/handler lowering for [`Lowerer`].
 
 use crate::{
-    err, expr, fields, lint, native, prop_row, shorthands, style_row, svg, symbols, tags, values,
-    FontUse, LowerError, Lowerer,
+    err, expr, fields, lint, native, prop_row, shorthands, sites::DragPath, style_row, svg,
+    symbols, tags, values, FontUse, LowerError, Lowerer,
 };
-use contract_syntax::{Attr, Expr};
+use contract_syntax::{Attr, BinOp, Expr, TemplatePart};
 use contract_types::{Scope, Ty};
 use exact_kernel_style::StyleId;
 use exact_plan::{asm::Asm, BindingsRow, Code, EventKind};
@@ -127,6 +127,58 @@ fn is_string_list(ty: &Ty) -> bool {
     matches!(ty, Ty::List(t) | Ty::BoundedList(t, _) if matches!(**t, Ty::String | Ty::Unknown))
 }
 
+/// Whether an author writes this element as a button in every state, so that no other role
+/// gives it a value of its own.
+fn is_button(tag: &str, attrs: &[Attr]) -> bool {
+    match attrs.iter().find(|a| a.name == "role") {
+        Some(role) => matches!(&role.value, Expr::Str(word, _) if word == "button"),
+        None => tag == "button",
+    }
+}
+
+/// The paths that `files` can hold, as far as the source says them.
+fn drag_paths(files: &Expr, found: &mut Vec<DragPath>) {
+    let (text, whole) = match files {
+        Expr::Str(s, _) => (s, true),
+        Expr::Template(parts, _) => match &parts[..] {
+            [TemplatePart::Text(s), rest @ ..] => (s, rest.is_empty()),
+            _ => return,
+        },
+        Expr::List(items, _) => return items.iter().for_each(|item| drag_paths(item, found)),
+        Expr::Ternary(_, a, b, _) => {
+            drag_paths(a, found);
+            return drag_paths(b, found);
+        }
+        Expr::Match { some, none, .. } => {
+            drag_paths(some, found);
+            return drag_paths(none, found);
+        }
+        Expr::EnumMatch { arms, .. } => {
+            return arms.iter().for_each(|arm| drag_paths(&arm.body, found));
+        }
+        // `"app:/data/" + name`
+        Expr::Binary(BinOp::Add, start, ..) => {
+            let first = found.len();
+            drag_paths(start, found);
+            return found[first..]
+                .iter_mut()
+                .for_each(|path| path.whole = false);
+        }
+        Expr::Call(name, args, _) => match (name.as_str(), &args[..]) {
+            ("map", [_, Expr::Arrow { body, .. }]) => return drag_paths(body, found),
+            ("filter" | "sortBy", [list, ..]) => return drag_paths(list, found),
+            _ => return,
+        },
+        Expr::Let { body, .. } | Expr::Typed(body, ..) => return drag_paths(body, found),
+        _ => return,
+    };
+    found.push(DragPath {
+        text: text.clone(),
+        whole,
+        span: files.span(),
+    });
+}
+
 impl Lowerer<'_> {
     fn encode_drag_list(
         &mut self,
@@ -208,14 +260,14 @@ impl Lowerer<'_> {
     ) -> Result<(), LowerError> {
         use exact_kernel_style::PropId::*;
         const GUIDE: &str =
-            "use DataTransfer(text=...) with optional html, pictures for html and paired type and data, or DataTransfer(files=..., names=...)";
+            "use DataTransfer(text=...) with optional html, pictures for html and paired type and data, DataTransfer(type=..., data=...) for an item that stays in the app, or DataTransfer(files=..., names=...)";
         let Expr::Call(name, fields, _) = &a.value else {
             return err("lower-attr-value", GUIDE, a.span);
         };
         if name != "DataTransfer" {
             return err("lower-attr-value", GUIDE, a.span);
         }
-        let mut seen = Vec::new();
+        let (mut seen, mut local_type, mut moves) = (Vec::new(), false, None);
         for field in fields {
             let Expr::NamedArg(key, value, span) = field else {
                 return err("lower-attr-value", GUIDE, field.span());
@@ -238,6 +290,19 @@ impl Lowerer<'_> {
                 );
             }
             seen.push(prop);
+            match prop {
+                TransferType => {
+                    local_type = matches!(&**value, Expr::Str(s, _) if s.starts_with("x-exact/") && crate::controls::drop_token(s))
+                }
+                // The default needs no column.
+                TransferEffect if matches!(&**value, Expr::Str(s, _) if s == "copy") => continue,
+                TransferEffect => moves = Some(*span),
+                _ => {}
+            }
+            if let (TransferFiles, Some(sites)) = (prop, &mut self.sites) {
+                sites.drag_files.push(value.span());
+                drag_paths(value, &mut sites.drag_paths);
+            }
             let code = if matches!(prop, TransferPictures | TransferFiles | TransferNames) {
                 let (mut asm, mut depth) = (Asm::new(), locals);
                 let ty = expr::compile(self, &mut asm, value, scope, &mut depth)?;
@@ -247,6 +312,25 @@ impl Lowerer<'_> {
                 compile_positional_prop(self, &a.name, value, prop, scope, locals)?
             };
             bindings.push(prop_row(prop, code, a.written));
+        }
+        seen.retain(|prop| *prop != TransferEffect);
+        // The absence of a public field decides, so an empty text never makes an export private.
+        if seen.len() == 2 && seen.contains(&TransferType) && seen.contains(&TransferData) {
+            if !local_type {
+                return err(
+                    "lower-attr-value",
+                    "write the type of an item that stays in the app as a literal, such as type=\"x-exact/card\"",
+                    a.span,
+                );
+            }
+            return Ok(());
+        }
+        if let Some(span) = moves {
+            return err(
+                "lower-attr-value",
+                "an item can move only inside the app. Remove its text, html, pictures or files and keep type and data, or remove effectAllowed",
+                span,
+            );
         }
         let files = seen.contains(&TransferFiles) || seen.contains(&TransferNames);
         let valid = if files {
@@ -417,7 +501,7 @@ impl Lowerer<'_> {
         crate::var_tokens::carried(&mut self.cx, a)?;
         let placed;
         let a = if a.name == "-exact-menu" {
-            placed = crate::menus::menu_placement(tag, a)?;
+            placed = crate::menus::menu_placement(tag, a, self.cx.shortcut_platform)?;
             &placed
         } else {
             a
@@ -668,6 +752,21 @@ impl Lowerer<'_> {
                         crate::theme::motion_tokens(&self.cx),
                     ),
                     StyleSyntax::Grid => values::grid_tokens(&self.cx, a).map(|g| vec![g]),
+                    _ if *rows == [StyleId::AllowsTightening]
+                        && matches!(scope.probe(&a.value, &self.types.shapes), Ok(Ty::Bool)) =>
+                    {
+                        let word = |b: bool| Expr::Str(b.to_string(), a.span);
+                        let value = match a.value {
+                            Expr::Bool(b, _) => word(b),
+                            _ => Expr::Ternary(
+                                Box::new(a.value.clone()),
+                                Box::new(word(true)),
+                                Box::new(word(false)),
+                                a.span,
+                            ),
+                        };
+                        Some(vec![Attr { value, ..a.clone() }])
+                    }
                     _ if *rows == [StyleId::ControlSize] => {
                         let mut attr = a.clone();
                         result_arms(&mut attr.value, &mut |value| {
@@ -805,6 +904,25 @@ impl Lowerer<'_> {
                     bindings.push(prop_row(prop, code, a.written));
                     return Ok(());
                 }
+                if prop == PropId::AccessibilityValueText && is_button(tag, siblings) {
+                    return err(
+                        "lower-attr-tag",
+                        "ARIA gives a button no `aria-valuetext`. Write `-exact-accessibility-value` for iOS, macOS and Android, or put the value into `aria-label`.",
+                        a.span,
+                    );
+                }
+                if prop == PropId::AccessibilityValue {
+                    if !is_button(tag, siblings) {
+                        return err(
+                            "lower-attr-tag",
+                            "`-exact-accessibility-value` is the value of a `button`, or of an element with `role=\"button\"`. A slider or a spinbutton takes `aria-valuetext`.",
+                            a.span,
+                        );
+                    }
+                    if let Some(sites) = &mut self.sites {
+                        sites.button_value.get_or_insert(a.span);
+                    }
+                }
                 if prop == PropId::Lang {
                     if let Some(sites) = &mut self.sites {
                         sites.text_language.get_or_insert(a.span);
@@ -813,6 +931,11 @@ impl Lowerer<'_> {
                 if prop == PropId::ScrollClipMargin {
                     if let Some(sites) = &mut self.sites {
                         sites.scroll_clip_margin.get_or_insert(a.span);
+                    }
+                }
+                if prop == PropId::MaxZoom {
+                    if let Some(sites) = &mut self.sites {
+                        sites.max_zoom.get_or_insert(a.span);
                     }
                 }
                 if prop == PropId::NeutralValue {

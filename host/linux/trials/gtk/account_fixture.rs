@@ -18,10 +18,16 @@ pub fn notebook(source: &str) -> Result<Notebook, String> {
     notebook_with(
         source,
         include_str!("../../../../apps/notes/release/app.json"),
+        &[],
     )
 }
 
-pub fn notebook_with(source: &str, manifest: &str) -> Result<Notebook, String> {
+/// `tables` holds the app's files in the folder `strings`.
+pub fn notebook_with(
+    source: &str,
+    manifest: &str,
+    tables: &[(&str, &str)],
+) -> Result<Notebook, String> {
     let project = tempfile::tempdir().map_err(|e| e.to_string())?;
     let root = project.path();
     let provider = TestIdp::spawn(IdpConfig {
@@ -31,12 +37,12 @@ pub fn notebook_with(source: &str, manifest: &str) -> Result<Notebook, String> {
     })
     .map_err(|e| e.to_string())?;
     let issuer = provider.issuer();
-    for (name, source) in [("app.json", manifest), ("app.contract", source)] {
-        std::fs::write(
-            root.join(name),
-            source.replace("http://127.0.0.1:8787", issuer),
-        )
-        .map_err(|e| e.to_string())?;
+    let files = [("app.json", manifest), ("app.contract", source)];
+    for (name, source) in files.iter().chain(tables) {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        std::fs::write(path, source.replace("http://127.0.0.1:8787", issuer))
+            .map_err(|e| e.to_string())?;
     }
     let c = contract::compile_path_collection_mapped(&root.join("app.contract"))
         .map_err(|e| format!("{e:?}"))?;

@@ -378,6 +378,14 @@ pub fn value_in(
         }
         #[cfg(exact_text_fit)]
         (P::TEXT_FIT, Literal::Str(s)) => text_fit(s),
+        #[cfg(exact_face_options)]
+        (P::FONT_VARIANT_CAPS, Literal::Str(s)) => {
+            keyword(s, &["normal", "small-caps", "all-small-caps"])
+        }
+        #[cfg(exact_face_options)]
+        (P::SYMBOL_VARIANT, Literal::Str(s)) => keyword(s, &["none", "fill"]),
+        #[cfg(exact_face_options)]
+        (P::ALLOWS_TIGHTENING, Literal::Str(s)) => keyword(s, &["auto", "false", "true"]),
         (P::TEXT_OVERFLOW, Literal::Str(s)) => keyword(s, &["clip", "ellipsis", "-exact-middle"]),
         (P::TEXT_DECORATION_LINE, Literal::Str(s)) => match s {
             "none" => Some(V::Keyword(0)),

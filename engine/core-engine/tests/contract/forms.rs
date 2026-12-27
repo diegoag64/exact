@@ -102,6 +102,89 @@ fn a_choice_keeps_its_value_beside_an_accessible_name() {
 }
 
 #[test]
+fn an_option_in_a_group_is_chosen_by_its_value() {
+    use exact_core_engine::forms::MenuRow::{GroupEnd, Heading, Option};
+    let plan = contract::compile(
+        r#"component App:
+  state kind = "basic"
+  state offline = false
+  state heading = "Suggested"
+  action leave:
+    offline = true
+    heading = "Offline"
+  view:
+    column:
+      select bind=kind aria-label="Type":
+        optgroup label="Installed":
+          option "Basic" value="basic"
+          option "Cloze" value="cloze"
+        optgroup label="Empty":
+          if offline:
+            option "Never" value="never"
+        optgroup label=heading disabled=offline:
+          option value="listening":
+            text "Listening"
+            text "Audio on front"
+          option value="reading":
+            text "Listening"
+            text "Transcript on front"
+        option "None" value=""
+      button "Leave" press=leave
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let update = |engine: &mut exact_core_engine::CoreEngine, scene: &mut Snapshot| {
+        let ack = received(engine, scene);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    };
+    update(&mut engine, &mut scene);
+    let column = scene.item(scene.tables().roots[0]).unwrap();
+    let (select, leave) = (column.children[0], column.children[1]);
+    let first = Choices::read(&scene, select).unwrap();
+    let all = &first.options;
+    let rows: Vec<_> = first.rows().collect();
+    assert_eq!(
+        rows,
+        [
+            Heading("Installed"),
+            Option(0, &all[0]),
+            Option(1, &all[1]),
+            Heading("Suggested"),
+            Option(2, &all[2]),
+            Option(3, &all[3]),
+            GroupEnd,
+            Option(4, &all[4]),
+        ]
+    );
+    assert_eq!(all[2].lines(), ("Listening", Some("Audio on front")));
+    assert_eq!(all[1].lines(), ("Cloze", None));
+    for (i, value) in [(2, "listening"), (3, "reading"), (4, ""), (0, "basic")] {
+        assert_eq!(all[i].value, value);
+        assert!(engine.choose(select, &all[i]).unwrap(), "{value}");
+        update(&mut engine, &mut scene);
+        assert_eq!(Choices::read(&scene, select).unwrap().selected, Some(i));
+    }
+
+    assert_eq!(engine.post(Event::Press { node: leave }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    // The menu that is still open offers an option that its group has disabled since.
+    assert!(!engine.choose(select, &all[2]).unwrap());
+    update(&mut engine, &mut scene);
+    let now = Choices::read(&scene, select).unwrap();
+    assert_eq!(
+        now.groups.iter().map(|g| &*g.label).collect::<Vec<_>>(),
+        ["Installed", "Empty", "Offline"]
+    );
+    assert_eq!(
+        now.options.iter().map(|c| c.enabled).collect::<Vec<_>>(),
+        [true, true, true, false, false, true]
+    );
+}
+
+#[test]
 fn control_edits_supply_the_input_event() {
     use exact_core_engine::forms::ControlEdit;
     let plan = contract::compile(

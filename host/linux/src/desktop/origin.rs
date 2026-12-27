@@ -367,7 +367,7 @@ impl Backend for Device {
     }
 
     #[cfg(feature = "commands")]
-    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+    fn pick_files(&mut self, target: Target, wire: Option<&str>) -> Result<bool, String> {
         let accepted = self
             .view
             .pick_files(&mut self.session.engine.0, target, wire)?;
@@ -764,13 +764,13 @@ impl Display {
         &mut self,
         engine: &mut Collecting,
         target: Target,
-        wire: &str,
+        wire: Option<&str>,
     ) -> Result<bool, String> {
         if !engine.engine().posted_is_empty() {
             return Ok(false);
         }
         let before = engine.next_turn_index();
-        self.shown_field(engine, target, FieldAction::Files(wire.to_owned()))?;
+        self.shown_field(engine, target, FieldAction::Files(wire.map(str::to_owned)))?;
         // run() can return an unrelated timer refusal. Only this input's
         // recorded disposition permits the worker to publish the copies.
         engine.run();
@@ -962,7 +962,9 @@ impl Display {
             Action::Pick(t, _, text) => {
                 return self.shown(engine, t.generation, Event::Text { node: t.node, text });
             }
-            Action::Editor(t, n, true) if self.identity.is_some() && n > self.focus_serial => {
+            Action::Editor(t, n, true, other)
+                if self.identity.is_some() && n > self.focus_serial =>
+            {
                 self.focus_serial = n;
                 let initial = engine.engine().terminal_needs_commit(t.node).then(|| {
                     crate::paint::field_value(&self.scene, &self.companion, &self.typed, t.node)
@@ -973,15 +975,15 @@ impl Display {
                     initial,
                     changed: None,
                 });
-                return self.field(engine, t, FieldAction::Focus);
+                return self.field(engine, t, FieldAction::Focus(other));
             }
             Action::Change(t, value) => return self.field(engine, t, FieldAction::Change(value)),
-            Action::Editor(t, n, false)
+            Action::Editor(t, n, false, other)
                 if n == self.focus_serial
                     && self.editor.as_ref().is_some_and(|e| e.target == t) =>
             {
                 self.editor = None;
-                return self.field(engine, t, FieldAction::Blur);
+                return self.field(engine, t, FieldAction::Blur(other));
             }
             Action::Submit(t, n)
                 if n == self.focus_serial

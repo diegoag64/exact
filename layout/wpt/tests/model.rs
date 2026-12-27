@@ -7,6 +7,7 @@ use crate::{
         atomic, bidi_name, blockify, browser_css, clear_name, display_from, flex, float_name,
         font_face, grid, heading, inline, intrinsic_keyword, overflow_name, size_keyword, Family,
     },
+    mutations::ScriptAction,
     parity,
     replaced::{self, ReplacedInfo},
     values::{self, LineHeight, TextAlign, Units},
@@ -30,6 +31,7 @@ mod controls;
 mod definite;
 mod fieldset;
 mod first_line;
+mod flex_overlap;
 mod flex_percentages;
 mod flow;
 mod grid_labels;
@@ -296,6 +298,14 @@ pub fn convert_with_overrides(
     } else {
         independent_text.extend(formatted.labels);
     }
+    if styles
+        .iter()
+        .zip(&doc.elements)
+        .any(|(s, node)| node.name == "body" && s.display == Display::Flex)
+    {
+        independent_text
+            .extend(flow::flex_body_labels(doc, &styles, &computed, generated).ok_or("body box")?);
+    }
     let mut nodes = vec![NodeKey::default(); styles.len()];
     let mut glyphs = BTreeMap::new();
     let mut buttons = BTreeMap::new();
@@ -325,10 +335,18 @@ pub fn convert_with_overrides(
         nodes: &mut nodes,
         fixed_grids: vec![false; styles.len()],
         fixed_lines: BTreeMap::new(),
+        overlap_span: None,
         single_lines: &formatted.lines,
         atomic_tables: BTreeSet::new(),
     };
     add.fixed_lines = add.baseline_lines().unwrap_or_default();
+    if doc
+        .actions
+        .iter()
+        .any(|action| matches!(action, ScriptAction::SetText { .. }))
+    {
+        add.flex_overlap().ok_or("script")?;
+    }
     add.atomic_tables = add.atomic_table_offsets().unwrap_or_default();
     add.validate_stretched_parts()?;
     add.flex_progress = add.flex_progress_log();
@@ -401,6 +419,8 @@ struct Build<'a, 'doc, 'font> {
     nodes: &'a mut [NodeKey],
     fixed_grids: Vec<bool>,
     fixed_lines: BTreeMap<usize, LeafMetrics>,
+    /// The span in a [`flex_overlap`] item. It shares the item's line metrics.
+    overlap_span: Option<usize>,
     single_lines: &'a BTreeMap<usize, LeafMetrics>,
     atomic_tables: BTreeSet<usize>,
 }
@@ -482,6 +502,7 @@ impl Build<'_, '_, '_> {
             && style.display == Display::Inline
             && style.replaced.is_none()
             && node.name != "br"
+            && self.overlap_span != Some(index)
         {
             return Err("font".into());
         }
@@ -508,8 +529,9 @@ impl Build<'_, '_, '_> {
                             if self.split_sizes_only && self.has_in_flow_block(*id) {
                                 continue;
                             }
-                            needs_inline_font |=
-                                !independent_labels || !self.independent_text.contains(id);
+                            needs_inline_font |= (!independent_labels
+                                || !self.independent_text.contains(id))
+                                && self.overlap_span != Some(*id);
                         } else {
                             has_inline_atom = true;
                             if !(cs.font.ready(self.doc) && cs.font.size >= style.font.size) {

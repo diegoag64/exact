@@ -1082,7 +1082,7 @@ fn solve_empty_grid_item(
             definite[0] = definite[1];
         }
         if size[0].is_none() && size[1].is_none() {
-            if !space.ignore_own_bounds[0] && !cs.min_size[1].is_auto() {
+            if !space.ignore_own_bounds[0] {
                 min[0] = min[0].max(transfer(min[1], 0).min(max[0]));
             }
             if !space.ignore_own_bounds[0] && max[1] != LayoutUnit::MAX {

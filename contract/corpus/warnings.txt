@@ -98,6 +98,13 @@ component App:
       link "Next" href=path("read", next)
       button "Answer" press=answer
 ---
+== lower-border-no-style
+component App:
+  state name = ""
+  view:
+    column:
+      input bind=name aria-label="Name" border-width=1 border-color="-exact-separator"
+---
 == lower-button-stacks
 component App:
   action send:
@@ -595,11 +602,26 @@ component App:
       for a in actions key=a.label:
         image a.icon alt=a.label
 ---
+== lower-symbol-variant
+component App:
+  view:
+    image "symbol:star-fill" -exact-symbol-variant="fill"
+---
 == lower-text-px-width
 component App:
   view:
     column width=120 padding=8:
       text "Hello"
+---
+== lower-saved-size
+type Entry = {
+  id: string,
+  text: string,
+}
+component App:
+  state journal: Entry[] = [] persist
+  view:
+    text "Journal"
 ---
 == lower-unheard-failure
 type Sent = { ok: bool }

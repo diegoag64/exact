@@ -13,6 +13,7 @@ extension SessionView {
   @inline(__always) private func seekAudio<T>(_ batch: T) {}
   @inline(__always) private func seekVideo<T>(_ batch: T) {}
   @inline(__always) private func floatVideo<T>(_: T?) {}
+  @inline(__always) private func documentCommand<T>(_: UInt32, _: T) {}
 
   @discardableResult
   func applyFieldCommands(_ owner: UnsafeMutableRawPointer, _ ack: ExactSceneAcknowledgement?)
@@ -63,6 +64,7 @@ extension SessionView {
       case 59: openURLCommand(batch)
       case 98: commitRange(batch)
       case 84, 85: floatVideo(kind == 84 ? argument : nil)
+      case 89, 103: documentCommand(kind, argument)
       case 82:
         seekAudio(batch)
         seekVideo(batch)

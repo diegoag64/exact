@@ -1,7 +1,9 @@
 //! `dialog bind=` on hosts that present the dialog themselves (LLP 1259.003, "Dialog lifetime").
 use super::harness::{event, interim, node, press};
 use exact_core_engine::CoreEngine;
-use exact_engine_api::{Acknowledgement, DialogAction, DialogCommands, Engine, Event, Verdict};
+use exact_engine_api::{
+    Acknowledgement, DialogAction, DialogCommands, Engine, Event, ShownInputs, Verdict,
+};
 use exact_scene::{NativeEvent, Snapshot, Target, Text};
 
 /// When a host reports what it shows, against the `close` event of a replaced opening.
@@ -58,11 +60,15 @@ impl Host {
             .set_presented_dialogs(if self.open { &open } else { &[] });
     }
 
-    fn native(&mut self, kind: NativeEvent, request: u64) -> Verdict {
+    fn dialog_target(&mut self) -> Target {
         let dialog = node(&mut self.engine, "remove");
         let generation = self.scene.item(dialog).unwrap().node.generation;
+        Target::new(self.scene.header.revision, dialog, generation)
+    }
+
+    fn native(&mut self, kind: NativeEvent, request: u64) -> Verdict {
         let event_ = Event::Native {
-            target: Target::new(self.scene.header.revision, dialog, generation),
+            target: self.dialog_target(),
             kind,
             request,
             value: String::new(),
@@ -264,6 +270,71 @@ fn seeded_an_item_assigned_while_the_last_dialog_leaves_keeps_its_question() {
 }
 
 #[test]
+fn seeded_the_value_of_a_button_ends_with_its_opening() {
+    for order in ORDERS {
+        let mut host = Host::new(order);
+        host.act("follow");
+        host.act("ask-a");
+        host.press("always");
+        host.close();
+        host.is(true, "B34", "A12+;", "2");
+        host.cancel(1);
+        host.is(false, "", "A12+;B34;", "2");
+
+        // The close of A never runs the action, because B or an action took its place first.
+        for between in ["ask-b", "dismiss"] {
+            let mut host = Host::new(order);
+            host.act("ask-a");
+            host.press("always");
+            host.act(between);
+            host.act("ask-b");
+            host.cancel(1);
+            host.is(false, "", "B34;", "2");
+        }
+    }
+}
+
+#[test]
+fn a_close_queued_before_the_next_opening_cannot_finish_it() {
+    for captured in [false, true] {
+        let mut host = Host::new(Order::Apart);
+        host.act("ask-a");
+        host.open = false;
+        host.report();
+        host.press("ask-b");
+        assert_eq!(host.commands(), [DialogAction::ShowModal]);
+        let target = host.dialog_target();
+        let post_close = |engine: &mut CoreEngine| {
+            let close = Event::Native {
+                target,
+                kind: NativeEvent::Close,
+                request: 0,
+                value: String::new(),
+            };
+            if captured {
+                let identity = engine.shown_identity();
+                engine.post_shown(identity, target.revision, target.generation, close)
+            } else {
+                engine.post(close)
+            }
+        };
+        // UIKit can present B after posting A's close but before the engine runs it.
+        assert_eq!(post_close(&mut host.engine), Verdict::Queued);
+        host.open = true;
+        host.engine.set_presented_dialogs(&[target.node]);
+        assert_eq!(host.engine.run(), Verdict::Dropped);
+        host.settle();
+        host.is(true, "B34", "", "2");
+        host.open = false;
+        host.report();
+        assert_eq!(post_close(&mut host.engine), Verdict::Queued);
+        assert_eq!(host.engine.run(), Verdict::Accepted);
+        host.settle();
+        host.is(false, "", "B34;", "2");
+    }
+}
+
+#[test]
 fn items_assigned_before_a_revision_leave_one_opening() {
     for order in ORDERS {
         // The first item never reaches the screen.
@@ -300,4 +371,38 @@ fn clearing_an_item_withdraws_an_opening_that_the_host_still_holds_back() {
     host.is(true, "B34", "", "2");
     host.close();
     host.is(false, "", "B34;", "2");
+}
+
+#[test]
+fn a_close_call_waits_for_the_event_of_a_host_that_takes_commands() {
+    for order in ORDERS {
+        let mut host = Host::new(order);
+        host.act("ask-a");
+        host.press("leave");
+        assert_eq!(host.text("closes"), "", "{order:?}");
+        host.settle();
+        host.is(false, "", "A12;", "2");
+    }
+}
+
+/// A Linux app with a native view is built with `exact_native`, but its window draws the dialog
+/// and takes no dialog commands.
+#[test]
+fn seeded_a_close_call_clears_the_item_on_a_host_that_draws_the_dialog() {
+    let mut engine = interim(include_str!("bound-dialogs.contract"), 31);
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    for closes in ["A12;", "A12;A12;"] {
+        for (id, open) in [("ask-a", true), ("leave", false)] {
+            assert_eq!(press(&mut engine, id), Verdict::Accepted, "{id}");
+            assert_eq!(!engine.open_modals().is_empty(), open, "{id}");
+            scene
+                .apply(&engine.take_revision().unwrap().unwrap())
+                .unwrap();
+            let h = scene.header;
+            engine.acknowledge(Acknowledgement::new(h.session, h.revision, h.generation));
+        }
+        let id = node(&mut engine, "closes");
+        assert_eq!(scene.row::<Text>(id).unwrap().1, closes);
+    }
 }

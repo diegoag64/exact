@@ -55,6 +55,10 @@ pub(crate) fn check_optgroup(
     Ok(())
 }
 
+pub(crate) fn datalist_attr(name: &str) -> bool {
+    matches!(name, "id" | "testId") || name.starts_with("data-")
+}
+
 /// A `datalist` shows nothing itself, so it has the `id` that an `input` names and no look. An
 /// `option` in one is a suggestion: its field holds the value, and it has one line.
 pub(crate) fn check_datalist(
@@ -92,10 +96,7 @@ pub(crate) fn check_datalist(
     if tag != "datalist" {
         return Ok(());
     }
-    if let Some(a) = attrs
-        .iter()
-        .find(|a| !matches!(a.name.as_str(), "id" | "testId") && !a.name.starts_with("data-"))
-    {
+    if let Some(a) = attrs.iter().find(|a| !datalist_attr(&a.name)) {
         return err(
             "lower-attr-tag",
             format!(

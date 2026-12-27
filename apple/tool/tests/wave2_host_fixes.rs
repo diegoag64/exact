@@ -175,7 +175,7 @@ fn nonfinite_rect_json_guard_and_live_region_debounce_pass_with_w1_seeds() {
     fs::write(&dropped_path, dropped).unwrap();
     compile(&obs_path, &dropped_path, &dropped_bin);
 
-    let ungrouped = acc_src.replace("return changed + alerts", "return changed");
+    let ungrouped = acc_src.replace("return changed + groups", "return changed");
     assert_ne!(ungrouped, acc_src);
     let ungrouped_path = tmp.path().join("Ungrouped.swift");
     let ungrouped_bin = tmp.path().join("ungrouped");
@@ -941,14 +941,23 @@ extension SessionView {{
 #[test]
 fn grouped_row_lines_follow_the_label_and_card_lifetime() {
     // The image build links the leading-symbol test beside the painter.
-    let source = ["swift/GroupedLines", "image-pipeline/GroupedSymbol"]
-        .map(|name| fs::read_to_string(repo_root().join(format!("apple/{name}.swift"))).unwrap())
-        .concat();
+    let source = [
+        "swift/GroupedLines",
+        "image-pipeline/GroupedSymbol",
+        "image-pipeline/SymbolVariant",
+        "list-placement/GroupedTitle",
+        "list-placement/ReadableLines",
+    ]
+    .map(|name| fs::read_to_string(repo_root().join(format!("apple/{name}.swift"))).unwrap())
+    .concat();
     let tmp = tempfile::tempdir().unwrap();
     let harness = repo_root().join("apple/tool/tests/appearance/GroupedLineProbe.swift");
+    let geometry = fs::read_to_string(repo_root().join("apple/swift/ViewGeometry.swift")).unwrap();
+    let (guide, _) = geometry.split_once("// Use the same settled").unwrap();
     let source = source
         + "\n"
-        + &fs::read_to_string(repo_root().join("apple/panes/SidebarList.swift")).unwrap();
+        + &fs::read_to_string(repo_root().join("apple/panes/SidebarList.swift")).unwrap()
+        + guide;
     let file = tmp.path().join("Lines.swift");
     let sim = acquire_simulator();
     for (name, before, after) in [
@@ -971,8 +980,25 @@ fn grouped_row_lines_follow_the_label_and_card_lifetime() {
         ("edge", "? .separator : nil", "? .opaqueSeparator : nil"),
         ("direction", "row.flags & SceneFlag.layoutRtl != 0", "false"),
         ("symbol", "?.kind == 2", "?.kind != 0"),
+        ("title", "site.grouped_edges >> 31 != 0", "false"),
+        ("box", "frame.width == width ? 0 : frame.minX", "CGFloat(0)"),
+        (
+            "swipe",
+            "frame.width == width ? 0 : frame.minX",
+            "frame.minX",
+        ),
         ("top", "site.grouped_edges & 2 == 0", "true"),
         ("bottom", "site.grouped_edges & 4 == 0", "true"),
+        ("cell", "row.flags & SceneFlag.scrolls != 0", "false"),
+        ("readable", "site.grouped_edges & 8 == 0", "true"),
+        (
+            "window",
+            "readableGuideInsets(p.list)",
+            "readableGuideInsets(host)",
+        ),
+        ("section", "frame.origin.x += node.frame.minX", "_ = frame"),
+        ("guide", "lines.draw(host, scene, Set(cards))", "_ = cards"),
+        ("site", "for site in sites { changed(site.node) }", ""),
         ("retire", "old?.removeFromSuperlayer()", "_ = old"),
         ("offset", "force: descendants", "force: true"),
         ("ambiguous", "matches.count == 1", "!matches.isEmpty"),
